@@ -296,11 +296,7 @@ fn no_progress_two_cycle_trips_via_distinct_clause() {
         last_obs = tracker.observe(actions[i % 2].clone(), hash, false);
     }
     match last_obs {
-        Some(PatternObservation::NoProgressTripped {
-            distinct,
-            max_recurrence: _,
-            ..
-        }) => {
+        Some(PatternObservation::NoProgressTripped { distinct, .. }) => {
             assert_eq!(distinct, 2, "2-cycle must produce distinct=2");
         }
         other => panic!("expected NoProgressTripped (2-cycle), got {other:?}"),

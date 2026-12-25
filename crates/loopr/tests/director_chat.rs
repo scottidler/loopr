@@ -335,7 +335,8 @@ fn note_persists_across_daemon_restart() {
 fn daemon_events_log(target: &std::path::Path) -> Option<std::path::PathBuf> {
     let session_id = fs::read_to_string(target.join(".loopr").join("active-session")).ok()?;
     let process_id = fs::read_to_string(target.join(".loopr").join("daemon.process-id")).ok()?;
-    let slug = target.to_str().unwrap().replace('/', "-");
+    // The daemon slugs the symlink-resolved target path.
+    let slug = target.canonicalize().ok()?.to_str().unwrap().replace('/', "-");
     Some(
         xdg_home_for(target)
             .join("loopr")

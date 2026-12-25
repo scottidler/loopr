@@ -28,6 +28,9 @@ fn init_repo(path: &Path) {
     run(&["config", "user.email", "t@example.com"]);
     run(&["config", "user.name", "t"]);
     run(&["config", "commit.gpgsign", "false"]);
+    // A developer's global ignore file (often listing `target/`) would hide
+    // the untracked artifacts these tests plant from `git clean -fd`.
+    run(&["config", "core.excludesFile", "/dev/null"]);
     run(&["commit", "--allow-empty", "-q", "-m", "init"]);
 }
 

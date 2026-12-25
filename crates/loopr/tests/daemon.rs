@@ -127,7 +127,8 @@ fn ac4_process_id_file_points_to_extant_run_dir() {
     let session_id = session_id.trim();
     let process_id = fs::read_to_string(td.path().join(".loopr").join("daemon.process-id")).unwrap();
     let process_id = process_id.trim();
-    let slug = td.path().to_str().unwrap().replace('/', "-");
+    // The daemon slugs the symlink-resolved target path.
+    let slug = td.path().canonicalize().unwrap().to_str().unwrap().replace('/', "-");
     let run_dir = xdg_home_for(td.path())
         .join("loopr")
         .join("sessions")
@@ -161,7 +162,8 @@ fn ac5_daemon_emits_started_event_to_its_own_events_log() {
         .unwrap()
         .trim()
         .to_string();
-    let slug = td.path().to_str().unwrap().replace('/', "-");
+    // The daemon slugs the symlink-resolved target path.
+    let slug = td.path().canonicalize().unwrap().to_str().unwrap().replace('/', "-");
     let run_dir = xdg_home_for(td.path())
         .join("loopr")
         .join("sessions")

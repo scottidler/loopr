@@ -50,7 +50,8 @@ fn xdg_home_for(target: &std::path::Path) -> std::path::PathBuf {
 }
 
 fn target_slug(target: &std::path::Path) -> String {
-    target.to_str().unwrap().replace('/', "-")
+    // The daemon slugs the symlink-resolved target path.
+    target.canonicalize().unwrap().to_str().unwrap().replace('/', "-")
 }
 
 fn session_target_runs_dir(target: &std::path::Path) -> std::path::PathBuf {
