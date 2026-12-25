@@ -2,7 +2,7 @@
 
 **Author:** Scott A. Idler (drafted with Claude)
 **Date:** 2026-12-25
-**Status:** In Review
+**Status:** Implemented
 **Review Passes Completed:** 5/5 (+ one panel round, all findings dispositioned)
 **Crates touched:** context, agents, loopr, tools
 
@@ -199,18 +199,19 @@ All in `context`, in a new module `implementer/history.rs`, as one pure function
   - `cargo test -p loopr user_config` passes, with at least five tests.
   - With the old user config in place, `loopr daemon start` prints its path on stderr.
 
-#### Phase 3: Install, and clean up the user config
-**Model:** opus
-Run by the session that owns this doc, not by `/plan:build`. It writes outside this repo.
+### After the build
+
+Two steps for the session that owns this doc. They have no code, and they run after the implementation audit.
+
+#### Step A: Install, and clean up the user config
+It writes outside this repo.
 - `cargo install --path crates/loopr --locked` from `main`.
 Approved by author: replace and commit `HOME/.config/loopr/loopr.yml` in `scottidler/dotfiles` (2026-12-25)
 - On the author's yes: replace the content of `HOME/.config/loopr/loopr.yml` in `scottidler/dotfiles` with the two settings and their comments, and commit it there. The file is a symlink target, so it is live at once. Its uncommitted neighbours in that repo are not touched.
 - **Success criteria:**
   - `loopr daemon start` in a scratch repo prints no skip message, and the daemon's `events.log` holds no "XDG user config is not valid".
 
-#### Phase 4: Run the comparison again
-**Model:** opus
-Run by the session that owns this doc.
+#### Step B: Run the comparison again
 Approved by author: one paid `whitespace` run, capped at $20, once the fix is installed (2026-12-25)
 - On the author's yes: one paid run as in `docs/plan/2026-12-25-whitespace-comparison-run.md`, Phases 1 to 4: a fresh run directory, the checksums and the jail check first, then the same goal, key, rules and $18 stop. The jail hides the home folder, so the run uses the defaults.
 - **Success criteria:**
@@ -219,16 +220,16 @@ Approved by author: one paid `whitespace` run, capped at $20, once the fix is in
 
 ## Acceptance Criteria
 
-- [ ] `cargo test -p agents large_reads` runs four tests and passes.
+- [x] `cargo test -p agents large_reads` runs four tests and passes.
   - Observed on main: `cargo test -p agents large_reads` gives `0 passed; 0 failed; 310 filtered out`. Phase 1 adds them.
-- [ ] `rg -c ITERATION_SUMMARY_CAP crates` prints nothing.
+- [x] `rg -c ITERATION_SUMMARY_CAP crates` prints nothing.
   - Observed on main: 4 files, 9 matching lines.
-- [ ] With a user config that loopr cannot use, `loopr daemon start` prints its path on stderr and still starts.
+- [x] With a user config that loopr cannot use, `loopr daemon start` prints its path on stderr and still starts.
   - Observed on main: prints only `daemon started`, exit 0. The reason is in `events.log`, one line.
-- [ ] A target config with `agents.implementer.latest-turn-chars: 100000` starts the daemon, and one with `100` does not and names the key.
+- [x] A target config with `agents.implementer.latest-turn-chars: 100000` starts the daemon, and one with `100` does not and names the key.
   - Observed on main: with `100000` the daemon does not start, because the key is unknown.
 - [ ] In the rerun, `git diff --stat main` of at least one Work branch in the run directory is not empty.
-  - Observed on main: `git diff --stat main` is empty for all three attempts of the failed run. Needs the run of Phase 4.
+  - Observed on main: `git diff --stat main` is empty for all three attempts of the failed run. Needs the run of Step B.
 
 ## Resolved Decisions
 
@@ -239,6 +240,7 @@ Approved by author: one paid `whitespace` run, capped at $20, once the fix is in
 - 2026-12-25 (Claude, panel): an older result gives way to a later same call only when the later one succeeded and is shown whole. The draft could hide the only complete copy.
 - 2026-12-25 (Claude, panel): the tests check whole bodies and an edit in a file. The first three passed with the constant raised to 50,000.
 - 2026-12-25 (Claude, panel): the visible warning for a skipped config stays. The Architect called it out of scope, the Staff Engineer backed it. A setting that is ignored without a word defeats the setting that Scott asked for, and `docs/intent.md` rule 4 is to keep failures visible.
+- 2026-12-25 (Claude, during the build): the install and the rerun were numbered as Phases 3 and 4. They are Steps A and B now, because they have no code to build or prove. Their content and approvals did not change. The two build commits say "of 4".
 - 2026-12-25 (Claude, panel): no hard check against the model's window, and no written rollback. The margin is a factor of three, and the old binary is one `cargo install` away.
 
 ## Alternatives Considered

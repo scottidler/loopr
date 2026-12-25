@@ -469,3 +469,9 @@
   }
 ]
 ```
+
+## After Phase 2
+
+- The install and the rerun are Steps A and B of the doc now, not Phases 3 and 4. They have no code, and `plan-bite status --final` waited for commits that cannot exist. No criterion was dropped or changed.
+- Criteria 1 to 4 pass. Criterion 5 (the rerun changes at least one file) is UNVERIFIED until Step B.
+- Criterion 4, run with the built binary: `latest-turn-chars: 100000` gives `daemon started`; `100` gives `agents.implementer config: latest-turn-chars must be at least 4000, got 100`.
