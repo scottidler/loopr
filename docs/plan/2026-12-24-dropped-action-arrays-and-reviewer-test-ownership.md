@@ -2,7 +2,7 @@
 
 **Author:** Scott A. Idler (drafted with Claude)
 **Date:** 2026-12-24
-**Status:** In Review
+**Status:** Implemented
 **Review Passes Completed:** 4/5 (+ one review panel round, all findings dispositioned)
 **Crates touched:** agents, context, domain
 
@@ -219,17 +219,30 @@ LOOPR_BUDGETS__PER_RUN_COST_USD=10 bin/e2e --build --implementer-model primary -
 - One run. If it stalls, read the run before spending on another: the cause is either a bug in this doc's work or the next doc.
 - After it: confirm from the run's `reviews` rows that a source-only Work was reviewed and accepted with a recorded run in its Bundle. Otherwise the new rule was not exercised, and the run proves nothing about it.
 
+Result, run `20261224-181358` at `a9120c57`:
+
+- `bin/e2e` exit 0. Plan `pl-qxc2e` complete, 3 Works, 3 Bundles, 3 round-1 accepts on Opus, 3 Ticks. 246s, $1.61.
+- The rule was exercised. `wk-5zdbr` (`database.py` only) was accepted on review `rv-m9599`: "verified by recorded inline assertion run (ALL ASSERTIONS PASSED, exit 0)". `wk-dyli5` (`main.py` only) was accepted on `rv-ehq4z`: "verified by Run 6 which asserts each endpoint's status and body".
+- The drop `warn!` fired once: `wk-grep5` iteration 6, `dropped_arrays=2 dropped_actions=2`, both `run_tool`. The Work still finished.
+- Gaps the run's evaluation listed, none fixed here:
+  - the reviewer marked `docker compose run --rm test` met on `wk-grep5` with no docker run recorded
+  - `test_api.py` does not use the `tmp_path` fixture the goal asks for; no Work criterion carried that constraint
+  - the configured check still ran only the stub test for the two source-only Works; the recorded runs were their only evidence
+  - the implementer read outside its worktree 3 times (sandbox violations), and one recorded run used the run dir's `.venv`
+  - the daemon ignores `-l debug` from `bin/e2e` and logs at `info`, so debug spans are absent from `events.log`
+  - 3 "bundle branch delete failed" warnings; `~/.config/loopr/loopr.yml` rejected for an unknown field `debug`
+
 ## Acceptance Criteria
 
-- [ ] `cargo test -p agents --lib parse::tests::later_action_arrays_are_counted_as_dropped -- --exact 2>&1 | rg -c "1 passed"` prints `1`.
+- [x] `cargo test -p agents --lib parse::tests::later_action_arrays_are_counted_as_dropped -- --exact 2>&1 | rg -c "1 passed"` prints `1`.
   - Observed on main: prints nothing, exit 1. The test does not exist yet; Phase 1 writes it.
-- [ ] `cargo test -p context --lib reviewer::tests::user_message_shows_recorded_runs_after_last_write -- --exact 2>&1 | rg -c "1 passed"` prints `1`.
+- [x] `cargo test -p context --lib reviewer::tests::user_message_shows_recorded_runs_after_last_write -- --exact 2>&1 | rg -c "1 passed"` prints `1`.
   - Observed on main: prints nothing, exit 1. The test does not exist yet; Phase 2 writes it.
-- [ ] `rg -c "Every public function should have at least one test" crates/context/prompts/agents/reviewer/system.pmt` prints nothing and exits 1.
+- [x] `rg -c "Every public function should have at least one test" crates/context/prompts/agents/reviewer/system.pmt` prints nothing and exits 1.
   - Observed on main: prints `1`, exit 0. Phase 3 removes the line.
-- [ ] `otto ci` at the repo root exits 0.
+- [x] `otto ci` at the repo root exits 0.
   - Observed on main: exit 0, "Workspace CI passed", at `2e73f128`.
-- [ ] The operator step's `bin/e2e` command exits 0.
+- [x] The operator step's `bin/e2e` command exits 0.
   - Observed on main: the last two runs exited 3 (`20261224-171213` stalled; `20261224-162925` reads `Plan status: complete` and `Exit code: 3`, so plan status alone is not the criterion). Cannot pass until Phases 1 to 3 ship and the approved rerun happens.
 
 ## Resolved Decisions
