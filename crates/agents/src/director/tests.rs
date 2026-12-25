@@ -1068,6 +1068,39 @@ async fn override_to_ready_at_cap_stalls_plan_and_returns_need_help() {
 }
 
 #[tokio::test]
+async fn a_repeated_retry_order_does_not_stall_the_last_attempt() {
+    // The first order landed: the Work left Blocked and its raised
+    // attempt_count is at the cap. A repeat of that order says nothing about
+    // the attempt that is running now.
+    for status in [WorkStatus::Ready, WorkStatus::InProgress, WorkStatus::InReview] {
+        let plan_id = PlanId::new();
+        let mut work = make_work(plan_id.clone(), "wk-1", status);
+        work.attempt_count = 3;
+        let work_id_s = work.id.to_string();
+        let store = FakeStore::with_plan(vec![work], vec![], Plan::new("repeated-order".to_string()));
+        let llm = FakeLlm::repeating(
+            json!([{
+                "action": "override_work",
+                "work_id": work_id_s,
+                "target_status": "Ready",
+                "reason": "retry"
+            }])
+            .to_string(),
+        );
+        let spawner = Arc::new(RecordingSpawner::default());
+        let mut config = fast_config();
+        config.max_work_attempts = 3;
+        let deps = make_deps(llm, store, spawner.clone(), config, Arc::new(Notify::new()));
+
+        let mut session = DirectorSession::new(plan_id.clone(), &deps.config);
+        session.run_once(&deps).await.expect("run_once Ok");
+
+        assert_eq!(deps.store.plan_status(), Some(PlanStatus::Active), "{status:?}");
+        assert!(spawner.override_work_calls.lock().unwrap().is_empty(), "{status:?}");
+    }
+}
+
+#[tokio::test]
 async fn override_to_non_ready_skips_cap_check() {
     // Cap only fires on `target == Ready`; an override to Blocked must
     // dispatch through the spawner regardless of attempt_count.

@@ -21,7 +21,7 @@ use tracing::{debug, info, warn};
 
 use super::{
     BundleTransitionError, DaemonContext, TransitionError, block_dependent_siblings, discriminate_stale_bundle_write,
-    transition_and_persist_bundle, transition_and_persist_work,
+    finish_done_work, transition_and_persist_bundle, transition_and_persist_work,
 };
 
 // ---------------------------------------------------------------------------
@@ -245,6 +245,7 @@ where
                 // racing winner (OCC Stale) or whose write erred. A Stale
                 // is benign (another writer already advanced the Work), so
                 // it logs at debug and simply does not spawn.
+                let prior_status = work.status;
                 let persisted = match transition_and_persist_work(
                     &*ctx.summary_fanout,
                     &mut work,
@@ -255,28 +256,12 @@ where
                 )
                 .await
                 {
-                    Ok(()) => true,
-                    // Phase 5 works-race audit (docs/design/2026-07-12-
-                    // failure-paths-recovery-chain.md): this is the losing
-                    // call site for the `store::works` Stale ERROR observed
-                    // in the Link 4 trace. `director::reconcile_director`
-                    // (`crates/agents/src/director/reconcile.rs:61`) fires
-                    // `override_work(work_id, WorkStatus::Done, "reconcile:
-                    // Integrated->Done")` for every Work it sees at
-                    // `Integrated`, on its own periodic iteration cadence.
-                    // That is the SAME `Integrated -> Done` edge the
-                    // integrator writes inline, immediately after its own
-                    // `Integrated` persist (`daemon/context/integration.rs`,
-                    // the two chained `transition_and_persist_work` calls
-                    // around the "Work: InReview -> Integrated -> Done"
-                    // comment). When the integrator's own write lands first,
-                    // this redundant reconcile-driven override arrives here
-                    // Stale: the OCC lock refuses it fail-closed, we log at
-                    // debug and don't spawn (a Done Work needs no
-                    // Implementer), and the system self-heals with no wedge
-                    // -- the integrator's own write already ran the
-                    // worktree-reap / sibling-promotion / Plan-completion
-                    // follow-ups this call would have skipped anyway.
+                    // An override to the status the Work already has writes
+                    // nothing: its follow-up ran when that status was written.
+                    Ok(()) => work.status != prior_status,
+                    // The Director's reconcile sweep and the integrator both
+                    // write `Integrated -> Done`. Whichever persists it runs
+                    // `finish_done_work`, so the loser has nothing left to do.
                     Err(TransitionError::Stale { .. }) => {
                         debug!(work_id = %work_id, "override_work: OCC Stale; another writer won, not spawning");
                         false
@@ -297,6 +282,8 @@ where
                     && !ctx.shutting_down.load(std::sync::atomic::Ordering::Relaxed)
                 {
                     ctx.spawn_implementer_registered(work).await;
+                } else if persisted && work.status == WorkStatus::Done {
+                    finish_done_work(Arc::clone(&ctx), &work).await;
                 } else if persisted && matches!(work.status, WorkStatus::Abandoned | WorkStatus::Superseded) {
                     // F7: a Director override that terminalizes the Work
                     // (Abandoned/Superseded) at runtime must block its

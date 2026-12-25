@@ -94,6 +94,10 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - `record_integration_failure` writes the integration error on an `IntegrationFailed` Bundle before the Work goes `Blocked`, so the retry can read it.
 - Log line: `info!("retry: newest Bundle selected", bundle_id, branch, bundle_status, carry)`.
 
+## What follows a Work reaching `Done`
+
+`daemon/context/completion.rs:finish_done_work` reaps the worktree, starts the dependents and completes the Plan. The integrator, the Director's `override_work` and the operator's `work.override` can all write `Integrated -> Done`. The one whose write persists must call it; a writer that gets `Stale` must not.
+
 ## Where a review's checks run
 
 `daemon/context/checkout.rs`. With checks configured: the Work's warm implementer worktree, else an ephemeral detached worktree at the Bundle's `head_commit` (its branch for a no-op Bundle). When neither can be had, the result is `ReviewerError::CheckEnvironment` and the Work goes `Blocked` with no Review, never a run against the target repo. With no check configured, nothing is executed and the target is returned.

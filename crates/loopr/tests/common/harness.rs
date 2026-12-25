@@ -155,6 +155,10 @@ where
     // Production callers override via config.yml.
     config.agents.director.poll_interval_secs = 0;
     config.agents.director.idle_interval_secs = 0;
+    // The NeedsOperator grace counts iterations, on the premise that a poll
+    // interval passes between them. Here dozens fit in the time one order
+    // takes to land, so the Director would stall a healthy Plan.
+    config.agents.director.needs_operator_grace_iters = u32::MAX;
     // Phase 12 (validation-by-default): this shared harness is not
     // exercising validation semantics, so every daemon it spawns opts
     // out of the require-validation-by-default startup gate. Tests that

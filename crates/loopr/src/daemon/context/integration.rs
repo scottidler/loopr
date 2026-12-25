@@ -6,15 +6,14 @@
 
 use std::sync::Arc;
 
-use domain::{Bundle, PlanStatus, Role, WorkStatus};
+use domain::{Bundle, Role, WorkStatus};
 use integrator::{IntegrationError, IntegratorDeps, integrate};
 use llm::LlmClient;
 use store::BundleUpdateError;
 use tracing::{debug, error, info, instrument, warn};
 
 use super::{
-    DaemonContext, INTEGRATOR_BACKOFF, ScopedIdGuard, compute_plan_summary_extras, promote_unblocked_siblings,
-    transition_and_persist_plan, transition_and_persist_work,
+    DaemonContext, INTEGRATOR_BACKOFF, ScopedIdGuard, TransitionError, finish_done_work, transition_and_persist_work,
 };
 
 impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
@@ -142,7 +141,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                     error!(error = %e, "InReview -> Integrated transition failed after Tick persisted");
                     return;
                 }
-                if let Err(e) = transition_and_persist_work(
+                match transition_and_persist_work(
                     &*self.summary_fanout,
                     &mut work,
                     WorkStatus::Done,
@@ -152,67 +151,15 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 )
                 .await
                 {
-                    error!(error = %e, "Integrated -> Done transition failed after Tick persisted");
-                    return;
-                }
-                // Phase 19: the Work just landed Done -- its Phase 10 warm
-                // worktree (retained through review) has no further reason
-                // to survive. Reap it now instead of leaving it on disk
-                // until the next daemon restart's reconcile sweep.
-                super::reap_terminal_work_worktree(&self.target, &work.id, work.status).await;
-                // Dep gate: promote any Pending siblings whose deps are
-                // now all Done. Best-effort; failure is already logged
-                // inside promote_unblocked_siblings.
-                {
-                    let ctx = Arc::clone(&self);
-                    promote_unblocked_siblings(ctx, plan.id.clone()).await;
-                }
-
-                // Plan-level completion check: if every sibling Work is
-                // terminal with at least one Done, fire Plan:
-                // Active -> Complete. Best-effort; log + continue on Err.
-                //
-                // F1: re-fetch the Plan fresh immediately before the
-                // transition rather than reusing the snapshot loaded at
-                // the top of this method (minutes ago, before the
-                // integrate). A concurrent Director/IPC write since then
-                // would otherwise make the OCC `expected_updated_at`
-                // stale and reject the Complete transition spuriously.
-                let mut plan_mut = match self.store.plans().get(&plan.id).await {
-                    Ok(p) => p,
-                    Err(e) => {
-                        warn!(error = %e, "plan re-fetch before completion check failed; skipping");
-                        return;
+                    Ok(()) => finish_done_work(Arc::clone(&self), &work).await,
+                    // The Director's reconcile sweep writes this edge too. It
+                    // won, so it runs `finish_done_work`.
+                    Err(TransitionError::Stale { .. }) => {
+                        info!("Integrated -> Done was written by another writer, which finishes the Work");
                     }
-                };
-                if let Ok(siblings) = self.store.works().list_by_parent_id(&plan_mut.id).await {
-                    let all_terminal = !siblings.is_empty() && siblings.iter().all(|w| w.status.is_terminal());
-                    let any_done = siblings.iter().any(|w| w.status == WorkStatus::Done);
-                    if all_terminal && any_done {
-                        // Phase 8: compute Plan-level summary extras
-                        // (ticks + bundle terminal counts) from the
-                        // store. Best-effort: a query failure leaves
-                        // the field at 0 rather than failing the
-                        // Plan transition.
-                        let extras = compute_plan_summary_extras(&self.store, &plan_mut.id, &siblings).await;
-                        // Phase 6: c-extended (option c) — pass siblings as
-                        // the children arg so SummaryFanout's PlanUpdateSink
-                        // impl can render the Plan summary against the
-                        // current child set without a separate read.
-                        match transition_and_persist_plan(
-                            &*self.summary_fanout,
-                            &mut plan_mut,
-                            siblings,
-                            PlanStatus::Complete,
-                            Role::Reactor,
-                            extras,
-                            false,
-                        )
-                        .await
-                        {
-                            Ok(()) => info!(plan_id = %plan_mut.id, "plan Active -> Complete"),
-                            Err(e) => warn!(error = %e, "plan Active -> Complete transition failed (non-fatal)"),
-                        }
+                    Err(e) => {
+                        error!(error = %e, "Integrated -> Done transition failed after Tick persisted");
+                        return;
                     }
                 }
                 // Per-record summaries are now written transactionally

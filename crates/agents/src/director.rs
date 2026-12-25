@@ -1121,6 +1121,15 @@ impl DirectorSession {
                     // refuses the 4th retry.
                     if target == WorkStatus::Ready {
                         let work = deps.store.get_work(&wid).await?;
+                        // Overrides are fire-and-forget, so an earlier order
+                        // can land after the state this reply was based on.
+                        // The Work's current attempt then already counts, and
+                        // reading it as exhausted would stall a Plan whose last
+                        // allowed attempt is running.
+                        if work.status != WorkStatus::Blocked {
+                            warn!(plan_id = %plan_id, iteration, work_id = %wid, status = ?work.status, "director: Work is not Blocked; skipping retry");
+                            continue;
+                        }
                         if work.attempt_count >= deps.config.max_work_attempts {
                             warn!(
                                 plan_id = %plan_id,

@@ -906,6 +906,9 @@ where
 ///   does not sit `Ready` until an unrelated sibling completion triggers
 ///   `promote_unblocked_siblings`.
 ///
+/// `Integrated -> Done` runs `finish_done_work`, as every writer of that edge
+/// must.
+///
 /// Phase 18 of `docs/design/2026-07-11-verified-swarm.md`.
 #[instrument(
     name = "ipc.work_override",
@@ -1009,6 +1012,10 @@ where
     // every non-terminal target, including this handler's own `Ready` retry
     // and `Blocked` abort edges.
     crate::daemon::context::reap_terminal_work_worktree(&ctx.target, &work.id, work.status).await;
+
+    if work.status == domain::WorkStatus::Done && prior_status != domain::WorkStatus::Done {
+        crate::daemon::context::finish_done_work(Arc::clone(ctx), &work).await;
+    }
 
     // Retry path: a Blocked -> Ready override re-dispatches the Implementer.
     if prior_status == domain::WorkStatus::Blocked

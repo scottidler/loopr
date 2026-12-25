@@ -1357,6 +1357,31 @@ async fn work_override_blocked_to_ready_redispatches() {
     ctx.shutting_down.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[tokio::test]
+async fn work_override_to_done_completes_the_plan() {
+    let (_td, ctx) = stub_ctx().await;
+    let mut plan = domain::Plan::new("operator-done".to_string());
+    plan.status = domain::PlanStatus::Active;
+    let mut work = domain::Work::new(plan.id.clone(), "last".to_string());
+    work.status = domain::WorkStatus::Integrated;
+    ctx.store.plans().create(plan.clone()).await.unwrap();
+    ctx.store.works().create(work.clone()).await.unwrap();
+
+    let mut state = HandshakeState::Complete;
+    let req = DaemonRequest {
+        id: 82,
+        method: "work.override".into(),
+        params: serde_json::json!({ "work_id": work.id.to_string(), "target_status": "done" }),
+    };
+    let resp = dispatch(&req, &mut state, &ctx).await;
+
+    assert!(resp.error.is_none(), "{:?}", resp.error);
+    assert_eq!(
+        ctx.store.plans().get(&plan.id).await.unwrap().status,
+        domain::PlanStatus::Complete
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn work_override_nonexistent_work_yields_not_found() {
     let (_td, ctx) = stub_ctx().await;

@@ -535,10 +535,6 @@ async fn integration_failure_retry_reads_the_failed_validation_not_the_older_rev
     let validation = "echo validation-marker; grep -q v2 VERSION.md";
     let (probe, daemon, bundles) = run_retry_scenario(&replies, false, |config| {
         config.integrator.validation_commands = vec![validation.to_string()];
-        // With no poll interval the Director can repeat an override before its
-        // state summary shows the Work leaving Blocked. On the last allowed
-        // attempt that repeat stalls the Plan, and this test needs three.
-        config.agents.director.max_work_attempts = 10;
     })
     .await;
 

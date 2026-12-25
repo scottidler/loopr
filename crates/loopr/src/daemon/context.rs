@@ -1297,5 +1297,8 @@ mod retry;
 
 mod checkout;
 
+mod completion;
+pub(crate) use completion::finish_done_work;
+
 #[cfg(test)]
 mod tests;
