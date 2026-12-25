@@ -40,7 +40,12 @@ pub use info::WorktreeInfo;
 )]
 pub fn list(repo_path: &Path, worktree_root: &Path) -> Result<Vec<WorktreeInfo>, WorktreeError> {
     let raw = ops::list_porcelain(repo_path)?;
-    let result = parse::porcelain(&raw, worktree_root);
+    // git reports symlink-resolved paths, so a root reached through a
+    // symlink would match nothing and every worktree under it would leak.
+    let resolved_root = worktree_root
+        .canonicalize()
+        .unwrap_or_else(|_| worktree_root.to_path_buf());
+    let result = parse::porcelain(&raw, &resolved_root);
     tracing::Span::current().record("count", result.len());
     Ok(result)
 }

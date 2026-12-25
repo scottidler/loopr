@@ -200,3 +200,34 @@ fn cleanup_at_rejects_path_outside_worktrees_root() {
     let err = cleanup_at(Path::new("/tmp/repo"), &PathBuf::from("/home/me/proj/src")).unwrap_err();
     assert!(matches!(err, WorktreeError::NotFound(_)));
 }
+
+/// Break-to-prove: without the canonicalize in `list`, the symlinked root
+/// matches none of git's resolved paths and this returns 0.
+#[test]
+fn list_finds_worktrees_when_root_is_reached_through_a_symlink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let repo = base.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    seed_repo(&repo);
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args([
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "loopr/wk-abcde-1",
+            ".loopr/worktrees/wk-abcde-1",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&repo, &link).unwrap();
+
+    let infos = list(&link, &link.join(".loopr").join("worktrees")).unwrap();
+    assert_eq!(infos.len(), 1, "worktree under a symlinked root must be listed");
+}

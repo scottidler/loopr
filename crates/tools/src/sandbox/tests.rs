@@ -205,14 +205,17 @@ fn sandbox_scopes_writes_to_worktree() {
 
     let worktree = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
-    let escape = outside.path().join("escape-marker.txt");
-    let inwt = worktree.path().join("inwt-marker.txt");
+    // Resolved paths, so a symlinked temp dir does not hide where the
+    // markers land on the host.
+    let worktree_path = worktree.path().canonicalize().unwrap();
+    let escape = outside.path().canonicalize().unwrap().join("escape-marker.txt");
+    let inwt = worktree_path.join("inwt-marker.txt");
 
     // 1. Out-of-worktree write is DENIED by the fix (nothing lands on host).
     let mut inner = tokio::process::Command::new("sh");
     inner.arg("-c").arg(format!("echo ESCAPED > {}", escape.display()));
-    inner.current_dir(worktree.path());
-    let out = run_sync(&bwrap_command(inner, worktree.path(), false));
+    inner.current_dir(&worktree_path);
+    let out = run_sync(&bwrap_command(inner, &worktree_path, false));
     assert!(
         !escape.exists(),
         "escape write must NOT land on host (stderr: {})",
@@ -221,7 +224,7 @@ fn sandbox_scopes_writes_to_worktree() {
 
     // 1b. Break-to-proven: the OLD all-/tmp-rw bind lets the SAME write land.
     //     (Built inline so the test needs no second production code path.)
-    if escape.starts_with(std::env::temp_dir()) {
+    if escape.starts_with("/tmp") {
         let mut old = std::process::Command::new("bwrap");
         old.arg("--unshare-net")
             .arg("--die-with-parent")
@@ -236,10 +239,10 @@ fn sandbox_scopes_writes_to_worktree() {
             .arg("/tmp")
             .arg("/tmp")
             .arg("--bind")
-            .arg(worktree.path())
-            .arg(worktree.path())
+            .arg(&worktree_path)
+            .arg(&worktree_path)
             .arg("--chdir")
-            .arg(worktree.path())
+            .arg(&worktree_path)
             .arg("--")
             .arg("sh")
             .arg("-c")
@@ -255,8 +258,8 @@ fn sandbox_scopes_writes_to_worktree() {
     // 2. In-worktree write DOES land on the host worktree.
     let mut inner = tokio::process::Command::new("sh");
     inner.arg("-c").arg(format!("echo INWT > {}", inwt.display()));
-    inner.current_dir(worktree.path());
-    let out = run_sync(&bwrap_command(inner, worktree.path(), false));
+    inner.current_dir(&worktree_path);
+    let out = run_sync(&bwrap_command(inner, &worktree_path, false));
     assert!(
         inwt.exists(),
         "in-worktree write must land (stderr: {})",
@@ -268,8 +271,8 @@ fn sandbox_scopes_writes_to_worktree() {
     //    fully read-only /tmp would break (rustdoc doctests, mktemp, cargo temp).
     let mut inner = tokio::process::Command::new("sh");
     inner.arg("-c").arg("mktemp && echo TMPOK");
-    inner.current_dir(worktree.path());
-    let out = run_sync(&bwrap_command(inner, worktree.path(), false));
+    inner.current_dir(&worktree_path);
+    let out = run_sync(&bwrap_command(inner, &worktree_path, false));
     assert!(
         out.status.success() && String::from_utf8_lossy(&out.stdout).contains("TMPOK"),
         "writing to $TMPDIR scratch must succeed (stdout: {}, stderr: {})",
@@ -278,8 +281,8 @@ fn sandbox_scopes_writes_to_worktree() {
     );
     // The scratch is ephemeral: nothing leaks to the host worktree.
     assert!(
-        !worktree.path().join(".loopr-sandbox-tmp").join("").exists()
-            || std::fs::read_dir(worktree.path().join(".loopr-sandbox-tmp"))
+        !worktree_path.join(".loopr-sandbox-tmp").join("").exists()
+            || std::fs::read_dir(worktree_path.join(".loopr-sandbox-tmp"))
                 .map(|mut d| d.next().is_none())
                 .unwrap_or(true),
         "scratch tmpfs contents must not persist on the host worktree"
@@ -323,4 +326,30 @@ fn sandbox_allows_in_worktree_build() {
         worktree.path().join("hello").exists(),
         "compiled binary must land in worktree"
     );
+}
+
+/// Break-to-prove: without the canonicalize in `bwrap_command`, bwrap exits
+/// with "Can't mkdir" on a working dir reached through a symlink.
+#[test]
+fn sandbox_runs_in_a_working_dir_reached_through_a_symlink() {
+    if !detect_bwrap_functional() {
+        eprintln!("skip sandbox_runs_in_a_working_dir_reached_through_a_symlink: bwrap not functional");
+        return;
+    }
+    let base = tempfile::tempdir().unwrap();
+    let dir = base.path().join("dir");
+    std::fs::create_dir(&dir).unwrap();
+    let link = base.path().join("link");
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+
+    let mut inner = tokio::process::Command::new("sh");
+    inner.arg("-c").arg("echo hi > marker.txt");
+    inner.current_dir(&link);
+    let out = run_sync(&bwrap_command(inner, &link, false));
+    assert!(
+        out.status.success(),
+        "sandboxed write through a symlinked working dir must succeed (stderr: {})",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(dir.join("marker.txt").exists());
 }

@@ -118,6 +118,9 @@ pub fn bwrap_command(cmd: tokio::process::Command, working_dir: &Path, network: 
         .get_current_dir()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| working_dir.to_path_buf());
+    // bwrap cannot create a mount point through a symlink once `/` is bound
+    // read-only ("Can't mkdir"), so bind the symlink-resolved path.
+    let cwd = cwd.canonicalize().unwrap_or(cwd);
     let scratch = cwd.join(SANDBOX_SCRATCH_SUBDIR);
 
     let mut wrapped = tokio::process::Command::new("bwrap");
