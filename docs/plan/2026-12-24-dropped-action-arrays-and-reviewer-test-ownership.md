@@ -130,6 +130,7 @@ Reviewer rule (`reviewer/system.pmt`, static text):
 - tests as files are required only when a test file is in Allowed Files. Whether a path is a test file is the reviewer's call: language-specific, and confined to one question
 - when Allowed Files is empty the Work has no scope restriction, and the reviewer may ask for test files
 - a recorded run is judged by its command text. A command that prints success without exercising the code covers nothing
+- the runs are listed oldest first. A recorded command that itself changes files (`sed -i`, a heredoc, a redirect into a source file) makes every run before it stale: the harness clears the list on the `write` and `edit` tools only
 - the public-function line goes. Note 7 stays and now agrees with the rest
 - the verdict threshold "3+ warnings" no longer lets coverage notes alone force `change_requested`
 - when no check command is configured and no run was recorded, the reviewer has no executed evidence at all, and says so in a `change_requested`
@@ -137,7 +138,7 @@ Reviewer rule (`reviewer/system.pmt`, static text):
 What this fix is and is not:
 
 - The reviewer stops being asked for an opinion where an exit code exists. The exit code is the harness's, the command text is visible, and both persist on the Bundle.
-- The recorded run happened in the implementer's worktree before the commit, not in the Bundle checkout. Rust guarantees no write came after it. It does not re-execute it. The parked CheckRun item closes that.
+- The recorded run happened in the implementer's worktree before the commit, not in the Bundle checkout. Rust guarantees no `write` or `edit` tool call came after it. It does not see a file change made through `bash`, and it does not re-execute the run. The parked CheckRun item closes that.
 - The agent wrote the asserts. The reviewer judging their coverage is LLM judgment in a confined space, with a satisfiable request on the far side.
 
 ### Data Model
@@ -243,6 +244,8 @@ LOOPR_BUDGETS__PER_RUN_COST_USD=10 bin/e2e --build --implementer-model primary -
 - 2026-12-24 (panel must-fix 3): drop facts pushed first in the summary; the rule lives in the static system prompt.
 - 2026-12-24 (panel must-fix 5): the live criterion is `bin/e2e` exit 0, not plan status.
 - 2026-12-24 (panel orchestrator, upheld): no env-var kill switch (prompt text is already overridable per target) and no prompt-version detection machinery (larger than the failing run asked for).
+- 2026-12-24 (Claude, from the Phase 2 report): a file change made through `bash` does not clear the recorded runs. Detecting it in code needs a diff of the worktree around every command, which is its own change. Phase 3 tells the reviewer to treat earlier runs as stale; the parked CheckRun item removes the gap.
+- 2026-12-24 (Claude, from the Phase 2 report): `done` and force-proposed Bundles carry the recorded runs too, since the reviewer sees all three kinds. Command text is not capped: cutting it would hide the asserts the reviewer has to judge.
 - 2026-12-24 (Claude): the decomposer keeps assert-style criteria. They are precise, and the reviewer can now ask for them to be executed.
 
 ## Alternatives Considered
