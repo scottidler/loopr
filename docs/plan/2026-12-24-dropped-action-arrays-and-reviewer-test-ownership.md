@@ -3,7 +3,7 @@
 **Author:** Scott A. Idler (drafted with Claude)
 **Date:** 2026-12-24
 **Status:** Implemented
-**Review Passes Completed:** 4/5 (+ one review panel round, all findings dispositioned)
+**Review Passes Completed:** 4/5 (+ one design panel round and one implementation audit, all findings dispositioned)
 **Crates touched:** agents, context, domain
 
 ## Summary
@@ -150,7 +150,7 @@ What this fix is and is not:
 
 - `agents::parse_actions`: return type changes. Callers: `run_implementer`, `parse_one`, `crates/agents/tests/agents_visibility.rs`, the parser tests.
 - `context::build_reviewer_user_ctx`: reads the new Bundle field. The `ContextBuilder` trait signature does not change.
-- No CLI, config or IPC change.
+- No CLI or config change. The `Bundle` row format is forward-only: a build from before this change rejects a new row with "unknown field `recorded_runs`" (`deny_unknown_fields`). The `model` field was added the same way. `PROTOCOL_VERSION` is unchanged, so do not point an older `loopr` binary at a target a newer daemon has written to.
 
 ### Implementation Plan
 
@@ -261,6 +261,35 @@ Result, run `20261224-181358` at `a9120c57`:
 - 2026-12-24 (Claude, from the Phase 2 report): `done` and force-proposed Bundles carry the recorded runs too, since the reviewer sees all three kinds. Command text is not capped: cutting it would hide the asserts the reviewer has to judge.
 - 2026-12-24 (Claude): the decomposer keeps assert-style criteria. They are precise, and the reviewer can now ask for them to be executed.
 
+## Implementation Audit (2026-12-24)
+
+Panel round 2, Mode 2. Synthesis: `~/.cache/review-panel/runs/056f6788/synthesis.md`. Every Implementation Plan bullet is built and the tests bite; Phase 3's whole-prompt reread was partial. The fixes below landed in `d6fb3028`, AFTER the live rerun, so the rerun did not exercise them.
+
+Fixed in `d6fb3028` (prompt text and tests, crate `context`):
+
+- **M1, masked exit codes.** `cmd | tail` and `cmd || true` record exit 0. Three of the 11 runs recorded live were masked. The reviewer now judges such a run by its output; the implementer is told to run commands bare.
+- **M2, the implementer was never told.** Its prompt now requires an executed run per criterion after the last write, forbids file writes through `bash`, and treats a missing-evidence rejection as a pointer to a criterion it must demonstrate.
+- **M3, rule against the harness.** The expected-exit-code exception covers recorded runs only; a timed-out run never counts; the prompt says what goes in `file` when no file implements a criterion.
+- **C5, older contradictions.** `accept` carries `summary` only; one warning threshold; an empty patch wins over missing evidence.
+- **Named commands.** A criterion that names a command is covered only by a run of that command. Added because the live reviewer marked `docker compose run --rm test` met on a pytest run.
+
+Fixed in this doc: **M4** (the false "no format change" line) and **C6** (message size bound, taskstore persistence).
+
+Parked, each with a trigger:
+
+- **D1, per-criterion evidence in the verdict.** An `accept` carries only a summary, and `evaluate_and_emit_criteria` then writes Met for every criterion with null evidence, so no code can catch a criterion accepted without proof. The live docker accept is the concrete case. Trigger fired: this is the next doc, ahead of re-run-as-CheckRun.
+- **C1, guard for bash edits.** Hash the Work's `files` before and after each bash call; on a change, drop earlier runs. Probed: a stale PASS stays listed after `sed -i` breaks the file. Rides the D1 doc.
+- **C2, evidence that depends on dropped files.** A run can pass using an out-of-scope helper that propose then drops; the Bundle shows the green run and no hint. Show the dropped paths beside the runs. Rides the D1 doc. The risk table's `commit --only` mitigation is the cause here, not a mitigation.
+- **C4, fence claims and the noop justification.** Both render raw above the section whose `exit_code` lines the reviewer now relies on; a multi-line claim could imitate a run. Rides the D1 doc.
+- **C3, the "tail" is not the tail above 32,000 bytes.** `spawn.rs` keeps the head, then the last 2 KB of that is taken, so a long run loses its final summary. Predates this work and affects configured checks too. Revisit on the first run where a reviewer cites a cut-off summary.
+- **D2, configured checks run in the implementer's warm worktree**, dirty files included. The parked CheckRun doc must create a clean checkout.
+- **D3, noop (`done`) Bundles have no head commit and the Integrator fails them.** Pre-existing. Revisit on the first noop Bundle in a run.
+- **D4, a malformed later array holding a nested action array is miscounted as a drop.** Log and note only. Revisit if the `warn!` counts look wrong.
+- **D5, an unreadable bash result keeps earlier runs.** No production path found that produces one.
+- **Unrunnable named commands (from the fix pass).** The reviewer now asks for a named command such as `docker compose run --rm test` to be run. If the sandbox cannot run it, the implementer's only exit is `need_help`, so a Plan could stall where it was wrongly accepted before. Not tested. Revisit on the next paid run: it will show whether docker runs inside the sandbox.
+
+Not adopted (panel orchestrator): redaction of persisted output as a blocker, and an aggregate evidence budget. No leak or size problem observed.
+
 ## Alternatives Considered
 
 ### Parser A: concatenate every action array
@@ -311,11 +340,12 @@ Result, run `20261224-181358` at `a9120c57`:
 
 ### Performance
 - One extra pass over the reply text per parse.
-- The reviewer's user message grows by at most 10 runs of 2 KB.
+- The reviewer's user message grows by up to 10 runs. Each output tail is capped at 2 KB plus a marker; command text is not capped.
 
 ### Security
 - Recorded output is repo-derived data rendered into a prompt. It is fenced with the same dynamic-fence helper as check evidence, and the reviewer prompt already treats evidence as data.
 - No new subprocess, network or filesystem surface. Scope enforcement is unchanged.
+- Command text and output tails now persist in `.loopr/taskstore/` on the Bundle row, beside `checkruns.jsonl`, which already stores check output. `docs/vision.md` treats the taskstore as committed, so a secret printed by a recorded command would be committed with it.
 
 ### Testing Strategy
 - Parser: unit tests on the evidence shape and its negatives. Break-to-prove: remove the later-array scan and the counting test fails.
