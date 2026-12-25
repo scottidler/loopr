@@ -40,6 +40,7 @@ Agent orchestrator with Plan decomposition as a central feature. Clean-break rew
 1. **Seam tests, not only unit tests.** Every crate boundary has at least one round-trip serde test and one integration test that crosses the seam with real types.
 2. **No coexistence migrations.** A paradigm change replaces its predecessor in one commit, not dual-pathed. v3 to v4 coexistence failed; v5 does not repeat that.
 3. **The crate is the unit of blast radius.** A mistake in one crate must be recoverable without touching the others. A PR that touches two or more crates is a deliberate cross-cutting change and needs a top-level design doc.
+4. **Never code with Haiku.** Sonnet is the floor for the Implementer and Reviewer roles, in config, tests against live models, and `bin/e2e --implementer-model`. The `lightweight` tier is Haiku, so never route those roles to it. For two different models, use Sonnet to implement and Opus to review.
 
 ## Build
 

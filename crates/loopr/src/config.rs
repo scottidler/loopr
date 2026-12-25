@@ -387,7 +387,8 @@ impl Config {
     /// (Phase 13's per-role routing) go through the fail-closed
     /// `resolve_checked`: an unknown tier name fails config load with a
     /// typed error instead of silently becoming a literal "model" the
-    /// Anthropic API would reject at call time.
+    /// Anthropic API would reject at call time. Both also refuse Haiku: see
+    /// `reject_haiku`.
     fn resolve_model_tiers(&mut self) -> Result<(), LooprError> {
         self.llm.model = self.models.resolve(&self.llm.model);
         self.agents.director.model = self.models.resolve(&self.agents.director.model);
@@ -399,8 +400,21 @@ impl Config {
             .models
             .resolve_checked(&self.agents.reviewer.model)
             .map_err(|e| LooprError::DaemonStartup(format!("agents.reviewer.model: {e}")))?;
+        reject_haiku("agents.implementer.model", &self.agents.implementer.model)?;
+        reject_haiku("agents.reviewer.model", &self.agents.reviewer.model)?;
         Ok(())
     }
+}
+
+/// Haiku never writes or reviews code (CLAUDE.md, working rule 4). Takes the
+/// resolved model id, so a tier that points at Haiku is caught too.
+fn reject_haiku(key: &str, model: &str) -> Result<(), LooprError> {
+    if model.to_lowercase().contains("haiku") {
+        return Err(LooprError::DaemonStartup(format!(
+            "{key}: {model} may not write or review code; use Sonnet or better (tier `primary` or `advisor`)"
+        )));
+    }
+    Ok(())
 }
 
 /// Environment variable that overrides the worktree cleanup policy.

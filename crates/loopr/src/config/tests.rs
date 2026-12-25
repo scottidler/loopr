@@ -355,22 +355,54 @@ fn model_tiers_opt_in_split_routes_implementer_and_reviewer_independently() {
     let yml = r#"
 agents:
   implementer:
-    model: lightweight
-  reviewer:
     model: primary
+  reviewer:
+    model: advisor
 "#;
     std::fs::write(loopr_dir.join("config.yml"), yml).expect("write");
 
     let cfg = Config::load(dir.path()).expect("load");
     assert_eq!(
-        cfg.agents.implementer.model, "claude-haiku-4-5",
-        "implementer opted into lightweight"
+        cfg.agents.implementer.model, "claude-sonnet-4-6",
+        "implementer stays on primary"
     );
     assert_eq!(
-        cfg.agents.reviewer.model, "claude-sonnet-4-6",
-        "reviewer stays on primary"
+        cfg.agents.reviewer.model, "claude-opus-4-7",
+        "reviewer opted into advisor"
     );
     assert_ne!(cfg.agents.implementer.model, cfg.agents.reviewer.model);
+}
+
+/// Haiku never writes or reviews code, whether it is reached by tier name, by
+/// literal id, or by a `models:` table that points another tier at it.
+#[test]
+fn haiku_on_a_coding_role_fails_config_load() {
+    let _g = load_guard();
+    let cases = [
+        ("implementer", "agents:\n  implementer:\n    model: lightweight\n"),
+        ("reviewer", "agents:\n  reviewer:\n    model: lightweight\n"),
+        (
+            "implementer",
+            "agents:\n  implementer:\n    model: claude-haiku-4-5-20251001\n",
+        ),
+        (
+            "reviewer",
+            "models:\n  advisor: claude-haiku-4-5\nagents:\n  reviewer:\n    model: advisor\n",
+        ),
+    ];
+    for (role, yml) in cases {
+        let dir = TempDir::new().expect("tempdir");
+        let loopr_dir = dir.path().join(".loopr");
+        std::fs::create_dir_all(&loopr_dir).expect("mkdir .loopr");
+        std::fs::write(loopr_dir.join("config.yml"), yml).expect("write");
+
+        let Err(err) = Config::load(dir.path()) else {
+            panic!("Haiku must be rejected for: {yml}");
+        };
+        let msg = err.to_string();
+        assert!(msg.contains(&format!("agents.{role}.model")), "got: {msg}");
+        assert!(msg.contains("haiku"), "got: {msg}");
+    }
 }
 
 #[test]

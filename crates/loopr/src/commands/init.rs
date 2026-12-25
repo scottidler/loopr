@@ -160,14 +160,14 @@ const CONFIG_TEMPLATE: &str = "\
 #   `advisor`, resolved against the `models:` block) or a literal model
 #   id. Both default to `primary` -- the same model `llm.model` resolves
 #   to today -- so a fresh target's behavior is unchanged until an
-#   operator opts in. The cheap-worker split routes routine implementer
-#   turns to a cheaper tier while keeping the reviewer (the code-gate
-#   the LLM never overrides) on the stronger model:
+#   operator opts in. To split them, put the reviewer on the stronger
+#   model. Haiku (the default `lightweight` tier) is refused at startup
+#   for both roles:
 #
 #     implementer:
-#       model: lightweight
-#     reviewer:
 #       model: primary
+#     reviewer:
+#       model: advisor
 #
 #   An unknown tier name fails daemon startup with a named error instead
 #   of silently routing a role to a nonsense model.
