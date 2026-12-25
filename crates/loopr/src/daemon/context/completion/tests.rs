@@ -92,3 +92,31 @@ async fn an_override_that_changes_nothing_starts_nothing() {
         WorkStatus::Ready
     );
 }
+
+/// The daemon died after the last Work was saved as `Done` and before the Plan
+/// was completed.
+#[tokio::test]
+async fn a_restart_completes_a_plan_whose_works_are_all_done() {
+    let td = TempDir::new().unwrap();
+    let init = std::process::Command::new("git")
+        .arg("-C")
+        .arg(td.path())
+        .args(["init", "-q"])
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let ctx = ctx_for_test(td.path().to_path_buf()).await;
+    let mut plan = Plan::new("crashed-before-complete".to_string());
+    plan.status = PlanStatus::Active;
+    let mut last = Work::new(plan.id.clone(), "last".to_string());
+    last.status = WorkStatus::Done;
+    ctx.store.plans().create(plan.clone()).await.unwrap();
+    ctx.store.works().create(last).await.unwrap();
+
+    crate::daemon::startup::reconcile(&ctx, false).await.unwrap();
+
+    assert_eq!(
+        ctx.store.plans().get(&plan.id).await.unwrap().status,
+        PlanStatus::Complete
+    );
+}

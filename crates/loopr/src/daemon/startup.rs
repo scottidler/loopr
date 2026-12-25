@@ -43,7 +43,9 @@ use futures_util::FutureExt;
 use llm::LlmClient;
 use store::Store;
 
-use crate::daemon::context::{DaemonContext, DaemonSpawner, block_dependent_siblings, promote_unblocked_siblings};
+use crate::daemon::context::{
+    DaemonContext, DaemonSpawner, block_dependent_siblings, complete_plan_if_finished, promote_unblocked_siblings,
+};
 use crate::error::LooprError;
 
 /// Summary of one reconcile pass, returned so the daemon can log it and
@@ -407,7 +409,8 @@ where
 /// Crash-recovery dep promotion sweep. For each Active Plan, calls
 /// `promote_unblocked_siblings` so any Works whose deps went Done
 /// before the crash but were never promoted get their Implementers
-/// spawned now. Best-effort: failures are logged and skipped.
+/// spawned now, and completes a Plan whose last Work went Done just before
+/// the crash. Best-effort: failures are logged and skipped.
 async fn sweep_dep_promotions<L>(ctx: &Arc<DaemonContext<L>>)
 where
     L: LlmClient + Send + Sync + 'static,
@@ -440,6 +443,7 @@ where
                 }
             }
         }
+        complete_plan_if_finished(ctx, &plan_id).await;
     }
 }
 

@@ -1,12 +1,12 @@
 //! What follows a Work reaching `Done`. Three writers can persist that edge
 //! (the integrator, the Director's `override_work`, the operator's
 //! `work.override`), and OCC lets exactly one of them win. The one that wins
-//! calls `finish_done_work`; nobody else repairs a missed call before the next
-//! daemon start.
+//! calls `finish_done_work`. A call lost to a crash is made up for by the startup
+//! sweep, which promotes dependents and calls `complete_plan_if_finished`.
 
 use std::sync::Arc;
 
-use domain::{PlanStatus, Role, Work, WorkStatus};
+use domain::{PlanId, PlanStatus, Role, Work, WorkStatus};
 use llm::LlmClient;
 use tracing::{info, instrument, warn};
 
@@ -27,14 +27,17 @@ use super::{
 pub(crate) async fn finish_done_work<L: LlmClient + Send + Sync + 'static>(ctx: Arc<DaemonContext<L>>, work: &Work) {
     reap_terminal_work_worktree(&ctx.target, &work.id, work.status).await;
     promote_unblocked_siblings(Arc::clone(&ctx), work.parent_id.clone()).await;
-    complete_plan_if_finished(&ctx, work).await;
+    complete_plan_if_finished(&ctx, &work.parent_id).await;
 }
 
 /// Plan `Active -> Complete` when every Work is terminal and at least one is
 /// `Done`. The Plan is read here and not passed in: a Plan loaded before the
 /// integration would carry a stale OCC version.
-async fn complete_plan_if_finished<L: LlmClient + Send + Sync + 'static>(ctx: &DaemonContext<L>, work: &Work) {
-    let mut plan = match ctx.store.plans().get(&work.parent_id).await {
+pub(crate) async fn complete_plan_if_finished<L: LlmClient + Send + Sync + 'static>(
+    ctx: &DaemonContext<L>,
+    plan_id: &PlanId,
+) {
+    let mut plan = match ctx.store.plans().get(plan_id).await {
         Ok(p) => p,
         Err(e) => {
             warn!(error = %e, "plan fetch before completion check failed; skipping");
@@ -65,8 +68,8 @@ async fn complete_plan_if_finished<L: LlmClient + Send + Sync + 'static>(ctx: &D
     )
     .await
     {
-        Ok(()) => info!("plan Active -> Complete"),
-        Err(e) => warn!(error = %e, "plan Active -> Complete transition failed (non-fatal)"),
+        Ok(()) => info!(plan_id = %plan.id, "plan Active -> Complete"),
+        Err(e) => warn!(error = %e, plan_id = %plan.id, "plan Active -> Complete transition failed (non-fatal)"),
     }
 }
 

@@ -18,7 +18,7 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -328,12 +328,13 @@ const PROPOSE_ONLY: &str = r#"[
 /// The user prompt of an attempt's first call and the worktree at that moment.
 #[derive(Clone, Debug)]
 struct AttemptStart {
+    worktree: PathBuf,
     prompt: String,
     git_status: String,
     base: String,
 }
 
-/// Records each implementer call before it is answered. With `advance_base` it
+/// Records the first implementer call of each attempt before it is answered. With `advance_base` it
 /// commits `sibling.txt` to the target during attempt 1, so attempt 2 gets an
 /// advanced base.
 #[derive(Clone)]
@@ -378,13 +379,22 @@ impl LlmClient for RetryProbeLlm {
             && let Some(path) = text.lines().find_map(|l| l.strip_prefix("Worktree: "))
         {
             let path = Path::new(path);
-            let mut attempts = self.attempts.lock().unwrap();
-            attempts.push(AttemptStart {
+            // `git` can panic, so it runs before the lock is taken.
+            let start = AttemptStart {
+                worktree: path.to_path_buf(),
                 prompt: text.clone(),
                 git_status: git(path, &["status", "--porcelain", "--untracked-files=all"]),
                 base: git(path, &["rev-parse", "HEAD"]),
-            });
-            if self.advance_base && attempts.len() == 1 {
+            };
+            let first_attempt = {
+                let mut attempts = self.attempts.lock().unwrap();
+                let known = attempts.iter().any(|a| a.worktree == start.worktree);
+                if !known {
+                    attempts.push(start);
+                }
+                !known && attempts.len() == 1
+            };
+            if self.advance_base && first_attempt {
                 // `<target>/.loopr/worktrees/<attempt>`
                 let target = path.ancestors().nth(3).expect("target of a worktree");
                 std::fs::write(target.join("sibling.txt"), "sibling\n").unwrap();
@@ -510,8 +520,16 @@ async fn reject_retry_starts_from_the_base() {
     let (probe, daemon, bundles) = run_retry_scenario(&replies, true, |_| {}).await;
 
     let second = probe.attempt(2);
-    assert_eq!(second.git_status, "", "attempt 2's worktree equals its base");
-    assert!(second.prompt.contains("first attempt rejected on purpose"));
+    assert_eq!(
+        second.git_status, "",
+        "attempt 2's worktree equals its base: {}",
+        second.prompt
+    );
+    assert!(
+        second.prompt.contains("first attempt rejected on purpose"),
+        "{}",
+        second.prompt
+    );
     assert!(second.prompt.contains(&format!(
         "The changes of Bundle {} are NOT in this worktree.",
         bundles[0].id

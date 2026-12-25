@@ -753,7 +753,10 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         };
         let result = std::panic::AssertUnwindSafe(llm::CallContext::scope(
             call_ctx,
-            run_implementer(&work, &worktree, &deps),
+            // Boxed: the spawn chain nests implementer, reviewer and integrator
+            // futures, and rustc's layout query overflows its depth limit on
+            // them. A warm incremental cache hides that error.
+            Box::pin(run_implementer(&work, &worktree, &deps)),
         ))
         .catch_unwind()
         .await;
@@ -1298,7 +1301,7 @@ mod retry;
 mod checkout;
 
 mod completion;
-pub(crate) use completion::finish_done_work;
+pub(crate) use completion::{complete_plan_if_finished, finish_done_work};
 
 #[cfg(test)]
 mod tests;
