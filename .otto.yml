@@ -158,6 +158,12 @@ tasks:
     bash: |
       echo "Workspace CI passed"
 
+  # Not part of ci: uv downloads packages.
+  e2e-check:
+    help: "Self-test the python-api e2e contract and bite check"
+    bash: |
+      bin/e2e-targets/python-api-check --self-test
+
   build:
     help: "Build release binary"
     bash: |

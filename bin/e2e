@@ -1364,6 +1364,20 @@ case "${E2E_TARGET}" in
         # The container writes ./data as root; hand it back or the next run cannot reap this one.
         (cd "${RUN_DIR}" && docker compose exec -T api chown -R "$(id -u):$(id -g)" /app/data 2>/dev/null || true)
         (cd "${RUN_DIR}" && docker compose down 2>/dev/null || true)
+        echo ""
+        # HEAD is the Plan branch: the Integrator leaves it checked out.
+        BRANCH="$(git -C "${RUN_DIR}" rev-parse --abbrev-ref HEAD)"
+        log "Checking contract and bite on branch ${BRANCH}"
+        if [[ "${BRANCH}" != loopr/plan-* ]]; then
+            warn "HEAD is ${BRANCH}, not a loopr/plan-* branch"; EXIT_CODE=3
+        fi
+        CHECK_RC=0
+        "${LOOPR_ROOT}/bin/e2e-targets/python-api-check" "${RUN_DIR}" HEAD || CHECK_RC=$?
+        case "${CHECK_RC}" in
+            0) ok "python-api-check: the target is right" ;;
+            1) warn "python-api-check: the target is wrong (exit 1)"; EXIT_CODE=3 ;;
+            *) warn "python-api-check: the check could not run (exit ${CHECK_RC})"; EXIT_CODE=3 ;;
+        esac
         ;;
 
     python-scraper)

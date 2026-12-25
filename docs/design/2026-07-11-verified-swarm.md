@@ -323,6 +323,7 @@ budgets:
 #### Phase 20: Real-target gate (zero new features)
 **Model:** opus (for run-babysitting judgment, not code)
 - Re-run the `python-api` e2e target (the one that broke v5 in April; its Tier-1 fixes shipped but were never re-tested against it) with validation-commands AND reviewer check-commands set (non-empty reviewer checks are a gate requirement, per panel).
+- Prerequisite (recorded 2026-12-25, parked in `docs/plan/2026-12-25-rejected-work-carry-and-criterion-evidence.md`): a mutation check inside loopr, which breaks a dependency's file before accepting a test Work. Without it nothing on an owned repo catches a fake test suite. It lands before this gate, or sooner if a mutant stays green on an e2e run.
 - Run loopr against a real scottidler repo with a real backlog item. Target: owner picks at gate entry and it is recorded here in this doc before the phase starts (decision owner: Scott; not a build blocker for Phases 0-19).
 - Watched via `loopr watch`; every failure -> a filed issue or a follow-up design doc; no silent patching.
 - **Success criteria:** python-api plan completes with a Tick whose reviewer checks and validation executed green (CheckRun rows for both executors); a real-repo plan produces a merged, validated integration branch whose diff Scott merges to main by hand; costs.jsonl shows tiered attribution (≥2 models).

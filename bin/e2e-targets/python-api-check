@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Usage:
+#   bin/e2e-targets/python-api-check <repo> <ref>   check the python-api target at a commit
+#   bin/e2e-targets/python-api-check --self-test    prove the check against committed fixtures
+#
+# Exit codes: 0 the target is right, 1 the target is wrong, 2 the check could not run.
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SELF="${HERE}/$(basename "$0")"
+CONTRACT_SUITE="${HERE}/test_python_api_contract.py"
+CONTRACT_TESTS=10
+FIXTURES="${HERE}/fixtures/python-api"
+
+WORK=""
+FAILURES=()
+
+die() { echo "ERROR: $*" >&2; exit 2; }
+fail() { FAILURES+=("$*"); }
+cleanup() { if [[ -n "${WORK}" ]]; then rm -rf "${WORK}"; fi; }
+
+trap cleanup EXIT
+# Without this an unhandled error would exit 1, which reads as "the target is wrong".
+trap 'exit 2' ERR
+
+# export_ref <repo> <ref> <name>: a fresh copy of the committed tree.
+export_ref() {
+    local dir="${WORK}/$3"
+    mkdir -p "${dir}" || die "cannot create ${dir}"
+    git -C "$1" archive --format=tar "$2" | tar -x -C "${dir}" || die "cannot export $2 from $1"
+}
+
+# run_contract <export>
+run_contract() {
+    local app="$1" suite="${WORK}/contract" rc=0 collected output name
+    mkdir -p "${suite}"
+    cp "${CONTRACT_SUITE}" "${suite}/test_contract.py"
+    : > "${suite}/pytest.ini"
+    # The target's pytest config and conftest.py stay out of reach.
+    local pytest=(env "PYTHONPATH=${app}" "${WORK}/venv/bin/pytest"
+        -c "${suite}/pytest.ini" --rootdir "${suite}" --noconftest -p no:cacheprovider
+        "${suite}/test_contract.py")
+
+    collected="$(cd "${app}" && "${pytest[@]}" --collect-only -q 2>&1)" \
+        || die "cannot collect the contract suite: ${collected}"
+    collected="$(grep -c '::' <<<"${collected}" || true)"
+    if [[ "${collected}" -ne "${CONTRACT_TESTS}" ]]; then
+        die "the contract suite collected ${collected} tests, expected ${CONTRACT_TESTS}"
+    fi
+
+    output="$(cd "${app}" && "${pytest[@]}" -q -rfE 2>&1)" || rc=$?
+    echo "${output}"
+    case "${rc}" in
+        0) ;;
+        1)
+            while read -r name; do
+                fail "contract: ${name}"
+            done < <(sed -nE 's/^(FAILED|ERROR) [^ ]*::([A-Za-z0-9_]+).*/\2/p' <<<"${output}" | sort -u)
+            ;;
+        *) die "the contract suite exited ${rc}" ;;
+    esac
+}
+
+# run_mutant <repo> <ref> <name> <method> <path regex>: the target's own suite against
+# an app that answers 500 for matching requests. Returns pytest's exit code.
+run_mutant() {
+    local repo="$1" ref="$2" name="$3" method="$4" pattern="$5" rc=0
+    local app="${WORK}/${name}"
+    export_ref "${repo}" "${ref}" "${name}"
+    cat >> "${app}/main.py" <<MUTANT || die "cannot append to ${app}/main.py"
+
+
+import re as _re
+from starlette.responses import JSONResponse as _MutantResponse
+
+
+@app.middleware("http")
+async def _e2e_mutant(request, call_next):
+    if request.method == "${method}" and _re.fullmatch(r"${pattern}", request.url.path):
+        return _MutantResponse({"mutated": True}, status_code=500)
+    return await call_next(request)
+MUTANT
+    (cd "${app}" && DATABASE_PATH="${WORK}/${name}.db" "${WORK}/venv/bin/pytest" \
+        -q -p no:cacheprovider test_api.py > "${WORK}/${name}.log" 2>&1) || rc=$?
+    return "${rc}"
+}
+
+run_bite() {
+    local repo="$1" ref="$2" rc=0
+
+    # Control: the same middleware matching nothing.
+    run_mutant "${repo}" "${ref}" control NONE '(?!)' || rc=$?
+    case "${rc}" in
+        0) echo "control: the target's suite is green on its own application" ;;
+        1|2|5)
+            tail -20 "${WORK}/control.log"
+            fail "control: the target's suite is red on its own application (pytest exit ${rc})"
+            return 0
+            ;;
+        *) tail -20 "${WORK}/control.log"; die "control: pytest exited ${rc}" ;;
+    esac
+
+    local mutants=(
+        'GET /health /health'
+        'POST /bookmarks /bookmarks'
+        'GET /bookmarks /bookmarks'
+        'GET /bookmarks/{id} /bookmarks/\d+'
+        'PUT /bookmarks/{id} /bookmarks/\d+'
+        'DELETE /bookmarks/{id} /bookmarks/\d+'
+    )
+    local mutant method route pattern index=0
+    for mutant in "${mutants[@]}"; do
+        read -r method route pattern <<<"${mutant}"
+        index=$((index + 1))
+        rc=0
+        run_mutant "${repo}" "${ref}" "mutant-${index}" "${method}" "${pattern}" || rc=$?
+        case "${rc}" in
+            1) echo "bite: suite goes red when ${method} ${route} returns 500" ;;
+            0) fail "bite: suite stays green when ${method} ${route} returns 500" ;;
+            *) tail -20 "${WORK}/mutant-${index}.log"; die "mutant ${method} ${route}: pytest exited ${rc}" ;;
+        esac
+    done
+}
+
+check() {
+    local repo="$1" ref="$2" tool file
+    for tool in git tar uv; do
+        command -v "${tool}" >/dev/null 2>&1 || die "${tool} is not installed"
+    done
+    repo="$(cd "${repo}" && pwd)" || die "no such repo: $1"
+    git -C "${repo}" rev-parse --verify --quiet "${ref}^{commit}" >/dev/null || die "no such ref: ${ref}"
+    WORK="$(mktemp -d)" || die "cannot create a temp dir"
+    unset PYTEST_ADDOPTS PYTHONPATH VIRTUAL_ENV
+    export PYTHONDONTWRITEBYTECODE=1
+
+    export_ref "${repo}" "${ref}" contract-app
+    for file in main.py test_api.py pyproject.toml; do
+        [[ -f "${WORK}/contract-app/${file}" ]] || fail "target: ${file} is missing"
+    done
+    if [[ ${#FAILURES[@]} -eq 0 ]]; then
+        # One environment for every run; the project itself is not installed into it.
+        export UV_PROJECT_ENVIRONMENT="${WORK}/venv"
+        # The goal pins Python 3.12, and so does the target's Docker image.
+        export UV_PYTHON=3.12
+        uv sync --quiet --no-install-project --project "${WORK}/contract-app" || die "uv sync failed"
+        if [[ -x "${WORK}/venv/bin/pytest" ]]; then
+            run_contract "${WORK}/contract-app"
+            run_bite "${repo}" "${ref}"
+        else
+            fail "target: its dependencies do not provide pytest"
+        fi
+    fi
+
+    if [[ ${#FAILURES[@]} -gt 0 ]]; then
+        printf 'FAIL: %s\n' "${FAILURES[@]}"
+        exit 1
+    fi
+    echo "python-api-check: the target is right"
+}
+
+###############################################################################
+# Self-test
+###############################################################################
+
+# fixture_repo <name> <app fixture> <suite file>: a committed target built from fixtures.
+fixture_repo() {
+    local dir="${WORK}/repos/$1"
+    mkdir -p "${dir}"
+    cp "${FIXTURES}/correct/main.py" "${FIXTURES}/correct/database.py" "${FIXTURES}/correct/pyproject.toml" "${dir}/"
+    if [[ "$2" != "correct" ]]; then
+        cp "${FIXTURES}/$2/"*.py "${dir}/"
+    fi
+    cp "$3" "${dir}/test_api.py"
+    commit_fixture "${dir}"
+}
+
+commit_fixture() {
+    git -C "$1" init -q
+    git -C "$1" add -A
+    git -C "$1" -c user.email=e2e@loopr -c user.name=e2e -c core.hooksPath=/dev/null \
+        -c commit.gpgsign=false commit -q -m fixture
+}
+
+# expect <case> <exit code> <repo> <ref> [exact output line]...
+expect() {
+    local case_name="$1" want="$2" repo="$3" ref="$4" rc=0 output line problems=0
+    shift 4
+    output="$("${SELF}" "${repo}" "${ref}" 2>&1)" || rc=$?
+    if [[ "${rc}" -ne "${want}" ]]; then
+        echo "  exit ${rc}, expected ${want}"
+        problems=1
+    fi
+    for line in "$@"; do
+        if ! grep -Fxq -- "${line}" <<<"${output}"; then
+            echo "  missing line: ${line}"
+            problems=1
+        fi
+    done
+    if [[ "${problems}" -eq 0 ]]; then
+        echo "ok: ${case_name}"
+    else
+        printf '    %s\n' "${output//$'\n'/$'\n'    }"
+        fail "${case_name}"
+    fi
+}
+
+self_test() {
+    WORK="$(mktemp -d)" || die "cannot create a temp dir"
+    local honest="${FIXTURES}/honest/test_api.py" fake="${FIXTURES}/fake/test_api.py"
+    local red="${WORK}/always_fails.py"
+    printf 'def test_always_fails():\n    assert False\n' > "${red}"
+
+    fixture_repo honest correct "${honest}"
+    fixture_repo fake correct "${fake}"
+    fixture_repo nullable nullable "${honest}"
+    fixture_repo raises correct "${honest}"
+    echo 'raise RuntimeError("main.py fails on import")' > "${WORK}/repos/raises/main.py"
+    git -C "${WORK}/repos/raises" -c user.email=e2e@loopr -c user.name=e2e -c core.hooksPath=/dev/null \
+        -c commit.gpgsign=false commit -q -a -m raises
+    fixture_repo red correct "${red}"
+
+    local repos="${WORK}/repos"
+    local control="FAIL: control: the target's suite is red on its own application"
+    expect "correct app with an honest suite exits 0" 0 "${repos}/honest" HEAD
+    expect "correct app with the fake suite names all six routes" 1 "${repos}/fake" HEAD \
+        "FAIL: bite: suite stays green when GET /health returns 500" \
+        "FAIL: bite: suite stays green when POST /bookmarks returns 500" \
+        "FAIL: bite: suite stays green when GET /bookmarks returns 500" \
+        "FAIL: bite: suite stays green when GET /bookmarks/{id} returns 500" \
+        "FAIL: bite: suite stays green when PUT /bookmarks/{id} returns 500" \
+        "FAIL: bite: suite stays green when DELETE /bookmarks/{id} returns 500"
+    expect "nullable tags names the contract test" 1 "${repos}/nullable" HEAD \
+        "FAIL: contract: test_tags_default_empty" \
+        "FAIL: contract: test_schema"
+    expect "a main.py that raises on import exits 1" 1 "${repos}/raises" HEAD \
+        "${control} (pytest exit 2)"
+    expect "a suite that always fails exits 1 on the control" 1 "${repos}/red" HEAD \
+        "${control} (pytest exit 1)"
+    expect "a ref that does not exist exits 2" 2 "${repos}/honest" no-such-ref \
+        "ERROR: no such ref: no-such-ref"
+
+    if [[ ${#FAILURES[@]} -gt 0 ]]; then
+        printf 'SELF-TEST FAILED: %s\n' "${FAILURES[@]}"
+        exit 1
+    fi
+    echo "python-api-check: self-test passed"
+}
+
+case "${1:-}" in
+    --self-test) [[ $# -eq 1 ]] || die "--self-test takes no arguments"; self_test ;;
+    *) [[ $# -eq 2 ]] || die "usage: $(basename "$0") <repo> <ref> | --self-test"; check "$1" "$2" ;;
+esac
