@@ -8,6 +8,8 @@
 //! callers don't choose between inline-string and file-loaded modes —
 //! the latter is the only mode.
 
+pub(crate) mod history;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -18,14 +20,15 @@ use domain::{Bundle, Work};
 use tools::ToolSchema;
 
 use llm::Message;
-use tracing::warn;
+use tracing::{info, warn};
 
+use self::history::{LeftOut, ShownTurn};
 use crate::history::{estimate_message_tokens, trim_history};
 use crate::loader::PromptLoader;
 use crate::reviewer::build_reviewer_user_ctx;
 use crate::{
-    AssembledContext, BundleLine, CARRIED_PATHS_CAP, ContextBuilder, ContextError, DirectorState,
-    ITERATION_SUMMARY_CAP, IterationSummary, PriorWork, PriorWorkState, ResearchQuery, StateSummary, WorkLine,
+    AssembledContext, BundleLine, CARRIED_PATHS_CAP, ContextBuilder, ContextError, DirectorState, HistoryLimits,
+    PriorWork, PriorWorkState, ResearchQuery, StateSummary, TurnRecord, WorkLine,
 };
 
 /// Rough tokens-per-char estimate (English text averages ~4 chars
@@ -86,14 +89,6 @@ struct AcCtx<'a> {
 }
 
 #[derive(Serialize)]
-struct PriorIterationCtx<'a> {
-    iteration: u32,
-    summary: String,
-    #[serde(skip)]
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
-
-#[derive(Serialize)]
 struct PriorWorkCtx<'a> {
     bundle_id: &'a str,
     /// Empty when nothing was carried.
@@ -137,7 +132,11 @@ struct ImplementerUserCtx<'a> {
     acceptance_criteria: Vec<AcCtx<'a>>,
     rejected_bundle_reason: Option<&'a str>,
     prior_work: Option<PriorWorkCtx<'a>>,
-    prior_iterations: Vec<PriorIterationCtx<'a>>,
+    /// Oldest first; the outputs are already fenced.
+    prior_iterations: Vec<ShownTurn>,
+    /// Results whose output is not in `prior_iterations`, newest first.
+    left_out_results: Vec<LeftOut>,
+    unlisted_results: usize,
     /// Per-Work allowed-files scope (`work.files`). Rendered as an "Allowed
     /// Files" section so the agent can actually SEE the scope it is told to
     /// respect (Phase-5 finding 10: previously the scope existed on the
@@ -156,6 +155,10 @@ impl ContextBuilder for InlineContextBuilder {
             iteration = iteration,
             history_len = history.len(),
             tool_count = tool_schemas.len(),
+            results_whole = tracing::field::Empty,
+            results_cut = tracing::field::Empty,
+            results_left_out = tracing::field::Empty,
+            history_chars = tracing::field::Empty,
             system_chars = tracing::field::Empty,
             user_chars = tracing::field::Empty,
             token_estimate = tracing::field::Empty,
@@ -167,7 +170,8 @@ impl ContextBuilder for InlineContextBuilder {
         work: &Work,
         worktree_path: &Path,
         tool_schemas: &[ToolSchema],
-        history: &[IterationSummary],
+        history: &[TurnRecord],
+        limits: HistoryLimits,
         state: &StateSummary,
         iteration: u32,
     ) -> Result<AssembledContext, ContextError> {
@@ -190,14 +194,21 @@ impl ContextBuilder for InlineContextBuilder {
                 text: c.text.as_str(),
             })
             .collect();
-        let prior_iterations: Vec<PriorIterationCtx> = history
-            .iter()
-            .map(|h| PriorIterationCtx {
-                iteration: h.iteration,
-                summary: cap_chars(&h.actions_summary, ITERATION_SUMMARY_CAP),
-                _phantom: std::marker::PhantomData,
-            })
-            .collect();
+        let shown = history::select(history, limits);
+        let span = tracing::Span::current();
+        span.record("results_whole", shown.whole_count);
+        span.record("results_cut", shown.cut_count);
+        span.record("results_left_out", shown.left_out_count());
+        span.record("history_chars", shown.chars);
+        info!(
+            work_id = %work.id,
+            iteration,
+            results_whole = shown.whole_count,
+            results_cut = shown.cut_count,
+            results_left_out = shown.left_out_count(),
+            history_chars = shown.chars,
+            "context: implementer history assembled"
+        );
         let user_ctx = ImplementerUserCtx {
             work_id: work.id.to_string(),
             work_title: work.title.as_str(),
@@ -207,13 +218,14 @@ impl ContextBuilder for InlineContextBuilder {
             acceptance_criteria,
             rejected_bundle_reason: state.rejected_bundle_reason.as_deref(),
             prior_work: state.prior_work.as_ref().map(PriorWorkCtx::from),
-            prior_iterations,
+            prior_iterations: shown.turns,
+            left_out_results: shown.left_out,
+            unlisted_results: shown.unlisted,
             files: work.files.as_slice(),
         };
         let user_message = self.loader.render("agents/implementer/user.pmt", &user_ctx)?;
 
         let token_estimate = (system_prompt.len() + user_message.len()) / CHARS_PER_TOKEN;
-        let span = tracing::Span::current();
         span.record("system_chars", system_prompt.len());
         span.record("user_chars", user_message.len());
         span.record("token_estimate", token_estimate);
@@ -483,19 +495,6 @@ impl InlineContextBuilder {
             token_estimate,
         })
     }
-}
-
-/// Truncate to at most `cap` bytes, respecting UTF-8 boundaries. If
-/// truncated, append a `[truncated; original N chars]` marker.
-fn cap_chars(input: &str, cap: usize) -> String {
-    if input.len() <= cap {
-        return input.to_string();
-    }
-    let mut cut = cap;
-    while !input.is_char_boundary(cut) && cut > 0 {
-        cut -= 1;
-    }
-    format!("{}… [truncated; original {} chars]", &input[..cut], input.len())
 }
 
 #[cfg(test)]

@@ -36,7 +36,9 @@ const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
             "brief": "```\nbuild it\n```\n",
             "acceptance_criteria": [],
             "rejected_bundle_reason": null,
-            "prior_iterations": [],
+            "prior_iterations": [{"iteration": 1, "notes": [], "results": []}],
+            "left_out_results": [],
+            "unlisted_results": 0,
         })
     }),
     ("agents/reviewer/system.pmt", || json!({})),

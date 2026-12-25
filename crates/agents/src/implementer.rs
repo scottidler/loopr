@@ -12,19 +12,23 @@
 //! - `loc_changed` is computed against the worktree's sha at
 //!   ProposeBundle time; the dispatcher does that already.
 //! - Per-iteration message history is local; cross-iteration context
-//!   travels only via `history: Vec<IterationSummary>`.
+//!   travels only via `TurnLog`, which `context` renders within the
+//!   `HistoryLimits` of the config.
+
+mod turns;
 
 use std::path::Path;
 
 use tokio::process::Command;
 use tracing::{debug, info, instrument, warn};
 
-use context::{ContextBuilder, ITERATION_SUMMARY_CAP, IterationSummary, StateSummary};
+use context::{ContextBuilder, StateSummary};
 use domain::{Bundle, BundleId, Work};
 use llm::{LlmClient, Message};
 use telemetry::transcript::{TranscriptIteration, append_iteration, implementer_path};
 use worktree::Worktree;
 
+use self::turns::TurnLog;
 use crate::action::AgentAction;
 use crate::config::ImplementerConfig;
 use crate::dispatch::{ActionResult, CommitContext, DispatchError, ToolExecutor, dispatch_action};
@@ -236,7 +240,8 @@ where
     S: BundleSink,
     C: ContextBuilder,
 {
-    let mut history: Vec<IterationSummary> = Vec::new();
+    let limits = deps.config.history_limits();
+    let mut log = TurnLog::new(worktree.path(), &work.files, limits);
     let mut lifeguard = Lifeguard::new(deps.config.max_repeat_action, deps.config.max_parse_failures);
 
     // Built once per Work: identity + signing posture for every agent
@@ -272,10 +277,12 @@ where
             work,
             worktree.path(),
             &deps.tool_schemas,
-            &history,
+            log.turns(),
+            limits,
             &deps.state,
             iteration,
         )?;
+        log.begin(iteration);
 
         // Track the last raw LLM response of this iteration. The parse-
         // retry sub-loop overwrites it on each call; whichever was
@@ -368,6 +375,7 @@ where
         };
 
         if actions.is_empty() {
+            log.note("(all parse attempts failed this iteration)".to_string());
             write_implementer_transcript(
                 worktree.repo_path(),
                 work.id.as_ref(),
@@ -376,23 +384,16 @@ where
                 assembled.first_user_text().unwrap_or_default(),
                 &last_raw,
                 &[],
-                &["(all parse attempts failed this iteration)".to_string()],
+                log.outcomes(),
                 None,
             );
-            history.push(IterationSummary {
-                iteration,
-                actions_summary: "(all parse attempts failed this iteration)".to_string(),
-            });
             continue;
         }
 
         // Action loop. Correctable tool errors re-prompt once via
         // parse_one against the same local messages vec.
-        let mut summaries: Vec<String> = Vec::new();
-        // First, because the joined summary is cut from the end at
-        // ITERATION_SUMMARY_CAP.
         if !dropped.is_empty() {
-            summaries.push(format_drop_note(&dropped));
+            log.note(format_drop_note(&dropped));
         }
         let mut broke_loop = false;
         let parsed_actions_snapshot = actions.clone();
@@ -406,20 +407,21 @@ where
                     assembled.first_user_text().unwrap_or_default(),
                     &last_raw,
                     &parsed_actions_snapshot,
-                    &summaries,
+                    log.outcomes(),
                     Some(format!("Escalate (lifeguard): {reason}")),
                 );
                 return Err(ImplementerError::EscalationNeeded(reason));
             }
-            let result = dispatch_observed(&action, work, worktree, &deps.tools, &commit_ctx, &mut run_log).await?;
+            let (result, scope_changed) =
+                dispatch_observed(&action, work, worktree, &deps.tools, &commit_ctx, &mut run_log).await?;
             match result {
                 ActionResult::BundleCreated { mut bundle, dropped } => {
                     bundle.model = last_response_model.clone();
                     bundle.recorded_runs = run_log.into_recorded();
-                    summaries.push("propose_bundle (id pending persistence)".to_string());
+                    log.note("propose_bundle (id pending persistence)".to_string());
                     let note = format_dropped_note("propose_bundle", &dropped, &work.files);
                     if !note.is_empty() {
-                        summaries.push(note);
+                        log.note(note);
                     }
                     write_implementer_transcript(
                         worktree.repo_path(),
@@ -429,7 +431,7 @@ where
                         assembled.first_user_text().unwrap_or_default(),
                         &last_raw,
                         &parsed_actions_snapshot,
-                        &summaries,
+                        log.outcomes(),
                         None,
                     );
                     let id = deps.bundles.persist(bundle.clone()).await?;
@@ -439,7 +441,7 @@ where
                 ActionResult::Done(mut bundle) => {
                     bundle.model = last_response_model.clone();
                     bundle.recorded_runs = run_log.into_recorded();
-                    summaries.push("done".to_string());
+                    log.note("done".to_string());
                     write_implementer_transcript(
                         worktree.repo_path(),
                         work.id.as_ref(),
@@ -448,7 +450,7 @@ where
                         assembled.first_user_text().unwrap_or_default(),
                         &last_raw,
                         &parsed_actions_snapshot,
-                        &summaries,
+                        log.outcomes(),
                         None,
                     );
                     let id = deps.bundles.persist(bundle.clone()).await?;
@@ -456,7 +458,7 @@ where
                     return Ok(bundle);
                 }
                 ActionResult::NeedHelp(reason) => {
-                    summaries.push(format!("need_help: {reason}"));
+                    log.note(format!("need_help: {reason}"));
                     write_implementer_transcript(
                         worktree.repo_path(),
                         work.id.as_ref(),
@@ -465,33 +467,33 @@ where
                         assembled.first_user_text().unwrap_or_default(),
                         &last_raw,
                         &parsed_actions_snapshot,
-                        &summaries,
+                        log.outcomes(),
                         Some(format!("Escalate (need_help): {reason}")),
                     );
                     return Err(ImplementerError::EscalationNeeded(reason));
                 }
                 ActionResult::Committed { sha, dropped } => {
-                    summaries.push(format!("committed {sha}"));
+                    log.note(format!("committed {sha}"));
                     let note = format_dropped_note("this commit", &dropped, &work.files);
                     if !note.is_empty() {
-                        summaries.push(note);
+                        log.note(note);
                     }
                 }
                 ActionResult::NothingToCommit { dropped } => {
                     if dropped.is_empty() {
-                        summaries.push("commit_changes: nothing to commit".to_string());
+                        log.note("commit_changes: nothing to commit".to_string());
                     } else {
-                        summaries
-                            .push("commit_changes: nothing to commit (all dirty paths were out of scope)".to_string());
+                        log.note("commit_changes: nothing to commit (all dirty paths were out of scope)".to_string());
                         let note = format_dropped_note("this commit", &dropped, &work.files);
-                        summaries.push(note);
+                        log.note(note);
                     }
                 }
                 ActionResult::ToolOutput(out) => {
-                    summaries.push(out);
+                    log.succeeded(&action, out, scope_changed);
                 }
                 ActionResult::Error(err_msg) => {
                     warn!(iteration, error = %err_msg, "correctable tool error; re-prompting");
+                    log.failed_first_try(&action, &err_msg, scope_changed);
                     messages.push(Message::assistant(
                         serde_json::to_string(&action).unwrap_or_else(|_| "{}".into()),
                     ));
@@ -521,17 +523,17 @@ where
                     }
                     match parse_one(&corrected_raw) {
                         Ok(corrected) => {
-                            let corrected_result =
+                            let (corrected_result, scope_changed) =
                                 dispatch_observed(&corrected, work, worktree, &deps.tools, &commit_ctx, &mut run_log)
                                     .await?;
                             match corrected_result {
                                 ActionResult::BundleCreated { mut bundle, dropped } => {
                                     bundle.model = last_response_model.clone();
                                     bundle.recorded_runs = run_log.into_recorded();
-                                    summaries.push("corrected -> propose_bundle".to_string());
+                                    log.note("corrected -> propose_bundle".to_string());
                                     let note = format_dropped_note("propose_bundle", &dropped, &work.files);
                                     if !note.is_empty() {
-                                        summaries.push(note);
+                                        log.note(note);
                                     }
                                     write_implementer_transcript(
                                         worktree.repo_path(),
@@ -541,7 +543,7 @@ where
                                         assembled.first_user_text().unwrap_or_default(),
                                         &last_raw,
                                         &parsed_actions_snapshot,
-                                        &summaries,
+                                        log.outcomes(),
                                         None,
                                     );
                                     let id = deps.bundles.persist(bundle.clone()).await?;
@@ -551,7 +553,7 @@ where
                                 ActionResult::Done(mut bundle) => {
                                     bundle.model = last_response_model.clone();
                                     bundle.recorded_runs = run_log.into_recorded();
-                                    summaries.push("corrected -> done".to_string());
+                                    log.note("corrected -> done".to_string());
                                     write_implementer_transcript(
                                         worktree.repo_path(),
                                         work.id.as_ref(),
@@ -560,7 +562,7 @@ where
                                         assembled.first_user_text().unwrap_or_default(),
                                         &last_raw,
                                         &parsed_actions_snapshot,
-                                        &summaries,
+                                        log.outcomes(),
                                         None,
                                     );
                                     let id = deps.bundles.persist(bundle.clone()).await?;
@@ -568,7 +570,7 @@ where
                                     return Ok(bundle);
                                 }
                                 ActionResult::NeedHelp(reason) => {
-                                    summaries.push(format!("corrected -> need_help: {reason}"));
+                                    log.note(format!("corrected -> need_help: {reason}"));
                                     write_implementer_transcript(
                                         worktree.repo_path(),
                                         work.id.as_ref(),
@@ -577,41 +579,45 @@ where
                                         assembled.first_user_text().unwrap_or_default(),
                                         &last_raw,
                                         &parsed_actions_snapshot,
-                                        &summaries,
+                                        log.outcomes(),
                                         Some(format!("Escalate (corrected -> need_help): {reason}")),
                                     );
                                     return Err(ImplementerError::EscalationNeeded(reason));
                                 }
                                 ActionResult::ToolOutput(out) => {
-                                    summaries.push(out);
+                                    log.succeeded(&corrected, out, scope_changed);
                                 }
                                 ActionResult::Committed { sha, dropped } => {
-                                    summaries.push(format!("corrected commit {sha}"));
+                                    log.note(format!("corrected commit {sha}"));
                                     let note = format_dropped_note("this commit", &dropped, &work.files);
                                     if !note.is_empty() {
-                                        summaries.push(note);
+                                        log.note(note);
                                     }
                                 }
                                 ActionResult::NothingToCommit { dropped } => {
                                     if dropped.is_empty() {
-                                        summaries.push("corrected commit_changes: nothing".to_string());
+                                        log.note("corrected commit_changes: nothing".to_string());
                                     } else {
-                                        summaries.push(
+                                        log.note(
                                             "corrected commit_changes: nothing (all dirty paths were out of scope)"
                                                 .to_string(),
                                         );
-                                        summaries.push(format_dropped_note("this commit", &dropped, &work.files));
+                                        log.note(format_dropped_note("this commit", &dropped, &work.files));
                                     }
                                 }
                                 ActionResult::Error(e2) => {
-                                    summaries.push(format!("corrected action also errored: {e2}"));
+                                    log.failed(
+                                        &corrected,
+                                        format!("corrected action also errored: {e2}"),
+                                        scope_changed,
+                                    );
                                     broke_loop = true;
                                     break;
                                 }
                             }
                         }
                         Err(e) => {
-                            summaries.push(format!("corrected action unparseable: {e}"));
+                            log.failed(&action, format!("corrected action unparseable: {e}"), false);
                             broke_loop = true;
                             break;
                         }
@@ -630,15 +636,9 @@ where
             assembled.first_user_text().unwrap_or_default(),
             &last_raw,
             &parsed_actions_snapshot,
-            &summaries,
+            log.outcomes(),
             None,
         );
-
-        let summary = cap_str(&summaries.join("\n"), ITERATION_SUMMARY_CAP);
-        history.push(IterationSummary {
-            iteration,
-            actions_summary: summary,
-        });
 
         if broke_loop {
             debug!(iteration, "action loop broke out; continuing outer loop");
@@ -651,6 +651,7 @@ where
 
 /// `dispatch_action` plus the run log. A `bash` call is bracketed by hashes of
 /// the in-scope files, because it can change one without `write` or `edit`.
+/// Also returns whether one changed that way.
 async fn dispatch_observed<T: ToolExecutor>(
     action: &AgentAction,
     work: &Work,
@@ -658,7 +659,7 @@ async fn dispatch_observed<T: ToolExecutor>(
     tools: &T,
     commit_ctx: &CommitContext,
     run_log: &mut RunLog,
-) -> Result<ActionResult, DispatchError> {
+) -> Result<(ActionResult, bool), DispatchError> {
     let is_bash = matches!(action, AgentAction::RunTool { tool, .. } if tool == "bash");
     let before = if is_bash {
         Some(ScopeSnapshot::take(worktree.path(), &work.files).await)
@@ -673,7 +674,7 @@ async fn dispatch_observed<T: ToolExecutor>(
         None => false,
     };
     run_log.observe(action, &result, changed_files);
-    Ok(result)
+    Ok((result, changed_files))
 }
 
 /// Force-propose path: the LLM produced parseable actions but never
@@ -863,17 +864,6 @@ async fn run_git(path: &Path, args: &[&str]) -> Result<(), DispatchError> {
         )));
     }
     Ok(())
-}
-
-fn cap_str(input: &str, cap: usize) -> String {
-    if input.len() <= cap {
-        return input.to_string();
-    }
-    let mut cut = cap;
-    while !input.is_char_boundary(cut) && cut > 0 {
-        cut -= 1;
-    }
-    format!("{}… [truncated; original {} chars]", &input[..cut], input.len())
 }
 
 #[cfg(test)]

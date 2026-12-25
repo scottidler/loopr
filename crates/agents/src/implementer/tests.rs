@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use tempfile::TempDir;
 
-use context::{ITERATION_SUMMARY_CAP, InlineContextBuilder, StateSummary};
+use context::{InlineContextBuilder, StateSummary, dynamic_fence};
 use domain::{BundleId, PlanId, Work, WorkId};
 use llm::{LlmClient, LlmError, Message, ToolCall, ToolSchema as LlmToolSchema, Usage};
 use worktree::Worktree;
@@ -191,12 +191,12 @@ impl ToolExecutor for VerboseTools {
         _input: &serde_json::Value,
         _working_dir: &Path,
     ) -> Result<String, DispatchError> {
-        Ok("x".repeat(ITERATION_SUMMARY_CAP * 2))
+        Ok("x".repeat(8_000))
     }
 }
 
 #[tokio::test]
-async fn drop_note_survives_summary_cap_in_next_prompt() {
+async fn drop_note_is_shown_when_a_result_is_cut() {
     let (_dir, repo, base) = init_repo();
     let work = make_work();
     let wt = fake_worktree(&repo, &base, work.id.clone());
@@ -218,7 +218,10 @@ async fn drop_note_survives_summary_cap_in_next_prompt() {
         tools: VerboseTools,
         bundles: CollectingSink::default(),
         context: InlineContextBuilder::new(),
-        config: ImplementerConfig::default(),
+        config: ImplementerConfig {
+            latest_turn_chars: 4_000,
+            ..ImplementerConfig::default()
+        },
         tool_schemas: vec![],
         state: StateSummary::default(),
         run_id: None,
@@ -228,7 +231,10 @@ async fn drop_note_survives_summary_cap_in_next_prompt() {
 
     let seen = deps.llm.seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
-    assert!(seen[1].contains("truncated; original"), "summary was not cut");
+    assert!(
+        seen[1].contains("4000 of 8000 characters are missing"),
+        "the result was not cut"
+    );
     assert!(
         seen[1].contains("2 action arrays") && seen[1].contains("NOT executed: commit_changes"),
         "drop note missing from the next prompt"
@@ -526,6 +532,16 @@ fn bash(command: &str) -> String {
     serde_json::json!({"type": "run_tool", "tool": "bash", "input": {"command": command}}).to_string()
 }
 
+fn real_tools() -> RealTools {
+    RealTools::new(
+        Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap()),
+        tools::SandboxMode::Off,
+        Arc::new(tools::BashDenylist::with_base()),
+        Vec::new(),
+        None,
+    )
+}
+
 /// Run one attempt over scripted replies (each a list of actions) and
 /// return the Bundle as persisted.
 async fn persisted_bundle(replies: Vec<Vec<String>>, config: ImplementerConfig) -> domain::Bundle {
@@ -545,13 +561,7 @@ async fn scoped_bundle(scope: &[&str], replies: Vec<Vec<String>>, config: Implem
     let wt = fake_worktree(&repo, &base, work.id.clone());
     let deps = Deps {
         llm: FakeLlm::new(replies.iter().map(|r| format!("[{}]", r.join(","))).collect()),
-        tools: RealTools::new(
-            Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap()),
-            tools::SandboxMode::Off,
-            Arc::new(tools::BashDenylist::with_base()),
-            Vec::new(),
-            None,
-        ),
+        tools: real_tools(),
         bundles: CollectingSink::default(),
         context: InlineContextBuilder::new(),
         config,
@@ -724,4 +734,301 @@ async fn corrected_bash_edit_also_clears_earlier_runs() {
     ];
     let bundle = scoped_bundle(&["README.md"], replies, ImplementerConfig::default()).await;
     assert_eq!(commands(&bundle), vec![sed]);
+}
+
+// ---------------------------------------------------------------------------
+// What the next prompt shows of the files that the agent read.
+// ---------------------------------------------------------------------------
+
+/// Answers each call from the turn's prompt and keeps every prompt.
+struct PromptLlm<F> {
+    reply: F,
+    prompts: Mutex<Vec<String>>,
+}
+
+impl<F: Fn(usize, &str) -> String + Send + Sync> LlmClient for PromptLlm<F> {
+    async fn complete_with_tool(
+        &self,
+        _system: &str,
+        _user: &str,
+        _tool: LlmToolSchema,
+        _model: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        panic!("PromptLlm: complete_with_tool not used in Implementer tests")
+    }
+
+    async fn complete_free(
+        &self,
+        _system: &str,
+        messages: &[Message],
+        _model: Option<&str>,
+    ) -> Result<(String, Usage), LlmError> {
+        let Some(llm::MessageContent::Text { text }) = messages[0].content.first() else {
+            panic!("the prompt is not text");
+        };
+        let mut prompts = self.prompts.lock().unwrap();
+        prompts.push(text.clone());
+        Ok(((self.reply)(prompts.len(), text), Usage::default()))
+    }
+}
+
+/// Four files whose `read` results have the sizes of the failed run
+/// (`docs/plan/2026-12-25-whitespace-comparison-run.md`).
+const FAILED_RUN: [(&str, usize); 4] = [
+    ("src/walker.rs", 14_597),
+    ("src/config.rs", 21_009),
+    ("src/lib.rs", 10_950),
+    ("Cargo.toml", 1_002),
+];
+
+/// A repo that holds `files`, each with its own first, middle and last line.
+struct LargeFiles {
+    _dir: TempDir,
+    worktree: Worktree,
+    work: Work,
+    /// `label`, then the fenced output of the `read`, per file.
+    shown: Vec<String>,
+}
+
+fn middle_line(path: &str) -> String {
+    format!("// middle of {path}")
+}
+
+async fn large_files(files: &[(&str, usize)]) -> LargeFiles {
+    let (dir, repo, _) = init_repo();
+    std::fs::create_dir(repo.join("src")).unwrap();
+    for (path, result_chars) in files {
+        // The `read` tool adds 6 columns of line number, and JSON spends two
+        // characters on each of the tab and the line break.
+        let count = result_chars / 110;
+        let lines: Vec<String> = (0..count)
+            .map(|i| {
+                let text = match i {
+                    0 => format!("// start of {path}"),
+                    _ if i == count / 2 => middle_line(path),
+                    _ if i == count - 1 => format!("// end of {path}"),
+                    _ => format!("// line {i} of {path}"),
+                };
+                format!("{text:<100}")
+            })
+            .collect();
+        std::fs::write(repo.join(path), lines.join("\n") + "\n").unwrap();
+    }
+    run(&repo, &["add", "-A"]);
+    run(&repo, &["commit", "-q", "-m", "files", "--no-gpg-sign"]);
+    let base = run_capture(&repo, &["rev-parse", "HEAD"]);
+    let mut work = make_work();
+    work.files = vec!["src/".to_string()];
+    let worktree = fake_worktree(&repo, &base, work.id.clone());
+    let mut shown = Vec::new();
+    for (path, result_chars) in files {
+        let output = real_tools()
+            .execute("read", &serde_json::json!({ "path": path }), worktree.path())
+            .await
+            .unwrap();
+        assert!(output.len().abs_diff(*result_chars) < 200, "{path}: {}", output.len());
+        shown.push(format!("\nread {path}\n{}", dynamic_fence(&output)));
+    }
+    LargeFiles {
+        _dir: dir,
+        worktree,
+        work,
+        shown,
+    }
+}
+
+fn read_all(files: &[(&str, usize)]) -> String {
+    let reads: Vec<serde_json::Value> = files
+        .iter()
+        .map(|(path, _)| serde_json::json!({"type": "run_tool", "tool": "read", "input": {"path": path}}))
+        .collect();
+    serde_json::to_string(&reads).unwrap()
+}
+
+const DONE: &str = r#"[{"type":"done","message":"ok"}]"#;
+
+async fn attempt<F: Fn(usize, &str) -> String + Send + Sync>(
+    work: &Work,
+    worktree: &Worktree,
+    config: ImplementerConfig,
+    reply: F,
+) -> (Result<domain::Bundle, ImplementerError>, Vec<String>) {
+    let deps = Deps {
+        llm: PromptLlm {
+            reply,
+            prompts: Mutex::default(),
+        },
+        tools: real_tools(),
+        bundles: CollectingSink::default(),
+        context: InlineContextBuilder::new(),
+        config,
+        tool_schemas: vec![],
+        state: StateSummary::default(),
+        run_id: None,
+    };
+    let result = run_implementer(work, worktree, &deps).await;
+    (result, deps.llm.prompts.into_inner().unwrap())
+}
+
+/// The prompt of the last turn of an attempt that plays `replies`.
+async fn last_prompt(work: &Work, worktree: &Worktree, config: ImplementerConfig, replies: &[&str]) -> String {
+    let (result, mut prompts) = attempt(work, worktree, config, |n, _| replies[n - 1].to_string()).await;
+    result.unwrap();
+    assert_eq!(prompts.len(), replies.len());
+    prompts.pop().unwrap()
+}
+
+fn assert_shows_all(prompt: &str, files: &LargeFiles) {
+    for shown in &files.shown {
+        let label = shown.trim_start().lines().next().unwrap();
+        assert!(prompt.contains(shown.as_str()), "not whole under its label: {label}");
+    }
+}
+
+#[tokio::test]
+async fn large_reads_reach_the_next_turn() {
+    let files = large_files(&FAILED_RUN).await;
+    let reads = read_all(&FAILED_RUN);
+    let config = ImplementerConfig::default();
+    let prompt = last_prompt(&files.work, &files.worktree, config, &[&reads, DONE]).await;
+    assert_shows_all(&prompt, &files);
+}
+
+#[tokio::test]
+async fn large_reads_over_the_old_turn_size() {
+    let sizes = [
+        ("src/walker.rs", 27_000),
+        ("src/config.rs", 40_000),
+        ("src/lib.rs", 21_000),
+        ("Cargo.toml", 2_000),
+    ];
+    let files = large_files(&sizes).await;
+    let reads = read_all(&sizes);
+    let config = ImplementerConfig::default();
+    let prompt = last_prompt(&files.work, &files.worktree, config, &[&reads, DONE]).await;
+    assert_shows_all(&prompt, &files);
+}
+
+#[tokio::test]
+async fn large_reads_lead_to_an_edit() {
+    let files = large_files(&FAILED_RUN).await;
+    let target = FAILED_RUN[1].0;
+    let config = ImplementerConfig {
+        max_iterations: 5,
+        ..ImplementerConfig::default()
+    };
+    let (result, prompts) = attempt(&files.work, &files.worktree, config, |_, prompt| {
+        if prompt.contains(&format!("\nedit {target}\n")) {
+            return format!("[{PROPOSE}]");
+        }
+        let seen = middle_line(target);
+        if !prompt.contains(&seen) {
+            return read_all(&FAILED_RUN);
+        }
+        let edit = serde_json::json!([{"type": "run_tool", "tool": "edit",
+            "input": {"path": target, "old_string": seen, "new_string": "// changed"}}]);
+        edit.to_string()
+    })
+    .await;
+    result.expect("the agent never saw the text that it had to change");
+    assert_eq!(prompts.len(), 3);
+    let text = std::fs::read_to_string(files.worktree.path().join(target)).unwrap();
+    assert!(text.contains("// changed") && !text.contains(&middle_line(target)));
+}
+
+#[tokio::test]
+async fn large_reads_survive_a_small_turn() {
+    let files = large_files(&FAILED_RUN).await;
+    let reads = read_all(&FAILED_RUN);
+    let small = format!("[{}]", bash("echo small"));
+    let config = ImplementerConfig::default();
+    let prompt = last_prompt(&files.work, &files.worktree, config, &[&reads, &small, DONE]).await;
+    assert_shows_all(&prompt, &files);
+    assert!(prompt.contains("\nbash echo small\n"));
+}
+
+const READ_README: &str = r#"{"type":"run_tool","tool":"read","input":{"path":"README.md"}}"#;
+const BAD_READ: &str = r#"{"type":"run_tool","tool":"read","input":{"path":"absent.md"}}"#;
+const README_SHOWN: &str = "\nread README.md\n```\n";
+
+#[tokio::test]
+async fn a_corrected_read_is_recorded_once_as_a_success() {
+    let (_dir, repo, base) = init_repo();
+    let work = make_work();
+    let wt = fake_worktree(&repo, &base, work.id.clone());
+    let first = format!("[{BAD_READ}]");
+    let config = ImplementerConfig::default();
+    let prompt = last_prompt(&work, &wt, config, &[&first, READ_README, DONE]).await;
+    assert_eq!(prompt.matches(README_SHOWN).count(), 1, "{prompt}");
+    assert!(
+        !prompt.contains("absent.md") && !prompt.contains("(failed)"),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn a_correction_that_fails_too_is_shown_as_failed() {
+    let (_dir, repo, base) = init_repo();
+    let work = make_work();
+    let first = format!("[{BAD_READ}]");
+    for (second, error) in [
+        (BAD_READ, "corrected action also errored"),
+        ("junk", "corrected action unparseable"),
+    ] {
+        let wt = fake_worktree(&repo, &base, domain::WorkId::new());
+        let config = ImplementerConfig::default();
+        let prompt = last_prompt(&work, &wt, config, &[&first, second, DONE]).await;
+        assert!(
+            prompt.contains(&format!("\nread absent.md (failed)\n```\n{error}")),
+            "{prompt}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_corrected_command_that_changes_a_file_drops_the_old_read() {
+    let sed = bash("sed -i s/initial/changed/ README.md");
+    let look = bash("cat README.md");
+    for (command, dropped) in [(sed, true), (look, false)] {
+        let (_dir, repo, base) = init_repo();
+        let mut work = make_work();
+        work.files = vec!["README.md".to_string()];
+        let wt = fake_worktree(&repo, &base, work.id.clone());
+        let config = ImplementerConfig {
+            max_iterations: 3,
+            ..ImplementerConfig::default()
+        };
+        let replies = [
+            format!("[{READ_README}]"),
+            format!("[{BAD_READ}]"),
+            command.clone(),
+            r#"[{"type":"need_help","reason":"stop"}]"#.to_string(),
+        ];
+        let (_, prompts) = attempt(&work, &wt, config, |n, _| replies[n - 1].clone()).await;
+        let prompt = &prompts[3];
+        assert_eq!(!prompt.contains(README_SHOWN), dropped, "{command}: {prompt}");
+        assert_eq!(
+            prompt.contains("- read README.md (iteration 1: changed in iteration 2, read it again if you need it)"),
+            dropped,
+            "{command}: {prompt}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_configured_limit_changes_the_next_prompt() {
+    let files = large_files(&FAILED_RUN[..1]).await;
+    let reads = read_all(&FAILED_RUN[..1]);
+    let config = ImplementerConfig {
+        latest_turn_chars: 5_000,
+        ..ImplementerConfig::default()
+    };
+    let prompt = last_prompt(&files.work, &files.worktree, config, &[&reads, DONE]).await;
+    assert!(!prompt.contains(files.shown[0].as_str()));
+    assert!(
+        prompt.contains("characters are missing here. The line numbers"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("// start of src/walker.rs") && prompt.contains("// end of src/walker.rs"));
+    assert!(!prompt.contains(&middle_line("src/walker.rs")));
 }

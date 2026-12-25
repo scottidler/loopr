@@ -71,3 +71,30 @@ fn implementer_and_reviewer_default_models_match_llm_defaults_primary_tier() {
     assert_eq!(ImplementerConfig::default().model, llm::ModelTiers::default().primary);
     assert_eq!(ReviewerConfig::default().model, llm::ModelTiers::default().primary);
 }
+
+#[test]
+fn validate_refuses_a_latest_turn_that_shows_too_little() {
+    let with_latest = |latest_turn_chars| ImplementerConfig {
+        latest_turn_chars,
+        older_turns_chars: 0,
+        ..ImplementerConfig::default()
+    };
+    let err = with_latest(3_999).validate().unwrap_err();
+    assert_eq!(err, ConfigError::LatestTurnCharsTooSmall(3_999));
+    assert!(err.to_string().contains("latest-turn-chars"), "{err}");
+    with_latest(4_000)
+        .validate()
+        .expect("the minimum and 0 for older turns are valid");
+}
+
+#[test]
+fn history_limits_come_from_the_kebab_case_keys() {
+    let config: ImplementerConfig = serde_yaml::from_str("latest-turn-chars: 5000\nolder-turns-chars: 7\n").unwrap();
+    let limits = config.history_limits();
+    assert_eq!((limits.latest_turn_chars, limits.older_turns_chars), (5_000, 7));
+    let defaults = ImplementerConfig::default().history_limits();
+    assert_eq!(
+        (defaults.latest_turn_chars, defaults.older_turns_chars),
+        (100_000, 100_000)
+    );
+}

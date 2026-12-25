@@ -12,7 +12,10 @@ use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{EnvFilter, Layer, Registry};
 
-use context::{ContextBuilder, DirectorState, InlineContextBuilder, ResearchQuery, StateSummary};
+use context::{
+    ContextBuilder, DirectorState, HistoryLimits, InlineContextBuilder, ResearchQuery, StateSummary, ToolResult,
+    TurnRecord,
+};
 use domain::{AcceptanceCriteria, Bundle, Plan, Work};
 
 #[derive(Debug, Default, Clone)]
@@ -24,6 +27,7 @@ struct CapturedSpan {
 #[derive(Default)]
 struct SpanCapture {
     spans: Mutex<Vec<CapturedSpan>>,
+    events: Mutex<Vec<BTreeMap<String, String>>>,
 }
 
 impl SpanCapture {
@@ -70,6 +74,15 @@ where
         });
     }
 
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        let mut visitor = StringFieldVisitor::default();
+        event.record(&mut visitor);
+        visitor
+            .0
+            .insert("level".to_string(), event.metadata().level().to_string());
+        self.capture.events.lock().unwrap().push(visitor.0);
+    }
+
     fn on_record(&self, id: &span::Id, values: &span::Record<'_>, ctx: Context<'_, S>) {
         let span = match ctx.span(id) {
             Some(s) => s,
@@ -98,8 +111,29 @@ fn context_smoke_spans_implementer_and_reviewer() {
     work.acceptance_criteria = AcceptanceCriteria::from_texts(vec!["it ships".to_string()]);
 
     let builder = InlineContextBuilder::new();
+    let limits = HistoryLimits {
+        latest_turn_chars: 10,
+        older_turns_chars: 4,
+    };
+    let turn = |iteration, outputs: &[&str]| TurnRecord {
+        iteration,
+        notes: Vec::new(),
+        results: outputs
+            .iter()
+            .map(|o| ToolResult::new(o, o.to_string(), true, o, limits))
+            .collect(),
+    };
+    let history = [turn(1, &["12345", "123"]), turn(2, &["ab", "abcdefghijkl"])];
     let _ = builder
-        .build_for_implementer(&work, &PathBuf::from("/tmp/wt"), &[], &[], &StateSummary::default(), 1)
+        .build_for_implementer(
+            &work,
+            &PathBuf::from("/tmp/wt"),
+            &[],
+            &history,
+            limits,
+            &StateSummary::default(),
+            3,
+        )
         .unwrap();
 
     let mut bundle = Bundle::new(work.id.clone(), "feat/x".to_string(), vec!["claim".to_string()]);
@@ -116,7 +150,27 @@ fn context_smoke_spans_implementer_and_reviewer() {
         imp.fields.get("work_id").map(String::as_str),
         Some(&*work.id.to_string())
     );
-    assert_eq!(imp.fields.get("iteration").map(String::as_str), Some("1"));
+    assert_eq!(imp.fields.get("iteration").map(String::as_str), Some("3"));
+    let expected = [
+        ("results_whole", "2"),
+        ("results_cut", "1"),
+        ("results_left_out", "1"),
+        ("history_chars", "13"),
+    ];
+    let events = cap.events.lock().unwrap();
+    let assembled: Vec<_> = events
+        .iter()
+        .filter(|e| e["level"] == "INFO" && e.contains_key("history_chars"))
+        .collect();
+    assert_eq!(assembled.len(), 1, "one line per turn");
+    for (field, value) in expected {
+        assert_eq!(imp.fields.get(field).map(String::as_str), Some(value), "span {field}");
+        assert_eq!(
+            assembled[0].get(field).map(String::as_str),
+            Some(value),
+            "event {field}"
+        );
+    }
     assert!(
         imp.fields.contains_key("system_chars"),
         "missing system_chars: {:?}",

@@ -6,9 +6,13 @@
 //! `#[serde(rename_all = "kebab-case")]`) per the project naming
 //! convention; Rust field names remain snake_case.
 
+use context::HistoryLimits;
 use serde::{Deserialize, Serialize};
 
 use crate::director::PatternConfig;
+
+/// Below this a turn shows too little of an ordinary source file to work with.
+const MIN_LATEST_TURN_CHARS: usize = 4_000;
 
 /// Typed rejection for an invalid agent config value. Returned by the
 /// `validate` methods so the caller (the daemon's config-load path) can fail
@@ -21,6 +25,8 @@ pub enum ConfigError {
     /// number. Carries the offending value for the error message.
     #[error("per-work cost cap must be a non-negative finite dollar amount, got {0}")]
     InvalidCostCap(f64),
+    #[error("latest-turn-chars must be at least {MIN_LATEST_TURN_CHARS}, got {0}")]
+    LatestTurnCharsTooSmall(usize),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -83,19 +89,38 @@ pub struct ImplementerConfig {
     /// resolution pass); a literal default means the field is already a
     /// valid model id with zero resolution step, in every context.
     pub model: String,
+
+    /// Characters of the last turn's tool output that the next prompt shows,
+    /// shared over the results. At least `MIN_LATEST_TURN_CHARS`.
+    pub latest_turn_chars: usize,
+
+    /// Characters of tool output of all turns before the last one, together,
+    /// that a prompt shows. 0 shows only what ran.
+    pub older_turns_chars: usize,
 }
 
 impl ImplementerConfig {
-    /// Validate the overlaid budget knob at config-load time. `loopr` sets
+    pub fn history_limits(&self) -> HistoryLimits {
+        HistoryLimits {
+            latest_turn_chars: self.latest_turn_chars,
+            older_turns_chars: self.older_turns_chars,
+        }
+    }
+
+    /// Validate the history size and the overlaid budget knob at config-load time. `loopr` sets
     /// `per_work_cost_cap_usd` from `budgets.per-work-cost-usd` when it builds
     /// the daemon context; a negative or NaN cap is a config error, not a
     /// per-Work runtime surprise. `None` (unlimited) and any non-negative
-    /// finite value pass.
+    /// finite value pass. A `latest_turn_chars` that is too small is refused,
+    /// because it hides from the agent what it just read.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if let Some(cap) = self.per_work_cost_cap_usd
             && (!cap.is_finite() || cap < 0.0)
         {
             return Err(ConfigError::InvalidCostCap(cap));
+        }
+        if self.latest_turn_chars < MIN_LATEST_TURN_CHARS {
+            return Err(ConfigError::LatestTurnCharsTooSmall(self.latest_turn_chars));
         }
         Ok(())
     }
@@ -113,6 +138,8 @@ impl Default for ImplementerConfig {
             gpg_sign: false,
             per_work_cost_cap_usd: None,
             model: "claude-sonnet-4-6".to_string(),
+            latest_turn_chars: 100_000,
+            older_turns_chars: 100_000,
         }
     }
 }

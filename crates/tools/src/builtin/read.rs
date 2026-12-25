@@ -14,7 +14,8 @@ use crate::tool::ToolContext;
 pub const DESCRIPTION: &str = "Read a file with line numbers. Defaults to the first 500 lines; \
 use offset and limit to paginate through larger files.";
 
-const DEFAULT_LIMIT: usize = 500;
+/// Lines returned when `limit` is absent.
+pub const DEFAULT_LIMIT: usize = 500;
 
 /// Maximum bytes read into memory before pagination (Phase-5 finding 8). An
 /// unbounded `fs::read` of a multi-GB file (a stray log, a vendored binary)

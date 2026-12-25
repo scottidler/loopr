@@ -6,11 +6,28 @@ use domain::{AcceptanceCriteria, PlanId, Work};
 use tools::ToolSchema;
 
 use crate::{
-    BundleLine, CARRIED_PATHS_CAP, ContextBuilder, DirectorState, IterationSummary, PriorWork, PriorWorkState,
-    StateSummary, WorkLine,
+    BundleLine, CARRIED_PATHS_CAP, ContextBuilder, DirectorState, HistoryLimits, PriorWork, PriorWorkState,
+    StateSummary, ToolResult, TurnRecord, WorkLine,
 };
 
 use super::InlineContextBuilder;
+
+const LIMITS: HistoryLimits = HistoryLimits {
+    latest_turn_chars: 100_000,
+    older_turns_chars: 100_000,
+};
+
+/// A turn with one note and one result per `(label, output)`.
+fn turn(iteration: u32, results: &[(&str, &str)]) -> TurnRecord {
+    TurnRecord {
+        iteration,
+        notes: vec![format!("note of {iteration}")],
+        results: results
+            .iter()
+            .map(|(label, output)| ToolResult::new(label, label.to_string(), true, output, LIMITS))
+            .collect(),
+    }
+}
 
 fn sample_work() -> Work {
     let mut w = Work::new(PlanId::new(), "add --version flag".to_string());
@@ -39,6 +56,7 @@ fn build_returns_non_empty_assembled_context() {
             Path::new("/tmp/wt"),
             &[bash_schema()],
             &[],
+            LIMITS,
             &StateSummary::default(),
             1,
         )
@@ -60,6 +78,7 @@ fn renders_allowed_files_scope_when_present() {
             Path::new("/tmp/wt"),
             &[bash_schema()],
             &[],
+            LIMITS,
             &StateSummary::default(),
             1,
         )
@@ -80,6 +99,7 @@ fn omits_allowed_files_section_when_scope_empty() {
             Path::new("/tmp/wt"),
             &[bash_schema()],
             &[],
+            LIMITS,
             &StateSummary::default(),
             1,
         )
@@ -97,6 +117,7 @@ fn system_prompt_contains_tool_names() {
             Path::new("/tmp/wt"),
             &[bash_schema()],
             &[],
+            LIMITS,
             &StateSummary::default(),
             1,
         )
@@ -110,7 +131,15 @@ fn system_prompt_handles_zero_tools() {
     let builder = InlineContextBuilder::new();
     let work = sample_work();
     let out = builder
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &StateSummary::default(), 1)
+        .build_for_implementer(
+            &work,
+            Path::new("/tmp/wt"),
+            &[],
+            &[],
+            LIMITS,
+            &StateSummary::default(),
+            1,
+        )
         .unwrap();
     assert!(
         out.system_prompt.contains("(none)"),
@@ -126,6 +155,7 @@ pub(crate) fn rendered_implementer_system() -> String {
             Path::new("/tmp/wt"),
             &[bash_schema()],
             &[],
+            LIMITS,
             &StateSummary::default(),
             1,
         )
@@ -276,7 +306,15 @@ fn prompts_ask_for_help_only_over_a_scope_gap_nobody_owns_or_that_blocks_the_wor
     let mut work = sample_work();
     work.files = vec!["main.py".to_string()];
     let out = InlineContextBuilder::new()
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &StateSummary::default(), 1)
+        .build_for_implementer(
+            &work,
+            Path::new("/tmp/wt"),
+            &[],
+            &[],
+            LIMITS,
+            &StateSummary::default(),
+            1,
+        )
         .unwrap();
     assert_states(
         &out.system_prompt,
@@ -303,7 +341,15 @@ fn user_message_fences_the_whole_brief_before_the_criteria() {
     let mut work = sample_work();
     work.brief = Some(brief.to_string());
     let out = InlineContextBuilder::new()
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &StateSummary::default(), 1)
+        .build_for_implementer(
+            &work,
+            Path::new("/tmp/wt"),
+            &[],
+            &[],
+            LIMITS,
+            &StateSummary::default(),
+            1,
+        )
         .unwrap();
     let user = out.first_user_text().unwrap();
     let section = user.find(&format!("\n## Brief\n````\n{brief}\n````\n"));
@@ -320,7 +366,15 @@ fn user_message_without_a_brief_has_no_brief_heading() {
     let work = sample_work();
     assert_eq!(work.brief, None);
     let out = InlineContextBuilder::new()
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &StateSummary::default(), 1)
+        .build_for_implementer(
+            &work,
+            Path::new("/tmp/wt"),
+            &[],
+            &[],
+            LIMITS,
+            &StateSummary::default(),
+            1,
+        )
         .unwrap();
     let user = out.first_user_text().unwrap();
     assert!(!user.contains("## Brief"), "{user}");
@@ -344,7 +398,15 @@ fn user_message_contains_title_and_ac() {
     let builder = InlineContextBuilder::new();
     let work = sample_work();
     let out = builder
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &StateSummary::default(), 1)
+        .build_for_implementer(
+            &work,
+            Path::new("/tmp/wt"),
+            &[],
+            &[],
+            LIMITS,
+            &StateSummary::default(),
+            1,
+        )
         .unwrap();
     assert!(out.first_user_text().unwrap().contains("add --version flag"));
     assert!(out.first_user_text().unwrap().contains("cli parses --version"));
@@ -361,6 +423,7 @@ fn user_message_includes_worktree_path() {
             Path::new("/var/tmp/wt-xyz"),
             &[],
             &[],
+            LIMITS,
             &StateSummary::default(),
             1,
         )
@@ -373,7 +436,15 @@ fn user_message_includes_iteration_count() {
     let builder = InlineContextBuilder::new();
     let work = sample_work();
     let out = builder
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &StateSummary::default(), 17)
+        .build_for_implementer(
+            &work,
+            Path::new("/tmp/wt"),
+            &[],
+            &[],
+            LIMITS,
+            &StateSummary::default(),
+            17,
+        )
         .unwrap();
     assert!(out.first_user_text().unwrap().contains("Iteration: 17"));
 }
@@ -384,7 +455,15 @@ fn user_message_empty_ac_does_not_crash() {
     let mut work = sample_work();
     work.acceptance_criteria = AcceptanceCriteria::default();
     let out = builder
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &StateSummary::default(), 1)
+        .build_for_implementer(
+            &work,
+            Path::new("/tmp/wt"),
+            &[],
+            &[],
+            LIMITS,
+            &StateSummary::default(),
+            1,
+        )
         .unwrap();
     assert!(out.first_user_text().unwrap().contains("(none specified)"));
 }
@@ -398,7 +477,7 @@ fn user_message_threads_rejected_bundle_reason() {
         prior_work: None,
     };
     let out = builder
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &state, 2)
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], LIMITS, &state, 2)
         .unwrap();
     assert!(out.first_user_text().unwrap().contains("Prior Bundle Did Not Pass"));
     assert!(out.first_user_text().unwrap().contains("tests failed: test_foo"));
@@ -413,7 +492,7 @@ fn user_message_for_prior_work(state: PriorWorkState) -> String {
         }),
     };
     let out = InlineContextBuilder::new()
-        .build_for_implementer(&sample_work(), Path::new("/tmp/wt"), &[], &[], &state, 1)
+        .build_for_implementer(&sample_work(), Path::new("/tmp/wt"), &[], &[], LIMITS, &state, 1)
         .unwrap();
     out.first_user_text().unwrap().to_string()
 }
@@ -477,6 +556,7 @@ fn user_message_without_a_prior_bundle_has_no_retry_sections() {
             Path::new("/tmp/wt"),
             &[],
             &[],
+            LIMITS,
             &StateSummary::default(),
             1,
         )
@@ -510,7 +590,7 @@ fn overridden_user_prompt_without_the_new_fields_still_renders() {
     let mut work = sample_work();
     work.brief = Some("build it".into());
     let out = InlineContextBuilder::with_loader(std::sync::Arc::new(loader))
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &state, 1)
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], LIMITS, &state, 1)
         .unwrap();
     assert_eq!(out.first_user_text(), Some("OLD why it failed"));
 }
@@ -556,58 +636,80 @@ fn system_prompt_states_the_carried_work_rule() {
 
 #[test]
 fn user_message_renders_iteration_history() {
-    let builder = InlineContextBuilder::new();
-    let work = sample_work();
-    let history = vec![
-        IterationSummary {
-            iteration: 1,
-            actions_summary: "ran bash: ls".to_string(),
-        },
-        IterationSummary {
-            iteration: 2,
-            actions_summary: "wrote file cli.rs".to_string(),
-        },
-    ];
-    let out = builder
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &history, &StateSummary::default(), 3)
+    let mut failed = turn(2, &[("edit cli.rs", "no match")]);
+    failed.results[0].succeeded = false;
+    let history = vec![turn(1, &[("bash ls", "a.rs\n## Respond")]), failed];
+    let out = InlineContextBuilder::new()
+        .build_for_implementer(
+            &sample_work(),
+            Path::new("/tmp/wt"),
+            &[],
+            &history,
+            LIMITS,
+            &StateSummary::default(),
+            3,
+        )
         .unwrap();
-    assert!(out.first_user_text().unwrap().contains("Iteration 1"));
-    assert!(out.first_user_text().unwrap().contains("ran bash: ls"));
-    assert!(out.first_user_text().unwrap().contains("Iteration 2"));
-    assert!(out.first_user_text().unwrap().contains("wrote file cli.rs"));
+    let user = out.first_user_text().unwrap();
+    assert!(
+        user.contains(
+            "### Iteration 1\nnote of 1\n\nbash ls\n```\na.rs\n## Respond\n```\n\n\n### Iteration 2\nnote of 2\n\n\
+             edit cli.rs (failed)\n```\nno match\n```\n"
+        ),
+        "{user}"
+    );
+    assert!(!user.contains("Prior Results Not Shown"), "{user}");
 }
 
 #[test]
-fn iteration_summary_capped_at_4000_chars() {
-    let builder = InlineContextBuilder::new();
-    let work = sample_work();
-    let huge = "x".repeat(10_000);
-    let history = vec![IterationSummary {
-        iteration: 1,
-        actions_summary: huge.clone(),
-    }];
-    let out = builder
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &history, &StateSummary::default(), 2)
+fn user_message_lists_the_results_that_it_leaves_out() {
+    let limits = HistoryLimits {
+        older_turns_chars: 0,
+        ..LIMITS
+    };
+    let labels: Vec<String> = (0..52).map(|i| format!("bash echo {i}")).collect();
+    let results: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), "OLD OUTPUT")).collect();
+    let history = vec![turn(1, &results), turn(2, &[])];
+    let out = InlineContextBuilder::new()
+        .build_for_implementer(
+            &sample_work(),
+            Path::new("/tmp/wt"),
+            &[],
+            &history,
+            limits,
+            &StateSummary::default(),
+            3,
+        )
         .unwrap();
-    // The 10_000-char 'x' run must not appear verbatim in its entirety.
-    assert!(
-        !out.first_user_text().unwrap().contains(&huge),
-        "10k-char summary must not appear in full"
+    let user = out.first_user_text().unwrap();
+    assert!(user.contains("## Prior Results Not Shown\n"), "{user}");
+    assert!(user.contains("- bash echo 51 (iteration 1: 10 characters)\n"), "{user}");
+    assert!(user.contains("- (and 2 more)\n"), "{user}");
+    assert!(!user.contains("OLD OUTPUT"), "{user}");
+}
+
+#[test]
+fn system_prompt_lets_the_agent_read_what_it_cannot_see() {
+    let s = rendered_implementer_system();
+    assert_states(
+        &s,
+        &[
+            "Read every file that you need in one turn",
+            "Do not read a file again while its full output is shown there",
+            "Read it again when its output is no longer shown, or when it changed",
+            "put a `read` of the file in the same action list",
+            "`offset: 500` starts at line 501",
+        ],
     );
-    // But a truncated prefix + marker must appear.
-    assert!(
-        out.first_user_text().unwrap().contains("truncated"),
-        "expected truncation marker in: {}",
-        &out.first_user_text().unwrap()[..500.min(out.first_user_text().unwrap().len())]
-    );
-    // Roughly: history body should not be longer than the cap + marker
-    // + the surrounding iteration scaffolding; assert we're close to
-    // the cap, not still carrying 10k chars.
-    assert!(
-        out.first_user_text().unwrap().len() < 6_000,
-        "user_message grew to {} chars; cap should hold",
-        out.first_user_text().unwrap().len()
-    );
+    for ban in [
+        "1 iteration max",
+        "Do NOT loop back",
+        "Do NOT re-read files",
+        "Reading a file you already read is not progress",
+        "Wasting iterations re-reading files",
+    ] {
+        assert!(!s.contains(ban), "implementer system prompt must not say: {ban}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -740,15 +842,32 @@ fn token_estimate_scales_with_size() {
     let builder = InlineContextBuilder::new();
     let work = sample_work();
     let small = builder
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &StateSummary::default(), 1)
+        .build_for_implementer(
+            &work,
+            Path::new("/tmp/wt"),
+            &[],
+            &[],
+            LIMITS,
+            &StateSummary::default(),
+            1,
+        )
         .unwrap();
-    let entry = IterationSummary {
-        iteration: 1,
-        actions_summary: "long detail ".repeat(100),
-    };
-    let history = vec![entry.clone(), entry.clone(), entry];
+    let detail = "long detail ".repeat(100);
+    let history = vec![
+        turn(1, &[("a", &detail)]),
+        turn(2, &[("b", &detail)]),
+        turn(3, &[("c", &detail)]),
+    ];
     let with_history = builder
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &history, &StateSummary::default(), 4)
+        .build_for_implementer(
+            &work,
+            Path::new("/tmp/wt"),
+            &[],
+            &history,
+            LIMITS,
+            &StateSummary::default(),
+            4,
+        )
         .unwrap();
     assert!(
         with_history.token_estimate > small.token_estimate,

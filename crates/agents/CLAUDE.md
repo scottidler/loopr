@@ -45,6 +45,14 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 - A snapshot that fails counts as a change.
 - A Work with no scope is not hashed, and a command left in the background can write after the second snapshot. The reviewer prompt covers the first, nothing covers the second.
 
+## What the Implementer is shown
+
+`implementer/turns.rs` (`TurnLog`) records every action of a turn, on the main path and on the corrected one. `context` decides what the next prompt shows of it, within `agents.implementer.latest-turn-chars` and `older-turns-chars`.
+
+- A failed action that gets corrected leaves no result, unless it changed in-scope files. If the correction fails too, that failure is the result.
+- `ToolResult.read` and `changed` hold worktree-relative paths, whichever way the agent wrote them. A `bash` call that changes an in-scope file counts as a change of every in-scope file read before it, because `ScopeSnapshot` cannot name the one. For a Work with no scope it is not noticed.
+- `outcomes` is the same turn uncut and in order, for the transcript only.
+
 ## Evidence on accept
 
 `reviewer/citation.rs`, used by `run_reviewer` and nowhere else. An `accept` stands only when every criterion of the Work has exactly one `evidence` entry, and every run or check it cites was shown to the reviewer, exited 0 and did not time out.

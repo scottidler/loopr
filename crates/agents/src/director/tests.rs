@@ -611,7 +611,8 @@ impl ContextBuilder for StubContextBuilder {
         _work: &domain::Work,
         _worktree_path: &std::path::Path,
         _tool_schemas: &[tools::ToolSchema],
-        _history: &[context::IterationSummary],
+        _history: &[context::TurnRecord],
+        _limits: context::HistoryLimits,
         _state: &context::StateSummary,
         _iteration: u32,
     ) -> Result<AssembledContext, ContextError> {

@@ -12,6 +12,13 @@ Prompt assembly — the single source of truth for rendering `domain` records, p
 - Per-role and per-stage prompt entry points: `build_for_plan(goal)`, `build_for_decompose(plan)`, `build_for_implementer(work, tools_snapshot)`, `build_for_reviewer(bundle)`, etc. Callers get typed APIs instead of passing raw context dicts.
 - What the Reviewer can cite, each by the number shown: a criterion by `Criterion.id` (`Criterion N`), a recorded run as `Run N` (1-based index into `Bundle.recorded_runs.runs`, all of which are rendered), and a configured check as `Check N` (rendered by `agents::reviewer`). `Bundle.dropped_paths` follows the runs, escaped, fenced and capped at `DROPPED_PATHS_CAP`. Claims and the noop justification are fenced. The reviewer's system prompt asks for these numbers in the `evidence` of an `accept`; `agents` checks them.
 - `Work.brief`: `build_for_implementer` and `build_for_reviewer` render it as a "Brief" section, fenced with `dynamic_fence`, and omit the section when there is none. The rule for what binds is in both system prompts, word for word; the brief itself never goes there, because a system prompt must stay byte-stable for the cache.
+- `implementer/history.rs`: what the Implementer sees of its earlier turns. `select` is a pure function over `TurnRecord`s and `HistoryLimits`; its rules:
+  - The latest turn shares `latest_turn_chars` fairly. A cut result keeps its start and its end, with a marker between them.
+  - Older results are shown whole or not at all, newest first, within `older_turns_chars`.
+  - A read of a file that changed later is never shown. `write` has no version check, so a write from the old copy would undo the change.
+  - An older result gives way to a later one with the same `call` only when that one succeeded and is shown whole.
+  - What is left out is listed by label under "Prior Results Not Shown", up to `LEFT_OUT_CAP`, then counted. Nothing disappears without a word.
+  - Notes, labels and markers do not count against the limits. Sizes are characters, not bytes.
 - `StateSummary`: what a retry is told. `rejected_bundle_reason` renders as "Prior Bundle Did Not Pass", `prior_work` as "Prior Attempt's Work" (the carried paths, capped at `CARRIED_PATHS_CAP`, or the reason nothing was carried). The user message holds these facts; the rule for carried work is in the implementer's system prompt.
 
 ## Out of scope
@@ -35,7 +42,7 @@ Notably does NOT depend on `llm` — `context` produces ready-to-send Messages; 
 
 ## Instrumentation
 
-`InlineContextBuilder::build_for_implementer` opens `context.build_for_implementer` at `debug` with `err` carrying `role = "implementer"`, `work_id`, `iteration`, `history_len`, `tool_count`. After rendering, `system_chars`, `user_chars`, and `token_estimate` are recorded via `Span::current().record()` so a reader sees the budget the assembled context consumed.
+`InlineContextBuilder::build_for_implementer` opens `context.build_for_implementer` at `debug` with `err` carrying `role = "implementer"`, `work_id`, `iteration`, `history_len`, `tool_count`. After rendering, `system_chars`, `user_chars`, and `token_estimate` are recorded via `Span::current().record()` so a reader sees the budget the assembled context consumed. `results_whole`, `results_cut`, `results_left_out` and `history_chars` are recorded too, and logged once per turn at `info` as `context: implementer history assembled`, because the transcript cuts the prompt and cannot show what the agent saw.
 
 `build_for_reviewer` mirrors the shape with `role = "reviewer"`, `bundle_id`, `work_id`, `diff_chars`, `noop_files_count`, `recorded_runs` (how many implementer runs the Bundle carries), plus the same post-render `system_chars` / `user_chars` / `token_estimate`.
 

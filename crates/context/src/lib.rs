@@ -18,6 +18,7 @@ mod reviewer;
 pub use history::trim_history;
 
 pub use implementer::InlineContextBuilder;
+pub use implementer::history::{HistoryLimits, ToolResult, TurnRecord};
 pub use loader::{BAKED_PROMPTS, PromptError, PromptLoader, baked_prompts};
 
 use std::path::Path;
@@ -128,19 +129,6 @@ pub const CARRIED_PATHS_CAP: usize = 100;
 /// Maximum dropped paths listed in the reviewer prompt; the rest are counted.
 pub const DROPPED_PATHS_CAP: usize = 100;
 
-/// Per-iteration summary. `actions_summary` is capped at
-/// `ITERATION_SUMMARY_CAP` chars (4000) to prevent context blow-up
-/// across long runs.
-#[derive(Debug, Clone)]
-pub struct IterationSummary {
-    pub iteration: u32,
-    pub actions_summary: String,
-}
-
-/// Maximum characters retained from any single `IterationSummary`.
-/// Locked by design doc Phase 2 requirement; tested below.
-pub const ITERATION_SUMMARY_CAP: usize = 4000;
-
 #[derive(Debug, thiserror::Error)]
 pub enum ContextError {
     #[error("context assembly failed: {0}")]
@@ -225,13 +213,15 @@ pub trait ContextBuilder: Send + Sync {
     /// iteration. `tool_schemas` comes from `tools::ToolSchema`
     /// (not `llm::ToolSchema`) — the assembly layer renders the
     /// schemas into the prompt; the LLM transport layer never
-    /// sees raw templates.
+    /// sees raw templates. `limits` bounds the tool output of `history`
+    /// that the prompt repeats; what is cut or left out is named there.
     fn build_for_implementer(
         &self,
         work: &Work,
         worktree_path: &Path,
         tool_schemas: &[ToolSchema],
-        history: &[IterationSummary],
+        history: &[TurnRecord],
+        limits: HistoryLimits,
         state: &StateSummary,
         iteration: u32,
     ) -> Result<AssembledContext, ContextError>;
@@ -285,11 +275,12 @@ impl<C: ContextBuilder + ?Sized> ContextBuilder for std::sync::Arc<C> {
         work: &Work,
         worktree_path: &Path,
         tool_schemas: &[ToolSchema],
-        history: &[IterationSummary],
+        history: &[TurnRecord],
+        limits: HistoryLimits,
         state: &StateSummary,
         iteration: u32,
     ) -> Result<AssembledContext, ContextError> {
-        (**self).build_for_implementer(work, worktree_path, tool_schemas, history, state, iteration)
+        (**self).build_for_implementer(work, worktree_path, tool_schemas, history, limits, state, iteration)
     }
 
     fn build_for_reviewer(

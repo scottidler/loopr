@@ -1,0 +1,361 @@
+# Implementation Notes: The implementer sees the files that it reads
+
+## Phase 1: The history keeps what the agent read
+
+### Design decisions
+- `crates/agents/src/implementer/turns.rs:TurnLog` records each action once for the next prompt and once, uncut, for the transcript. Both the main path and the corrected path go through its `record`.
+- `crates/context/src/implementer/history.rs:ToolResult::new` cuts an output when it is stored, and `select` places the marker. The stored text is its first and last half with nothing between them, so the place of the cut is always the middle.
+- `crates/context/src/implementer/history.rs:select`: sizes are characters, not bytes. The settings are named `-chars`, and a cut then never falls inside a character.
+- A command that ran and exited nonzero counts as a success. So a later failing `cargo test` replaces an older passing one, which is the current truth.
+- `TurnLog::failed_first_try`: a failed action that gets corrected leaves no result, except when it changed in-scope files. Without the exception the old reads of those files would stay.
+- Results without a body are in one list, "Prior Results Not Shown", newest first, across all turns. The limit of 50 covers all of them, also reads of changed files.
+
+### Deviations
+- No type `FileUse`. The phase's bullet names it, but the doc's data model replaced it with `ToolResult.read` and `ToolResult.changed`.
+- One word outside the three crates: `DEFAULT_LIMIT` in `crates/tools/src/builtin/read.rs` is now `pub`. The `call` of a `read` needs the default of the tool, and a second 500 in `agents` could drift.
+- The labels say "changed in iteration N", not "changed in turn N", because the headings in the prompt say "Iteration N".
+- The rule about the same call applies to results of older turns only, as the doc words it. Two equal calls in the last turn both stay.
+- `drop_note_survives_summary_cap_in_next_prompt` is now `drop_note_is_shown_when_a_result_is_cut`, since the summary and its cap are gone.
+
+### Tradeoffs
+- Labels, notes and markers do not count against the limits vs counting them: they are short and bounded, and a small limit must not hide what ran.
+- Paths are cleaned as text vs resolved on disk: a file that is read through a symlink inside the worktree and changed under its real name keeps its old read.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "an empty history counts a left-out result",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "        return history;\n",
+    "new": "        return ShownHistory { unlisted: 1, ..history };\n",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::no_turns_show_nothing"
+    ]
+  },
+  {
+    "break": "a changed file keeps its old read",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "changed_in.insert(path, iteration);",
+    "new": "let _ = (path, iteration);",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::a_read_from_an_older_turn_loses_its_body_when_the_file_changed",
+      "implementer::history::tests::a_read_before_a_change_in_the_same_turn_loses_its_body_and_one_after_it_does_not"
+    ]
+  },
+  {
+    "break": "a failed action is not marked",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "failed: !result.succeeded",
+    "new": "failed: false",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::a_failed_edit_keeps_the_read",
+      "implementer::tests::user_message_renders_iteration_history"
+    ]
+  },
+  {
+    "break": "the smaller results take all the room",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "size.min(left / waiting)",
+    "new": "size.min(left)",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::a_huge_result_does_not_push_out_a_small_one"
+    ]
+  },
+  {
+    "break": "nothing is left over for a bigger result",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "size.min(left / waiting)",
+    "new": "size.min(limit / sizes.len())",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::what_a_small_result_leaves_over_goes_to_a_bigger_one"
+    ]
+  },
+  {
+    "break": "a cut result keeps only its start",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "let head = keep / 2;",
+    "new": "let head = keep;",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::a_cut_result_keeps_its_start_and_end_and_says_what_is_missing",
+      "implementer::history::tests::text_of_many_byte_characters_is_cut_by_characters"
+    ]
+  },
+  {
+    "break": "a whole result gets a marker",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "if kept == self.original_chars {",
+    "new": "if kept > self.original_chars {",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::a_result_at_the_exact_limit_is_whole"
+    ]
+  },
+  {
+    "break": "older results do not use up the room",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "                room -= size;\n",
+    "new": "",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::older_results_are_whole_from_the_newest_until_the_room_is_used"
+    ]
+  },
+  {
+    "break": "there is no room for older results",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "let mut room = limits.older_turns_chars;",
+    "new": "let mut room = 0;",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::a_turn_without_results_pushes_nothing_out"
+    ]
+  },
+  {
+    "break": "an older run of the same call is shown again",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "} else if shown_later.contains(result.call.as_str()) {",
+    "new": "} else if shown_later.len() > 1000 {",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::an_older_result_gives_way_to_a_later_whole_one_of_the_same_call"
+    ]
+  },
+  {
+    "break": "a failed later run hides the older one",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "            if result.succeeded {\n                shown_later",
+    "new": "            if true {\n                shown_later",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::an_older_result_stays_when_the_later_one_was_cut_or_failed"
+    ]
+  },
+  {
+    "break": "more than fifty left-out results are listed",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "const LEFT_OUT_CAP: usize = 50;",
+    "new": "const LEFT_OUT_CAP: usize = 60;",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::zero_for_older_turns_leaves_labels_only_and_counts_past_fifty",
+      "implementer::tests::user_message_lists_the_results_that_it_leaves_out"
+    ]
+  },
+  {
+    "break": "an older result that was cut when stored is shown",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "size == result.original_chars && size <= room",
+    "new": "size <= room",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::a_stored_output_is_cut_to_the_larger_limit_and_still_says_so"
+    ]
+  },
+  {
+    "break": "the fence has a fixed length",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "dynamic_fence(&result.shown(keep))",
+    "new": "format!(\"```\\n{}\\n```\\n\", result.shown(keep))",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::an_output_cannot_close_its_own_fence"
+    ]
+  },
+  {
+    "break": "a label keeps its line breaks and length",
+    "file": "crates/context/src/implementer/history.rs",
+    "old": "label: one_line(label)",
+    "new": "label: label.to_string()",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::history::tests::a_label_is_one_line_of_at_most_200_characters"
+    ]
+  },
+  {
+    "break": "the agent is not told when to read again",
+    "file": "crates/context/prompts/agents/implementer/system.pmt",
+    "old": " Read it again when its output is no longer shown, or when it changed.",
+    "new": "",
+    "run": "cargo test -p context --lib implementer::",
+    "tests": [
+      "implementer::tests::system_prompt_lets_the_agent_read_what_it_cannot_see"
+    ]
+  },
+  {
+    "break": "the cut results are not on the span",
+    "file": "crates/context/src/implementer.rs",
+    "old": "span.record(\"results_cut\", shown.cut_count);",
+    "new": "",
+    "run": "cargo test -p context --test instrumentation",
+    "tests": [
+      "context_smoke_spans_implementer_and_reviewer"
+    ]
+  },
+  {
+    "break": "a parent directory stays in a path",
+    "file": "crates/agents/src/implementer/turns.rs",
+    "old": "plain.pop();",
+    "new": "plain.push(\"..\");",
+    "run": "cargo test -p agents --lib implementer::",
+    "tests": [
+      "implementer::turns::tests::one_file_has_one_name_however_the_agent_wrote_it"
+    ]
+  },
+  {
+    "break": "no offset is another call than offset 0",
+    "file": "crates/agents/src/implementer/turns.rs",
+    "old": "number(\"offset\").unwrap_or(0)",
+    "new": "number(\"offset\").unwrap_or(1)",
+    "run": "cargo test -p agents --lib implementer::",
+    "tests": [
+      "implementer::turns::tests::a_read_call_is_its_path_and_lines_with_the_defaults_filled_in"
+    ]
+  },
+  {
+    "break": "the label of a read does not say read",
+    "file": "crates/agents/src/implementer/turns.rs",
+    "old": "format!(\"read {path}\")",
+    "new": "format!(\"tool {path}\")",
+    "run": "cargo test -p agents --lib implementer::",
+    "tests": [
+      "implementer::turns::tests::labels_say_what_ran",
+      "implementer::tests::a_corrected_read_is_recorded_once_as_a_success"
+    ]
+  },
+  {
+    "break": "a failed write counts as a change",
+    "file": "crates/agents/src/implementer/turns.rs",
+    "old": "Some(FileAccess::Change(path)) if succeeded",
+    "new": "Some(FileAccess::Change(path))",
+    "run": "cargo test -p agents --lib implementer::",
+    "tests": [
+      "implementer::turns::tests::only_a_successful_read_or_change_names_its_file"
+    ]
+  },
+  {
+    "break": "a command that changes files drops no read",
+    "file": "crates/agents/src/implementer/turns.rs",
+    "old": "result.changed.extend(self.in_scope_reads());",
+    "new": "let _ = self.in_scope_reads();",
+    "run": "cargo test -p agents --lib implementer::",
+    "tests": [
+      "implementer::turns::tests::a_command_that_changed_the_scope_changes_every_read_inside_it",
+      "implementer::tests::a_corrected_command_that_changes_a_file_drops_the_old_read"
+    ]
+  },
+  {
+    "break": "every failed first try leaves a result",
+    "file": "crates/agents/src/implementer/turns.rs",
+    "old": "        if scope_changed {\n            self.record",
+    "new": "        if !error.is_empty() {\n            self.record",
+    "run": "cargo test -p agents --lib implementer::",
+    "tests": [
+      "implementer::turns::tests::a_first_try_leaves_a_result_only_when_it_changed_files",
+      "implementer::tests::a_corrected_read_is_recorded_once_as_a_success"
+    ]
+  },
+  {
+    "break": "the transcript repeats earlier turns",
+    "file": "crates/agents/src/implementer/turns.rs",
+    "old": "self.outcomes.clear();",
+    "new": "",
+    "run": "cargo test -p agents --lib implementer::",
+    "tests": [
+      "implementer::turns::tests::outcomes_hold_the_current_turn_uncut_and_in_order"
+    ]
+  },
+  {
+    "break": "a failed correction is recorded as a success",
+    "file": "crates/agents/src/implementer/turns.rs",
+    "old": "self.record(action, false, &error, scope_changed);",
+    "new": "self.record(action, true, &error, scope_changed);",
+    "run": "cargo test -p agents --lib implementer::",
+    "tests": [
+      "implementer::tests::a_correction_that_fails_too_is_shown_as_failed"
+    ]
+  },
+  {
+    "break": "the note about dropped arrays is not recorded",
+    "file": "crates/agents/src/implementer.rs",
+    "old": "log.note(format_drop_note(&dropped));",
+    "new": "let _ = format_drop_note(&dropped);",
+    "run": "cargo test -p agents --lib implementer::",
+    "tests": [
+      "implementer::tests::drop_note_is_shown_when_a_result_is_cut"
+    ]
+  },
+  {
+    "break": "the last turn has the old size",
+    "file": "crates/agents/src/config.rs",
+    "old": "latest_turn_chars: 100_000,",
+    "new": "latest_turn_chars: 4_000,",
+    "run": "cargo test -p agents --lib implementer::",
+    "tests": [
+      "implementer::tests::large_reads_reach_the_next_turn",
+      "implementer::tests::large_reads_over_the_old_turn_size",
+      "implementer::tests::large_reads_lead_to_an_edit"
+    ]
+  },
+  {
+    "break": "the last turn has 50,000 characters",
+    "file": "crates/agents/src/config.rs",
+    "old": "latest_turn_chars: 100_000,",
+    "new": "latest_turn_chars: 50_000,",
+    "run": "cargo test -p agents --lib implementer::",
+    "tests": [
+      "implementer::tests::large_reads_over_the_old_turn_size"
+    ]
+  },
+  {
+    "break": "older turns are never shown",
+    "file": "crates/agents/src/config.rs",
+    "old": "older_turns_chars: 100_000,",
+    "new": "older_turns_chars: 0,",
+    "run": "cargo test -p agents --lib implementer::",
+    "tests": [
+      "implementer::tests::large_reads_survive_a_small_turn"
+    ]
+  },
+  {
+    "break": "the configured size is ignored",
+    "file": "crates/agents/src/config.rs",
+    "old": "latest_turn_chars: self.latest_turn_chars,",
+    "new": "latest_turn_chars: 100_000 + 0 * self.latest_turn_chars,",
+    "run": "cargo test -p agents --lib implementer::",
+    "tests": [
+      "implementer::tests::the_configured_limit_changes_the_next_prompt"
+    ]
+  },
+  {
+    "break": "any size of the last turn is accepted",
+    "file": "crates/agents/src/config.rs",
+    "old": "self.latest_turn_chars < MIN_LATEST_TURN_CHARS",
+    "new": "self.latest_turn_chars < MIN_LATEST_TURN_CHARS / 4",
+    "run": "cargo test -p agents --lib config::",
+    "tests": [
+      "config::tests::validate_refuses_a_latest_turn_that_shows_too_little"
+    ]
+  },
+  {
+    "break": "both limits come from one key",
+    "file": "crates/agents/src/config.rs",
+    "old": "older_turns_chars: self.older_turns_chars,",
+    "new": "older_turns_chars: self.latest_turn_chars,",
+    "run": "cargo test -p agents --lib config::",
+    "tests": [
+      "config::tests::history_limits_come_from_the_kebab_case_keys"
+    ]
+  }
+]
+```
