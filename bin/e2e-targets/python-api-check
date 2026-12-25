@@ -39,7 +39,7 @@ run_contract() {
     : > "${suite}/pytest.ini"
     # The target's pytest config and conftest.py stay out of reach.
     local pytest=(env "PYTHONPATH=${app}" "${WORK}/venv/bin/pytest"
-        -c "${suite}/pytest.ini" --rootdir "${suite}" --noconftest -p no:cacheprovider
+        -c "${suite}/pytest.ini" --rootdir "${suite}" --noconftest --color=no -p no:cacheprovider
         "${suite}/test_contract.py")
 
     collected="$(cd "${app}" && "${pytest[@]}" --collect-only -q 2>&1)" \
@@ -54,9 +54,12 @@ run_contract() {
     case "${rc}" in
         0) ;;
         1)
+            local before=${#FAILURES[@]}
             while read -r name; do
                 fail "contract: ${name}"
             done < <(sed -nE 's/^(FAILED|ERROR) [^ ]*::([A-Za-z0-9_]+).*/\2/p' <<<"${output}" | sort -u)
+            # A red suite is a failure even when no test name can be read.
+            if [[ ${#FAILURES[@]} -eq "${before}" ]]; then fail "contract: the suite is red"; fi
             ;;
         *) die "the contract suite exited ${rc}" ;;
     esac
@@ -231,6 +234,9 @@ self_test() {
         "FAIL: bite: suite stays green when PUT /bookmarks/{id} returns 500" \
         "FAIL: bite: suite stays green when DELETE /bookmarks/{id} returns 500"
     expect "nullable tags names the contract test" 1 "${repos}/nullable" HEAD \
+        "FAIL: contract: test_tags_default_empty" \
+        "FAIL: contract: test_schema"
+    FORCE_COLOR=1 expect "colored pytest output still names the contract test" 1 "${repos}/nullable" HEAD \
         "FAIL: contract: test_tags_default_empty" \
         "FAIL: contract: test_schema"
     expect "a main.py that raises on import exits 1" 1 "${repos}/raises" HEAD \
