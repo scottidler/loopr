@@ -326,6 +326,9 @@ fn system_prompt_states_the_evidence_rule() {
         // How a recorded run is judged.
         "Judge a recorded run by its command text",
         "A command that prints success without exercising the code covers nothing",
+        "When the Work has Allowed Files, it also drops the earlier runs",
+        "A command that tests and then edits",
+        "When the Work has no Allowed Files, the harness does not see a change made through `bash`",
         "makes every run before it stale",
         // Every request is satisfiable inside the Work's scope.
         "Never ask for a file outside Allowed Files",

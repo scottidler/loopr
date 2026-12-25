@@ -161,7 +161,8 @@ fn system_prompt_forbids_masked_exits_and_bash_file_writes() {
             "`cmd | tail`, `cmd | head`, `cmd || true` and `cmd; echo done`",
             "Do not write files through `bash`",
             "Use the `write` and `edit` tools",
-            "makes your earlier runs stale for the reviewer",
+            "makes your earlier runs stale",
+            "the harness drops them when the file is in Allowed Files",
         ],
     );
 }

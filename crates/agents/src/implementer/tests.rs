@@ -529,8 +529,19 @@ fn bash(command: &str) -> String {
 /// Run one attempt over scripted replies (each a list of actions) and
 /// return the Bundle as persisted.
 async fn persisted_bundle(replies: Vec<Vec<String>>, config: ImplementerConfig) -> domain::Bundle {
-    let (_dir, repo, base) = init_repo();
-    let work = make_work();
+    scoped_bundle(&[], replies, config).await
+}
+
+/// `persisted_bundle` for a Work with the given Allowed Files, on a repo that
+/// ignores `*.log`.
+async fn scoped_bundle(scope: &[&str], replies: Vec<Vec<String>>, config: ImplementerConfig) -> domain::Bundle {
+    let (_dir, repo, _) = init_repo();
+    std::fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+    run(&repo, &["add", "-A"]);
+    run(&repo, &["commit", "-q", "-m", "ignore logs", "--no-gpg-sign"]);
+    let base = run_capture(&repo, &["rev-parse", "HEAD"]);
+    let mut work = make_work();
+    work.files = scope.iter().map(|s| s.to_string()).collect();
     let wt = fake_worktree(&repo, &base, work.id.clone());
     let deps = Deps {
         llm: FakeLlm::new(replies.iter().map(|r| format!("[{}]", r.join(","))).collect()),
@@ -640,4 +651,77 @@ async fn force_proposed_bundle_records_the_dropped_paths() {
     let bundle = run_implementer(&work, &wt, &deps).await.unwrap();
     assert!(bundle.force_proposed);
     assert_eq!(bundle.dropped_paths, vec!["stray.txt"]);
+}
+
+// ---------------------------------------------------------------------------
+// A `bash` call that changes an in-scope file makes earlier runs stale.
+// ---------------------------------------------------------------------------
+
+const SRC_WRITE: &str = r#"{"type":"run_tool","tool":"write","input":{"path":"src/a.txt","content":"new\n"}}"#;
+
+fn commands(bundle: &domain::Bundle) -> Vec<&str> {
+    bundle.recorded_runs.runs.iter().map(|r| r.command.as_str()).collect()
+}
+
+/// Write `src/a.txt`, run `echo early`, then `command`, then propose.
+async fn runs_after(scope: &[&str], command: &str) -> Vec<String> {
+    let replies = vec![
+        vec![SRC_WRITE.into(), bash("echo early"), bash(command)],
+        vec![PROPOSE.into()],
+    ];
+    let bundle = scoped_bundle(scope, replies, ImplementerConfig::default()).await;
+    commands(&bundle).iter().map(|c| c.to_string()).collect()
+}
+
+#[tokio::test]
+async fn bash_edit_clears_earlier_runs() {
+    let sed = "sed -i s/initial/changed/ README.md";
+    let replies = vec![vec![bash("echo early"), bash(sed)], vec![PROPOSE.into()]];
+    let bundle = scoped_bundle(&["README.md"], replies, ImplementerConfig::default()).await;
+    assert_eq!(commands(&bundle), vec![sed]);
+    assert_eq!(bundle.recorded_runs.dropped, 0);
+}
+
+#[tokio::test]
+async fn read_only_bash_keeps_earlier_runs() {
+    let kept = runs_after(&["src/"], "cat src/a.txt").await;
+    assert_eq!(kept, vec!["echo early", "cat src/a.txt"]);
+}
+
+#[tokio::test]
+async fn bash_change_to_an_ignored_file_keeps_earlier_runs() {
+    let kept = runs_after(&["src/"], "echo noise > src/out.log").await;
+    assert_eq!(kept, vec!["echo early", "echo noise > src/out.log"]);
+}
+
+#[tokio::test]
+async fn bash_change_outside_the_scope_keeps_earlier_runs() {
+    let kept = runs_after(&["src/"], "echo x >> README.md").await;
+    assert_eq!(kept, vec!["echo early", "echo x >> README.md"]);
+}
+
+#[tokio::test]
+async fn file_created_in_a_scoped_directory_clears_earlier_runs() {
+    let kept = runs_after(&["src/"], "touch src/b.txt").await;
+    assert_eq!(kept, vec!["touch src/b.txt"]);
+}
+
+#[tokio::test]
+async fn work_without_a_scope_keeps_runs_across_a_bash_edit() {
+    let kept = runs_after(&[], "echo x >> README.md").await;
+    assert_eq!(kept, vec!["echo early", "echo x >> README.md"]);
+}
+
+#[tokio::test]
+async fn corrected_bash_edit_also_clears_earlier_runs() {
+    let bad_edit =
+        r#"{"type":"run_tool","tool":"edit","input":{"path":"README.md","old_string":"absent","new_string":"x"}}"#;
+    let sed = "sed -i s/initial/changed/ README.md";
+    let replies = vec![
+        vec![bash("echo early"), bad_edit.to_string()],
+        vec![bash(sed)],
+        vec![PROPOSE.into()],
+    ];
+    let bundle = scoped_bundle(&["README.md"], replies, ImplementerConfig::default()).await;
+    assert_eq!(commands(&bundle), vec![sed]);
 }

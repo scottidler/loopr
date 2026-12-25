@@ -37,6 +37,14 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 - `run_reviewer` holds the check outcomes as one ordered list (`ExecutedChecks`): `Check N` in the prompt is `outcomes[N - 1]`, and its `CheckRun` id is `run_ids[N - 1]`.
 - `Bundle.dropped_paths` holds the paths that `propose_bundle` and `force_propose` left uncommitted as out of scope, without the harness's `.loopr/taskstore/` (`scope::recorded_dropped_paths`).
 
+## Stale runs
+
+`RunLog` holds only the runs made since the last file change. A successful `write` or `edit` empties it. So does a `bash` call that changes an in-scope file, except that the call's own run is kept: `run_implementer` takes a `ScopeSnapshot` (`evidence/snapshot.rs`) before and after it. Both reset the "not shown" count.
+
+- The snapshot covers `git ls-files -co --exclude-standard`, filtered by `scope::partition_by_scope`: content, executable bit and symlink target text. Ignored files do not count. A submodule or nested repository is not read.
+- A snapshot that fails counts as a change.
+- A Work with no scope is not hashed, and a command left in the background can write after the second snapshot. The reviewer prompt covers the first, nothing covers the second.
+
 ## Evidence on accept
 
 `reviewer/citation.rs`, used by `run_reviewer` and nowhere else. An `accept` stands only when every criterion of the Work has exactly one `evidence` entry, and every run or check it cites was shown to the reviewer, exited 0 and did not time out.
@@ -110,7 +118,7 @@ The acceptance test `tests/instrumentation.rs::agents_smoke_spans_lifeguard_esca
 - `lifeguard.record_parse_failure` -> `debug!("lifeguard: parse failure recorded", consecutive_parse_failures, max_parse_failures)`.
 - `parse_actions` -> `debug!("parse: actions parsed", action_count, path)` on the success branch. It returns the drop report and never warns about it: its span closes on return.
 - A reply holding more than one action array -> one `warn!` from the caller, with `iteration`, `dropped_arrays`, `dropped_actions`, `dropped_kinds`: `implementer: later action arrays in reply were not executed` (`run_implementer`, under its `work_id` span) and `director: later action arrays in reply were not executed` (`run_director_inner`, plus `plan_id`).
-- `RunLog` (`src/evidence.rs`), under `run_implementer`'s span -> `debug!("evidence: bash run recorded", exit_code, timed_out, recorded_runs, dropped_runs)` per kept run, `debug!("evidence: file write cleared recorded runs", tool, cleared_runs)` when a successful `write` or `edit` empties the list, and one `warn!` (`evidence: ... run not recorded`) when a bash call or its result cannot be read. The list lands on `Bundle.recorded_runs`.
+- `RunLog` (`src/evidence.rs`), under `run_implementer`'s span -> `debug!("evidence: bash run recorded", exit_code, timed_out, recorded_runs, dropped_runs)` per kept run, `debug!("evidence: file change cleared recorded runs", tool, cleared_runs)` when a successful `write` or `edit`, or a `bash` call that changed an in-scope file, empties the list, `warn!("evidence: hashing the in-scope files failed; counting them as changed")`, and one `warn!` (`evidence: ... run not recorded`) when a bash call or its result cannot be read. The list lands on `Bundle.recorded_runs`.
 - `dispatch_action` / `commit_changes` / `commit_partial_for_inspection` / `propose_bundle` -> one `debug!` per success path; `propose_bundle` emits the canonical `info!("implementer produced bundle", paths_added, paths_modified, paths_deleted, patch_id, diff_bytes, ...)` (Phase 6).
 - `run_reviewer` -> per-criterion `debug!(target: "reviewer.ac", criterion_id, criterion, status, evidence)` (on an accept, `evidence` is the resolved citation) plus `info!("reviewer: ac roll-up", ac_count, ac_met, ac_unmet)` (Phase 8 of `docs/design/2026-07-11-verified-swarm.md` re-keyed these on the criterion's stable `id` — dropping the Phase-5 fuzzy word-matcher — and collapsed status to `met`/`unmet`; `evaluate_and_emit_criteria` returns the `Vec<CriterionResult>` that Phase 11 now persists onto the `Review` record). `run_reviewer` also emits `info!("reviewer: Review record persisted", review_id, round, verdict)` (Phase 11) after appending one `Review` row per round through the `store::ReviewSink`. An accept without valid evidence logs `warn!("reviewer: accept without valid evidence", requeries, gaps)` per reply, and `warn!("reviewer: accept without valid evidence converted to ChangeRequested", gap_count, gaps)` on conversion.
 - `director.accept_bundle` -> `info!` routing event per AcceptBundle action (Phase 7).

@@ -28,7 +28,7 @@ use worktree::Worktree;
 use crate::action::AgentAction;
 use crate::config::ImplementerConfig;
 use crate::dispatch::{ActionResult, CommitContext, DispatchError, ToolExecutor, dispatch_action};
-use crate::evidence::RunLog;
+use crate::evidence::{RunLog, ScopeSnapshot};
 use crate::lifeguard::{Decision, Lifeguard};
 use crate::parse::{DropReport, parse_actions, parse_one};
 use crate::retry::{RetryPolicy, with_llm_retry};
@@ -411,8 +411,7 @@ where
                 );
                 return Err(ImplementerError::EscalationNeeded(reason));
             }
-            let result = dispatch_action(action.clone(), work, worktree, &deps.tools, &commit_ctx).await?;
-            run_log.observe(&action, &result);
+            let result = dispatch_observed(&action, work, worktree, &deps.tools, &commit_ctx, &mut run_log).await?;
             match result {
                 ActionResult::BundleCreated { mut bundle, dropped } => {
                     bundle.model = last_response_model.clone();
@@ -523,8 +522,8 @@ where
                     match parse_one(&corrected_raw) {
                         Ok(corrected) => {
                             let corrected_result =
-                                dispatch_action(corrected.clone(), work, worktree, &deps.tools, &commit_ctx).await?;
-                            run_log.observe(&corrected, &corrected_result);
+                                dispatch_observed(&corrected, work, worktree, &deps.tools, &commit_ctx, &mut run_log)
+                                    .await?;
                             match corrected_result {
                                 ActionResult::BundleCreated { mut bundle, dropped } => {
                                     bundle.model = last_response_model.clone();
@@ -648,6 +647,33 @@ where
 
     // Iteration cap: force-propose path.
     force_propose(work, worktree, deps, &commit_ctx, run_log).await
+}
+
+/// `dispatch_action` plus the run log. A `bash` call is bracketed by hashes of
+/// the in-scope files, because it can change one without `write` or `edit`.
+async fn dispatch_observed<T: ToolExecutor>(
+    action: &AgentAction,
+    work: &Work,
+    worktree: &Worktree,
+    tools: &T,
+    commit_ctx: &CommitContext,
+    run_log: &mut RunLog,
+) -> Result<ActionResult, DispatchError> {
+    let is_bash = matches!(action, AgentAction::RunTool { tool, .. } if tool == "bash");
+    let before = if is_bash {
+        Some(ScopeSnapshot::take(worktree.path(), &work.files).await)
+    } else {
+        None
+    };
+    let result = dispatch_action(action.clone(), work, worktree, tools, commit_ctx).await?;
+    let changed_files = match before {
+        Some(before) => ScopeSnapshot::take(worktree.path(), &work.files)
+            .await
+            .changed_since(&before),
+        None => false,
+    };
+    run_log.observe(action, &result, changed_files);
+    Ok(result)
 }
 
 /// Force-propose path: the LLM produced parseable actions but never

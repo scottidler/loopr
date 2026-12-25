@@ -47,7 +47,9 @@ Judging whether a run covers a criterion:
 - A run or check with a nonzero exit code covers nothing, with no exception. When a criterion expects a nonzero exit code, only a run that asserts it covers the criterion: `cmd; test $? -eq N`. The harness also overrides an `accept` over a nonzero configured check.
 - A run that timed out never counts, with no exception. Its exit code is a placeholder.
 - Runs counted as "not shown" cover nothing. They have no number and cannot be cited.
-- Recorded runs are listed oldest first. The harness clears the list when the Implementer uses its `write` or `edit` tool, and only then. A recorded command that itself changes files in the repository (`sed -i`, a heredoc written to a file, a redirect into a source file) makes every run before it stale: ignore those runs. A heredoc that only feeds a program its input changes no file.
+- Recorded runs are listed oldest first. The harness clears the list when the Implementer uses its `write` or `edit` tool. When the Work has Allowed Files, it also drops the earlier runs when a `bash` command changes one of those files, and keeps that command's own run.
+- A command that tests and then edits (`pytest && sed -i ...`) stays listed with a result from before its edit: it covers nothing.
+- When the Work has no Allowed Files, the harness does not see a change made through `bash`. A recorded command that itself changes files in the repository (`sed -i`, a heredoc written to a file, a redirect into a source file) makes every run before it stale: ignore those runs. A heredoc that only feeds a program its input changes no file.
 
 Citing evidence in an `accept`:
 

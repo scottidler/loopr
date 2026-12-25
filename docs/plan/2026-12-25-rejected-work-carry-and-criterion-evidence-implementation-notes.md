@@ -300,3 +300,46 @@
   {"break": "a Done written by the operator is not finished", "file": "crates/loopr/src/transport/handler.rs", "old": "if work.status == domain::WorkStatus::Done && prior_status", "new": "if work.status == domain::WorkStatus::Draft && prior_status", "run": "cargo test -p loopr --lib work_override", "tests": ["transport::handler::tests::work_override_to_done_completes_the_plan"]}
 ]
 ```
+
+## Phase 6: File changes through `bash` clear earlier runs
+### Design decisions
+- The hashing is its own module, `crates/agents/src/evidence/snapshot.rs:ScopeSnapshot`: `Unscoped`, `Hashed`, `Failed`. `implementer.rs:dispatch_observed` takes one before and one after each `bash` call, and both dispatch sites (first and corrected action) go through it.
+- The clear is the one `write` and `edit` use, `evidence.rs:RunLog::clear`, and it runs before the current run is recorded. So the "older run(s) not shown" count restarts at zero, as it does after a `write`: that line means runs cut by the count cap, and a stale run is not shown for another reason.
+- A change clears the earlier runs also when the `bash` call itself came back as an error: `evidence.rs:RunLog::observe`. There is then no run of its own to keep.
+- No new dependency: `sha2` is already in `agents`.
+- One digest covers, per in-scope path in sorted order, the path, a kind, the executable bit and the content. The index is left out, so `git add` or `git rm --cached` alone changes nothing: `snapshot.rs:digest_files`.
+- A path that `ls-files -c` lists but that is gone (deleted, or under a directory that became a file) is skipped, so a deletion changes the digest and is not a failure.
+- A symlink is hashed as its target text and never followed.
+- A submodule, a nested repository or a FIFO is hashed by path and kind alone. Reading a FIFO would block.
+- An in-scope path that is not UTF-8 makes the snapshot `Failed`. Such a path outside the scope is ignored.
+- Files are hashed in `spawn_blocking`, in 64 KiB reads.
+
+### Deviations
+- The implementer prompt changed too, although the doc names only the reviewer prompt. Its sentence about a file changed through `bash` now says that the harness drops the earlier runs when the Work has Allowed Files, and that the reviewer ignores them when it has none.
+
+### Tradeoffs
+- A submodule or nested repository as "not read" vs as a hashing failure: a failure would clear the runs on every `bash` call of a Work whose scope holds one. The cost is that a `bash` edit inside it goes unseen.
+- Hashing the content of every in-scope file on each call vs comparing size and mtime: an edit of the same size within the mtime granularity must still count.
+
+### Open questions
+- A command that a `bash` call leaves running in the background can write after the second snapshot. Not solved here.
+
+### Tests proven to fail
+
+```bite
+[
+  {"break": "a bash change clears nothing", "file": "crates/agents/src/implementer.rs", "old": "run_log.observe(action, &result, changed_files);", "new": "run_log.observe(action, &result, false);", "run": "cargo test -p agents --lib implementer::tests", "tests": ["implementer::tests::bash_edit_clears_earlier_runs", "implementer::tests::file_created_in_a_scoped_directory_clears_earlier_runs", "implementer::tests::corrected_bash_edit_also_clears_earlier_runs"]},
+  {"break": "every bash call counts as a change", "file": "crates/agents/src/implementer.rs", "old": "run_log.observe(action, &result, changed_files);", "new": "run_log.observe(action, &result, is_bash);", "run": "cargo test -p agents --lib implementer::tests", "tests": ["implementer::tests::read_only_bash_keeps_earlier_runs", "implementer::tests::bash_change_to_an_ignored_file_keeps_earlier_runs", "implementer::tests::bash_change_outside_the_scope_keeps_earlier_runs", "implementer::tests::work_without_a_scope_keeps_runs_across_a_bash_edit"]},
+  {"break": "a failed bash call that changed files keeps the runs", "file": "crates/agents/src/evidence.rs", "old": "if changed_files {", "new": "if changed_files && matches!(result, ActionResult::ToolOutput(_)) {", "run": "cargo test -p agents --lib evidence::", "tests": ["evidence::tests::a_bash_call_that_changed_files_clears_even_when_it_failed"]},
+  {"break": "files outside the scope are hashed", "file": "crates/agents/src/evidence/snapshot.rs", "old": "let (mut in_scope, _) = scope::partition_by_scope(&listed, scope_files);", "new": "let (mut in_scope, _) = scope::partition_by_scope(&listed, &[]);", "run": "cargo test -p agents --lib evidence::", "tests": ["evidence::snapshot::tests::untouched_files_and_the_index_are_not_a_change"]},
+  {"break": "content is not hashed", "file": "crates/agents/src/evidence/snapshot.rs", "old": "all.update(digest_content(&full)?);", "new": "all.update([0u8; 32]);", "run": "cargo test -p agents --lib evidence::", "tests": ["evidence::snapshot::tests::new_content_is_a_change"]},
+  {"break": "a deleted file is a hashing failure", "file": "crates/agents/src/evidence/snapshot.rs", "old": "=> continue,", "new": "=> return Err(e),", "run": "cargo test -p agents --lib evidence::", "tests": ["evidence::snapshot::tests::deleting_a_tracked_file_is_a_change"]},
+  {"break": "the executable bit is not hashed", "file": "crates/agents/src/evidence/snapshot.rs", "old": "{ b\"f\" } else { b\"x\" }", "new": "{ b\"f\" } else { b\"f\" }", "run": "cargo test -p agents --lib evidence::", "tests": ["evidence::snapshot::tests::the_executable_bit_is_a_change"]},
+  {"break": "a link target is not hashed", "file": "crates/agents/src/evidence/snapshot.rs", "old": "all.update(std::fs::read_link(&full)?.as_os_str().as_bytes());", "new": "std::fs::read_link(&full)?;", "run": "cargo test -p agents --lib evidence::", "tests": ["evidence::snapshot::tests::a_symlink_is_hashed_by_its_target_text"]},
+  {"break": "two failed snapshots compare as unchanged", "file": "crates/agents/src/evidence/snapshot.rs", "old": "matches!(self, Self::Failed) || matches!(before, Self::Failed) || self != before", "new": "self != before", "run": "cargo test -p agents --lib evidence::", "tests": ["evidence::snapshot::tests::a_failed_snapshot_counts_as_a_change"]},
+  {"break": "an unreadable file is hashed as empty", "file": "crates/agents/src/evidence/snapshot.rs", "old": "all.update(digest_content(&full)?);", "new": "all.update(digest_content(&full).unwrap_or_default());", "run": "cargo test -p agents --lib evidence::", "tests": ["evidence::snapshot::tests::an_unreadable_file_is_a_failed_snapshot"]},
+  {"break": "an empty scope is a failed snapshot", "file": "crates/agents/src/evidence/snapshot.rs", "old": "return Self::Unscoped;", "new": "return Self::Failed;", "run": "cargo test -p agents --lib evidence::", "tests": ["evidence::snapshot::tests::an_empty_scope_is_not_hashed"]},
+  {"break": "the reviewer is not told about a command that tests and then edits", "file": "crates/context/prompts/agents/reviewer/system.pmt", "old": "A command that tests and then edits", "new": "A command", "run": "cargo test -p context --lib system_prompt", "tests": ["reviewer::tests::system_prompt_states_the_evidence_rule"]},
+  {"break": "the implementer is not told that the harness drops runs", "file": "crates/context/prompts/agents/implementer/system.pmt", "old": "the harness drops them when the file is in Allowed Files", "new": "nothing happens", "run": "cargo test -p context --lib system_prompt", "tests": ["implementer::tests::system_prompt_forbids_masked_exits_and_bash_file_writes"]}
+]
+```

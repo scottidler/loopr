@@ -34,7 +34,7 @@ The harness records the `bash` commands you run after your last file write, with
 - When a criterion names a specific command, run that command. A different passing suite does not cover it. `cmd; test $? -eq N` counts as running `cmd`.
 - A run that exits nonzero or times out is not evidence, whatever the criterion says. When a criterion expects a nonzero exit code, assert it in the command: `cmd; test $? -eq 2` exits 0 only when `cmd` exited 2.
 - Do not mask the exit status. Commands run under `sh -c` with no pipefail, so `cmd | tail`, `cmd | head`, `cmd || true` and `cmd; echo done` can report exit 0 when `cmd` failed. Run the command bare. The one exception is `cmd; test $? -eq N`, with the test directly after the command and no pipe in `cmd`.
-- Do not write files through `bash` (`sed -i`, a redirect, a heredoc written to a file). Use the `write` and `edit` tools. A file changed through `bash` makes your earlier runs stale for the reviewer. If a command did change a file, for example a formatter, run your verification again after it.
+- Do not write files through `bash` (`sed -i`, a redirect, a heredoc written to a file). Use the `write` and `edit` tools. A file changed through `bash` makes your earlier runs stale: the harness drops them when the file is in Allowed Files, keeping only the run of the command that changed it, and the reviewer ignores them when the Work has no Allowed Files. If a command did change a file, for example a formatter, run your verification again after it.
 
 ## Work carried from a prior attempt
 

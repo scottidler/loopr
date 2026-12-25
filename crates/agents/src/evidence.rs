@@ -1,6 +1,11 @@
-//! `RunLog`: the `bash` runs an implementer attempt made since its last
-//! successful file write. The harness decides what "after the last write"
-//! means; the model never reports it.
+//! `RunLog`: the `bash` runs an implementer attempt made since its last file
+//! change: a successful `write` or `edit`, or a `bash` call that changed an
+//! in-scope file. The harness decides what "after the last change" means; the
+//! model never reports it.
+
+mod snapshot;
+
+pub(crate) use snapshot::ScopeSnapshot;
 
 use std::collections::VecDeque;
 
@@ -32,11 +37,18 @@ pub(crate) struct RunLog {
 }
 
 impl RunLog {
-    /// Feed one dispatched action and its result. A failed tool call
-    /// (`ActionResult::Error`) changed no file and has no exit code, so it
-    /// neither clears nor records.
-    pub(crate) fn observe(&mut self, action: &AgentAction, result: &ActionResult) {
-        let (AgentAction::RunTool { tool, input }, ActionResult::ToolOutput(output)) = (action, result) else {
+    /// Feed one dispatched action and its result. `changed_files` says a
+    /// `bash` call changed an in-scope file: the earlier runs go, its own run
+    /// stays. A failed tool call (`ActionResult::Error`) has no exit code, so
+    /// it records nothing, and a failed `write` or `edit` changed no file.
+    pub(crate) fn observe(&mut self, action: &AgentAction, result: &ActionResult, changed_files: bool) {
+        let AgentAction::RunTool { tool, input } = action else {
+            return;
+        };
+        if changed_files {
+            self.clear(tool);
+        }
+        let ActionResult::ToolOutput(output) = result else {
             return;
         };
         match tool.as_str() {
@@ -51,7 +63,7 @@ impl RunLog {
             debug!(
                 tool,
                 cleared_runs = self.runs.len(),
-                "evidence: file write cleared recorded runs"
+                "evidence: file change cleared recorded runs"
             );
         }
         *self = Self::default();
