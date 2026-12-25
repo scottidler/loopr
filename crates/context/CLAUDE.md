@@ -15,10 +15,10 @@ Prompt assembly — the single source of truth for rendering `domain` records, p
 - `implementer/history.rs`: what the Implementer sees of its earlier turns. `select` is a pure function over `TurnRecord`s and `HistoryLimits`; its rules:
   - The latest turn shares `latest_turn_chars` fairly. A cut result keeps its start and its end, with a marker between them.
   - Older results are shown whole or not at all, newest first, within `older_turns_chars`.
-  - A read of a file that changed later is never shown. `write` has no version check, so a write from the old copy would undo the change.
-  - An older result gives way to a later one with the same `call` only when that one succeeded and is shown whole.
+  - The output of a `read` whose `FileRead.changed` is set is never shown. `write` has no version check, so a write from the old copy would undo the change. `agents` compares the files with the disk and sets the flag; this crate does no disk access. Text that came from a command, such as `cat`, is not checked, and the system prompt says so.
+  - An older result gives way to a later one with the same `call` only when that one succeeded and is shown whole. A command that timed out did not succeed.
   - What is left out is listed by label under "Prior Results Not Shown", up to `LEFT_OUT_CAP`, then counted. Nothing disappears without a word.
-  - Notes, labels and markers do not count against the limits. Sizes are characters, not bytes.
+  - Notes, labels and markers do not count against the limits, so whoever writes a note bounds it (`list_paths` in `agents`). Sizes are characters, not bytes.
 - `StateSummary`: what a retry is told. `rejected_bundle_reason` renders as "Prior Bundle Did Not Pass", `prior_work` as "Prior Attempt's Work" (the carried paths, capped at `CARRIED_PATHS_CAP`, or the reason nothing was carried). The user message holds these facts; the rule for carried work is in the implementer's system prompt.
 
 ## Out of scope

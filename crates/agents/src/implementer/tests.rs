@@ -740,7 +740,7 @@ async fn corrected_bash_edit_also_clears_earlier_runs() {
 // What the next prompt shows of the files that the agent read.
 // ---------------------------------------------------------------------------
 
-/// Answers each call from the turn's prompt and keeps every prompt.
+/// Answers each call from the text of its messages, and keeps that text.
 struct PromptLlm<F> {
     reply: F,
     prompts: Mutex<Vec<String>>,
@@ -763,12 +763,14 @@ impl<F: Fn(usize, &str) -> String + Send + Sync> LlmClient for PromptLlm<F> {
         messages: &[Message],
         _model: Option<&str>,
     ) -> Result<(String, Usage), LlmError> {
-        let Some(llm::MessageContent::Text { text }) = messages[0].content.first() else {
-            panic!("the prompt is not text");
-        };
+        let texts = messages.iter().flat_map(|m| &m.content).map(|content| match content {
+            llm::MessageContent::Text { text } => text.as_str(),
+            other => panic!("not text: {other:?}"),
+        });
+        let text = texts.collect::<Vec<_>>().join("\n");
         let mut prompts = self.prompts.lock().unwrap();
         prompts.push(text.clone());
-        Ok(((self.reply)(prompts.len(), text), Usage::default()))
+        Ok(((self.reply)(prompts.len(), &text), Usage::default()))
     }
 }
 
@@ -1008,7 +1010,7 @@ async fn a_corrected_command_that_changes_a_file_drops_the_old_read() {
         let prompt = &prompts[3];
         assert_eq!(!prompt.contains(README_SHOWN), dropped, "{command}: {prompt}");
         assert_eq!(
-            prompt.contains("- read README.md (iteration 1: changed in iteration 2, read it again if you need it)"),
+            prompt.contains("- read README.md (iteration 1: changed after this read, read it again if you need it)"),
             dropped,
             "{command}: {prompt}"
         );
@@ -1031,4 +1033,203 @@ async fn the_configured_limit_changes_the_next_prompt() {
     );
     assert!(prompt.contains("// start of src/walker.rs") && prompt.contains("// end of src/walker.rs"));
     assert!(!prompt.contains(&middle_line("src/walker.rs")));
+}
+
+const OLD_README: &str = "- read README.md (iteration 1: changed after this read, read it again if you need it)";
+
+/// The prompt after a turn that reads `path` and a turn that does `actions`.
+async fn prompt_after(repo: &Path, scope: &[&str], path: &str, actions: &[String]) -> String {
+    let base = run_capture(repo, &["rev-parse", "HEAD"]);
+    let mut work = make_work();
+    work.files = scope.iter().map(|s| s.to_string()).collect();
+    let wt = fake_worktree(repo, &base, work.id.clone());
+    let read = serde_json::json!([{"type": "run_tool", "tool": "read", "input": {"path": path}}]).to_string();
+    let replies = [
+        read,
+        format!("[{}]", actions.join(",")),
+        r#"[{"type":"need_help","reason":"stop"}]"#.to_string(),
+    ];
+    let config = ImplementerConfig::default();
+    let (_, mut prompts) = attempt(&work, &wt, config, |n, _| replies[n - 1].clone()).await;
+    assert_eq!(prompts.len(), 3);
+    prompts.pop().unwrap()
+}
+
+#[tokio::test]
+async fn a_changed_file_is_noticed_whatever_changed_it() {
+    let sed = "sed -i s/initial/changed/ README.md";
+    let edit =
+        r#"{"type":"run_tool","tool":"edit","input":{"path":"alias.md","old_string":"initial","new_string":"x"}}"#;
+    let back = format!("{sed}; sed -i s/changed/initial/ README.md");
+    for (case, scope, action, old) in [
+        ("out of scope", vec!["src/"], bash(sed), true),
+        ("no scope", vec![], bash(sed), true),
+        (
+            "ignored by git",
+            vec!["README.md"],
+            bash(&format!(
+                "echo README.md > .gitignore; git rm -q --cached README.md; {sed}"
+            )),
+            true,
+        ),
+        ("through a symlink", vec![], edit.to_string(), true),
+        ("deleted", vec![], bash("rm README.md"), true),
+        ("changed and put back", vec!["README.md"], bash(&back), false),
+        ("another file", vec![], bash("echo x > other.md"), false),
+    ] {
+        let (_dir, repo, _) = init_repo();
+        std::os::unix::fs::symlink("README.md", repo.join("alias.md")).unwrap();
+        run(&repo, &["add", "-A"]);
+        run(&repo, &["commit", "-q", "-m", "alias", "--no-gpg-sign"]);
+        let prompt = prompt_after(&repo, &scope, "README.md", &[action]).await;
+        assert_eq!(prompt.contains(OLD_README), old, "{case}: {prompt}");
+        assert_eq!(!prompt.contains(README_SHOWN), old, "{case}: {prompt}");
+    }
+}
+
+#[tokio::test]
+async fn a_commit_hook_that_changes_a_file_makes_its_read_old() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, repo, _) = init_repo();
+    let hook = repo.join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nsed -i s/initial/changed/ README.md\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let commit = r#"{"type":"commit_changes","message":"wip"}"#;
+    let actions = [WRITE.to_string(), commit.to_string()];
+    let prompt = prompt_after(&repo, &["feature.txt"], "README.md", &actions).await;
+    assert!(prompt.contains("committed "), "{prompt}");
+    assert!(
+        prompt.contains(OLD_README) && !prompt.contains(README_SHOWN),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn a_correction_request_says_which_text_in_it_is_old() {
+    let edit = |old: &str| {
+        serde_json::json!({"type": "run_tool", "tool": "edit",
+            "input": {"path": "README.md", "old_string": old, "new_string": "changed"}})
+        .to_string()
+    };
+    let read_other = READ_README.replace("README.md", "other.md");
+    for (second_turn, old) in [
+        (format!("[{},{}]", edit("initial"), edit("absent")), true),
+        (format!("[{}]", edit("absent")), false),
+    ] {
+        let (_dir, repo, _) = init_repo();
+        std::fs::write(repo.join("other.md"), "other\n").unwrap();
+        run(&repo, &["add", "-A"]);
+        run(&repo, &["commit", "-q", "-m", "other", "--no-gpg-sign"]);
+        let base = run_capture(&repo, &["rev-parse", "HEAD"]);
+        let work = make_work();
+        let wt = fake_worktree(&repo, &base, work.id.clone());
+        let replies = [
+            format!("[{READ_README},{read_other}]"),
+            second_turn,
+            READ_README.to_string(),
+            r#"[{"type":"need_help","reason":"stop"}]"#.to_string(),
+        ];
+        let config = ImplementerConfig::default();
+        let (_, prompts) = attempt(&work, &wt, config, |n, _| replies[n - 1].clone()).await;
+        let request = &prompts[2];
+        assert!(
+            request.contains(README_SHOWN) && request.contains("action failed: "),
+            "{request}"
+        );
+        let note =
+            r#"so their text above is old: ["README.md"]. If you need the text of one now, return a `read` of it."#;
+        assert_eq!(request.contains(note), old, "{request}");
+        assert_eq!(request.contains("text above is old"), old, "{request}");
+    }
+}
+
+#[tokio::test]
+async fn two_pages_of_a_file_are_two_results_and_the_same_page_is_one() {
+    let (_dir, repo, base) = init_repo();
+    let stop = r#"[{"type":"need_help","reason":"stop"}]"#;
+    let page = |input: serde_json::Value| {
+        serde_json::json!([{"type": "run_tool", "tool": "read", "input": input}]).to_string()
+    };
+    let first = page(serde_json::json!({"path": "README.md"}));
+    for (second, both) in [
+        (serde_json::json!({"path": "README.md", "offset": 1}), true),
+        (
+            serde_json::json!({"path": "./README.md", "offset": 0, "limit": 500}),
+            false,
+        ),
+    ] {
+        let work = make_work();
+        let wt = fake_worktree(&repo, &base, work.id.clone());
+        let replies = [first.clone(), page(second), stop.to_string()];
+        let config = ImplementerConfig::default();
+        let (_, prompts) = attempt(&work, &wt, config, |n, _| replies[n - 1].clone()).await;
+        let prompt = &prompts[2];
+        assert_eq!(
+            prompt.matches("\nread README.md").count(),
+            if both { 2 } else { 1 },
+            "{prompt}"
+        );
+        assert_eq!(
+            !prompt.contains("- read README.md (iteration 1: a later run of it is shown above)"),
+            both,
+            "{prompt}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn two_files_with_the_same_spelling_as_text_are_two_reads() {
+    let (_dir, repo, _) = init_repo();
+    std::fs::create_dir_all(repo.join("sub/dir")).unwrap();
+    std::fs::write(repo.join("sub/README.md"), "THE OTHER FILE\n").unwrap();
+    std::fs::write(repo.join("sub/dir/keep"), "").unwrap();
+    std::os::unix::fs::symlink("sub/dir", repo.join("link")).unwrap();
+    run(&repo, &["add", "-A"]);
+    run(&repo, &["commit", "-q", "-m", "link", "--no-gpg-sign"]);
+    let prompt = prompt_after(&repo, &[], "link/../README.md", &[READ_README.to_string()]).await;
+    assert!(
+        prompt.contains("\nread sub/README.md\n```\n") && prompt.contains("THE OTHER FILE"),
+        "{prompt}"
+    );
+    assert!(prompt.contains(README_SHOWN), "{prompt}");
+}
+
+#[tokio::test]
+async fn a_run_that_timed_out_does_not_replace_a_finished_one() {
+    let command = "if [ -f ran ]; then sleep 30; fi; touch ran; echo FINISHED";
+    let slow = serde_json::json!([{"type": "run_tool", "tool": "bash",
+        "input": {"command": command, "timeout_secs": 1}}])
+    .to_string();
+    let (_dir, repo, base) = init_repo();
+    let work = make_work();
+    let wt = fake_worktree(&repo, &base, work.id.clone());
+    let stop = r#"[{"type":"need_help","reason":"stop"}]"#;
+    let replies = [slow.as_str(), slow.as_str(), stop];
+    let config = ImplementerConfig::default();
+    let (_, prompts) = attempt(&work, &wt, config, |n, _| replies[n - 1].to_string()).await;
+    let prompt = &prompts[2];
+    assert!(prompt.contains("\"stdout\": \"FINISHED\\n\""), "{prompt}");
+    assert!(prompt.contains("\"timed_out\": true"), "{prompt}");
+}
+
+#[tokio::test]
+async fn the_note_about_dropped_paths_lists_twenty_and_counts_the_rest() {
+    let (_dir, repo, _) = init_repo();
+    let make = bash("for i in $(seq 100 134); do echo x > build-$i.o; done");
+    let commit = r#"{"type":"commit_changes","message":"wip"}"#.to_string();
+    let prompt = prompt_after(&repo, &["src/"], "README.md", &[make, commit]).await;
+    assert!(
+        prompt.contains("note: 35 out-of-scope path(s) were dropped"),
+        "{prompt}"
+    );
+    assert_eq!(prompt.matches(".o\"").count(), 20, "{prompt}");
+    assert!(prompt.contains("\"] and 15 more\n"), "{prompt}");
+}
+
+#[test]
+fn a_short_path_list_is_not_counted() {
+    let paths: Vec<String> = (0..20).map(|i| format!("f{i}")).collect();
+    assert_eq!(super::list_paths(&paths), format!("{paths:?}"));
+    assert_eq!(super::list_paths(&paths[..1]), r#"["f0"]"#);
 }

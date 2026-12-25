@@ -18,7 +18,7 @@ mod reviewer;
 pub use history::trim_history;
 
 pub use implementer::InlineContextBuilder;
-pub use implementer::history::{HistoryLimits, ToolResult, TurnRecord};
+pub use implementer::history::{FileRead, HistoryLimits, ToolResult, TurnRecord, shown_read_paths};
 pub use loader::{BAKED_PROMPTS, PromptError, PromptLoader, baked_prompts};
 
 use std::path::Path;

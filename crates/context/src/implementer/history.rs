@@ -4,7 +4,7 @@
 //! output reaches the agent through it and nothing else, so everything that
 //! it cuts or leaves out is named in the prompt.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use serde::Serialize;
 
@@ -15,6 +15,10 @@ const LEFT_OUT_CAP: usize = 50;
 
 /// Maximum characters of a `ToolResult` label.
 const LABEL_CAP: usize = 200;
+
+/// Why the text of a changed file is not shown: `write` replaces a whole file
+/// without a check, so a write from the old text would undo the change.
+const OLD_READ: &str = "changed after this read, read it again if you need it";
 
 /// One turn of the Implementer.
 #[derive(Debug, Clone, Default)]
@@ -33,17 +37,28 @@ pub struct ToolResult {
     pub label: String,
     /// Equal for two actions that ask for the same thing.
     pub call: String,
-    /// The tool ran. A command that ran and exited nonzero succeeded here.
+    /// False for an error and for a command that was stopped at its time
+    /// limit. A command that finished with a nonzero exit succeeded.
     pub succeeded: bool,
     /// When it is shorter than `original_chars`, the middle is missing and the
     /// two halves meet at half of its length.
     pub output: String,
     /// Characters of the output before any cut.
     pub original_chars: usize,
-    /// The worktree-relative path that this action read.
-    pub read: Option<String>,
-    /// The worktree-relative paths that this action changed.
-    pub changed: Vec<String>,
+    /// Set for a successful `read`.
+    pub read: Option<FileRead>,
+}
+
+/// The file behind a `read` result. The caller keeps `changed` true to the
+/// disk; nothing here looks at files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRead {
+    /// Relative to the worktree, symlinks resolved.
+    pub path: String,
+    /// Lines of the file in the output.
+    pub lines: usize,
+    /// The file no longer holds what was read.
+    pub changed: bool,
 }
 
 impl ToolResult {
@@ -62,8 +77,11 @@ impl ToolResult {
             output: format!("{head}{tail}"),
             original_chars,
             read: None,
-            changed: Vec::new(),
         }
+    }
+
+    fn is_old_read(&self) -> bool {
+        self.read.as_ref().is_some_and(|read| read.changed)
     }
 
     fn stored_chars(&self) -> usize {
@@ -79,10 +97,11 @@ impl ToolResult {
             return self.output.clone();
         }
         let missing = self.original_chars - kept;
-        let how = match self.read {
-            Some(_) => {
+        let how = match &self.read {
+            Some(read) if read.lines > 1 => {
                 ". The line numbers before and after this marker show which lines: read them with `offset` and `limit`"
             }
+            Some(_) => ". `read` cannot show part of a line: use a command such as `cut -c`",
             None => "",
         };
         format!(
@@ -114,6 +133,8 @@ pub(crate) struct ShownHistory {
     pub cut_count: usize,
     /// Characters of tool output shown.
     pub chars: usize,
+    /// The files of the `read` results among them.
+    pub read_paths: HashSet<String>,
 }
 
 impl ShownHistory {
@@ -143,6 +164,11 @@ pub(crate) struct LeftOut {
     pub why: String,
 }
 
+/// The files whose text a prompt over `turns` shows, whole or cut.
+pub fn shown_read_paths(turns: &[TurnRecord], limits: HistoryLimits) -> HashSet<String> {
+    select(turns, limits).read_paths
+}
+
 /// Decide what the next prompt shows of `turns`. The last one is the latest
 /// turn, even when it returned nothing.
 pub(crate) fn select(turns: &[TurnRecord], limits: HistoryLimits) -> ShownHistory {
@@ -151,45 +177,26 @@ pub(crate) fn select(turns: &[TurnRecord], limits: HistoryLimits) -> ShownHistor
         return history;
     };
 
-    // Walk from the newest result to the oldest, so that everything known at a
-    // result happened after it.
-    let mut changed_in: HashMap<&str, u32> = HashMap::new();
+    // Everything below walks from the newest result to the oldest, so what is
+    // known at a result is about later ones.
     let mut shown_later: HashSet<&str> = HashSet::new();
 
-    let stale: Vec<Option<u32>> = {
-        let mut stale: Vec<Option<u32>> = latest
-            .results
-            .iter()
-            .rev()
-            .map(|result| changed_after(result, latest.iteration, &mut changed_in))
-            .collect();
-        stale.reverse();
-        stale
-    };
     let sizes: Vec<Option<usize>> = latest
         .results
         .iter()
-        .zip(&stale)
-        .map(|(result, stale)| stale.is_none().then(|| result.stored_chars()))
+        .map(|result| (!result.is_old_read()).then(|| result.stored_chars()))
         .collect();
     let shares = fair_shares(&sizes, limits.latest_turn_chars);
-
     let mut latest_shown = Vec::new();
-    for ((result, stale), share) in latest.results.iter().zip(&stale).zip(shares).rev() {
-        if let Some(turn) = stale {
-            history.leave_out(result, latest.iteration, changed_note(*turn));
+    for (result, share) in latest.results.iter().zip(shares).rev() {
+        if result.is_old_read() {
+            history.leave_out(result, latest.iteration, OLD_READ.to_string());
             continue;
         }
-        if share == result.original_chars {
-            history.whole_count += 1;
-            if result.succeeded {
-                shown_later.insert(&result.call);
-            }
-        } else {
-            history.cut_count += 1;
+        if share == result.original_chars && result.succeeded {
+            shown_later.insert(&result.call);
         }
-        history.chars += share;
-        latest_shown.push(ShownResult::new(result, share));
+        latest_shown.push(history.show(result, share));
     }
     history.push_turn(latest, latest_shown);
 
@@ -197,20 +204,17 @@ pub(crate) fn select(turns: &[TurnRecord], limits: HistoryLimits) -> ShownHistor
     for turn in older.iter().rev() {
         let mut shown = Vec::new();
         for result in turn.results.iter().rev() {
-            let stale = changed_after(result, turn.iteration, &mut changed_in);
             let size = result.stored_chars();
-            if let Some(later) = stale {
-                history.leave_out(result, turn.iteration, changed_note(later));
+            if result.is_old_read() {
+                history.leave_out(result, turn.iteration, OLD_READ.to_string());
             } else if shown_later.contains(result.call.as_str()) {
                 history.leave_out(result, turn.iteration, "a later run of it is shown above".to_string());
             } else if size == result.original_chars && size <= room {
                 room -= size;
-                history.whole_count += 1;
-                history.chars += size;
                 if result.succeeded {
                     shown_later.insert(&result.call);
                 }
-                shown.push(ShownResult::new(result, size));
+                shown.push(history.show(result, size));
             } else {
                 history.leave_out(result, turn.iteration, format!("{} characters", result.original_chars));
             }
@@ -221,17 +225,24 @@ pub(crate) fn select(turns: &[TurnRecord], limits: HistoryLimits) -> ShownHistor
     history
 }
 
-impl ShownResult {
-    fn new(result: &ToolResult, keep: usize) -> Self {
-        Self {
+impl ShownHistory {
+    fn show(&mut self, result: &ToolResult, keep: usize) -> ShownResult {
+        if keep == result.original_chars {
+            self.whole_count += 1;
+        } else {
+            self.cut_count += 1;
+        }
+        self.chars += keep;
+        if let Some(read) = &result.read {
+            self.read_paths.insert(read.path.clone());
+        }
+        ShownResult {
             label: result.label.clone(),
             failed: !result.succeeded,
             output: dynamic_fence(&result.shown(keep)),
         }
     }
-}
 
-impl ShownHistory {
     /// `newest_first` in the order of the walk.
     fn push_turn(&mut self, turn: &TurnRecord, mut newest_first: Vec<ShownResult>) {
         newest_first.reverse();
@@ -255,20 +266,6 @@ impl ShownHistory {
             why,
         });
     }
-}
-
-fn changed_note(iteration: u32) -> String {
-    format!("changed in iteration {iteration}, read it again if you need it")
-}
-
-/// The iteration that changed what `result` read, when one did later. Then
-/// adds the changes of `result` itself for the results before it.
-fn changed_after<'a>(result: &'a ToolResult, iteration: u32, changed_in: &mut HashMap<&'a str, u32>) -> Option<u32> {
-    let changed = result.read.as_deref().and_then(|path| changed_in.get(path).copied());
-    for path in &result.changed {
-        changed_in.insert(path, iteration);
-    }
-    changed
 }
 
 /// Split `limit` over `sizes`. One that is smaller than an equal share keeps

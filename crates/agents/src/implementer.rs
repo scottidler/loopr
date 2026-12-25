@@ -79,10 +79,36 @@ fn format_dropped_note(action_label: &str, dropped: &[String], scope: &[String])
     }
     format!(
         "note: {n} out-of-scope path(s) were dropped from {action_label} \
-because they are not in the Work's `files` scope: {dropped:?}\n\
+because they are not in the Work's `files` scope: {listed}\n\
 The Work's scope is: {scope:?}\n\
 If you need to edit those files, emit `need_help` with the reason.",
         n = dropped.len(),
+        listed = list_paths(dropped),
+    )
+}
+
+/// Maximum paths that a message to the agent names; the rest are counted. Notes
+/// stay in every later prompt and no limit cuts them.
+const LISTED_PATHS_CAP: usize = 20;
+
+fn list_paths(paths: &[String]) -> String {
+    let listed = &paths[..paths.len().min(LISTED_PATHS_CAP)];
+    match paths.len() - listed.len() {
+        0 => format!("{listed:?}"),
+        rest => format!("{listed:?} and {rest} more"),
+    }
+}
+
+/// For a correction request, which repeats the turn's prompt: the files whose
+/// text is in it and no longer true. Empty when there are none.
+fn format_old_text_note(changed: &[String]) -> String {
+    if changed.is_empty() {
+        return String::new();
+    }
+    format!(
+        "These files have changed since you read them, so their text above is old: {}. \
+         If you need the text of one now, return a `read` of it. ",
+        list_paths(changed)
     )
 }
 
@@ -241,7 +267,7 @@ where
     C: ContextBuilder,
 {
     let limits = deps.config.history_limits();
-    let mut log = TurnLog::new(worktree.path(), &work.files, limits);
+    let mut log = TurnLog::new(worktree.path(), limits);
     let mut lifeguard = Lifeguard::new(deps.config.max_repeat_action, deps.config.max_parse_failures);
 
     // Built once per Work: identity + signing posture for every agent
@@ -277,7 +303,7 @@ where
             work,
             worktree.path(),
             &deps.tool_schemas,
-            log.turns(),
+            log.current_turns().await,
             limits,
             &deps.state,
             iteration,
@@ -412,8 +438,7 @@ where
                 );
                 return Err(ImplementerError::EscalationNeeded(reason));
             }
-            let (result, scope_changed) =
-                dispatch_observed(&action, work, worktree, &deps.tools, &commit_ctx, &mut run_log).await?;
+            let result = dispatch_observed(&action, work, worktree, &deps.tools, &commit_ctx, &mut run_log).await?;
             match result {
                 ActionResult::BundleCreated { mut bundle, dropped } => {
                     bundle.model = last_response_model.clone();
@@ -489,16 +514,16 @@ where
                     }
                 }
                 ActionResult::ToolOutput(out) => {
-                    log.succeeded(&action, out, scope_changed);
+                    log.ran(&action, out).await;
                 }
                 ActionResult::Error(err_msg) => {
                     warn!(iteration, error = %err_msg, "correctable tool error; re-prompting");
-                    log.failed_first_try(&action, &err_msg, scope_changed);
+                    let old_text_note = format_old_text_note(&log.outdated_in_prompt().await);
                     messages.push(Message::assistant(
                         serde_json::to_string(&action).unwrap_or_else(|_| "{}".into()),
                     ));
                     messages.push(Message::user(format!(
-                        "action failed: {err_msg}. Return one corrected JSON action (single object, not array)."
+                        "action failed: {err_msg}. {old_text_note}Return one corrected JSON action (single object, not array)."
                     )));
                     let (corrected_raw, usage) = with_llm_retry(&RetryPolicy::default(), || {
                         deps.llm
@@ -523,7 +548,7 @@ where
                     }
                     match parse_one(&corrected_raw) {
                         Ok(corrected) => {
-                            let (corrected_result, scope_changed) =
+                            let corrected_result =
                                 dispatch_observed(&corrected, work, worktree, &deps.tools, &commit_ctx, &mut run_log)
                                     .await?;
                             match corrected_result {
@@ -585,7 +610,7 @@ where
                                     return Err(ImplementerError::EscalationNeeded(reason));
                                 }
                                 ActionResult::ToolOutput(out) => {
-                                    log.succeeded(&corrected, out, scope_changed);
+                                    log.ran(&corrected, out).await;
                                 }
                                 ActionResult::Committed { sha, dropped } => {
                                     log.note(format!("corrected commit {sha}"));
@@ -606,18 +631,15 @@ where
                                     }
                                 }
                                 ActionResult::Error(e2) => {
-                                    log.failed(
-                                        &corrected,
-                                        format!("corrected action also errored: {e2}"),
-                                        scope_changed,
-                                    );
+                                    log.failed(&corrected, format!("corrected action also errored: {e2}"))
+                                        .await;
                                     broke_loop = true;
                                     break;
                                 }
                             }
                         }
                         Err(e) => {
-                            log.failed(&action, format!("corrected action unparseable: {e}"), false);
+                            log.failed(&action, format!("corrected action unparseable: {e}")).await;
                             broke_loop = true;
                             break;
                         }
@@ -651,7 +673,6 @@ where
 
 /// `dispatch_action` plus the run log. A `bash` call is bracketed by hashes of
 /// the in-scope files, because it can change one without `write` or `edit`.
-/// Also returns whether one changed that way.
 async fn dispatch_observed<T: ToolExecutor>(
     action: &AgentAction,
     work: &Work,
@@ -659,7 +680,7 @@ async fn dispatch_observed<T: ToolExecutor>(
     tools: &T,
     commit_ctx: &CommitContext,
     run_log: &mut RunLog,
-) -> Result<(ActionResult, bool), DispatchError> {
+) -> Result<ActionResult, DispatchError> {
     let is_bash = matches!(action, AgentAction::RunTool { tool, .. } if tool == "bash");
     let before = if is_bash {
         Some(ScopeSnapshot::take(worktree.path(), &work.files).await)
@@ -674,7 +695,7 @@ async fn dispatch_observed<T: ToolExecutor>(
         None => false,
     };
     run_log.observe(action, &result, changed_files);
-    Ok((result, changed_files))
+    Ok(result)
 }
 
 /// Force-propose path: the LLM produced parseable actions but never

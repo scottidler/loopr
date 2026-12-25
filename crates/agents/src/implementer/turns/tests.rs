@@ -18,32 +18,53 @@ fn read(path: &str) -> AgentAction {
     tool("read", serde_json::json!({ "path": path }))
 }
 
-fn call(input: Value) -> String {
-    describe(&tool("read", input), Path::new("/wt")).call
+/// A log over a fresh worktree that holds `a.rs` ("one"), and that worktree.
+fn log_over_a_worktree() -> (tempfile::TempDir, PathBuf, TurnLog) {
+    let dir = tempfile::tempdir().unwrap();
+    let worktree = dir.path().canonicalize().unwrap();
+    std::fs::write(worktree.join("a.rs"), "one").unwrap();
+    let log = TurnLog::new(&worktree, LIMITS);
+    (dir, worktree, log)
+}
+
+fn changed(turns: &[TurnRecord]) -> Vec<bool> {
+    let results = turns.iter().flat_map(|turn| &turn.results);
+    results.map(|r| r.read.as_ref().unwrap().changed).collect()
 }
 
 #[test]
-fn one_file_has_one_name_however_the_agent_wrote_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let link = dir.path().join("link");
-    std::fs::create_dir(dir.path().join("wt")).unwrap();
-    std::os::unix::fs::symlink(dir.path().join("wt"), &link).unwrap();
-    let resolved = dir.path().join("wt").canonicalize().unwrap().join("src/a.rs");
-    let full = link.join("src/a.rs");
+fn a_file_is_named_by_where_it_is_on_disk() {
+    let (_dir, real, _) = log_over_a_worktree();
+    std::fs::create_dir_all(real.join("sub/dir")).unwrap();
+    std::fs::write(real.join("sub/a.rs"), "other").unwrap();
+    std::os::unix::fs::symlink(real.join("sub/dir"), real.join("link")).unwrap();
+    std::os::unix::fs::symlink(real.join("a.rs"), real.join("alias.rs")).unwrap();
+    let beside = tempfile::tempdir().unwrap();
+    let worktree = beside.path().join("wt");
+    std::os::unix::fs::symlink(&real, &worktree).unwrap();
+
+    let log = TurnLog::new(&worktree, LIMITS);
+    let name = |path: &str| log.resolve(path).0;
     for path in [
-        "src/a.rs",
-        "./src/a.rs",
-        "src/x/../a.rs",
-        full.to_str().unwrap(),
-        resolved.to_str().unwrap(),
+        "a.rs",
+        "./a.rs",
+        "sub/../a.rs",
+        "alias.rs",
+        worktree.join("a.rs").to_str().unwrap(),
+        real.join("a.rs").to_str().unwrap(),
     ] {
-        assert_eq!(relative_path(path, &link), "src/a.rs", "{path}");
+        assert_eq!(name(path), "a.rs", "{path}");
     }
-    assert_eq!(relative_path("/etc/hosts", &link), "/etc/hosts");
+    assert_eq!(name("link/../a.rs"), "sub/a.rs");
+    assert_eq!(name("./absent.rs"), "absent.rs");
+    assert_eq!(name(worktree.join("absent.rs").to_str().unwrap()), "absent.rs");
+    assert_eq!(name("/"), "/");
 }
 
 #[test]
 fn a_read_call_is_its_path_and_lines_with_the_defaults_filled_in() {
+    let log = TurnLog::new(Path::new("/wt"), LIMITS);
+    let call = |input| log.describe(&tool("read", input)).call;
     let plain = call(serde_json::json!({"path": "a.rs"}));
     assert_eq!(
         plain,
@@ -56,7 +77,8 @@ fn a_read_call_is_its_path_and_lines_with_the_defaults_filled_in() {
 
 #[test]
 fn labels_say_what_ran() {
-    let label = |action: &AgentAction| describe(action, Path::new("/wt")).label;
+    let log = TurnLog::new(Path::new("/wt"), LIMITS);
+    let label = |action: &AgentAction| log.describe(action).label;
     let paged = serde_json::json!({"path": "/wt/a.rs", "offset": 500, "limit": 20});
     assert_eq!(label(&tool("read", paged)), "read a.rs offset 500 limit 20");
     assert_eq!(label(&read("./a.rs")), "read a.rs");
@@ -75,66 +97,102 @@ fn labels_say_what_ran() {
     assert_eq!(label(&AgentAction::ProposeBundle { claims: vec![] }), "propose_bundle");
 }
 
-#[test]
-fn only_a_successful_read_or_change_names_its_file() {
-    let scope = [];
-    let mut log = TurnLog::new(Path::new("/wt"), &scope, LIMITS);
+#[tokio::test]
+async fn only_a_successful_read_names_its_file() {
+    let (_dir, _, mut log) = log_over_a_worktree();
     log.begin(1);
+    log.ran(&read("a.rs"), r#"{"content":"", "lines_shown": 7}"#.into())
+        .await;
+    log.failed(&read("a.rs"), "gone".into()).await;
     let write = tool("write", serde_json::json!({"path": "a.rs", "content": "x"}));
-    log.succeeded(&read("a.rs"), "body".into(), false);
-    log.failed(&read("a.rs"), "gone".into(), false);
-    log.succeeded(&write, "ok".into(), false);
-    log.failed(&write, "denied".into(), false);
-    let files: Vec<(Option<&str>, usize)> = log.turns()[0]
-        .results
-        .iter()
-        .map(|r| (r.read.as_deref(), r.changed.len()))
-        .collect();
-    assert_eq!(files, vec![(Some("a.rs"), 0), (None, 0), (None, 1), (None, 0)]);
+    log.ran(&write, "ok".into()).await;
+    let results = &log.current_turns().await[0].results;
+    let file = FileRead {
+        path: "a.rs".to_string(),
+        lines: 7,
+        changed: false,
+    };
+    assert_eq!(results[0].read, Some(file));
+    assert!(results[1].read.is_none() && results[2].read.is_none());
 }
 
-#[test]
-fn a_command_that_changed_the_scope_changes_every_read_inside_it() {
-    let scope = ["src/".to_string()];
-    let mut log = TurnLog::new(Path::new("/wt"), &scope, LIMITS);
+#[tokio::test]
+async fn a_read_is_old_while_the_file_holds_something_else() {
+    let (_dir, worktree, mut log) = log_over_a_worktree();
+    let file = worktree.join("a.rs");
     log.begin(1);
-    for path in ["src/a.rs", "./src/a.rs", "src/b.rs", "Cargo.toml"] {
-        log.succeeded(&read(path), "body".into(), false);
+    log.ran(&read("a.rs"), "one".into()).await;
+    assert_eq!(changed(log.current_turns().await), [false]);
+
+    std::fs::write(&file, "two").unwrap();
+    log.ran(&read("a.rs"), "two".into()).await;
+    assert_eq!(changed(log.current_turns().await), [true, false]);
+
+    std::fs::write(&file, "one").unwrap();
+    assert_eq!(changed(log.current_turns().await), [false, true]);
+
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(changed(log.current_turns().await), [true, true]);
+}
+
+#[tokio::test]
+async fn a_read_that_could_not_be_hashed_is_old() {
+    let (_dir, _, mut log) = log_over_a_worktree();
+    log.begin(1);
+    log.ran(&read("absent.rs"), "text".into()).await;
+    assert_eq!(changed(log.current_turns().await), [true]);
+}
+
+#[tokio::test]
+async fn outdated_in_prompt_names_only_text_that_the_prompt_shows() {
+    let (_dir, worktree, mut log) = log_over_a_worktree();
+    for name in ["big.rs", "same.rs", "later.rs"] {
+        std::fs::write(worktree.join(name), "one").unwrap();
     }
-    log.begin(2);
-    let bash = tool("bash", serde_json::json!({"command": "cargo fmt"}));
-    log.succeeded(&bash, "".into(), true);
-    log.succeeded(&bash, "".into(), false);
-    let results = &log.turns()[1].results;
-    assert_eq!(results[0].changed, vec!["src/a.rs", "src/b.rs"]);
-    assert!(results[1].changed.is_empty());
-}
-
-#[test]
-fn a_first_try_leaves_a_result_only_when_it_changed_files() {
-    let scope = ["src/".to_string()];
-    let mut log = TurnLog::new(Path::new("/wt"), &scope, LIMITS);
     log.begin(1);
-    log.succeeded(&read("src/a.rs"), "body".into(), false);
-    let bash = tool("bash", serde_json::json!({"command": "x"}));
-    log.failed_first_try(&bash, "broken", false);
-    assert_eq!(log.turns()[0].results.len(), 1);
-    log.failed_first_try(&bash, "broken", true);
-    assert_eq!(log.turns()[0].results[1].changed, vec!["src/a.rs"]);
+    log.ran(&read("a.rs"), "old text".into()).await;
+    log.ran(&read("big.rs"), "more than ten".into()).await;
+    std::fs::write(worktree.join("a.rs"), "two").unwrap();
+    log.ran(&read("a.rs"), "new".into()).await;
+    log.ran(&read("same.rs"), "one".into()).await;
+    log.current_turns().await;
+    log.begin(2);
+    // Now the prompt of a third turn: `big.rs` has no room, and the first read
+    // of `a.rs` is old already.
+    log.current_turns().await;
+    log.begin(3);
+    log.ran(&read("later.rs"), "one".into()).await;
+    assert!(log.outdated_in_prompt().await.is_empty());
+
+    for name in ["a.rs", "big.rs", "later.rs"] {
+        std::fs::write(worktree.join(name), "three").unwrap();
+    }
+    assert_eq!(log.outdated_in_prompt().await, ["a.rs"]);
 }
 
-#[test]
-fn outcomes_hold_the_current_turn_uncut_and_in_order() {
-    let scope = [];
-    let mut log = TurnLog::new(Path::new("/wt"), &scope, LIMITS);
+#[tokio::test]
+async fn a_command_that_timed_out_did_not_succeed() {
+    let (_dir, _, mut log) = log_over_a_worktree();
+    log.begin(1);
+    let bash = tool("bash", serde_json::json!({"command": "x"}));
+    log.ran(&bash, r#"{"exit_code": -1, "timed_out": true}"#.into()).await;
+    log.ran(&bash, r#"{"exit_code": 1, "timed_out": false}"#.into()).await;
+    let results = &log.current_turns().await[0].results;
+    assert!(!results[0].succeeded && results[1].succeeded);
+}
+
+#[tokio::test]
+async fn outcomes_hold_the_current_turn_uncut_and_in_order() {
+    let (_dir, _, mut log) = log_over_a_worktree();
     log.begin(1);
     log.note("from turn 1".into());
     log.begin(2);
     let long = "x".repeat(50);
-    log.succeeded(&read("a.rs"), long.clone(), false);
+    log.ran(&read("a.rs"), long.clone()).await;
     log.note("committed abc".into());
-    log.failed(&read("b.rs"), "gone".into(), false);
+    log.failed(&read("b.rs"), "gone".into()).await;
     assert_eq!(log.outcomes(), [long, "committed abc".to_string(), "gone".to_string()]);
-    assert_eq!(log.turns()[1].results[0].output.len(), 10);
-    assert_eq!(log.turns()[0].notes, vec!["from turn 1"]);
+    let turns = log.current_turns().await;
+    assert_eq!(turns[1].results[0].output.len(), 10);
+    assert_eq!(turns[0].notes, vec!["from turn 1"]);
 }

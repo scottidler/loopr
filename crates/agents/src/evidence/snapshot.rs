@@ -125,7 +125,7 @@ fn digest_files(root: &Path, paths: &[String]) -> io::Result<[u8; 32]> {
     Ok(all.finalize().into())
 }
 
-fn digest_content(path: &Path) -> io::Result<[u8; 32]> {
+pub(crate) fn digest_content(path: &Path) -> io::Result<[u8; 32]> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];

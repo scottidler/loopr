@@ -47,6 +47,7 @@ The next turn shows the output of this turn under Prior Iterations, and older ou
 - Read every file that you need in one turn.
 - Do not read a file again while its full output is shown there. Read it again when its output is no longer shown, or when it changed. Results without their output are listed under Prior Results Not Shown.
 - After an `edit`, put a `read` of the file in the same action list if you still need its text. The earlier output of a changed file is removed.
+- Use `read`, not `cat`, to look at a file. Only the output of `read` is checked for later changes, so text from a command can be old without a sign.
 - A result can be incomplete in two ways: it has a marker that says how many characters are missing, or a `read` says `"truncated": true`, because `read` returns 500 lines by default. In both cases read the missing lines with `offset` and `limit`. `offset` is the number of lines to skip, so `offset: 500` starts at line 501. Do not repeat the same call.
 
 ## Evidence for the reviewer

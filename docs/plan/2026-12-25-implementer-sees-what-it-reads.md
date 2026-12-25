@@ -106,14 +106,22 @@ pub struct ToolResult {
     /// Equal for two calls that ask for the same thing. For a `read`: path,
     /// offset and limit, with the tool's defaults (0 and 500) filled in.
     pub call: String,
+    /// False for an error and for a command that timed out.
     pub succeeded: bool,
     pub output: String,
     /// Length before any cut at recording time, for the marker.
     pub original_chars: usize,
-    /// The worktree-relative path that this call read.
-    pub read: Option<String>,
-    /// The paths that this call changed, worktree-relative.
-    pub changed: Vec<String>,
+    /// Set for a successful `read`.
+    pub read: Option<FileRead>,
+}
+
+pub struct FileRead {
+    /// Relative to the worktree, symlinks and `..` resolved on disk.
+    pub path: String,
+    /// Lines of the file in the output.
+    pub lines: usize,
+    /// The file no longer holds what was read.
+    pub changed: bool,
 }
 
 pub struct HistoryLimits { pub latest_turn_chars: usize, pub older_turns_chars: usize }
@@ -121,21 +129,21 @@ pub struct HistoryLimits { pub latest_turn_chars: usize, pub older_turns_chars: 
 
 `ContextBuilder::build_for_implementer` takes `limits: HistoryLimits`.
 
-What fills `changed`:
+What fills `changed`: `TurnLog` in `agents` hashes the file right after a successful `read`. It compares the hash with the disk before each prompt and before each correction request. Different, gone or unreadable means changed. `context` does no disk access.
 
-- a successful `write` or `edit`: its path
-- a `bash` call after which the in-scope files differ: every in-scope path that was read before. `ScopeSnapshot` is one digest over all files, so it cannot name the one that changed. `RunLog` treats it the same way: it drops all earlier runs.
-- **Limit:** for a Work with no scope, `ScopeSnapshot` reports nothing, so a `bash` change does not drop old reads there. `run_implementer`'s evidence has the same gap today.
+- This covers `write`, `edit`, `bash`, commit hooks, symlinks, files that git ignores, files outside the scope, and a Work with no scope.
+- A file whose content is back to what was read is not changed.
+- **Limit:** text that came from a command, such as `cat`, is not checked. The system prompt says to use `read`.
 
 ### The rules for what is shown
 
 All in `context`, in a new module `implementer/history.rs`, as one pure function over the turns and the limits. `context` already owns token budgeting (`crates/context/CLAUDE.md`).
 
-1. **A read of a file that changed later loses its body.** Its label stays: "read src/walker.rs (changed in turn N, read it again if you need it)". This holds inside one turn too. `write` replaces a whole file without a check, so a write made from an old copy would silently undo the edit in between.
+1. **A read of a file that changed later loses its body.** Its label stays: "read src/walker.rs (iteration N: changed after this read, read it again if you need it)", where N is the iteration of the read. This holds inside one turn too. A correction request repeats the prompt of its turn, so its "action failed" message names the files whose text above is old by then. `write` replaces a whole file without a check, so a write made from an old copy would silently undo the edit in between.
 2. **Latest turn.** If the results fit, show them whole. If not, share the space: results smaller than an equal share stay whole, and what they leave over is split among the bigger ones.
-3. **A cut result loses its middle**, not its end. Test failures are at the end of an output. So are `lines_total` and `truncated` of a `read`, which the agent never saw in the failed run. The cut is on a character boundary: a tool result is JSON, so a file's content is one long line in it. The marker says how many characters are missing, and for a `read` it says to use `offset` and `limit`. The line numbers on both sides of the marker show which lines.
+3. **A cut result loses its middle**, not its end. Test failures are at the end of an output. So are `lines_total` and `truncated` of a `read`, which the agent never saw in the failed run. The cut is on a character boundary: a tool result is JSON, so a file's content is one long line in it. The marker says how many characters are missing, and for a `read` of more than one line it says to use `offset` and `limit`. `read` cannot show part of a line, so for one line it says to use a command. The line numbers on both sides of the marker show which lines.
 4. **Older turns.** Walk the results from newest to oldest. Show a result whole when it fits in what is left of `older-turns-chars`. Otherwise show its label and size only, and go on to the next one. Never show half of an older result. At most 50 such labels are listed, newest first, then a count. A turn with no results, for example after a reply that could not be parsed, does not push anything out: the reads of the turn before it are older results and stay while they fit.
-5. **The same call counts once.** An older result becomes a label when a later one with the same `call` succeeded and is shown whole. If the later one failed or was cut, the older one keeps its place. This covers repeated reads and repeated test runs, which would otherwise push the files out: `bash` keeps up to 32,000 bytes per stream.
+5. **The same call counts once.** An older result becomes a label when a later one with the same `call` succeeded and is shown whole. If the later one failed, timed out or was cut, the older one keeps its place. This covers repeated reads and repeated test runs, which would otherwise push the files out: `bash` keeps up to 32,000 bytes per stream.
 6. **Results are fenced** with `dynamic_fence`, because they hold headings and code fences.
 
 ### Prompts
@@ -145,6 +153,7 @@ All in `context`, in a new module `implementer/history.rs`, as one pure function
 - Read every file that you need in one turn. The next turn shows the output under Prior Iterations.
 - Do not read a file again while its full output is shown there. Read it again when its output is no longer shown, or when it changed.
 - After an `edit`, put a `read` of the file in the same action list if you still need its text.
+- Use `read`, not `cat`, to look at a file, because only the output of `read` is checked for later changes.
 - A result can be incomplete in two ways: it has a cut marker, or a `read` says `"truncated": true`, because `read` returns 500 lines by default. In both cases read the missing lines with `offset` and `limit`. `offset` is the number of lines to skip, so `offset: 500` starts at line 501. Do not repeat the same call.
 
 `implementer/user.pmt` renders notes, then each result as its label and fenced output.
@@ -241,6 +250,7 @@ Approved by author: one paid `whitespace` run, capped at $20, once the fix is in
 - 2026-12-25 (Claude, panel): the tests check whole bodies and an edit in a file. The first three passed with the constant raised to 50,000.
 - 2026-12-25 (Claude, panel): the visible warning for a skipped config stays. The Architect called it out of scope, the Staff Engineer backed it. A setting that is ignored without a word defeats the setting that Scott asked for, and `docs/intent.md` rule 4 is to keep failures visible.
 - 2026-12-25 (Claude, during the build): the install and the rerun were numbered as Phases 3 and 4. They are Steps A and B now, because they have no code to build or prove. Their content and approvals did not change. The two build commits say "of 4".
+- 2026-12-25 (Claude, audit): a hash of each file that was read replaced the inferred changes. The first build recorded what each action changed, and for `bash` it guessed from one digest over the files in scope. The audit found four ways past that: files that git ignores or that are out of scope, symlinks, commit hooks, and a correction request that still showed the old text, after which a corrected `write` undid an edit. The hash asks the disk, so it does not matter what changed the file. The Phase 1 bullets below "Implementation Plan" describe the first build.
 - 2026-12-25 (Claude, panel): no hard check against the model's window, and no written rollback. The margin is a factor of three, and the old binary is one `cargo install` away.
 
 ## Alternatives Considered
@@ -273,7 +283,7 @@ None added. `context` does not gain a dependency on `agents`: the turn types liv
 
 ### Blast Radius
 
-- This repo: three crates. The three belong together, because the type crosses the seam between `context` and `agents`, and the setting is composed in `loopr`.
+- This repo: four crates. `context`, `agents` and `loopr` belong together, because the type crosses the seam between `context` and `agents`, and the setting is composed in `loopr`. In `tools`, only the default limit of `read` becomes public.
 - `scottidler/dotfiles`: one file, after the install. The order matters little: an older loopr skips the new file as it skips the old one.
 - `loopr init` copies the prompts into a target and keeps existing copies. An old `user.pmt` names a field that is gone. The loader is strict, so rendering should fail from turn 2 on, with an error (from reading the loader, not run). No such copy was found under `~/repos` or in the evidence folder, so there is nothing to migrate.
 
@@ -301,7 +311,7 @@ None added. `context` does not gain a dependency on `agents`: the turn types liv
 |---|---|---|---|
 | The agent sees the files and still does not write | Low | High | The rerun shows it. The comparison doc's rules then name the next step |
 | Some output is denser than 3 characters per token, and a full history overflows the window | Low | Med | 67,000 of 200,000 tokens leaves a factor of three |
-| The agent writes from an old copy | Low | High | Rule 1 removes old copies. The gap for a Work with no scope is stated |
+| The agent writes from an old copy | Low | High | Rule 1 removes old copies, and a correction request names them. Text from a command is not checked, and the prompt says so |
 | Dropped reads cost extra turns after every edit | Med | Low | The prompt says to put the read in the same action list as the edit |
 | A model reads more because more is shown, and cost rises | Med | Med | The run cap in the rerun; cost per turn is reported there |
 

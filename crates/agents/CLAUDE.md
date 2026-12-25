@@ -49,8 +49,11 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 
 `implementer/turns.rs` (`TurnLog`) records every action of a turn, on the main path and on the corrected one. `context` decides what the next prompt shows of it, within `agents.implementer.latest-turn-chars` and `older-turns-chars`.
 
-- A failed action that gets corrected leaves no result, unless it changed in-scope files. If the correction fails too, that failure is the result.
-- `ToolResult.read` and `changed` hold worktree-relative paths, whichever way the agent wrote them. A `bash` call that changes an in-scope file counts as a change of every in-scope file read before it, because `ScopeSnapshot` cannot name the one. For a Work with no scope it is not noticed.
+- A failed action that gets corrected leaves no result. If the correction fails too, that failure is the result.
+- A read is old when its file no longer holds what was read. `TurnLog` hashes the file right after a successful `read` and compares it with the disk before every prompt (`current_turns`) and before every correction request (`outdated_in_prompt`). It does not matter what changed the file or whether it is in scope. A file that is gone or cannot be hashed counts as changed; one that is back to what was read does not.
+- A correction request repeats the turn's prompt, so it names the files whose text in that prompt is old by then.
+- A `read` is named by its path on disk, symlinks and `..` resolved, relative to the worktree.
+- A note stays in every later prompt and no limit cuts it. A path list in one goes through `list_paths`.
 - `outcomes` is the same turn uncut and in order, for the transcript only.
 
 ## Evidence on accept

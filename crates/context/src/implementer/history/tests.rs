@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use super::*;
 
 const LIMITS: HistoryLimits = HistoryLimits {
@@ -17,19 +19,22 @@ fn ran(label: &str, output: &str) -> ToolResult {
     ToolResult::new(label, label.to_string(), true, output, limits(1_000_000, 0))
 }
 
+/// A `read` of a file with many lines that still holds `output`.
 fn read(path: &str, output: &str) -> ToolResult {
     ToolResult {
-        read: Some(path.to_string()),
+        read: Some(FileRead {
+            path: path.to_string(),
+            lines: 100,
+            changed: false,
+        }),
         ..ran(&format!("read {path}"), output)
     }
 }
 
-fn edit(path: &str, succeeded: bool) -> ToolResult {
-    ToolResult {
-        changed: if succeeded { vec![path.to_string()] } else { Vec::new() },
-        succeeded,
-        ..ran(&format!("edit {path}"), "edited")
-    }
+fn old_read(path: &str, output: &str) -> ToolResult {
+    let mut result = read(path, output);
+    result.read.as_mut().unwrap().changed = true;
+    result
 }
 
 /// Turns numbered from 1.
@@ -77,50 +82,60 @@ fn no_turns_show_nothing() {
 }
 
 #[test]
-fn a_read_from_an_older_turn_loses_its_body_when_the_file_changed() {
+fn an_old_read_loses_its_body_in_an_older_turn_and_in_the_latest() {
     let shown = select(
         &turns(vec![
-            vec![read("a.rs", "old a"), read("b.rs", "b")],
-            vec![edit("a.rs", true)],
-            vec![],
+            vec![old_read("a.rs", "old a"), read("b.rs", "b")],
+            vec![old_read("a.rs", "older a"), read("a.rs", "new a")],
         ]),
-        LIMITS,
-    );
-    assert_eq!(labels(&shown), vec![(1, "read b.rs"), (2, "edit a.rs")]);
-    assert_eq!(
-        left_out(&shown),
-        vec![(1, "read a.rs", "changed in iteration 2, read it again if you need it")]
-    );
-}
-
-#[test]
-fn a_read_before_a_change_in_the_same_turn_loses_its_body_and_one_after_it_does_not() {
-    let shown = select(
-        &turns(vec![vec![
-            read("a.rs", "before"),
-            edit("a.rs", true),
-            read("a.rs", "after"),
-        ]]),
         LIMITS,
     );
     assert_eq!(
         outputs(&shown),
-        vec![
-            (1, "edit a.rs", "```\nedited\n```\n"),
-            (1, "read a.rs", "```\nafter\n```\n")
-        ]
+        vec![(1, "read b.rs", "```\nb\n```\n"), (2, "read a.rs", "```\nnew a\n```\n")]
     );
-    assert_eq!(
-        left_out(&shown)[0].2,
-        "changed in iteration 1, read it again if you need it"
-    );
+    let why = "changed after this read, read it again if you need it";
+    assert_eq!(left_out(&shown), vec![(2, "read a.rs", why), (1, "read a.rs", why)]);
 }
 
 #[test]
-fn a_failed_edit_keeps_the_read() {
-    let shown = select(&turns(vec![vec![read("a.rs", "a")], vec![edit("a.rs", false)]]), LIMITS);
-    assert_eq!(labels(&shown), vec![(1, "read a.rs"), (2, "edit a.rs")]);
+fn an_old_read_takes_no_room_from_the_others() {
+    let big = "b".repeat(1_000);
+    let shown = select(&turns(vec![vec![old_read("a.rs", &big), read("b.rs", &big)]]), LIMITS);
+    assert_eq!((shown.whole_count, shown.cut_count, shown.chars), (1, 0, 1_000));
+}
+
+#[test]
+fn an_old_read_does_not_hide_an_earlier_result_of_the_same_call() {
+    let mut earlier = read("a.rs", "the text is back");
+    earlier.label = "earlier".to_string();
+    let shown = select(&turns(vec![vec![earlier], vec![old_read("a.rs", "x")]]), LIMITS);
+    assert_eq!(labels(&shown), vec![(1, "earlier")]);
+}
+
+#[test]
+fn a_failed_result_is_marked() {
+    let failed = ToolResult {
+        succeeded: false,
+        ..ran("edit a.rs", "no match")
+    };
+    let shown = select(&turns(vec![vec![read("a.rs", "a")], vec![failed]]), LIMITS);
     assert!(shown.turns[1].results[0].failed && !shown.turns[0].results[0].failed);
+}
+
+#[test]
+fn shown_read_paths_names_whole_and_cut_reads_only() {
+    let history = turns(vec![
+        vec![read("too-big.rs", &"x".repeat(1_001)), read("whole.rs", "w")],
+        vec![
+            read("cut.rs", &"y".repeat(2_000)),
+            old_read("old.rs", "o"),
+            ran("bash x", "b"),
+        ],
+    ]);
+    let mut paths: Vec<String> = shown_read_paths(&history, LIMITS).into_iter().collect();
+    paths.sort();
+    assert_eq!(paths, vec!["cut.rs", "whole.rs"]);
 }
 
 #[test]
@@ -177,6 +192,13 @@ fn a_cut_result_keeps_its_start_and_end_and_says_what_is_missing() {
         "{output}"
     );
     assert!(output.contains("read them with `offset` and `limit`"), "{output}");
+
+    let mut one_line = read("a.json", &body);
+    one_line.read.as_mut().unwrap().lines = 1;
+    let shown = select(&turns(vec![vec![one_line]]), LIMITS);
+    let output = outputs(&shown)[0].2;
+    assert!(output.contains("`read` cannot show part of a line"), "{output}");
+    assert!(!output.contains("`offset`"), "{output}");
 
     let shown = select(&turns(vec![vec![ran("bash x", &body)]]), LIMITS);
     let output = outputs(&shown)[0].2;

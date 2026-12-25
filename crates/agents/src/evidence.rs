@@ -5,7 +5,7 @@
 
 mod snapshot;
 
-pub(crate) use snapshot::ScopeSnapshot;
+pub(crate) use snapshot::{ScopeSnapshot, digest_content};
 
 use std::collections::VecDeque;
 

@@ -699,6 +699,7 @@ fn system_prompt_lets_the_agent_read_what_it_cannot_see() {
             "Read it again when its output is no longer shown, or when it changed",
             "put a `read` of the file in the same action list",
             "`offset: 500` starts at line 501",
+            "Use `read`, not `cat`, to look at a file",
         ],
     );
     for ban in [
