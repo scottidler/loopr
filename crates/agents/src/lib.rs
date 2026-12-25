@@ -26,7 +26,7 @@ pub use director::{
 pub use dispatch::{ActionResult, CommitContext, DispatchError, RealTools, ToolExecutor, dispatch_action};
 pub use implementer::{BundleSink, BundleSinkError, Deps, ImplementerError, run_implementer};
 pub use lifeguard::{Decision, Lifeguard, canonical_hash};
-pub use parse::{ParseError, parse_actions, parse_one};
+pub use parse::{DropReport, ParseError, Parsed, parse_actions, parse_one};
 pub use retry::{RETRY_BASE_DELAY_MS, RETRY_MAX_ATTEMPTS, RETRY_MAX_DELAY_MS, RetryPolicy, with_llm_retry};
 pub use reviewer::{
     ParseError as ReviewerParseError, REJECTION_REASONS_CAP, ReviewerDeps, ReviewerError, VERIFICATION_CAP, git_show,

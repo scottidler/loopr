@@ -29,7 +29,7 @@ use crate::config::DirectorConfig;
 #[test]
 fn parse_accept_bundle() {
     let resp = json!([{ "action": "accept_bundle", "bundle_id": "bd-001" }]).to_string();
-    let actions = parse_director_actions(&resp).expect("parse");
+    let actions = parse_director_actions(&resp).expect("parse").actions;
     assert_eq!(
         actions,
         vec![DirectorAction::AcceptBundle {
@@ -47,7 +47,7 @@ fn parse_override_work() {
         "reason": "dep resolved"
     }])
     .to_string();
-    let actions = parse_director_actions(&resp).expect("parse");
+    let actions = parse_director_actions(&resp).expect("parse").actions;
     assert_eq!(
         actions,
         vec![DirectorAction::OverrideWork {
@@ -61,7 +61,7 @@ fn parse_override_work() {
 #[test]
 fn parse_assign_work() {
     let resp = json!([{ "action": "assign_work", "work_id": "wk-002" }]).to_string();
-    let actions = parse_director_actions(&resp).expect("parse");
+    let actions = parse_director_actions(&resp).expect("parse").actions;
     assert_eq!(
         actions,
         vec![DirectorAction::AssignWork {
@@ -73,7 +73,7 @@ fn parse_assign_work() {
 #[test]
 fn parse_done() {
     let resp = json!([{ "action": "done", "summary": "all reviewed" }]).to_string();
-    let actions = parse_director_actions(&resp).expect("parse");
+    let actions = parse_director_actions(&resp).expect("parse").actions;
     assert_eq!(
         actions,
         vec![DirectorAction::Done {
@@ -85,7 +85,7 @@ fn parse_done() {
 #[test]
 fn parse_need_help() {
     let resp = json!([{ "action": "need_help", "reason": "stuck" }]).to_string();
-    let actions = parse_director_actions(&resp).expect("parse");
+    let actions = parse_director_actions(&resp).expect("parse").actions;
     assert_eq!(
         actions,
         vec![DirectorAction::NeedHelp {
@@ -101,7 +101,7 @@ fn parse_multiple_actions_in_one_response() {
         { "action": "assign_work", "work_id": "wk-001" }
     ])
     .to_string();
-    let actions = parse_director_actions(&resp).expect("parse");
+    let actions = parse_director_actions(&resp).expect("parse").actions;
     assert_eq!(actions.len(), 2);
     assert!(matches!(actions[0], DirectorAction::AcceptBundle { .. }));
     assert!(matches!(actions[1], DirectorAction::AssignWork { .. }));
@@ -110,7 +110,7 @@ fn parse_multiple_actions_in_one_response() {
 #[test]
 fn parse_single_object_wrapped_into_vec() {
     let resp = json!({ "action": "done", "summary": "ok" }).to_string();
-    let actions = parse_director_actions(&resp).expect("parse");
+    let actions = parse_director_actions(&resp).expect("parse").actions;
     assert_eq!(
         actions,
         vec![DirectorAction::Done {
@@ -151,7 +151,7 @@ fn parse_actions_wrapped_in_json_fence() {
         "```json\n{}\n```",
         json!([{ "action": "accept_bundle", "bundle_id": "bd-001" }])
     );
-    let actions = parse_director_actions(&resp).expect("parse");
+    let actions = parse_director_actions(&resp).expect("parse").actions;
     assert_eq!(
         actions,
         vec![DirectorAction::AcceptBundle {
@@ -163,7 +163,7 @@ fn parse_actions_wrapped_in_json_fence() {
 #[test]
 fn parse_actions_wrapped_in_bare_fence() {
     let resp = format!("```\n{}\n```", json!([{ "action": "done", "summary": "ok" }]));
-    let actions = parse_director_actions(&resp).expect("parse");
+    let actions = parse_director_actions(&resp).expect("parse").actions;
     assert_eq!(
         actions,
         vec![DirectorAction::Done {
@@ -182,13 +182,30 @@ fn parse_actions_extracted_from_surrounding_prose() {
         "Sure! Here's what I'll do: {} - let me know if that works.",
         json!([{ "action": "done", "summary": "ok" }])
     );
-    let actions = parse_director_actions(&resp).expect("parse");
+    let actions = parse_director_actions(&resp).expect("parse").actions;
     assert_eq!(
         actions,
         vec![DirectorAction::Done {
             summary: "ok".to_string()
         }]
     );
+}
+
+#[test]
+fn parse_counts_later_action_arrays_as_dropped() {
+    let resp = format!(
+        "{}\nand then\n{}",
+        json!([{ "action": "done", "summary": "first" }]),
+        json!([
+            { "action": "accept_bundle", "bundle_id": "bd-001" },
+            { "action": "assign_work", "work_id": "wk-001" }
+        ])
+    );
+    let parsed = parse_director_actions(&resp).expect("parse");
+    assert_eq!(parsed.actions.len(), 1);
+    assert_eq!(parsed.dropped.arrays, 1);
+    assert_eq!(parsed.dropped.actions, 2);
+    assert_eq!(parsed.dropped.kinds, vec!["accept_bundle", "assign_work"]);
 }
 
 #[test]

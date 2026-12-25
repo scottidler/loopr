@@ -54,7 +54,10 @@ use store::StoreError;
 
 use crate::config::DirectorConfig;
 use crate::lifeguard::{Decision, Lifeguard};
-use crate::parse::{bracket_start_positions, extract_array_substring_from, strip_markdown_fences};
+use crate::parse::{
+    DropReport, Parsed, bracket_start_positions, count_later_arrays, extract_array_substring_from,
+    strip_markdown_fences,
+};
 use crate::retry::{RetryPolicy, with_llm_retry};
 
 /// LLM-emitted instruction. Serialized as `{"action": "<kind>", ...}`.
@@ -82,6 +85,19 @@ pub enum DirectorAction {
     /// exits the Director task with `DirectorError::NeedHelp` and no
     /// restart.
     NeedHelp { reason: String },
+}
+
+impl DirectorAction {
+    /// The wire tag, for naming dropped actions in logs.
+    fn kind(&self) -> &'static str {
+        match self {
+            DirectorAction::AcceptBundle { .. } => "accept_bundle",
+            DirectorAction::OverrideWork { .. } => "override_work",
+            DirectorAction::AssignWork { .. } => "assign_work",
+            DirectorAction::Done { .. } => "done",
+            DirectorAction::NeedHelp { .. } => "need_help",
+        }
+    }
 }
 
 /// Errors emitted by `run_director`.
@@ -400,15 +416,15 @@ where
     pub director_statuses: DirectorStatusMap,
 }
 
-/// Parse the LLM response into a `Vec<DirectorAction>`.
+/// Parse the LLM response into its first array of `DirectorAction`.
 ///
 /// Mirrors `parse_actions`' pipeline (`crate::parse`): strip markdown
 /// code fences, try direct deserialization (array shape, then single-
 /// object shape), then fall back to balanced-bracket scanning to
 /// locate a JSON array embedded in prose the model added around the
-/// response.
+/// response. Later arrays are counted, not returned.
 #[instrument(level = "debug", skip_all, fields(response_len = response.len()), err)]
-pub fn parse_director_actions(response: &str) -> Result<Vec<DirectorAction>, DirectorError> {
+pub fn parse_director_actions(response: &str) -> Result<Parsed<DirectorAction>, DirectorError> {
     let stripped = strip_markdown_fences(response);
     if stripped.is_empty() {
         return Err(DirectorError::Parse("empty response".to_string()));
@@ -419,22 +435,32 @@ pub fn parse_director_actions(response: &str) -> Result<Vec<DirectorAction>, Dir
     // back to the LLM. The single-object fallback is a tolerance, not the
     // primary shape.
     let array_err = match serde_json::from_str::<Vec<DirectorAction>>(stripped) {
-        Ok(actions) => return Ok(actions),
+        Ok(actions) => {
+            return Ok(Parsed {
+                actions,
+                dropped: DropReport::default(),
+            });
+        }
         Err(e) => e,
     };
     if let Ok(action) = serde_json::from_str::<DirectorAction>(stripped) {
-        return Ok(vec![action]);
+        return Ok(Parsed {
+            actions: vec![action],
+            dropped: DropReport::default(),
+        });
     }
 
     // Scan every `[` position in order; first that yields a balanced
     // substring parsing cleanly as `Vec<DirectorAction>` wins. Same
     // rationale as `parse_actions`: `rfind(']')` would greedily capture
     // any trailing `]` in surrounding prose.
+    let decode = |block: &str| serde_json::from_str::<Vec<DirectorAction>>(block).ok();
     for start in bracket_start_positions(stripped) {
         if let Some(candidate) = extract_array_substring_from(stripped, start)
-            && let Ok(actions) = serde_json::from_str::<Vec<DirectorAction>>(candidate)
+            && let Some(actions) = decode(candidate)
         {
-            return Ok(actions);
+            let dropped = count_later_arrays(stripped, start + candidate.len(), decode, DirectorAction::kind);
+            return Ok(Parsed { actions, dropped });
         }
     }
 
@@ -1009,7 +1035,17 @@ impl DirectorSession {
                             "director: mark_notes_read failed; notes will re-render next iteration"
                         );
                     }
-                    break parsed;
+                    if !parsed.dropped.is_empty() {
+                        warn!(
+                            plan_id = %plan_id,
+                            iteration,
+                            dropped_arrays = parsed.dropped.arrays,
+                            dropped_actions = parsed.dropped.actions,
+                            dropped_kinds = ?parsed.dropped.kinds,
+                            "director: later action arrays in reply were not executed"
+                        );
+                    }
+                    break parsed.actions;
                 }
                 Err(e) => {
                     warn!(iteration, error = %e, "director parse failure in sub-loop");

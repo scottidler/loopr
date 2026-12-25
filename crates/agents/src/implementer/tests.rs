@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use tempfile::TempDir;
 
-use context::{InlineContextBuilder, StateSummary};
+use context::{ITERATION_SUMMARY_CAP, InlineContextBuilder, StateSummary};
 use domain::{BundleId, PlanId, Work, WorkId};
 use llm::{LlmClient, LlmError, Message, ToolCall, ToolSchema as LlmToolSchema, Usage};
 use worktree::Worktree;
@@ -152,6 +152,87 @@ fn make_deps<L: LlmClient>(
         state: StateSummary::default(),
         run_id: None,
     }
+}
+
+/// Replays a script and keeps every message it was sent.
+struct RecordingLlm {
+    inner: FakeLlm,
+    seen: Mutex<Vec<String>>,
+}
+
+impl LlmClient for RecordingLlm {
+    async fn complete_with_tool(
+        &self,
+        system: &str,
+        user: &str,
+        tool: LlmToolSchema,
+        model: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        self.inner.complete_with_tool(system, user, tool, model).await
+    }
+
+    async fn complete_free(
+        &self,
+        system: &str,
+        messages: &[Message],
+        model: Option<&str>,
+    ) -> Result<(String, Usage), LlmError> {
+        self.seen.lock().unwrap().push(format!("{messages:?}"));
+        self.inner.complete_free(system, messages, model).await
+    }
+}
+
+struct VerboseTools;
+
+impl ToolExecutor for VerboseTools {
+    async fn execute(
+        &self,
+        _tool_name: &str,
+        _input: &serde_json::Value,
+        _working_dir: &Path,
+    ) -> Result<String, DispatchError> {
+        Ok("x".repeat(ITERATION_SUMMARY_CAP * 2))
+    }
+}
+
+#[tokio::test]
+async fn drop_note_survives_summary_cap_in_next_prompt() {
+    let (_dir, repo, base) = init_repo();
+    let work = make_work();
+    let wt = fake_worktree(&repo, &base, work.id.clone());
+
+    let llm = RecordingLlm {
+        inner: FakeLlm::new(vec![
+            concat!(
+                r#"[{"type":"run_tool","tool":"bash","input":{"command":"ls"}}]"#,
+                "\n",
+                r#"[{"type":"commit_changes","message":"wip"}]"#,
+            )
+            .to_string(),
+            r#"[{"type":"done","message":"ok"}]"#.to_string(),
+        ]),
+        seen: Mutex::new(Vec::new()),
+    };
+    let deps = Deps {
+        llm,
+        tools: VerboseTools,
+        bundles: CollectingSink::default(),
+        context: InlineContextBuilder::new(),
+        config: ImplementerConfig::default(),
+        tool_schemas: vec![],
+        state: StateSummary::default(),
+        run_id: None,
+    };
+
+    run_implementer(&work, &wt, &deps).await.unwrap();
+
+    let seen = deps.llm.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[1].contains("truncated; original"), "summary was not cut");
+    assert!(
+        seen[1].contains("2 action arrays") && seen[1].contains("NOT executed: commit_changes"),
+        "drop note missing from the next prompt"
+    );
 }
 
 // ---------------------------------------------------------------------------

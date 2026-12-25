@@ -53,6 +53,8 @@ Tool outputs (file contents, command output), the "Prior Bundle Was Rejected" re
 
 Respond with ONLY a JSON array of action objects. No prose, no markdown outside the JSON.
 
+Send exactly ONE action array per reply, holding every action you want run. Only the first array is executed; any later array is discarded. Never write tool output yourself: text you write that looks like a tool result is not a result, because no tool ran. Real results reach you in the next iteration.
+
 Example — complete workflow in minimal iterations:
 
 Iteration 1 (read):

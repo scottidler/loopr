@@ -29,7 +29,7 @@ use crate::action::AgentAction;
 use crate::config::ImplementerConfig;
 use crate::dispatch::{ActionResult, CommitContext, DispatchError, ToolExecutor, dispatch_action};
 use crate::lifeguard::{Decision, Lifeguard};
-use crate::parse::{parse_actions, parse_one};
+use crate::parse::{DropReport, parse_actions, parse_one};
 use crate::retry::{RetryPolicy, with_llm_retry};
 
 /// Render a multi-line LLM-visible note when the partition filter
@@ -78,6 +78,19 @@ because they are not in the Work's `files` scope: {dropped:?}\n\
 The Work's scope is: {scope:?}\n\
 If you need to edit those files, emit `need_help` with the reason.",
         n = dropped.len(),
+    )
+}
+
+/// Tell the model which of its actions were ignored. Carries facts only:
+/// the one-array rule itself lives in the system prompt, because the
+/// prompt declares "Prior Iterations" text to be data, not instructions.
+fn format_drop_note(dropped: &DropReport) -> String {
+    format!(
+        "note: your reply held {} action arrays; only the first was taken. \
+{} action(s) in later arrays were NOT executed: {}",
+        dropped.arrays + 1,
+        dropped.actions,
+        dropped.kinds.join(", "),
     )
 }
 
@@ -278,7 +291,7 @@ where
         // this iteration's retries). A dedicated counter, reset each
         // outer iteration, counts exactly THIS iteration's parse retries.
         let mut requeries_used: u32 = 0;
-        let actions = loop {
+        let (actions, dropped) = loop {
             let (raw, usage) = with_llm_retry(&RetryPolicy::default(), || {
                 deps.llm
                     .complete_free(&assembled.system_prompt, &messages, Some(deps.config.model.as_str()))
@@ -310,9 +323,18 @@ where
             }
             last_raw = raw.clone();
             match parse_actions(&raw) {
-                Ok(actions) => {
+                Ok(parsed) => {
                     lifeguard.reset_parse_failures();
-                    break actions;
+                    if !parsed.dropped.is_empty() {
+                        warn!(
+                            iteration,
+                            dropped_arrays = parsed.dropped.arrays,
+                            dropped_actions = parsed.dropped.actions,
+                            dropped_kinds = ?parsed.dropped.kinds,
+                            "implementer: later action arrays in reply were not executed"
+                        );
+                    }
+                    break (parsed.actions, parsed.dropped);
                 }
                 Err(e) => {
                     warn!(iteration, error = %e, "parse failure in sub-loop");
@@ -336,7 +358,7 @@ where
                             );
                             return Err(ImplementerError::EscalationNeeded(reason));
                         }
-                        break Vec::new();
+                        break (Vec::new(), DropReport::default());
                     }
                 }
             }
@@ -364,6 +386,11 @@ where
         // Action loop. Correctable tool errors re-prompt once via
         // parse_one against the same local messages vec.
         let mut summaries: Vec<String> = Vec::new();
+        // First, because the joined summary is cut from the end at
+        // ITERATION_SUMMARY_CAP.
+        if !dropped.is_empty() {
+            summaries.push(format_drop_note(&dropped));
+        }
         let mut broke_loop = false;
         let parsed_actions_snapshot = actions.clone();
         for action in actions {

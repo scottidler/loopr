@@ -11,7 +11,13 @@
 //! balanced-bracket scanning to locate a JSON array embedded in
 //! prose. `rfind(']')` would be wrong: it greedily captures any
 //! trailing `]` in surrounding text.
+//!
+//! Only the first action array in a reply is accepted. Later ones are
+//! counted into a [`DropReport`] and never executed: a model can write
+//! an invented tool result between two arrays, and the actions after it
+//! rest on output no tool produced.
 
+use serde::de::DeserializeOwned;
 use tracing::{debug, instrument};
 
 use crate::action::AgentAction;
@@ -26,7 +32,29 @@ pub enum ParseError {
     Serde(String),
 }
 
-/// Parse an LLM response string into a vec of `AgentAction`.
+/// The accepted actions of a reply, plus what the reply held beyond them.
+#[derive(Debug)]
+pub struct Parsed<A> {
+    pub actions: Vec<A>,
+    pub dropped: DropReport,
+}
+
+/// Action arrays found after the accepted one. None of them run.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DropReport {
+    pub arrays: usize,
+    pub actions: usize,
+    /// Kind of every dropped action, in reply order.
+    pub kinds: Vec<&'static str>,
+}
+
+impl DropReport {
+    pub fn is_empty(&self) -> bool {
+        self.arrays == 0
+    }
+}
+
+/// Parse an LLM response string into its first array of `AgentAction`.
 ///
 /// Pipeline:
 /// 1. Strip markdown code fences (` ```json ` / ` ``` `) if present.
@@ -34,22 +62,24 @@ pub enum ParseError {
 /// 3. Try to deserialize the full stripped string.
 /// 4. On failure, extract a JSON array via balanced-bracket scan.
 /// 5. Try to deserialize the extracted substring.
+/// 6. Count the action arrays that follow the accepted one.
 ///
 /// Returns `Err(EmptyArray)` if parsing succeeds but the array has
 /// zero elements (the LLM emitted nothing actionable).
 #[instrument(level = "debug", skip_all, fields(raw_chars = raw.len(), action_count = tracing::field::Empty), err)]
-pub fn parse_actions(raw: &str) -> Result<Vec<AgentAction>, ParseError> {
+pub fn parse_actions(raw: &str) -> Result<Parsed<AgentAction>, ParseError> {
     let stripped = strip_markdown_fences(raw);
     let normalized = normalize_action_key(stripped);
     let span = tracing::Span::current();
 
     if let Ok(actions) = serde_json::from_str::<Vec<AgentAction>>(&normalized) {
-        let result = finalize(actions);
-        if let Ok(ref a) = result {
-            span.record("action_count", a.len());
-            debug!(action_count = a.len(), path = "direct", "parse: actions parsed");
-        }
-        return result;
+        let actions = finalize(actions)?;
+        span.record("action_count", actions.len());
+        debug!(action_count = actions.len(), path = "direct", "parse: actions parsed");
+        return Ok(Parsed {
+            actions,
+            dropped: DropReport::default(),
+        });
     }
 
     // Scan every `[` position in order; first that yields a balanced
@@ -66,15 +96,22 @@ pub fn parse_actions(raw: &str) -> Result<Vec<AgentAction>, ParseError> {
     let mut last_serde_err: Option<String> = None;
     for start in bracket_start_positions(&normalized) {
         if let Some(candidate) = extract_array_substring_from(&normalized, start) {
-            let candidate = normalize_action_key(candidate);
-            match serde_json::from_str::<Vec<AgentAction>>(&candidate) {
+            match serde_json::from_str::<Vec<AgentAction>>(&normalize_action_key(candidate)) {
                 Ok(actions) => {
-                    let result = finalize(actions);
-                    if let Ok(ref a) = result {
-                        span.record("action_count", a.len());
-                        debug!(action_count = a.len(), path = "extracted", "parse: actions parsed");
-                    }
-                    return result;
+                    let actions = finalize(actions)?;
+                    span.record("action_count", actions.len());
+                    debug!(
+                        action_count = actions.len(),
+                        path = "extracted",
+                        "parse: actions parsed"
+                    );
+                    let dropped = count_later_arrays(
+                        &normalized,
+                        start + candidate.len(),
+                        |block| serde_json::from_str::<Vec<AgentAction>>(&normalize_action_key(block)).ok(),
+                        AgentAction::kind,
+                    );
+                    return Ok(Parsed { actions, dropped });
                 }
                 Err(e) => last_serde_err = Some(e.to_string()),
             }
@@ -94,6 +131,34 @@ pub(crate) fn bracket_start_positions(input: &str) -> impl Iterator<Item = usize
         .filter_map(|(i, c)| if c == '[' { Some(i) } else { None })
 }
 
+/// Count the non-empty action arrays that start at or after byte offset
+/// `from`. A counted array is skipped whole, so an array nested inside
+/// one of its actions' input is never counted on its own.
+pub(crate) fn count_later_arrays<A: DeserializeOwned>(
+    input: &str,
+    mut from: usize,
+    decode: impl Fn(&str) -> Option<Vec<A>>,
+    kind: impl Fn(&A) -> &'static str,
+) -> DropReport {
+    let mut report = DropReport::default();
+    for start in bracket_start_positions(input) {
+        if start < from {
+            continue;
+        }
+        let Some(block) = extract_array_substring_from(input, start) else {
+            continue;
+        };
+        let Some(actions) = decode(block).filter(|a| !a.is_empty()) else {
+            continue;
+        };
+        from = start + block.len();
+        report.arrays += 1;
+        report.actions += actions.len();
+        report.kinds.extend(actions.iter().map(&kind));
+    }
+    report
+}
+
 /// Parse a single action (used by the correctable-tool-error
 /// re-prompt path: the LLM is asked for exactly one corrected
 /// action, not an array).
@@ -106,8 +171,8 @@ pub fn parse_one(raw: &str) -> Result<AgentAction, ParseError> {
     }
     // Fall back to array-parse and take the first element if the LLM
     // ignored our instruction and emitted an array anyway.
-    let actions = parse_actions(raw)?;
-    actions.into_iter().next().ok_or(ParseError::EmptyArray)
+    let parsed = parse_actions(raw)?;
+    parsed.actions.into_iter().next().ok_or(ParseError::EmptyArray)
 }
 
 fn finalize(actions: Vec<AgentAction>) -> Result<Vec<AgentAction>, ParseError> {

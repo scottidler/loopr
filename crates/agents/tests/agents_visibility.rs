@@ -15,11 +15,16 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use serde_json::Value;
 use tempfile::TempDir;
 
-use agents::{AgentAction, Lifeguard, parse_actions};
+use agents::{AgentAction, Deps, ImplementerConfig, Lifeguard, ToolExecutor, parse_actions, run_implementer};
+use context::{InlineContextBuilder, StateSummary};
+use domain::{Bundle, BundleId, PlanId, Work};
+use llm::ScriptedLlm;
+use worktree::Worktree;
 
 // ---------- Harness ----------
 
@@ -158,4 +163,90 @@ fn parse_actions_visible() {
     // span name; we assert by that name. raw_chars is declared in the
     // span fields and `action_count` is recorded post-parse.
     assert_event(&events, "parse_actions", &["raw_chars", "action_count"]);
+}
+
+struct NoTools;
+
+impl ToolExecutor for NoTools {
+    async fn execute(
+        &self,
+        _tool_name: &str,
+        _input: &Value,
+        _working_dir: &Path,
+    ) -> Result<String, agents::DispatchError> {
+        Ok(String::new())
+    }
+}
+
+struct NullSink;
+
+impl agents::BundleSink for NullSink {
+    async fn persist(&self, bundle: Bundle) -> Result<BundleId, agents::BundleSinkError> {
+        Ok(bundle.id)
+    }
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(repo).args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[tokio::test]
+async fn dropped_action_arrays_warn_visible() {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "commit.gpgsign", "false"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    let work = Work::new(PlanId::new(), "ship a feature".to_string());
+    let worktree = Worktree::create(&repo, &dir.path().join("wts"), work.id.clone(), &base).unwrap();
+
+    let llm = ScriptedLlm::new();
+    llm.queue_free(Ok(concat!(
+        r#"[{"type":"done","message":"first"}]"#,
+        "\n",
+        r#"[{"type":"commit_changes","message":"wip"},{"type":"done","message":"second"}]"#,
+    )
+    .to_string()));
+    let deps = Deps {
+        llm,
+        tools: NoTools,
+        bundles: NullSink,
+        context: InlineContextBuilder::new(),
+        config: ImplementerConfig::default(),
+        tool_schemas: vec![],
+        state: StateSummary::default(),
+        run_id: None,
+    };
+
+    let log_dir = TempDir::new().unwrap();
+    {
+        let _guard = telemetry::init_for_test(log_dir.path(), "debug").expect("init_for_test");
+        run_implementer(&work, &worktree, &deps).await.expect("run ok");
+    }
+
+    let events = read_events(log_dir.path());
+    let warns: Vec<&Value> = events
+        .iter()
+        .filter(|ev| ev["fields"]["message"] == "implementer: later action arrays in reply were not executed")
+        .collect();
+    assert_eq!(warns.len(), 1, "one warning per reply");
+    assert_eq!(warns[0]["level"], "WARN");
+    assert_eq!(warns[0]["fields"]["dropped_arrays"], 1);
+    assert_eq!(warns[0]["fields"]["dropped_actions"], 2);
+    assert!(
+        warns[0]["fields"]["dropped_kinds"]
+            .to_string()
+            .contains("commit_changes")
+    );
+    assert!(event_has_field(warns[0], "run_implementer", "work_id"));
 }
