@@ -8,6 +8,7 @@ Agent orchestrator with Plan decomposition as a central feature. Clean-break rew
 
 ## Where to find things
 
+- **Intent (why loopr exists, how to decide):** [docs/intent.md](docs/intent.md)
 - **Architectural shape (vision):** [docs/vision.md](docs/vision.md)
 - **Roadmap (what's built, what's next):** [docs/roadmap.md](docs/roadmap.md)
 - **Docs rules:** [docs/CLAUDE.md](docs/CLAUDE.md)
