@@ -28,6 +28,7 @@ fn accept_review(bundle_id: BundleId, round: u32) -> Review {
         round,
         Verdict::Accept {
             summary: "looks good".to_string(),
+            evidence: Vec::new(),
         },
         "looks good".to_string(),
         Vec::new(),

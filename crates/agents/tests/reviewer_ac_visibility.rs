@@ -105,11 +105,22 @@ async fn reviewer_emits_per_ac_events_on_accept() {
     );
     bundle.paths = vec!["src.rs".to_string()];
     bundle.head_commit = Some(sha);
+    bundle.recorded_runs.runs.push(domain::RecordedRun {
+        command: "rustc --test src.rs && ./src".to_string(),
+        exit_code: 0,
+        timed_out: false,
+        output_tail: String::new(),
+    });
     bundle.transition(BundleStatus::Triaged, Role::Reactor).unwrap();
     store.bundles().create(bundle.clone()).await.unwrap();
 
     let llm = ScriptedLlm::new();
-    llm.queue_free(Ok(r#"{"kind":"accept","summary":"all ACs met"}"#.to_string()));
+    llm.queue_free(Ok(r#"{"kind":"accept","summary":"all ACs met","evidence":[
+        {"criterion":1,"sources":[{"run":1}]},
+        {"criterion":2,"sources":[{"run":1}]},
+        {"criterion":3,"sources":[{"run":1}]}
+    ]}"#
+    .to_string()));
 
     let deps = ReviewerDeps {
         llm,
@@ -159,6 +170,11 @@ async fn reviewer_emits_per_ac_events_on_accept() {
             fields.get("status").and_then(|v| v.as_str()),
             Some("met"),
             "Accept verdict -> all criteria met, got: {ev}"
+        );
+        assert_eq!(
+            fields.get("evidence").and_then(|v| v.as_str()),
+            Some("run 1: rustc --test src.rs && ./src"),
+            "the event names the evidence, got: {ev}"
         );
     }
 

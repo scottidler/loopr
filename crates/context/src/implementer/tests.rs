@@ -167,6 +167,19 @@ fn system_prompt_forbids_masked_exits_and_bash_file_writes() {
 }
 
 #[test]
+fn system_prompt_says_how_to_prove_an_expected_failure() {
+    assert_states(
+        &rendered_implementer_system(),
+        &[
+            "`cmd; test $? -eq N` counts as running `cmd`",
+            "A run that exits nonzero or times out is not evidence, whatever the criterion says",
+            "`cmd; test $? -eq 2` exits 0 only when `cmd` exited 2",
+            "The one exception is `cmd; test $? -eq N`, with the test directly after the command and no pipe",
+        ],
+    );
+}
+
+#[test]
 fn system_prompt_ships_only_once_every_criterion_has_its_run() {
     let s = rendered_implementer_system();
     assert_states(

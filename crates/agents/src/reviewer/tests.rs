@@ -8,8 +8,8 @@ use tempfile::TempDir;
 
 use context::InlineContextBuilder;
 use domain::{
-    AcceptanceCriteria, Bundle, BundleStatus, CheckRun, CheckRunId, PlanId, Review, ReviewId, ReviewIssue, Role,
-    Severity, TargetKind, Verdict, Work, WorkId,
+    AcceptanceCriteria, Bundle, BundleStatus, CheckRun, CheckRunId, PlanId, RecordedRun, Review, ReviewId, ReviewIssue,
+    Role, Severity, TargetKind, Verdict, Work, WorkId,
 };
 use llm::{LlmClient, LlmError, Message, ToolCall, ToolSchema as LlmToolSchema, Usage};
 
@@ -21,6 +21,23 @@ use super::{
 };
 use crate::check::{CheckOutcome, CheckRunner, ProductionCheckRunner};
 use crate::config::ReviewerConfig;
+
+mod evidence;
+
+/// An accept that cites the run `triaged_bundle` records for `sample_work`'s
+/// one criterion.
+fn accept(summary: &str) -> String {
+    format!(r#"{{"kind":"accept","summary":"{summary}","evidence":[{{"criterion":1,"sources":[{{"run":1}}]}}]}}"#)
+}
+
+fn recorded_run(command: &str, exit_code: i32) -> RecordedRun {
+    RecordedRun {
+        command: command.to_string(),
+        exit_code,
+        timed_out: false,
+        output_tail: String::new(),
+    }
+}
 
 /// No-op runner for tests whose `check_commands` are empty (checks skipped);
 /// its `run` is never actually invoked in that case.
@@ -260,6 +277,7 @@ fn triaged_bundle(work_id: WorkId, head_commit: Option<&str>, paths: Vec<String>
     let mut b = Bundle::new(work_id, "loopr/wk-test".to_string(), vec!["test claim".to_string()]);
     b.paths = paths;
     b.head_commit = head_commit.map(str::to_string);
+    b.recorded_runs.runs.push(recorded_run("cargo test", 0));
     b.transition(BundleStatus::Triaged, Role::Reactor).unwrap();
     b
 }
@@ -319,12 +337,12 @@ async fn accept_path_persists_reviewed_and_returns_verdict() {
     let work = sample_work();
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
 
-    let llm = FakeLlm::new(vec![r#"{"kind":"accept","summary":"LGTM"}"#.to_string()]);
+    let llm = FakeLlm::new(vec![accept("LGTM")]);
     let deps = make_deps(llm, CollectingSink::default(), repo, ReviewerConfig::default());
 
     let verdict = run_reviewer(&bundle, &work, &deps).await.unwrap();
     match &verdict {
-        Verdict::Accept { summary } => assert!(summary.contains("LGTM")),
+        Verdict::Accept { summary, .. } => assert!(summary.contains("LGTM")),
         other => panic!("expected Accept, got {other:?}"),
     }
 
@@ -334,6 +352,43 @@ async fn accept_path_persists_reviewed_and_returns_verdict() {
     assert_eq!(stored.status, BundleStatus::Reviewed);
     assert!(stored.verification.contains("LGTM"));
     assert_eq!(*snapshot, bundle.updated_at);
+}
+
+/// The accept is re-prompted until the budget is spent, and then persisted as
+/// `ChangeRequested` everywhere the verdict lands.
+#[tokio::test]
+async fn accept_without_evidence_becomes_change_requested() {
+    let (_dir, repo, sha) = init_repo_with_commit();
+    let work = sample_work();
+    let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
+
+    let llm = FakeLlm::repeating(r#"{"kind":"accept","summary":"LGTM"}"#.to_string());
+    let deps = make_deps(llm, CollectingSink::default(), repo.clone(), ReviewerConfig::default());
+
+    let verdict = run_reviewer(&bundle, &work, &deps).await.unwrap();
+    let Verdict::ChangeRequested { summary, reasons } = &verdict else {
+        panic!("expected ChangeRequested, got {verdict:?}");
+    };
+    assert!(summary.contains("LGTM"), "{summary}");
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert_eq!(reasons[0].severity, Severity::Error);
+    assert_eq!(reasons[0].file, "src.rs");
+    assert!(reasons[0].message.contains("module exists"), "{reasons:?}");
+
+    let reviews = deps.store.reviews.lock().unwrap();
+    assert_eq!(reviews.len(), 1, "one Review for the round, not one per re-prompt");
+    assert_eq!(reviews[0].round, 1);
+    assert_eq!(reviews[0].verdict, verdict);
+    assert_eq!(&reviews[0].reasons, reasons);
+    assert_eq!(reviews[0].criteria[0].status, CriterionStatus::Unmet);
+    let persisted = deps.store.persisted.lock().unwrap();
+    assert_eq!(persisted[0].0.status, BundleStatus::Rejected);
+    assert!(persisted[0].0.verification.starts_with("Changes requested:"));
+    let transcript = std::fs::read_to_string(telemetry::transcript::reviewer_path(&repo, bundle.id.as_ref())).unwrap();
+    assert!(
+        transcript.contains("verdict=change_requested (1 reasons)"),
+        "{transcript}"
+    );
 }
 
 #[tokio::test]
@@ -392,7 +447,7 @@ async fn three_unparseable_then_good_accepts() {
         "not json".to_string(),
         "still not json".to_string(),
         "nope".to_string(),
-        r#"{"kind":"accept","summary":"ok"}"#.to_string(),
+        accept("ok"),
     ]);
     let deps = make_deps(llm, CollectingSink::default(), repo, ReviewerConfig::default());
     let verdict = run_reviewer(&bundle, &work, &deps).await.unwrap();
@@ -447,8 +502,9 @@ async fn bundle_in_proposed_status_yields_transition_error() {
     let mut bundle = Bundle::new(work.id.clone(), "loopr/wk-test".to_string(), vec!["claim".to_string()]);
     bundle.paths = vec!["src.rs".to_string()];
     bundle.head_commit = Some(sha);
+    bundle.recorded_runs.runs.push(recorded_run("cargo test", 0));
     // Leave in `Proposed` (no triage).
-    let llm = FakeLlm::new(vec![r#"{"kind":"accept","summary":"ok"}"#.to_string()]);
+    let llm = FakeLlm::new(vec![accept("ok")]);
     let deps = make_deps(llm, CollectingSink::default(), repo, ReviewerConfig::default());
     let err = run_reviewer(&bundle, &work, &deps).await.unwrap_err();
     assert!(matches!(err, ReviewerError::Transition(_)));
@@ -532,7 +588,7 @@ async fn oversized_diff_gets_truncation_marker_in_prompt() {
 
     let work = sample_work();
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["big.txt".to_string()]);
-    let llm = FakeLlm::new(vec![r#"{"kind":"accept","summary":"ok"}"#.to_string()]);
+    let llm = FakeLlm::new(vec![accept("ok")]);
     let config = ReviewerConfig {
         diff_byte_cap: 4096,
         ..ReviewerConfig::default()
@@ -556,7 +612,7 @@ async fn noop_bundle_with_readable_files_accepts() {
     let work = sample_work();
     // Noop: no head_commit, render file contents instead.
     let bundle = triaged_bundle(work.id.clone(), None, vec!["README.md".to_string()]);
-    let llm = FakeLlm::new(vec![r#"{"kind":"accept","summary":"noop is fine"}"#.to_string()]);
+    let llm = FakeLlm::new(vec![accept("noop is fine")]);
     let deps = make_deps(llm, CollectingSink::default(), repo, ReviewerConfig::default());
     let verdict = run_reviewer(&bundle, &work, &deps).await.unwrap();
     assert!(matches!(verdict, Verdict::Accept { .. }));
@@ -607,7 +663,7 @@ async fn stale_store_returns_update_error_bubbled_up() {
     let (_dir, repo, sha) = init_repo_with_commit();
     let work = sample_work();
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
-    let llm = FakeLlm::new(vec![r#"{"kind":"accept","summary":"ok"}"#.to_string()]);
+    let llm = FakeLlm::new(vec![accept("ok")]);
     let sink = CollectingSink::default();
     *sink.stale_once.lock().unwrap() = true;
     let deps = make_deps(llm, sink, repo, ReviewerConfig::default());
@@ -652,6 +708,19 @@ fn parse_verdict_rejects_non_json_as_unparseable() {
 fn parse_verdict_rejects_wrong_schema_as_schema() {
     let err = parse_verdict(r#"{"wrong":"field"}"#).unwrap_err();
     assert!(matches!(err, super::ParseError::Schema(_)));
+}
+
+#[test]
+fn parse_verdict_names_what_is_wrong_with_malformed_evidence() {
+    let raw = r#"{"kind":"accept","summary":"s","evidence":[{"criterion":1,"sources":[{"run":"2"}]}]}"#;
+    for raw in [raw.to_string(), format!("My review: {raw}")] {
+        match parse_verdict(&raw).unwrap_err() {
+            super::ParseError::Schema(msg) => {
+                assert!(msg.contains(r#"invalid type: string "2", expected u32"#), "{msg}")
+            }
+            other => panic!("expected Schema, got {other:?}"),
+        }
+    }
 }
 
 #[test]
@@ -730,7 +799,10 @@ async fn accept_over_green_check_stays_reviewed() {
     let work = sample_work();
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
 
-    let llm = FakeLlm::new(vec![r#"{"kind":"accept","summary":"ok"}"#.to_string()]);
+    let llm = FakeLlm::new(vec![
+        r#"{"kind":"accept","summary":"ok","evidence":[{"criterion":1,"sources":[{"check":1},{"run":1}]}]}"#
+            .to_string(),
+    ]);
     let config = ReviewerConfig {
         check_commands: vec!["true".to_string()],
         ..ReviewerConfig::default()
@@ -749,6 +821,11 @@ async fn accept_over_green_check_stays_reviewed() {
     assert_eq!(deps.store.persisted.lock().unwrap()[0].0.status, BundleStatus::Reviewed);
     let runs = deps.store.check_runs.lock().unwrap();
     assert_eq!(runs[0].exit_code, 0);
+    let reviews = deps.store.reviews.lock().unwrap();
+    assert_eq!(
+        reviews[0].criteria[0].evidence,
+        Some(format!("check 1 ({}): true; run 1: cargo test", runs[0].id))
+    );
 }
 
 /// Break-to-prove the failure taxonomy: a check whose program cannot be spawned
@@ -801,7 +878,7 @@ async fn noop_bundle_reads_file_contents_from_checkout_not_target() {
 
     let llm = CapturingLlm {
         captured: Mutex::new(String::new()),
-        response: r#"{"kind":"accept","summary":"noop ok"}"#.to_string(),
+        response: accept("noop ok"),
     };
     // check_commands empty -> checks skipped; this test isolates the noop read.
     let deps = make_checked_deps(
@@ -835,7 +912,7 @@ async fn run_reviewer_persists_review_round_1_with_criteria() {
     let work = sample_work(); // one AC: "module exists" (id 1)
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
 
-    let llm = FakeLlm::new(vec![r#"{"kind":"accept","summary":"LGTM"}"#.to_string()]);
+    let llm = FakeLlm::new(vec![accept("LGTM")]);
     let deps = make_deps(llm, CollectingSink::default(), repo, ReviewerConfig::default());
 
     run_reviewer(&bundle, &work, &deps).await.unwrap();
@@ -849,6 +926,7 @@ async fn run_reviewer_persists_review_round_1_with_criteria() {
     assert_eq!(rv.criteria.len(), 1, "one CriterionResult per acceptance criterion");
     assert_eq!(rv.criteria[0].criterion_id, 1);
     assert_eq!(rv.criteria[0].status, CriterionStatus::Met, "Accept -> criterion Met");
+    assert_eq!(rv.criteria[0].evidence.as_deref(), Some("run 1: cargo test"));
 }
 
 #[tokio::test]
@@ -859,7 +937,7 @@ async fn re_review_appends_new_round_no_dedup() {
 
     // Same bundle reviewed twice (run_reviewer transitions a CLONE, so the
     // caller's Triaged bundle is reusable). Round must advance 1 -> 2.
-    let llm = FakeLlm::repeating(r#"{"kind":"accept","summary":"ok"}"#.to_string());
+    let llm = FakeLlm::repeating(accept("ok"));
     let deps = make_deps(llm, CollectingSink::default(), repo, ReviewerConfig::default());
 
     run_reviewer(&bundle, &work, &deps).await.unwrap();
@@ -970,7 +1048,10 @@ fn render_review_feedback_none_when_empty() {
     let rv = Review::new(
         domain::BundleId::new(),
         1,
-        Verdict::Accept { summary: String::new() },
+        Verdict::Accept {
+            summary: String::new(),
+            evidence: Vec::new(),
+        },
         String::new(),
         Vec::new(),
         Vec::new(),
@@ -1043,7 +1124,8 @@ async fn recorded_runs_reach_the_message_sent_to_the_llm() {
     let (_dir, repo, sha) = init_repo_with_commit();
     let work = sample_work();
     let mut bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
-    bundle.recorded_runs.runs.push(domain::RecordedRun {
+    bundle.recorded_runs.runs.clear();
+    bundle.recorded_runs.runs.push(RecordedRun {
         command: "python -c 'assert True'".to_string(),
         exit_code: 0,
         timed_out: false,
@@ -1051,7 +1133,7 @@ async fn recorded_runs_reach_the_message_sent_to_the_llm() {
     });
     let llm = CapturingLlm {
         captured: Mutex::new(String::new()),
-        response: r#"{"kind":"accept","summary":"ok"}"#.to_string(),
+        response: accept("ok"),
     };
     let deps = make_deps(llm, CollectingSink::default(), repo, ReviewerConfig::default());
     run_reviewer(&bundle, &work, &deps).await.unwrap();

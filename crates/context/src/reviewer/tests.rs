@@ -360,24 +360,32 @@ fn system_prompt_distrusts_masked_exit_codes() {
             "a pipe (`cmd | tail`, `cmd | head`), `|| true`, or a trailing command after `;`",
             "Judge such a run by its output",
             "If the output does not show the result, the run covers nothing",
+            "One form is not masked: `cmd; test $? -eq N`, with the test directly after the command and no pipe",
+            "It exits 0 only when `cmd` exited N, so it needs no output",
+            "`cmd; echo done` stays masked",
         ],
     );
     assert!(!s.contains("Exit codes are the one thing the harness vouches for"));
 }
 
 #[test]
-fn system_prompt_limits_the_expected_exit_code_exception() {
+fn system_prompt_has_no_expected_exit_code_exception() {
     let s = rendered_reviewer_system();
     assert_states(
         &s,
         &[
-            "the criterion itself expects that exit code",
-            "The exception is for recorded implementer runs only",
-            "A nonzero configured check never counts",
+            "A run or check with a nonzero exit code covers nothing, with no exception",
+            "only a run that asserts it covers the criterion: `cmd; test $? -eq N`",
             "A run that timed out never counts, with no exception",
         ],
     );
-    assert!(!s.contains("A run that failed or timed out covers nothing, unless"));
+    for removed in [
+        "the criterion itself expects that exit code",
+        "The exception is for recorded implementer runs only",
+        "A run that failed or timed out covers nothing, unless",
+    ] {
+        assert!(!s.contains(removed), "reviewer system prompt must not say: {removed}");
+    }
 }
 
 #[test]
@@ -387,6 +395,7 @@ fn system_prompt_requires_the_command_a_criterion_names() {
         &[
             "is covered only by a run of that command, or of one that demonstrably exercises the same thing",
             "A different passing suite does not cover it by default",
+            "The form `cmd; test $? -eq N` counts as a run of `cmd`",
             "When in doubt, ask for the named command to be run",
         ],
     );
@@ -411,13 +420,40 @@ fn system_prompt_keeps_notes_out_of_accept() {
     assert_states(
         &s,
         &[
-            "`accept` carries `summary` and nothing else",
+            "`accept` carries `summary` and `evidence` and nothing else",
             "An `accept` has no field for them",
             "in the `summary` of an `accept`, or as a `warning` issue in a `change_requested`",
         ],
     );
-    for removed in ["emit alongside `accept`", "notes may accompany"] {
+    for removed in [
+        "`accept` carries `summary` and nothing else",
+        "emit alongside `accept`",
+        "notes may accompany",
+    ] {
         assert!(!s.contains(removed), "reviewer system prompt must not say: {removed}");
+    }
+}
+
+#[test]
+fn system_prompt_requires_a_citation_per_criterion() {
+    let s = rendered_reviewer_system();
+    assert_states(
+        &s,
+        &[
+            "`evidence` holds exactly one entry per acceptance criterion",
+            "`{\"run\": 2}` is `Run 2` of the recorded commands, `{\"check\": 1}` is `Check 1`",
+            "does not count and becomes a `change_requested`",
+            "The harness cannot check that a run is relevant to its criterion",
+            "do not cite the nearest green one",
+            "met under the \"Evidence rule\" and cited in `evidence`",
+        ],
+    );
+    // The schema example parses as the type it teaches.
+    let start = s.find(r#"{"kind": "accept""#).expect("accept example");
+    let example = &s[start..start + s[start..].find("]}\n\n").expect("end of the example") + 2];
+    match serde_json::from_str::<domain::Verdict>(example).expect("example parses") {
+        domain::Verdict::Accept { evidence, .. } => assert_eq!(evidence.len(), 2),
+        other => panic!("expected Accept, got {other:?}"),
     }
 }
 

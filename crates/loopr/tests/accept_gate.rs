@@ -183,6 +183,7 @@ async fn reviewed_bundle_with_accept_review_is_accepted() {
         1,
         Verdict::Accept {
             summary: "looks good".to_string(),
+            evidence: Vec::new(),
         },
         "looks good".to_string(),
         Vec::new(),
@@ -288,6 +289,7 @@ async fn reviewed_bundle_with_accept_over_red_check_is_not_accepted() {
         1,
         Verdict::Accept {
             summary: "lgtm".to_string(),
+            evidence: Vec::new(),
         },
         "lgtm".to_string(),
         Vec::new(),

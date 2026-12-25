@@ -42,16 +42,17 @@ fn decomposer_response() -> ToolCall {
     }
 }
 
-/// Implementer ralph-loop response: write VERSION.md then propose_bundle
+/// Implementer ralph-loop response: write VERSION.md, check it, propose_bundle
 /// in a single iteration. The dispatcher's `propose_bundle` auto-stages
 /// and commits the write before returning BundleCreated.
 const IMPLEMENTER_RESPONSE: &str = r#"[
   {"type":"run_tool","tool":"write","input":{"path":"VERSION.md","content":"v1\n"}},
+  {"type":"run_tool","tool":"bash","input":{"command":"test -f VERSION.md"}},
   {"type":"propose_bundle","claims":["added VERSION.md"]}
 ]"#;
 
 /// Reviewer verdict: Accept with a one-line summary.
-const REVIEWER_RESPONSE: &str = r#"{"kind":"accept","summary":"VERSION.md created at repo root"}"#;
+const REVIEWER_RESPONSE: &str = r#"{"kind":"accept","summary":"VERSION.md created at repo root","evidence":[{"criterion":1,"sources":[{"run":1}]}]}"#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plan_to_tick_happy_path() {

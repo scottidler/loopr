@@ -78,6 +78,12 @@ async fn full_roundtrip_accept_verdict_persists_reviewed_bundle() {
     );
     bundle.paths = vec!["src.rs".to_string()];
     bundle.head_commit = Some(sha.clone());
+    bundle.recorded_runs.runs.push(domain::RecordedRun {
+        command: "rustc --test src.rs && ./src".to_string(),
+        exit_code: 0,
+        timed_out: false,
+        output_tail: String::new(),
+    });
     // Triage the Bundle: the daemon would do this in wiring (using
     // Role::Reactor as the identifier, per the Reviewer design
     // doc invariant).
@@ -87,7 +93,8 @@ async fn full_roundtrip_accept_verdict_persists_reviewed_bundle() {
     // Fake LLM returning an accept verdict.
     let llm = ScriptedLlm::new();
     llm.queue_free(Ok(
-        r#"{"kind":"accept","summary":"AC met: hello returns 42"}"#.to_string()
+        r#"{"kind":"accept","summary":"AC met: hello returns 42","evidence":[{"criterion":1,"sources":[{"run":1}]}]}"#
+            .to_string(),
     ));
 
     let deps = ReviewerDeps {
@@ -112,7 +119,7 @@ async fn full_roundtrip_accept_verdict_persists_reviewed_bundle() {
 
     let verdict = run_reviewer(&stored_before, &work, &deps).await.unwrap();
     match &verdict {
-        Verdict::Accept { summary } => assert!(summary.contains("42")),
+        Verdict::Accept { summary, .. } => assert!(summary.contains("42")),
         other => panic!("expected Accept, got {other:?}"),
     }
 

@@ -13,6 +13,7 @@ fn sample() -> Review {
         1,
         Verdict::Accept {
             summary: "looks good".to_string(),
+            evidence: Vec::new(),
         },
         "looks good".to_string(),
         Vec::new(),
@@ -114,6 +115,7 @@ fn accept_review(bundle_id: BundleId, round: u32, check_run_ids: Vec<CheckRunId>
         round,
         Verdict::Accept {
             summary: "ok".to_string(),
+            evidence: Vec::new(),
         },
         "ok".to_string(),
         Vec::new(),
@@ -227,4 +229,16 @@ fn decide_accept_accept_over_green_referenced_check_accepts() {
     let d = decide_accept(&reviews, &[green]);
     assert_eq!(d, AcceptDecision::Accept { round: 1 });
     assert!(d.is_accept());
+}
+
+#[test]
+fn accept_row_written_before_evidence_existed_loads() {
+    let mut value = serde_json::to_value(sample()).unwrap();
+    let removed = value["verdict"].as_object_mut().unwrap().remove("evidence");
+    assert!(removed.is_some(), "a new row carries the field");
+    let row: Review = serde_json::from_value(value).expect("old accept row loads");
+    match row.verdict {
+        Verdict::Accept { evidence, .. } => assert!(evidence.is_empty()),
+        other => panic!("expected Accept, got {other:?}"),
+    }
 }

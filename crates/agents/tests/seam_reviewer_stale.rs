@@ -89,6 +89,12 @@ async fn reviewer_propagates_store_stale() {
     );
     bundle.paths = vec!["src.rs".to_string()];
     bundle.head_commit = Some(sha);
+    bundle.recorded_runs.runs.push(domain::RecordedRun {
+        command: "rustc --test src.rs && ./src".to_string(),
+        exit_code: 0,
+        timed_out: false,
+        output_tail: String::new(),
+    });
     bundle.transition(BundleStatus::Triaged, Role::Reactor).unwrap();
     store.bundles().create(bundle.clone()).await.unwrap();
 
@@ -115,7 +121,8 @@ async fn reviewer_propagates_store_stale() {
     // store will reject as Stale.
     let llm = ScriptedLlm::new();
     llm.queue_free(Ok(
-        r#"{"kind":"accept","summary":"AC met: hello returns 42"}"#.to_string()
+        r#"{"kind":"accept","summary":"AC met: hello returns 42","evidence":[{"criterion":1,"sources":[{"run":1}]}]}"#
+            .to_string(),
     ));
 
     let deps = ReviewerDeps {

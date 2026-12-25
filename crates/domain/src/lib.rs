@@ -33,5 +33,5 @@ pub use plan::{Plan, PlanStatus};
 pub use review::{AcceptDecision, CriterionResult, CriterionStatus, Review, decide_accept, verdict_kind};
 pub use role::Role;
 pub use tick::{Tick, TickError};
-pub use verdict::{ReviewIssue, Severity, Verdict};
+pub use verdict::{CriterionEvidence, EvidenceSource, ReviewIssue, Severity, Verdict};
 pub use work::{Work, WorkStatus};

@@ -140,9 +140,9 @@ grep '"message":"reviewer: ac roll-up"' events.log \
          skipped: .fields.ac_skipped}'
 ```
 
-Per-AC results are synthesized from the parsed `Verdict` plus the Work's
-acceptance criteria; the LLM does not currently emit structured per-AC
-verification (see Phase 5 of the design doc).
+On an accept, `evidence` is the run or check the reviewer cited for that
+criterion, for example `run 2: uv run pytest -q`. On any other verdict every
+criterion is unmet and `evidence` is the verdict's own text.
 
 ## Director
 

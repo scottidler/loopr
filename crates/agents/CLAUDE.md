@@ -37,6 +37,17 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 - `run_reviewer` holds the check outcomes as one ordered list (`ExecutedChecks`): `Check N` in the prompt is `outcomes[N - 1]`, and its `CheckRun` id is `run_ids[N - 1]`.
 - `Bundle.dropped_paths` holds the paths that `propose_bundle` and `force_propose` left uncommitted as out of scope, without the harness's `.loopr/taskstore/` (`scope::recorded_dropped_paths`).
 
+## Evidence on accept
+
+`reviewer/citation.rs`, used by `run_reviewer` and nowhere else. An `accept` stands only when every criterion of the Work has exactly one `evidence` entry, and every run or check it cites was shown to the reviewer, exited 0 and did not time out.
+
+- Otherwise the reviewer is asked again, within `max_requeries`, which malformed replies spend too. When the budget is spent and any reply was such an accept, the verdict becomes `ChangeRequested` with one `error` issue per gap, and a Review is written. A budget spent on malformed replies alone escalates, with no Review.
+- With a red configured check the citations are not checked: `apply_code_gate` overrides the accept anyway.
+- A Work with no criteria has nothing to cite.
+- `CriterionResult.evidence` holds the resolved citation. The issues name criteria by text and runs by command, because the numbers of one review mean nothing to the next attempt.
+- `decide_accept` (`domain`) does not repeat this check. Never add a bypass for a test: give the fixture a recorded run or a configured check.
+- **Limit:** this proves that a cited run exists and passed, not that it is relevant to the criterion. A fake test suite is a green run too. Relevance is the reviewer's judgment.
+
 ## System-prompt cache locality
 
 The Anthropic prompt-cache (Phase 4 of `docs/design/2026-04-25-tier1-cleanup.md`) attaches `cache_control: { "type": "ephemeral" }` to the system block at every LLM call. The cache hits when the system prompt is **byte-stable** across calls, so:
@@ -101,7 +112,7 @@ The acceptance test `tests/instrumentation.rs::agents_smoke_spans_lifeguard_esca
 - A reply holding more than one action array -> one `warn!` from the caller, with `iteration`, `dropped_arrays`, `dropped_actions`, `dropped_kinds`: `implementer: later action arrays in reply were not executed` (`run_implementer`, under its `work_id` span) and `director: later action arrays in reply were not executed` (`run_director_inner`, plus `plan_id`).
 - `RunLog` (`src/evidence.rs`), under `run_implementer`'s span -> `debug!("evidence: bash run recorded", exit_code, timed_out, recorded_runs, dropped_runs)` per kept run, `debug!("evidence: file write cleared recorded runs", tool, cleared_runs)` when a successful `write` or `edit` empties the list, and one `warn!` (`evidence: ... run not recorded`) when a bash call or its result cannot be read. The list lands on `Bundle.recorded_runs`.
 - `dispatch_action` / `commit_changes` / `commit_partial_for_inspection` / `propose_bundle` -> one `debug!` per success path; `propose_bundle` emits the canonical `info!("implementer produced bundle", paths_added, paths_modified, paths_deleted, patch_id, diff_bytes, ...)` (Phase 6).
-- `run_reviewer` -> per-criterion `debug!(target: "reviewer.ac", criterion_id, criterion, status, evidence)` plus `info!("reviewer: ac roll-up", ac_count, ac_met, ac_unmet)` (Phase 8 of `docs/design/2026-07-11-verified-swarm.md` re-keyed these on the criterion's stable `id` — dropping the Phase-5 fuzzy word-matcher — and collapsed status to `met`/`unmet`; `evaluate_and_emit_criteria` returns the `Vec<CriterionResult>` that Phase 11 now persists onto the `Review` record). `run_reviewer` also emits `info!("reviewer: Review record persisted", review_id, round, verdict)` (Phase 11) after appending one `Review` row per round through the `store::ReviewSink`.
+- `run_reviewer` -> per-criterion `debug!(target: "reviewer.ac", criterion_id, criterion, status, evidence)` (on an accept, `evidence` is the resolved citation) plus `info!("reviewer: ac roll-up", ac_count, ac_met, ac_unmet)` (Phase 8 of `docs/design/2026-07-11-verified-swarm.md` re-keyed these on the criterion's stable `id` — dropping the Phase-5 fuzzy word-matcher — and collapsed status to `met`/`unmet`; `evaluate_and_emit_criteria` returns the `Vec<CriterionResult>` that Phase 11 now persists onto the `Review` record). `run_reviewer` also emits `info!("reviewer: Review record persisted", review_id, round, verdict)` (Phase 11) after appending one `Review` row per round through the `store::ReviewSink`. An accept without valid evidence logs `warn!("reviewer: accept without valid evidence", requeries, gaps)` per reply, and `warn!("reviewer: accept without valid evidence converted to ChangeRequested", gap_count, gaps)` on conversion.
 - `director.accept_bundle` -> `info!` routing event per AcceptBundle action (Phase 7).
 - `director.run` records `restart_reason` (closed enum: `llm_retryable`, `parse_failure`, `context_failure`, `store_failure`, `id_failure`, `lifeguard_escalation`, `need_help`).
 

@@ -42,12 +42,19 @@ Judging whether a run covers a criterion:
 
 - Judge a recorded run by its command text. It must exercise the behavior the criterion states, or inspect the file when the criterion is about file content. A command that prints success without exercising the code covers nothing.
 - Judge a configured check by what its output shows it ran. A green suite holding only a stub test covers no criterion.
-- An exit code of 0 proves nothing when the command masks the status. Commands run under `sh -c` with no pipefail, so a pipe (`cmd | tail`, `cmd | head`), `|| true`, or a trailing command after `;` hides a failure of `cmd`. Judge such a run by its output. If the output does not show the result, the run covers nothing.
-- A criterion that names a specific command (for example `docker compose run --rm test`) is covered only by a run of that command, or of one that demonstrably exercises the same thing. A different passing suite does not cover it by default. When in doubt, ask for the named command to be run.
-- A recorded run with a nonzero exit code covers nothing, with one exception: the criterion itself expects that exit code. The exception is for recorded implementer runs only. A nonzero configured check never counts, and the harness overrides an `accept` over one.
+- An exit code of 0 proves nothing when the command masks the status. Commands run under `sh -c` with no pipefail, so a pipe (`cmd | tail`, `cmd | head`), `|| true`, or a trailing command after `;` hides a failure of `cmd`. Judge such a run by its output. If the output does not show the result, the run covers nothing. One form is not masked: `cmd; test $? -eq N`, with the test directly after the command and no pipe in `cmd`. It exits 0 only when `cmd` exited N, so it needs no output. `cmd; echo done` stays masked.
+- A criterion that names a specific command (for example `docker compose run --rm test`) is covered only by a run of that command, or of one that demonstrably exercises the same thing. A different passing suite does not cover it by default. The form `cmd; test $? -eq N` counts as a run of `cmd`. When in doubt, ask for the named command to be run.
+- A run or check with a nonzero exit code covers nothing, with no exception. When a criterion expects a nonzero exit code, only a run that asserts it covers the criterion: `cmd; test $? -eq N`. The harness also overrides an `accept` over a nonzero configured check.
 - A run that timed out never counts, with no exception. Its exit code is a placeholder.
-- Runs counted as "not shown" cover nothing.
+- Runs counted as "not shown" cover nothing. They have no number and cannot be cited.
 - Recorded runs are listed oldest first. The harness clears the list when the Implementer uses its `write` or `edit` tool, and only then. A recorded command that itself changes files in the repository (`sed -i`, a heredoc written to a file, a redirect into a source file) makes every run before it stale: ignore those runs. A heredoc that only feeds a program its input changes no file.
+
+Citing evidence in an `accept`:
+
+- `evidence` holds exactly one entry per acceptance criterion. `criterion` is the N of its `Criterion N:` label.
+- `sources` names what covers it, by number: `{"run": 2}` is `Run 2` of the recorded commands, `{"check": 1}` is `Check 1` of the executed checks. Name at least one, and only those that cover the criterion.
+- The harness checks every citation. When an entry is missing, repeated, empty, or names a criterion, run or check that does not exist, exited nonzero or timed out, the `accept` does not count and becomes a `change_requested`.
+- The harness cannot check that a run is relevant to its criterion. That is your judgment, under the rules above. When no run covers a criterion, do not cite the nearest green one: emit `change_requested`.
 
 When no executed evidence covers a criterion:
 
@@ -65,7 +72,12 @@ What you may ask for:
 
 Three verdict kinds, tagged by the `kind` field:
 
-  {"kind": "accept", "summary": "one-line rationale"}
+  {"kind": "accept",
+   "summary": "one-line rationale",
+   "evidence": [
+     {"criterion": 1, "sources": [{"run": 2}]},
+     {"criterion": 2, "sources": [{"check": 1}, {"run": 3}]}
+   ]}
 
   {"kind": "change_requested",
    "summary": "one-line rationale",
@@ -82,7 +94,8 @@ Three verdict kinds, tagged by the `kind` field:
 Rules on the schema:
 
 - `change_requested` MUST include at least one issue in `reasons`. A bare `change_requested` with an empty `reasons` array is invalid and will be rejected.
-- `accept` carries `summary` and nothing else. Any other field, `reasons` included, makes the verdict invalid. A note worth keeping goes in the `summary` text.
+- `accept` carries `summary` and `evidence` and nothing else. Any other field, `reasons` included, makes the verdict invalid. A note worth keeping goes in the `summary` text.
+- `evidence` belongs to `accept` only. Its entries follow "Citing evidence in an `accept`" above. The numbers are numbers, not strings. When the Work has no acceptance criteria, it is an empty array.
 - `severity` is `error` (blocks acceptance), `warning` (does not block alone; three or more together do, see "Verdict thresholds"), or `info` (never blocks).
 - `line` and `suggestion` are optional; omit them when not useful. `severity`, `file`, `message` are required.
 - Emit one JSON object, not an array. No markdown fences, no prose before or after.
@@ -108,7 +121,7 @@ They are issues only inside a `change_requested`. An `accept` has no field for t
 
 ## Verdict thresholds
 
-- `accept`: every AC met under the "Evidence rule"; no blocking issues; fewer than three warnings. One or two warnings, or any number of `info` notes, do not force a change request.
+- `accept`: every AC met under the "Evidence rule" and cited in `evidence`; no blocking issues; fewer than three warnings. One or two warnings, or any number of `info` notes, do not force a change request.
 - `change_requested`: one or more AC unmet or not covered by executed evidence, OR one or more blocking issues, BUT the Implementer is likely to converge with concrete structured feedback. Equivalent to "request_changes" in older versions; issued when an error-severity issue or three or more warnings are present. Test coverage notes (item 7) do not count toward the three and never force `change_requested` on their own.
 - `reject`: the approach is wrong enough that iterating on it is wasted work; a rewrite is warranted. Reserve for fundamental design flaws or unresolvable security vulnerabilities.
 

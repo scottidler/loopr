@@ -19,16 +19,17 @@ use llm::ScriptedLlm;
 use store::{BundleUpdateSink, Store};
 use worktree::Worktree;
 
-struct NoopTools;
+/// Answers every call like a `bash` run that exited 0.
+struct GreenBash;
 
-impl ToolExecutor for NoopTools {
+impl ToolExecutor for GreenBash {
     async fn execute(
         &self,
         _tool_name: &str,
         _input: &serde_json::Value,
         _working_dir: &Path,
     ) -> Result<String, agents::DispatchError> {
-        Ok("ok".to_string())
+        Ok(r#"{"combined_output":"","exit_code":0,"timed_out":false}"#.to_string())
     }
 }
 
@@ -90,14 +91,16 @@ async fn implementer_writes_bundle_then_reviewer_accepts_it() {
     // Seed a dirty in-scope change for the staging step to commit.
     std::fs::write(wt.path().join("feature.rs"), "fn main() {}\n").unwrap();
 
-    // Stage 7: Implementer emits a propose_bundle immediately.
+    // Stage 7: Implementer runs its evidence and proposes.
     let impl_llm = ScriptedLlm::new();
     impl_llm.queue_free(Ok(
-        r#"[{"type":"propose_bundle","claims":["work is done"]}]"#.to_string()
+        r#"[{"type":"run_tool","tool":"bash","input":{"command":"test -f feature.rs"}},
+            {"type":"propose_bundle","claims":["work is done"]}]"#
+            .to_string(),
     ));
     let impl_deps = Deps {
         llm: impl_llm,
-        tools: NoopTools,
+        tools: GreenBash,
         bundles: &store,
         context: InlineContextBuilder::new(),
         config: ImplementerConfig::default(),
@@ -123,7 +126,10 @@ async fn implementer_writes_bundle_then_reviewer_accepts_it() {
 
     // Stage 8: Reviewer accepts.
     let rev_llm = ScriptedLlm::new();
-    rev_llm.queue_free(Ok(r#"{"kind":"accept","summary":"work completes"}"#.to_string()));
+    rev_llm.queue_free(Ok(
+        r#"{"kind":"accept","summary":"work completes","evidence":[{"criterion":1,"sources":[{"run":1}]}]}"#
+            .to_string(),
+    ));
     let rev_deps = ReviewerDeps {
         llm: rev_llm,
         store: &store,

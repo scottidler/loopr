@@ -25,7 +25,7 @@ fn bundle(status: BundleStatus) -> Bundle {
 
 fn review(bundle: &Bundle, round: u32, verdict: Verdict) -> Review {
     let (summary, reasons) = match &verdict {
-        Verdict::Accept { summary } => (summary.clone(), Vec::new()),
+        Verdict::Accept { summary, .. } => (summary.clone(), Vec::new()),
         Verdict::ChangeRequested { summary, reasons } => (summary.clone(), reasons.clone()),
         Verdict::Reject { reason } => (reason.clone(), Vec::new()),
     };
@@ -127,6 +127,7 @@ fn accepted_but_not_integrated_is_carried() {
     let b = bundle(BundleStatus::Integrating);
     let accept = Verdict::Accept {
         summary: "fine".to_string(),
+        evidence: Vec::new(),
     };
     let plan = plan_retry(&b, Some(&[review(&b, 1, accept)]), &[]);
     assert!(carries(&plan));

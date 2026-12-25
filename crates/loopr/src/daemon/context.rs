@@ -1157,7 +1157,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
 
         // Step 6: route Verdict.
         match verdict {
-            Verdict::Accept { summary } => {
+            Verdict::Accept { summary, .. } => {
                 // Director Phase 3 handoff: the Bundle is now `Reviewed` and
                 // stays there. Director's poll loop sees it, emits
                 // `accept_bundle`, and `WorkSpawner::accept_bundle` fires

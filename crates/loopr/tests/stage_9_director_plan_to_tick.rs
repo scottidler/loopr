@@ -53,10 +53,11 @@ fn decomposer_response() -> ToolCall {
 
 const IMPLEMENTER_RESPONSE: &str = r#"[
   {"type":"run_tool","tool":"write","input":{"path":"VERSION.md","content":"v1\n"}},
+  {"type":"run_tool","tool":"bash","input":{"command":"test -f VERSION.md"}},
   {"type":"propose_bundle","claims":["added VERSION.md"]}
 ]"#;
 
-const REVIEWER_RESPONSE: &str = r#"{"kind":"accept","summary":"VERSION.md created at repo root"}"#;
+const REVIEWER_RESPONSE: &str = r#"{"kind":"accept","summary":"VERSION.md created at repo root","evidence":[{"criterion":1,"sources":[{"run":1}]}]}"#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn director_plan_to_tick_happy_path() {

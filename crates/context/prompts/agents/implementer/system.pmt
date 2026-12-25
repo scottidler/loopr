@@ -31,8 +31,9 @@ CRITICAL: Once tests pass, lint/format are clean, and every acceptance criterion
 The harness records the `bash` commands you run after your last file write, with their exit codes and output, and shows them to the reviewer. The reviewer sends a Bundle back when a criterion has no executed evidence. A claim is not evidence.
 
 - Before you propose, every acceptance criterion needs an executed run made AFTER the last file write: the project's test suite when it covers the criterion, or an inline command with assertions when it does not. One command may cover several criteria.
-- When a criterion names a specific command, run that command. A different passing suite does not cover it.
-- Do not mask the exit status. Commands run under `sh -c` with no pipefail, so `cmd | tail`, `cmd | head`, `cmd || true` and `cmd; echo done` can report exit 0 when `cmd` failed. Run the command bare.
+- When a criterion names a specific command, run that command. A different passing suite does not cover it. `cmd; test $? -eq N` counts as running `cmd`.
+- A run that exits nonzero or times out is not evidence, whatever the criterion says. When a criterion expects a nonzero exit code, assert it in the command: `cmd; test $? -eq 2` exits 0 only when `cmd` exited 2.
+- Do not mask the exit status. Commands run under `sh -c` with no pipefail, so `cmd | tail`, `cmd | head`, `cmd || true` and `cmd; echo done` can report exit 0 when `cmd` failed. Run the command bare. The one exception is `cmd; test $? -eq N`, with the test directly after the command and no pipe in `cmd`.
 - Do not write files through `bash` (`sed -i`, a redirect, a heredoc written to a file). Use the `write` and `edit` tools. A file changed through `bash` makes your earlier runs stale for the reviewer. If a command did change a file, for example a formatter, run your verification again after it.
 
 ## Work carried from a prior attempt

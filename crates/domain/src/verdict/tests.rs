@@ -13,10 +13,18 @@ use super::*;
 fn accept_round_trip() {
     let v = Verdict::Accept {
         summary: "looks good".to_string(),
+        evidence: vec![CriterionEvidence {
+            criterion: 2,
+            sources: vec![EvidenceSource::Run(3), EvidenceSource::Check(1)],
+        }],
     };
     let json = serde_json::to_string(&v).expect("serialize");
     assert!(json.contains(r#""kind":"accept""#), "got: {json}");
     assert!(json.contains(r#""summary":"looks good""#), "got: {json}");
+    assert!(
+        json.contains(r#""evidence":[{"criterion":2,"sources":[{"run":3},{"check":1}]}]"#),
+        "got: {json}"
+    );
     let back: Verdict = serde_json::from_str(&json).expect("deserialize");
     assert_eq!(v, back);
 }
@@ -111,4 +119,34 @@ fn unknown_fields_rejected_on_review_issue() {
     let bad = r#"{"severity":"error","file":"x","message":"y","extra":"z"}"#;
     let err = serde_json::from_str::<ReviewIssue>(bad).unwrap_err();
     assert!(err.to_string().contains("extra") || err.to_string().contains("unknown"));
+}
+
+#[test]
+fn accept_without_evidence_parses_with_none_cited() {
+    let v: Verdict = serde_json::from_str(r#"{"kind":"accept","summary":"ok"}"#).unwrap();
+    assert_eq!(
+        v,
+        Verdict::Accept {
+            summary: "ok".to_string(),
+            evidence: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn malformed_evidence_does_not_parse() {
+    for evidence in [
+        r#"[{"criterion":1,"sources":[{"run":"2"}]}]"#,
+        r#"[{"criterion":"1","sources":[{"run":2}]}]"#,
+        r#"[{"criterion":1,"sources":[{"run":-1}]}]"#,
+        r#"[{"criterion":1,"sources":[{"run":1,"check":1}]}]"#,
+        r#"[{"criterion":1,"sources":[{"claim":1}]}]"#,
+        r#"[{"criterion":1,"sources":["run 2"]}]"#,
+        r#"[{"criterion":1}]"#,
+        r#"[{"criterion":1,"sources":[],"note":"x"}]"#,
+        "null",
+    ] {
+        let raw = format!(r#"{{"kind":"accept","summary":"ok","evidence":{evidence}}}"#);
+        assert!(serde_json::from_str::<Verdict>(&raw).is_err(), "must not parse: {raw}");
+    }
 }

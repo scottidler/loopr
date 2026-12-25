@@ -197,3 +197,59 @@
   {"break": "a checkout is recreated with no check configured", "file": "crates/loopr/src/daemon/context/checkout.rs", "old": "if check_commands.is_empty() {", "new": "if check_commands.len() > 1000 {", "run": "cargo test -p loopr --lib daemon::context::checkout::tests", "tests": ["daemon::context::checkout::tests::without_checks_the_target_is_returned"]}
 ]
 ```
+
+## Phase 5: Evidence in the verdict, checked by code
+### Design decisions
+- The gate is its own module, `crates/agents/src/reviewer/citation.rs`: `Citable::gaps` validates, `Citable::requery` writes the re-prompt, `issues` writes the conversion, `Citable::resolve` writes `CriterionResult.evidence`. `run_reviewer` is the only caller.
+- `EvidenceSource` is an externally tagged enum, `domain/src/verdict.rs`: `{"run": 2}` is `Run(2)`. A string number, a negative number, both keys in one object, an unknown key, `null`, or an entry without `sources` is a malformed reply. `{"run": 0}` parses and is a run that does not exist.
+- `evidence` on a `change_requested` or a `reject` stays a malformed reply (`deny_unknown_fields`), and the prompt says it belongs to `accept` only.
+- A parse error now names what serde found, for example `invalid type: string "2", expected u32`: `reviewer.rs:parse_verdict`. Before, the re-prompt said only that the reply was not a Verdict.
+- Each gap has two texts. The reviewer and the log get numbers and no command (`Gap`'s `Display`). The next implementer gets the criterion's text and the command, and no run number (`Gap::issue`).
+- One red source makes the entry invalid, also when another source of the entry is green: "every cited run or check" passed.
+- A duplicate entry is a gap even when both entries are good, and the sources of both are checked too.
+- With neither `files` on the Work nor `paths` on the Bundle, the issue's `file` is `(no file)`: `citation.rs:issues`. `ReviewIssue.file` is a required string, and an empty one renders as a bare colon.
+- Of several bad accepts, the last one is converted, and its model lands on the Review: `reviewer.rs:call_llm_with_retry`.
+- Control characters in a cited command are escaped, and its text is cut at 200 bytes: `citation.rs:capped_command`. An agent wrote it, and it goes into the next implementer's prompt.
+- When nothing was recorded and no check ran, the re-prompt says that no accept is possible: `citation.rs:Citable::citable_line`.
+
+### Deviations
+- `reviewer_occ_regression` is unchanged. Its Work has no criteria, so it has nothing to cite.
+- `system_prompt_limits_the_expected_exit_code_exception` is now `system_prompt_has_no_expected_exit_code_exception`, because the rule is inverted.
+- One test the doc does not list: `uncited_accept_sends_the_work_back_with_the_missing_evidence` runs the conversion through the retry to a Tick.
+- `integration_failure_retry_reads_the_failed_validation_not_the_older_review` (Phase 3) sets `max_work_attempts` to 10. It failed 2 of 25 runs at the Phase 4 commit too: see Open questions.
+
+### Tradeoffs
+- A bad accept followed by the reviewer's own `change_requested` keeps the reviewer's reasons vs adding the gaps to them: the re-prompt offered that way out, and its reasons are about the work.
+- The prompt states the assertion form as `cmd; test $? -eq N` with no pipe in `cmd` vs also allowing a pipe: `$?` after a pipe is the status of its last command.
+
+### Open questions
+- The Director can repeat an `override_work` before the Work leaves `Blocked`. On the last allowed attempt the repeat reads the raised `attempt_count`, stalls the Plan as "retry budget exhausted" and leaves the running attempt without a Director. Seen in the test harness, where the poll interval is 0; the code path (`director.rs`, `OverrideWork`) does not depend on it. Pre-existing and not fixed here.
+- The Director's reconcile sweep and the integrator both write `Integrated -> Done`. When the sweep wins, the integrator's write is stale and it returns before it promotes the dependent Works, so they stay `Pending`. Read from the code (`integration.rs`, "Integrated -> Done transition failed after Tick persisted"), and it matches the state left by `multi_work_dag_unblocks_and_completes` and `mid_dag_failure_recovers_then_unblocks_downstream` in 2 of 150 runs here and in 6 of 300 at the Phase 4 commit. `otto ci` can go red on it. Pre-existing and not fixed here.
+- Relevance stays ungated: a citation proves that a run exists and passed, and a fake suite is a green run.
+
+### Tests proven to fail
+
+```bite
+[
+  {"break": "an old accept needs evidence", "file": "crates/domain/src/verdict.rs", "old": "#[serde(default)]\n        evidence", "new": "evidence", "run": "cargo test -p domain --lib", "tests": ["verdict::tests::accept_without_evidence_parses_with_none_cited", "review::tests::accept_row_written_before_evidence_existed_loads"]},
+  {"break": "an entry may leave out its sources", "file": "crates/domain/src/verdict.rs", "old": "    pub sources: Vec<EvidenceSource>", "new": "    #[serde(default)]\n    pub sources: Vec<EvidenceSource>", "run": "cargo test -p domain --lib verdict::tests", "tests": ["verdict::tests::malformed_evidence_does_not_parse"]},
+  {"break": "the reviewer is not told to cite every criterion", "file": "crates/context/prompts/agents/reviewer/system.pmt", "old": "`evidence` holds exactly one entry per acceptance criterion.", "new": "`evidence` holds what you like.", "run": "cargo test -p context --lib system_prompt", "tests": ["reviewer::tests::system_prompt_requires_a_citation_per_criterion"]},
+  {"break": "a nonzero run may count again", "file": "crates/context/prompts/agents/reviewer/system.pmt", "old": "A run or check with a nonzero exit code covers nothing, with no exception.", "new": "A nonzero run covers nothing, unless the criterion itself expects that exit code.", "run": "cargo test -p context --lib system_prompt", "tests": ["reviewer::tests::system_prompt_has_no_expected_exit_code_exception"]},
+  {"break": "the implementer is not told that a nonzero run is no evidence", "file": "crates/context/prompts/agents/implementer/system.pmt", "old": "A run that exits nonzero or times out is not evidence, whatever the criterion says.", "new": "A run is evidence.", "run": "cargo test -p context --lib system_prompt", "tests": ["implementer::tests::system_prompt_says_how_to_prove_an_expected_failure"]},
+  {"break": "an uncited criterion passes", "file": "crates/agents/src/reviewer/citation.rs", "old": "0 => gaps.push(Gap::Missing(criterion)),", "new": "0 => {}", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::citation::tests::a_missing_entry_is_a_gap", "reviewer::tests::accept_without_evidence_becomes_change_requested", "reviewer::tests::evidence::a_bad_accept_followed_by_a_good_one_is_accepted", "reviewer::tests::evidence::a_bad_accept_followed_by_change_requested_keeps_the_reviewers_reasons", "reviewer::tests::evidence::a_malformed_reply_followed_by_a_bad_accept_converts"]},
+  {"break": "a duplicate entry passes", "file": "crates/agents/src/reviewer/citation.rs", "old": "_ => gaps.push(Gap::Duplicate(criterion)),", "new": "_ => {}", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::citation::tests::a_duplicate_entry_is_a_gap"]},
+  {"break": "an unknown criterion passes", "file": "crates/agents/src/reviewer/citation.rs", "old": "if !self.criteria.iter().any(|c| c.id == entry.criterion)", "new": "if self.criteria.iter().all(|c| c.id > entry.criterion)", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::citation::tests::an_unknown_criterion_is_a_gap"]},
+  {"break": "an entry without sources passes", "file": "crates/agents/src/reviewer/citation.rs", "old": "if entry.sources.is_empty() {", "new": "if entry.sources.len() > 1000 {", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::citation::tests::an_entry_without_sources_is_a_gap"]},
+  {"break": "a run that does not exist passes", "file": "crates/agents/src/reviewer/citation.rs", "old": "let Some(run) = nth(self.runs, n) else {\n                    return Some(Gap::UnknownSource(criterion, source));", "new": "let Some(run) = nth(self.runs, n) else {\n                    return None;", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::citation::tests::an_unknown_run_or_check_is_a_gap", "reviewer::tests::evidence::a_noop_bundle_needs_evidence_too"]},
+  {"break": "numbers are read from zero", "file": "crates/agents/src/reviewer/citation.rs", "old": "items.get(number.checked_sub(1)? as usize)", "new": "items.get(number as usize)", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::citation::tests::an_accept_citing_green_runs_and_checks_has_no_gap", "reviewer::citation::tests::a_citation_resolves_to_every_command_it_names"]},
+  {"break": "a failed run passes", "file": "crates/agents/src/reviewer/citation.rs", "old": "None if exit_code != 0", "new": "None if exit_code > 1000", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::citation::tests::a_failed_run_or_check_is_a_gap"]},
+  {"break": "a timed-out run passes", "file": "crates/agents/src/reviewer/citation.rs", "old": "run.timed_out.then(", "new": "false.then(", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::citation::tests::a_timed_out_run_or_check_is_a_gap"]},
+  {"break": "a Work without criteria is gated", "file": "crates/agents/src/reviewer/citation.rs", "old": "if self.criteria.is_empty() {", "new": "if self.criteria.len() > 1000 {", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::citation::tests::a_work_without_criteria_has_no_gap", "reviewer::tests::evidence::a_work_without_criteria_is_accepted_whatever_it_cites"]},
+  {"break": "the issue takes its file from the Bundle only", "file": "crates/agents/src/reviewer/citation.rs", "old": "work.files.first().or_else(|| bundle.paths.first())", "new": "bundle.paths.first()", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::citation::tests::an_issue_names_a_path_even_without_a_scope", "reviewer::citation::tests::issues_speak_to_the_next_implementer"]},
+  {"break": "the re-prompt does not say what exists", "file": "crates/agents/src/reviewer/citation.rs", "old": "What exists: {}.", "new": "Look again{:.0}.", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::citation::tests::the_requery_says_what_can_be_cited"]},
+  {"break": "a malformed reply forgets the bad accept", "file": "crates/agents/src/reviewer.rs", "old": "(e.to_string(), correction)\n            }", "new": "unproven = None;\n                (e.to_string(), correction)\n            }", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::tests::evidence::a_bad_accept_followed_only_by_malformed_replies_converts"]},
+  {"break": "citations are checked under a red check", "file": "crates/agents/src/reviewer.rs", "old": "red_checks.is_empty().then_some(&citable)", "new": "Some(&citable)", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::tests::evidence::a_red_check_spends_no_reprompt"]},
+  {"break": "the parse error drops its cause", "file": "crates/agents/src/reviewer.rs", "old": "{mismatch} (extracted substring is", "new": "no match (extracted substring is", "run": "cargo test -p agents --lib reviewer::", "tests": ["reviewer::tests::parse_verdict_names_what_is_wrong_with_malformed_evidence"]},
+  {"break": "the retry is not told which criterion lacks evidence", "file": "crates/agents/src/reviewer/citation.rs", "old": "no executed evidence was named for {}\", quoted(c)", "new": "no executed evidence was named{:.0}\", quoted(c)", "run": "cargo test -p loopr --test failure_paths uncited", "tests": ["uncited_accept_sends_the_work_back_with_the_missing_evidence"]}
+]
+```

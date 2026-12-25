@@ -123,10 +123,11 @@ impl Default for ImplementerConfig {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub struct ReviewerConfig {
-    /// Maximum LLM re-prompts within the parse-retry sub-loop for a
-    /// single `run_reviewer` invocation. Strict-greater-than check:
-    /// the first call is "free"; the (N+1)th parse failure triggers
-    /// escalation. Default 3 -> up to 4 total completions.
+    /// Maximum LLM re-prompts for a single `run_reviewer` invocation,
+    /// shared by malformed replies and accepts without valid evidence.
+    /// Strict-greater-than check: the first call is "free"; the (N+1)th
+    /// failure escalates, or becomes `ChangeRequested` when any reply was
+    /// such an accept. Default 3 -> up to 4 total completions.
     pub max_requeries: u32,
     /// Maximum aggregate bytes of diff content rendered into the user
     /// message. Larger diffs are truncated with an explicit marker;

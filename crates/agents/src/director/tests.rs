@@ -780,6 +780,7 @@ async fn build_state_shows_accept_evidence_for_valid_review() {
         1,
         Verdict::Accept {
             summary: "ok".to_string(),
+            evidence: Vec::new(),
         },
         "ok".to_string(),
         Vec::new(),

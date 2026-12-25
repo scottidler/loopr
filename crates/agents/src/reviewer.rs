@@ -24,6 +24,9 @@
 //! - `change_requested` with empty `reasons` maps to
 //!   `ParseError::Schema`, consumed by the parse-retry loop. This is
 //!   belt-and-suspenders with the system prompt.
+//! - An `accept` stands only when it cites executed evidence that exists and
+//!   passed for every criterion (`citation`). Otherwise it is re-prompted
+//!   within the same budget, and then converted to `ChangeRequested`.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -45,6 +48,10 @@ use telemetry::transcript::{TranscriptIteration, append_iteration, reviewer_path
 use crate::check::{CheckOutcome, CheckRunner};
 use crate::config::ReviewerConfig;
 use crate::retry::{RetryPolicy, with_llm_retry};
+
+mod citation;
+
+use citation::Citable;
 
 /// Bytes of combined check output retained as the persisted `CheckRun`
 /// excerpt (a tail; the full output's sha256 is the tamper-evident digest).
@@ -97,7 +104,7 @@ pub enum ReviewerError {
 /// its `reason`.
 fn verdict_summary(verdict: &Verdict) -> String {
     match verdict {
-        Verdict::Accept { summary } => summary.clone(),
+        Verdict::Accept { summary, .. } => summary.clone(),
         Verdict::ChangeRequested { summary, .. } => summary.clone(),
         Verdict::Reject { reason } => reason.clone(),
     }
@@ -254,7 +261,21 @@ where
         format!("{base_user}\n\n{check_evidence}")
     };
 
-    let (verdict, model) = call_llm_with_retry(&deps.llm, &deps.config, &assembled.system_prompt, &user_text).await?;
+    let citable = Citable {
+        criteria: &work.acceptance_criteria.0,
+        runs: &bundle.recorded_runs.runs,
+        checks: &check_outcomes,
+        check_run_ids: &check_run_ids,
+    };
+    // A red check overrides any accept below, so its citations are not worth a
+    // re-prompt.
+    let gate = red_checks.is_empty().then_some(&citable);
+    let (reply, model) =
+        call_llm_with_retry(&deps.llm, &deps.config, &assembled.system_prompt, &user_text, gate).await?;
+    let verdict = match reply {
+        Reply::Verdict(verdict) => verdict,
+        Reply::UnprovenAccept { summary, gaps } => convert_unproven_accept(&summary, &gaps, work, bundle),
+    };
 
     // Phase 10 code-gate: an LLM `Accept` while ANY check is red is overridden
     // to `ChangeRequested` BEFORE the FSM transition, with a synthesized
@@ -265,7 +286,7 @@ where
     // Phase 8: synthesize one `CriterionResult` per acceptance criterion
     // from the (post-code-gate) Verdict, keyed on the criterion's stable id,
     // emit the per-criterion + roll-up events, and hold the results.
-    let criteria_results = evaluate_and_emit_criteria(&verdict, work, &bundle.id, &deps.path_deny_patterns);
+    let criteria_results = evaluate_and_emit_criteria(&verdict, work, &bundle.id, &deps.path_deny_patterns, &citable);
 
     // Phase 11: persist the Review record BEFORE the Bundle transition. Round
     // is `prior review count for this bundle + 1` (append-only history, no
@@ -287,7 +308,7 @@ where
         verdict.clone(),
         verdict_summary(&verdict),
         verdict_reasons(&verdict),
-        check_run_ids,
+        check_run_ids.clone(),
         model.unwrap_or_default(),
     );
     review.criteria = criteria_results;
@@ -474,7 +495,7 @@ fn apply_code_gate(verdict: Verdict, red_checks: &[RedCheck]) -> Verdict {
         return verdict;
     }
     match verdict {
-        Verdict::Accept { summary } => {
+        Verdict::Accept { summary, .. } => {
             let commands = red_checks
                 .iter()
                 .map(|r| r.command.as_str())
@@ -496,6 +517,25 @@ fn apply_code_gate(verdict: Verdict, red_checks: &[RedCheck]) -> Verdict {
             }
         }
         other => other,
+    }
+}
+
+/// Turn an accept whose evidence never held into `ChangeRequested`. It is not
+/// an escalation: an escalation writes no Review, and the retry would get no
+/// feedback.
+fn convert_unproven_accept(summary: &str, gaps: &[citation::Gap<'_>], work: &Work, bundle: &Bundle) -> Verdict {
+    warn!(
+        gap_count = gaps.len(),
+        gaps = %citation::bullets(gaps),
+        "reviewer: accept without valid evidence converted to ChangeRequested"
+    );
+    Verdict::ChangeRequested {
+        summary: format!(
+            "Reviewer accepted, but did not name valid executed evidence ({} gap(s)), so the accept does not \
+             count. The review named no defect in the files. LLM summary: {summary}",
+            gaps.len()
+        ),
+        reasons: citation::issues(gaps, work, bundle),
     }
 }
 
@@ -572,8 +612,21 @@ fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
-/// Inner parse-retry loop. Broken out so the outer function reads
-/// top-down as one story and the retry mechanics live in one place.
+/// What the re-prompt loop ended with.
+enum Reply<'a> {
+    Verdict(Verdict),
+    /// The budget ran out and at least one reply was an accept whose evidence
+    /// did not hold. Holds the latest such accept.
+    UnprovenAccept {
+        summary: String,
+        gaps: Vec<citation::Gap<'a>>,
+    },
+}
+
+/// Inner re-prompt loop, for malformed replies and for accepts whose evidence
+/// does not hold; both spend `max_requeries`. `gate` is `None` when the
+/// evidence of an accept is not to be checked. Broken out so the outer function
+/// reads top-down as one story and the retry mechanics live in one place.
 #[instrument(
     level = "debug",
     skip_all,
@@ -584,52 +637,72 @@ fn hex_encode(bytes: &[u8]) -> String {
     ),
     err,
 )]
-async fn call_llm_with_retry<L>(
+async fn call_llm_with_retry<'a, L>(
     llm: &L,
     config: &ReviewerConfig,
     system_prompt: &str,
     user_message: &str,
-) -> Result<(Verdict, Option<String>), ReviewerError>
+    gate: Option<&Citable<'a>>,
+) -> Result<(Reply<'a>, Option<String>), ReviewerError>
 where
     L: LlmClient,
 {
     let mut messages = vec![Message::user(user_message.to_string())];
     let mut requeries: u32 = 0;
+    let mut unproven = None;
     loop {
         let (raw, usage) = with_llm_retry(&RetryPolicy::default(), || {
             llm.complete_free(system_prompt, &messages, Some(config.model.as_str()))
         })
         .await?;
-        match parse_verdict(&raw) {
-            Ok(v) => {
-                debug!(requeries, "reviewer verdict parsed");
+        requeries += 1;
+        let (problem, correction) = match (parse_verdict(&raw), gate) {
+            (Ok(Verdict::Accept { summary, evidence }), Some(citable)) => {
+                let gaps = citable.gaps(&evidence);
+                if gaps.is_empty() {
+                    debug!(requeries = requeries - 1, "reviewer accept cites valid evidence");
+                    return Ok((Reply::Verdict(Verdict::Accept { summary, evidence }), usage.model));
+                }
+                warn!(requeries, gaps = %citation::bullets(&gaps), "reviewer: accept without valid evidence");
+                let correction = citable.requery(&gaps);
+                unproven = Some((Reply::UnprovenAccept { summary, gaps }, usage.model));
+                ("accept without valid evidence".to_string(), correction)
+            }
+            (Ok(v), _) => {
+                debug!(requeries = requeries - 1, "reviewer verdict parsed");
                 // The concrete model the provider echoed on the successful
                 // call is persisted on the Review record (pinning audit).
-                return Ok((v, usage.model));
+                return Ok((Reply::Verdict(v), usage.model));
             }
-            Err(e) => {
-                requeries += 1;
+            (Err(e), _) => {
                 warn!(requeries, error = %e, "reviewer parse failure");
-                if requeries > config.max_requeries {
-                    return Err(ReviewerError::EscalationNeeded(format!(
-                        "parse-retry exhausted after {requeries} attempts: {e}"
-                    )));
-                }
-                messages.push(Message::assistant(raw));
-                let hint = match &e {
-                    ParseError::Unparseable(_) => {
-                        "Response was not parseable JSON. Return exactly one JSON object \
-                         matching the Verdict schema: {\"kind\":\"accept|change_requested|reject\",...}. \
-                         No markdown fences, no prose."
-                    }
-                    ParseError::Schema(_) => {
-                        "JSON did not match the Verdict schema. Return one object with the \
-                         required fields: accept needs `summary`; change_requested needs `summary` \
-                         and a non-empty `reasons` array; reject needs `reason`."
-                    }
-                };
-                messages.push(Message::user(format!("parse failed: {e}. {hint}")));
+                let correction = format!("parse failed: {e}. {}", malformed_hint(&e));
+                (e.to_string(), correction)
             }
+        };
+        if requeries > config.max_requeries {
+            return unproven.ok_or_else(|| {
+                ReviewerError::EscalationNeeded(format!("parse-retry exhausted after {requeries} attempts: {problem}"))
+            });
+        }
+        messages.push(Message::assistant(raw));
+        messages.push(Message::user(correction));
+    }
+}
+
+fn malformed_hint(error: &ParseError) -> &'static str {
+    match error {
+        ParseError::Unparseable(_) => {
+            "Response was not parseable JSON. Return exactly one JSON object \
+             matching the Verdict schema: {\"kind\":\"accept|change_requested|reject\",...}. \
+             No markdown fences, no prose."
+        }
+        ParseError::Schema(_) => {
+            "JSON did not match the Verdict schema. Return one object with the \
+             required fields: accept needs `summary` and `evidence`, one entry per criterion with \
+             numbers and not strings, for example \
+             {\"criterion\":1,\"sources\":[{\"run\":2},{\"check\":1}]}; change_requested needs `summary` \
+             and a non-empty `reasons` array; reject needs `reason`."
         }
     }
 }
@@ -650,17 +723,19 @@ where
 #[instrument(level = "debug", skip_all, fields(raw_chars = raw.len()), err)]
 pub fn parse_verdict(raw: &str) -> Result<Verdict, ParseError> {
     let stripped = strip_markdown_fences(raw);
-    if let Some(v) = try_parse_full(stripped) {
-        return validate_verdict(v);
-    }
+    let mismatch = match serde_json::from_str::<Verdict>(stripped) {
+        Ok(v) => return validate_verdict(v),
+        Err(e) => e,
+    };
     if let Some(substr) = extract_object_substring(stripped) {
-        if let Ok(v) = serde_json::from_str::<Verdict>(substr) {
-            return validate_verdict(v);
-        }
+        let mismatch = match serde_json::from_str::<Verdict>(substr) {
+            Ok(v) => return validate_verdict(v),
+            Err(e) => e,
+        };
         // Valid JSON-looking substring but wrong shape: schema error.
         if serde_json::from_str::<serde_json::Value>(substr).is_ok() {
             return Err(ParseError::Schema(format!(
-                "extracted substring is JSON but not a Verdict: {}",
+                "{mismatch} (extracted substring is JSON but not a Verdict: {})",
                 truncate_for_error(substr)
             )));
         }
@@ -669,15 +744,11 @@ pub fn parse_verdict(raw: &str) -> Result<Verdict, ParseError> {
     // some shape, it's a Schema failure; otherwise Unparseable.
     match serde_json::from_str::<serde_json::Value>(stripped) {
         Ok(_) => Err(ParseError::Schema(format!(
-            "body is JSON but not a Verdict: {}",
+            "{mismatch} (body is JSON but not a Verdict: {})",
             truncate_for_error(stripped)
         ))),
         Err(e) => Err(ParseError::Unparseable(e.to_string())),
     }
-}
-
-fn try_parse_full(raw: &str) -> Option<Verdict> {
-    serde_json::from_str::<Verdict>(raw).ok()
 }
 
 fn validate_verdict(v: Verdict) -> Result<Verdict, ParseError> {
@@ -767,10 +838,9 @@ fn truncate_for_error(s: &str) -> String {
 ///
 /// Phase 8 change: results are keyed on `Criterion::id`, NOT on a fuzzy
 /// word-match of the criterion text against the freeform review reasons
-/// (that heuristic — `issue_mentions_criterion` — was dropped). Until the
-/// Reviewer prompt enumerates per-criterion outcomes structurally
-/// (Phase 10), the verdict maps coarsely:
-/// - `Accept` -> every criterion `Met`.
+/// (that heuristic — `issue_mentions_criterion` — was dropped). The verdict
+/// maps coarsely:
+/// - `Accept` -> every criterion `Met`, carrying the resolved citation.
 /// - `ChangeRequested` -> every criterion `Unmet`, carrying the verdict
 ///   `summary` as evidence.
 /// - `Reject` -> every criterion `Unmet`, carrying the `reason` as evidence.
@@ -782,6 +852,7 @@ fn evaluate_and_emit_criteria(
     work: &Work,
     bundle_id: &domain::BundleId,
     path_deny_patterns: &[String],
+    citable: &Citable<'_>,
 ) -> Vec<CriterionResult> {
     if work.acceptance_criteria.is_empty() {
         // No criteria declared; nothing to evaluate. The verdict-level
@@ -789,19 +860,20 @@ fn evaluate_and_emit_criteria(
         return Vec::new();
     }
 
-    let (status, evidence) = match verdict {
-        Verdict::Accept { .. } => (CriterionStatus::Met, None),
-        Verdict::ChangeRequested { summary, .. } => (CriterionStatus::Unmet, Some(summary.clone())),
-        Verdict::Reject { reason } => (CriterionStatus::Unmet, Some(reason.clone())),
-    };
-
     let results: Vec<CriterionResult> = work
         .acceptance_criteria
         .iter()
-        .map(|c| CriterionResult {
-            criterion_id: c.id,
-            status,
-            evidence: evidence.clone(),
+        .map(|c| {
+            let (status, evidence) = match verdict {
+                Verdict::Accept { evidence, .. } => (CriterionStatus::Met, citable.resolve(evidence, c.id)),
+                Verdict::ChangeRequested { summary, .. } => (CriterionStatus::Unmet, Some(summary.clone())),
+                Verdict::Reject { reason } => (CriterionStatus::Unmet, Some(reason.clone())),
+            };
+            CriterionResult {
+                criterion_id: c.id,
+                status,
+                evidence,
+            }
         })
         .collect();
 
@@ -848,7 +920,7 @@ fn evaluate_and_emit_criteria(
 
 fn render_verification(verdict: &Verdict) -> String {
     match verdict {
-        Verdict::Accept { summary } => format!("Reviewer approved: {summary}"),
+        Verdict::Accept { summary, .. } => format!("Reviewer approved: {summary}"),
         Verdict::ChangeRequested { summary, reasons } => render_issue_summary(summary, reasons),
         Verdict::Reject { reason } => format!("Rejected: {reason}"),
     }

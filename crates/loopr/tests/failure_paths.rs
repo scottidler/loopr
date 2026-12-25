@@ -57,13 +57,16 @@ fn one_work_decomposition() -> ToolCall {
 fn write_version_bundle() -> String {
     r#"[
       {"type":"run_tool","tool":"write","input":{"path":"VERSION.md","content":"v1\n"}},
+      {"type":"run_tool","tool":"bash","input":{"command":"test -f VERSION.md"}},
       {"type":"propose_bundle","claims":["added VERSION.md"]}
     ]"#
     .to_string()
 }
 
 const REVIEWER_REJECT: &str = r#"{"kind":"reject","reason":"first attempt rejected on purpose"}"#;
-const REVIEWER_ACCEPT: &str = r#"{"kind":"accept","summary":"VERSION.md present"}"#;
+const REVIEWER_ACCEPT: &str =
+    r#"{"kind":"accept","summary":"VERSION.md present","evidence":[{"criterion":1,"sources":[{"run":1}]}]}"#;
+const REVIEWER_ACCEPT_UNCITED: &str = r#"{"kind":"accept","summary":"VERSION.md present"}"#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reject_then_recover_reaches_tick() {
@@ -180,13 +183,16 @@ fn write_named_bundle(name: &str) -> String {
     format!(
         r#"[
       {{"type":"run_tool","tool":"write","input":{{"path":"{name}","content":"x\n"}}}},
+      {{"type":"run_tool","tool":"bash","input":{{"command":"test -f {name}"}}}},
       {{"type":"propose_bundle","claims":["added {name}"]}}
     ]"#
     )
 }
 
 fn accept_for(name: &str) -> String {
-    format!(r#"{{"kind":"accept","summary":"{name} present at repo root"}}"#)
+    format!(
+        r#"{{"kind":"accept","summary":"{name} present at repo root","evidence":[{{"criterion":1,"sources":[{{"run":1}}]}}]}}"#
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -313,7 +319,11 @@ async fn mid_dag_failure_recovers_then_unblocks_downstream() {
 
 const REVIEWER_CHANGES: &str = r#"{"kind":"change_requested","summary":"evidence is missing","reasons":[
   {"severity":"error","file":"VERSION.md","message":"no run covers criterion 1"}]}"#;
-const PROPOSE_ONLY: &str = r#"[{"type":"propose_bundle","claims":["VERSION.md is right as it is"]}]"#;
+/// Edits nothing. The run log is new for each attempt, so it runs its evidence.
+const PROPOSE_ONLY: &str = r#"[
+  {"type":"run_tool","tool":"bash","input":{"command":"test -f VERSION.md"}},
+  {"type":"propose_bundle","claims":["VERSION.md is right as it is"]}
+]"#;
 
 /// The user prompt of an attempt's first call and the worktree at that moment.
 #[derive(Clone, Debug)]
@@ -467,6 +477,32 @@ async fn change_requested_retry_carries_the_rejected_work() {
     daemon.shutdown().await.expect("shutdown");
 }
 
+/// An accept that cites nothing reaches the retry as a change request that
+/// names the criterion, and the work is carried.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn uncited_accept_sends_the_work_back_with_the_missing_evidence() {
+    let write = write_version_bundle();
+    let replies = [write.as_str(), REVIEWER_ACCEPT_UNCITED, PROPOSE_ONLY, REVIEWER_ACCEPT];
+    let (probe, daemon, bundles) = run_retry_scenario(&replies, false, |config| {
+        config.agents.reviewer.max_requeries = 0;
+    })
+    .await;
+    let target = daemon.target().to_path_buf();
+
+    assert_eq!(bundles[0].status, BundleStatus::Rejected);
+    let second = probe.attempt(2);
+    assert_eq!(second.git_status, "?? VERSION.md");
+    let named = "no executed evidence was named for acceptance criterion 1 (\"VERSION.md exists at repo root\")";
+    assert!(second.prompt.contains(named), "{}", second.prompt);
+
+    assert_eq!(bundles[1].status, BundleStatus::Merged);
+    let reviews = load_reviews(&target, bundles[1].work_id.as_ref());
+    let last = reviews.iter().find(|r| r.bundle_id == bundles[1].id).expect("review");
+    assert_eq!(last.criteria[0].evidence.as_deref(), Some("run 1: test -f VERSION.md"));
+
+    daemon.shutdown().await.expect("shutdown");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reject_retry_starts_from_the_base() {
     let write = write_version_bundle();
@@ -499,6 +535,10 @@ async fn integration_failure_retry_reads_the_failed_validation_not_the_older_rev
     let validation = "echo validation-marker; grep -q v2 VERSION.md";
     let (probe, daemon, bundles) = run_retry_scenario(&replies, false, |config| {
         config.integrator.validation_commands = vec![validation.to_string()];
+        // With no poll interval the Director can repeat an override before its
+        // state summary shows the Work leaving Blocked. On the last allowed
+        // attempt that repeat stalls the Plan, and this test needs three.
+        config.agents.director.max_work_attempts = 10;
     })
     .await;
 

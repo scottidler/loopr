@@ -27,8 +27,9 @@ use crate::{CheckRun, ReviewIssue, Verdict};
 /// The `criterion_id` references the criterion's stable id (minted by the
 /// decomposer in Phase 8, when `AcceptanceCriteria` becomes `Vec<Criterion>`;
 /// until then no criterion ids exist and no `CriterionResult` is written —
-/// see `Review.criteria`). `evidence` optionally cites the check output or
-/// diff hunk that justifies the status.
+/// see `Review.criteria`). For an `Accept`, `evidence` is the resolved citation,
+/// for example `run 2: uv run pytest -q`. For any other verdict it is the
+/// verdict's own text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CriterionResult {
