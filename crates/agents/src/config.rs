@@ -140,8 +140,8 @@ pub struct ReviewerConfig {
     /// Executed check commands (Phase 10 of
     /// `docs/design/2026-07-11-verified-swarm.md`). Each is run in the
     /// Bundle's checkout BEFORE the LLM turn; a nonzero exit code-gates an
-    /// LLM `Accept` down to `ChangeRequested`, and a spawn-level failure
-    /// (command not found) Blocks the Work as an environment problem.
+    /// LLM `Accept` down to `ChangeRequested`, and an environment failure
+    /// (command not found, or timed out) Blocks the Work as an environment problem.
     /// Empty (the default) = checks skipped, verdict proceeds LLM-only.
     /// Opt-in per target: the universal merge gate is the Integrator's
     /// validation (Phase 12), not these.

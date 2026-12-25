@@ -1089,8 +1089,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 return;
             }
             Ok(Ok(v)) => v,
-            // Phase 10 failure taxonomy: a SPAWN-level check failure (command
-            // not found / exec failure) is an ENVIRONMENT problem, not a code
+            // Phase 10 failure taxonomy: a check with no verdict (command
+            // not found / exec failure / timeout) is an ENVIRONMENT problem, not a code
             // signal. The Work goes Blocked with a `blocked_reason` naming the
             // command; there was no LLM turn and no ChangeRequested — asking
             // the LLM to fix infra would burn `max_work_attempts` at max cost.
@@ -1102,7 +1102,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 );
                 work.failure_reason = Some(FailureReason::Other(format!("check environment failure: {command}")));
                 work.blocked_reason = Some(format!(
-                    "configured check `{command}` could not be spawned (environment): {detail}"
+                    "configured check `{command}` gave no verdict (environment): {detail}"
                 ));
                 let _ = transition_and_persist_work(
                     &*self.summary_fanout,

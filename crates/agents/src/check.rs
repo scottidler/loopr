@@ -11,15 +11,16 @@
 //! Each command is run by spawning its program DIRECTLY (argv[0] + args), not
 //! via `sh -c`, so the check tool itself sits at the OS spawn boundary:
 //!
-//! - **Spawn-level failure** (`spawn_error: Some`): the program could not be
-//!   located or `fork`/`exec` failed (`command not found`). This is an
-//!   ENVIRONMENT problem, not a code problem — the Reviewer maps it to a
-//!   Blocked Work with no LLM turn. Asking the LLM to fix infra burns
-//!   `max_work_attempts` at max cost.
-//! - **Clean spawn, nonzero exit** (`spawn_error: None`, `exit_code != 0`): a
+//! - **No verdict** (`environment_error: Some`): the program could not be
+//!   spawned (`command not found`), or it ran past the lane's wall-clock
+//!   limit and was killed. Neither says anything about the code, so the
+//!   Reviewer maps it to a Blocked Work with no LLM turn. Asking the LLM to
+//!   fix infra burns `max_work_attempts` at max cost. A timeout can also be
+//!   an infinite loop in the code; the Director decides whether to retry.
+//! - **Ran to exit, nonzero** (`environment_error: None`, `exit_code != 0`): a
 //!   CODE signal. The deterministic accept gate overrides an LLM `Accept` to
 //!   `ChangeRequested`.
-//! - **Clean spawn, zero exit**: green.
+//! - **Ran to exit, zero**: green.
 //!
 //! Execution reuses the tools crate's heavy-lane spawn infrastructure
 //! (`LaneRouter::spawn` with `Lane::Heavy`): existing wall-clock timeout,
@@ -37,31 +38,32 @@ use tools::{Lane, LaneRouter, PersistConfig};
 
 /// One executed (or attempted) check command and its outcome.
 ///
-/// `spawn_error` is the sole discriminant between an environment failure and a
-/// code signal: `Some` means the process never ran (spawn boundary failure);
-/// `None` means it ran and `exit_code` is authoritative.
+/// `environment_error` is the sole discriminant between an environment failure
+/// and a code signal: `Some` means the check gave no verdict (it never spawned,
+/// or it timed out); `None` means it ran to exit and `exit_code` is
+/// authoritative.
 #[derive(Debug, Clone)]
 pub struct CheckOutcome {
     /// The command as configured / executed (argv joined for display).
     pub command: String,
     /// Process exit code. `0` = green; nonzero = red (code signal). `-1` is
-    /// the placeholder when `spawn_error` is set (the process never ran).
+    /// the placeholder when `environment_error` is set.
     pub exit_code: i32,
     /// Combined stdout+stderr, already bounded by the tools spawn layer's
-    /// `MAX_INLINE_OUTPUT`. Empty when `spawn_error` is set.
+    /// `MAX_INLINE_OUTPUT`. Empty if the process never spawned; partial if it
+    /// timed out.
     pub combined_output: String,
     /// Wall-clock duration in milliseconds.
     pub duration_ms: u64,
-    /// `Some(detail)` iff the spawn itself failed (program not found / exec
-    /// failure). Environment problem -> Blocked, no LLM turn.
-    pub spawn_error: Option<String>,
+    /// `Some(detail)` iff the check gave no verdict: the spawn failed, or the
+    /// process timed out. Environment problem -> Blocked, no LLM turn.
+    pub environment_error: Option<String>,
 }
 
 impl CheckOutcome {
-    /// A command produced a clean spawn with a nonzero exit code: a code
-    /// signal the deterministic accept gate acts on.
+    /// The command ran to exit with a nonzero exit code: a code signal the deterministic accept gate acts on.
     pub fn is_red(&self) -> bool {
-        self.spawn_error.is_none() && self.exit_code != 0
+        self.environment_error.is_none() && self.exit_code != 0
     }
 }
 
@@ -121,7 +123,7 @@ impl ProductionCheckRunner {
                 exit_code: -1,
                 combined_output: String::new(),
                 duration_ms: 0,
-                spawn_error: Some("empty check command".to_string()),
+                environment_error: Some("empty check command".to_string()),
             };
         };
 
@@ -137,13 +139,19 @@ impl ProductionCheckRunner {
         };
 
         match self.router.spawn(cmd, Lane::Heavy, checkout_path, None, persist).await {
-            Ok(result) => CheckOutcome {
-                command: command.to_string(),
-                exit_code: result.exit_code,
-                combined_output: result.combined_output,
-                duration_ms: result.duration_ms,
-                spawn_error: None,
-            },
+            Ok(result) => {
+                let environment_error = result.timed_out.then(|| {
+                    warn!(command = %command, duration_ms = result.duration_ms, "check: timed out (environment)");
+                    format!("timed out; killed after {}ms", result.duration_ms)
+                });
+                CheckOutcome {
+                    command: command.to_string(),
+                    exit_code: result.exit_code,
+                    combined_output: result.combined_output,
+                    duration_ms: result.duration_ms,
+                    environment_error,
+                }
+            }
             Err(e) => {
                 // `LaneRouter::spawn` only errors on a spawn-level failure
                 // (program not found / exec failure) or a closed lane; both
@@ -154,7 +162,7 @@ impl ProductionCheckRunner {
                     exit_code: -1,
                     combined_output: String::new(),
                     duration_ms: 0,
-                    spawn_error: Some(e.to_string()),
+                    environment_error: Some(format!("could not be spawned: {e}")),
                 }
             }
         }

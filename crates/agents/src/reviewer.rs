@@ -77,12 +77,12 @@ pub enum ReviewerError {
     Git(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
-    /// A configured check could not be SPAWNED (command not found / exec
-    /// failure). Phase 10 failure taxonomy: this is an ENVIRONMENT problem,
+    /// A configured check gave no verdict: it could not be spawned, or it
+    /// timed out. Phase 10 failure taxonomy: this is an ENVIRONMENT problem,
     /// not a code signal — the daemon Blocks the Work (no ChangeRequested,
     /// no LLM turn burning `max_work_attempts`). The message names the
     /// offending command so `blocked_reason` is diagnosable.
-    #[error("check environment failure: command {command:?} could not be spawned: {detail}")]
+    #[error("check environment failure: command {command:?}: {detail}")]
     CheckEnvironment { command: String, detail: String },
     /// Persisting a `CheckRun` record failed.
     #[error("check-run persist failed: {0}")]
@@ -358,7 +358,7 @@ struct RedCheck {
 /// `CheckRun` per command, and return `(prompt_evidence, red_checks)`.
 ///
 /// Empty `check_commands` is a no-op (checks skipped, verdict proceeds
-/// LLM-only). A SPAWN-level failure on ANY command returns
+/// LLM-only). An environment failure (spawn or timeout) on ANY command returns
 /// `ReviewerError::CheckEnvironment` immediately — the caller has not yet
 /// called the LLM, so the "no LLM turn on an environment failure" invariant
 /// holds structurally.
@@ -381,16 +381,16 @@ where
         .run(&deps.checkout_path, &deps.config.check_commands)
         .await;
 
-    // Environment gate: any spawn-level failure aborts the review before the
+    // Environment gate: any check without a verdict aborts the review before the
     // LLM turn. Named command -> diagnosable `blocked_reason`.
     for outcome in &outcomes {
-        if let Some(detail) = &outcome.spawn_error {
+        if let Some(detail) = &outcome.environment_error {
             warn!(
                 bundle_id = %bundle.id,
                 work_id = %work.id,
                 command = %outcome.command,
                 detail = %detail,
-                "reviewer: check spawn-level failure (environment); Work will Block, no LLM turn"
+                "reviewer: check environment failure; Work will Block, no LLM turn"
             );
             return Err(ReviewerError::CheckEnvironment {
                 command: outcome.command.clone(),
@@ -399,7 +399,7 @@ where
         }
     }
 
-    // Every command spawned cleanly: persist evidence and partition red/green.
+    // Every command ran to exit: persist evidence and partition red/green.
     // Collect the persisted CheckRun ids so the Review record (Phase 11) can
     // reference exactly the runs this round weighed.
     let mut red_checks = Vec::new();
