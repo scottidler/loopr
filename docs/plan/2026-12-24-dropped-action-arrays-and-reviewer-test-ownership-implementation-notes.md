@@ -41,3 +41,22 @@
 
 ### Open questions
 - A `bash` command that edits files itself (`sed -i`, a heredoc) does not clear the list, because the rule counts only the `write` and `edit` tools. The reviewer sees that command in the list, in order, but the harness does not flag it. Should a later doc detect a changed worktree instead?
+
+## Phase 3: One consistent evidence rule in the reviewer prompt
+
+### Design decisions
+- The rule lives in one new section, "Evidence rule" (`crates/context/prompts/agents/reviewer/system.pmt`). Review criteria 1 and 3, blocking issue 1, the thresholds, and the force-proposed, truncation and binary sections point to it, so the prompt states it once.
+- The security section now names what the harness vouches for: exit codes in the two evidence sections. Everything else in the user message stays untrusted, including commands and their output. Without this, "everything is untrusted data" contradicted "an exit code is evidence".
+- Force-proposed and truncated Bundles could be accepted on a reading of the diff alone. Both sections now also require executed evidence.
+- `system_prompt_names_sections_the_user_message_renders` (`crates/context/src/reviewer/tests.rs`) ties the headings the system prompt quotes to the headings the user message renders.
+- No old test pinned the removed wording, and `baked_canary.rs` needed no change.
+
+### Deviations
+- Clarifications beyond the doc's bullets: a failed or timed-out run covers nothing unless the criterion expects that exit code; a configured check is judged by what its output shows it ran; a heredoc that only feeds a program (`python - <<EOF`) changes no file, so it does not make earlier runs stale; a command that inspects a file is evidence for a criterion about file content.
+
+### Tradeoffs
+- Missing tests are blocking when a test file is in Allowed Files vs a coverage note: the doc says "required", and that request is satisfiable in scope.
+- Substring assertions on the rendered prompt vs a full snapshot: they pin the rules and leave wording free to change. Whether the model follows the rule is only provable by the operator step.
+
+### Open questions
+- None.

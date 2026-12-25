@@ -314,6 +314,61 @@ fn system_prompt_mentions_truncation_awareness() {
 const RECORDED_RUNS_HEADING: &str =
     "### Commands the implementer ran after its last file write (recorded by the harness)\n";
 
+#[test]
+fn system_prompt_states_the_evidence_rule() {
+    let s = rendered_reviewer_system();
+    for required in [
+        // The rule itself, and what counts as evidence.
+        "An acceptance criterion is met when BOTH hold",
+        "a configured check run (\"Executed checks (evidence)\") or a recorded implementer run",
+        "asks for a command to be RUN, after the last file write, that demonstrates it",
+        "you have no executed evidence at all",
+        // How a recorded run is judged.
+        "Judge a recorded run by its command text",
+        "A command that prints success without exercising the code covers nothing",
+        "makes every run before it stale",
+        // Every request is satisfiable inside the Work's scope.
+        "Never ask for a file outside Allowed Files",
+        "Require tests as files only when a test file is in Allowed Files",
+        "the Work has no scope restriction, and you may ask for test files",
+        "Test coverage notes (item 7) do not count toward the three",
+    ] {
+        assert!(s.contains(required), "reviewer system prompt must state: {required}");
+    }
+    for removed in [
+        "Every public function should have at least one test",
+        "Plan / Spec / Phase / Work hierarchy",
+    ] {
+        assert!(!s.contains(removed), "reviewer system prompt must not say: {removed}");
+    }
+}
+
+/// The system prompt names user-message sections by their headings; a
+/// renamed heading would leave the evidence rule pointing at nothing.
+#[test]
+fn system_prompt_names_sections_the_user_message_renders() {
+    let system = rendered_reviewer_system();
+    let mut work = sample_work();
+    work.files = vec!["src/cli.rs".to_string()];
+    let bundle = sample_bundle(work.id.clone(), Some("deadbeef"));
+    let out = InlineContextBuilder::new()
+        .build_for_reviewer(&bundle, &work, "diff body", None)
+        .unwrap();
+    let user = out.first_user_text().unwrap();
+    for name in [
+        "Commands the implementer ran after its last file write (recorded by the harness)",
+        "Allowed Files (scope)",
+    ] {
+        assert!(system.contains(name), "system prompt must name: {name}");
+        assert!(
+            user.contains(&format!("### {name}\n")),
+            "user message must render: {name}"
+        );
+    }
+    assert!(system.contains("`(none recorded)`"));
+    assert!(user.contains("(none recorded)"));
+}
+
 fn user_message_with_runs(recorded_runs: RecordedRuns) -> String {
     let work = sample_work();
     let mut bundle = sample_bundle(work.id.clone(), Some("deadbeef"));
