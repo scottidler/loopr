@@ -4,7 +4,7 @@
 **Date:** 2026-12-25
 **Status:** In Review
 **Review Passes Completed:** 5/5 (+ one panel round, all findings dispositioned)
-**Crates touched:** context, agents, loopr
+**Crates touched:** context, agents, loopr, tools
 
 ## Summary
 

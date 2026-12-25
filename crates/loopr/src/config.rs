@@ -6,6 +6,7 @@
 //! (scoped under their crate name). The top-level struct owns the
 //! composition so `loopr` never re-derives stage-specific defaults.
 
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -297,25 +298,20 @@ impl Config {
         // keys like `debug` / `agents.enabled`) is WARNED about and
         // skipped rather than bricking daemon startup. Files this version
         // OWNS — the target `.loopr/config.yml`, written by `loopr init` —
-        // stay strict below. Read / parse / validate failures all degrade
-        // to warn-and-skip here.
-        if let Some(xdg_path) = xdg_config_file()
-            && xdg_path.exists()
-        {
-            match Self::read_optional_layer(&xdg_path) {
-                Ok(Some(value)) => {
-                    deep_merge(&mut merged, value);
-                    have_layer = true;
-                }
-                Ok(None) => {}
-                Err(reason) => {
-                    tracing::warn!(
-                        path = %xdg_path.display(),
-                        reason = %reason,
-                        "XDG user config is not valid for this loopr version; ignoring it \
-                         (it is shared across loopr versions). Remove or migrate it to silence this."
-                    );
-                }
+        // stay strict below.
+        match Self::read_user_layer() {
+            Ok(Some(value)) => {
+                deep_merge(&mut merged, value);
+                have_layer = true;
+            }
+            Ok(None) => {}
+            Err(skipped) => {
+                tracing::warn!(
+                    path = %skipped.path.display(),
+                    reason = %skipped.reason,
+                    "XDG user config is not valid for this loopr version; ignoring it \
+                     (it is shared across loopr versions). Remove or migrate it to silence this."
+                );
             }
         }
 
@@ -350,6 +346,14 @@ impl Config {
 
         config.resolve_model_tiers()?;
         Ok(config)
+    }
+
+    /// The XDG user layer. `Ok(None)` when there is no file or it is empty.
+    fn read_user_layer() -> Result<Option<serde_yaml::Value>, SkippedUserConfig> {
+        let Some(path) = xdg_config_file().filter(|path| path.exists()) else {
+            return Ok(None);
+        };
+        Self::read_optional_layer(&path).map_err(|reason| SkippedUserConfig { path, reason })
     }
 
     /// Read a best-effort config layer (the shared XDG user config) and
@@ -415,6 +419,37 @@ fn reject_haiku(key: &str, model: &str) -> Result<(), LooprError> {
         )));
     }
     Ok(())
+}
+
+/// A user config file that `Config::load` leaves out, and why.
+#[derive(Debug)]
+pub struct SkippedUserConfig {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+impl fmt::Display for SkippedUserConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "warning: ignoring user config {}: {}",
+            self.path.display(),
+            self.reason.replace('\n', " ")
+        )
+    }
+}
+
+/// `None` when the user config is used, empty or absent.
+pub fn skipped_user_config() -> Option<SkippedUserConfig> {
+    Config::read_user_layer().err()
+}
+
+/// The daemon's own output goes to `/dev/null`, so whoever starts it calls this
+/// while it still has a terminal.
+pub fn announce_skipped_user_config() {
+    if let Some(skipped) = skipped_user_config() {
+        eprintln!("{skipped}");
+    }
 }
 
 /// Environment variable that overrides the worktree cleanup policy.

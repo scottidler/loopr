@@ -172,6 +172,16 @@ const CONFIG_TEMPLATE: &str = "\
 #   An unknown tier name fails daemon startup with a named error instead
 #   of silently routing a role to a nonsense model.
 #
+#   How much tool output the implementer sees, in characters.
+#   `latest-turn-chars` is the room for the last turn, shared between its
+#   results, and may not be below 4000. `older-turns-chars` is the room for
+#   all earlier turns together; 0 lists what ran without its output. Both
+#   also work in the user file, ~/.config/loopr/loopr.yml. The defaults:
+#
+#     implementer:
+#       latest-turn-chars: 100000
+#       older-turns-chars: 100000
+#
 # budgets:
 #   `max-concurrent-implementers` (Phase 15) bounds how many Works may run
 #   their Implementer loop at once across every live Plan -- the brake on

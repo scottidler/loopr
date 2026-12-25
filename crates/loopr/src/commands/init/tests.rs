@@ -225,3 +225,14 @@ fn hooks_step_installs_merge_driver_even_with_user_precommit_hook() {
         "got {outcome2:?}"
     );
 }
+
+#[test]
+fn user_config_history_sizes_are_in_the_template_with_their_defaults() {
+    let defaults = agents::AgentsConfig::default().implementer;
+    for line in [
+        format!("#       latest-turn-chars: {}\n", defaults.latest_turn_chars),
+        format!("#       older-turns-chars: {}\n", defaults.older_turns_chars),
+    ] {
+        assert!(super::CONFIG_TEMPLATE.contains(&line), "missing: {line}");
+    }
+}

@@ -538,3 +538,81 @@ fn ac21_ipc_is_io_free() {
         "ipc must not depend on tokio-util: {stdout}"
     );
 }
+
+/// The keys of the older loopr that shares the user config path.
+const OLD_USER_CONFIG: &str = "debug: true\nauto_start_implementer: true\nworker_pool_size: 4\n";
+
+fn write_user_config(target: &Path, body: &str) -> std::path::PathBuf {
+    let path = xdg_home_for(target).join("loopr").join("loopr.yml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, body).unwrap();
+    path
+}
+
+fn write_history_size(target: &Path, latest_turn_chars: usize) {
+    fs::create_dir_all(target.join(".loopr")).unwrap();
+    fs::write(
+        target.join(".loopr").join("config.yml"),
+        format!(
+            "integrator:\n  require-validation: false\n\
+             agents:\n  implementer:\n    latest-turn-chars: {latest_turn_chars}\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn user_config_that_is_skipped_is_named_by_daemon_start() {
+    let td = TempDir::new().unwrap();
+    let _stop = DaemonAutoStop::for_target(td.path());
+    let user_config = write_user_config(td.path(), OLD_USER_CONFIG);
+
+    loopr(td.path())
+        .args(["-C", td.path().to_str().unwrap(), "daemon", "start"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("daemon started"))
+        .stderr(predicate::str::contains(format!(
+            "ignoring user config {}",
+            user_config.display()
+        )));
+
+    stop_daemon(td.path());
+}
+
+#[test]
+fn user_config_that_is_valid_is_not_mentioned_by_daemon_start() {
+    let td = TempDir::new().unwrap();
+    let _stop = DaemonAutoStop::for_target(td.path());
+    write_user_config(td.path(), "agents:\n  implementer:\n    older-turns-chars: 0\n");
+    write_history_size(td.path(), 100_000);
+
+    loopr(td.path())
+        .args(["-C", td.path().to_str().unwrap(), "daemon", "start"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("user config").not());
+
+    stop_daemon(td.path());
+}
+
+// The target config refuses the foreground daemon after the warning, so the
+// command returns instead of serving.
+#[test]
+fn user_config_that_is_skipped_is_named_by_foreground_start() {
+    let td = TempDir::new().unwrap();
+    let _stop = DaemonAutoStop::for_target(td.path());
+    let user_config = write_user_config(td.path(), OLD_USER_CONFIG);
+    write_history_size(td.path(), 100);
+
+    loopr(td.path())
+        .args(["-C", td.path().to_str().unwrap(), "daemon", "start", "--foreground"])
+        .timeout(Duration::from_secs(30))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(format!(
+            "ignoring user config {}",
+            user_config.display()
+        )))
+        .stderr(predicate::str::contains("latest-turn-chars"));
+}

@@ -106,6 +106,7 @@ pub fn run(cli: Cli) -> Result<(), LooprError> {
             // SIGKILLed predecessor. The alive-check above already rejected
             // a LIVE daemon, so anything left here is stale.
             daemon::preflight_clean(&effective);
+            config::announce_skipped_user_config();
             // Foreground daemon: this process IS the daemon. No fork. Run
             // daemon_main directly so its own telemetry init is the only
             // subscriber installation on this process.

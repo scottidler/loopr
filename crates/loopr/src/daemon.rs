@@ -38,7 +38,7 @@ use llm::{AnthropicClient, LlmClient};
 use telemetry::{ProcessId, SessionId};
 use tools::{BashDenylist, LaneRouter};
 
-use crate::config::{Config, resolve_api_key};
+use crate::config::{Config, announce_skipped_user_config, resolve_api_key};
 use crate::error::LooprError;
 
 pub use context::DaemonContext;
@@ -346,6 +346,7 @@ pub fn ensure_daemon(target: &Path, accept_corruption: bool) -> Result<(), Loopr
     // `ensure_daemon_if_needed` handles that earlier; here we assume the
     // caller decided a fork is warranted.
     preflight_clean(target);
+    announce_skipped_user_config();
 
     match fork::double_fork()? {
         fork::ForkOutcome::Parent => wait_for_socket(target),

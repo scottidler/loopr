@@ -359,3 +359,113 @@
   }
 ]
 ```
+
+## Phase 2: The settings and the visible warning
+### Design decisions
+- One reader of the user layer: `crates/loopr/src/config.rs:Config::read_user_layer`. `Config::load` warns from its error and `skipped_user_config` returns that same error, so the log and the terminal cannot disagree.
+- One printer: `config.rs:announce_skipped_user_config`, called by `daemon.rs:ensure_daemon` before the fork and by the foreground branch in `lib.rs:run`.
+- The template lines show the two defaults, and `commands/init/tests.rs` compares them with `ImplementerConfig::default()`.
+### Deviations
+- None.
+### Tradeoffs
+- The foreground test uses a target config that the daemon refuses, so the command returns after the warning. The alternative was to spawn a serving daemon and read its stderr until a line appears.
+- The target-file, environment and refused-value tests cover code that Phase 1 wrote. Phase 1 tested only `validate` itself.
+### Open questions
+- None.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the user layer is read and not merged",
+    "file": "crates/loopr/src/config.rs",
+    "old": "deep_merge(&mut merged, value);\n                have_layer = true;\n            }\n            Ok(None) => {}",
+    "new": "drop(value);\n            }\n            Ok(None) => {}",
+    "run": "cargo test -p loopr --lib user_config",
+    "tests": [
+      "user_config_sets_both_history_sizes",
+      "user_config_history_size_loses_to_the_target_file"
+    ]
+  },
+  {
+    "break": "environment overrides are not applied",
+    "file": "crates/loopr/src/config.rs",
+    "old": "let env_applied = apply_env_overrides(&mut merged);",
+    "new": "let env_applied = false;",
+    "run": "cargo test -p loopr --lib user_config",
+    "tests": [
+      "user_config_history_size_loses_to_the_environment"
+    ]
+  },
+  {
+    "break": "a tiny latest-turn-chars passes validation",
+    "file": "crates/agents/src/config.rs",
+    "old": "self.latest_turn_chars < MIN_LATEST_TURN_CHARS",
+    "new": "self.latest_turn_chars < 1",
+    "run": "cargo test -p loopr --lib user_config",
+    "tests": [
+      "user_config_latest_turn_chars_of_100_is_refused"
+    ]
+  },
+  {
+    "break": "the message leaves out the reason",
+    "file": "crates/loopr/src/config.rs",
+    "old": "self.reason.replace('\\n', \" \")",
+    "new": "\"\"",
+    "run": "cargo test -p loopr --lib user_config",
+    "tests": [
+      "user_config_that_is_skipped_yields_a_one_line_message"
+    ]
+  },
+  {
+    "break": "an empty user file counts as skipped",
+    "file": "crates/loopr/src/config.rs",
+    "old": "return Ok(None);\n        }\n        // Validate",
+    "new": "return Err(\"empty\".to_string());\n        }\n        // Validate",
+    "run": "cargo test -p loopr --lib user_config",
+    "tests": [
+      "user_config_that_is_valid_empty_or_missing_yields_no_message"
+    ]
+  },
+  {
+    "break": "something is said about a usable user config",
+    "file": "crates/loopr/src/config.rs",
+    "old": "eprintln!(\"{skipped}\");\n    }",
+    "new": "eprintln!(\"{skipped}\");\n    } else {\n        eprintln!(\"user config read\");\n    }",
+    "run": "cargo test -p loopr --test daemon user_config",
+    "tests": [
+      "user_config_that_is_valid_is_not_mentioned_by_daemon_start"
+    ]
+  },
+  {
+    "break": "the background start does not announce",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "    announce_skipped_user_config();\n",
+    "new": "",
+    "run": "cargo test -p loopr --test daemon user_config",
+    "tests": [
+      "user_config_that_is_skipped_is_named_by_daemon_start"
+    ]
+  },
+  {
+    "break": "the foreground start does not announce",
+    "file": "crates/loopr/src/lib.rs",
+    "old": "            config::announce_skipped_user_config();\n",
+    "new": "",
+    "run": "cargo test -p loopr --test daemon user_config",
+    "tests": [
+      "user_config_that_is_skipped_is_named_by_foreground_start"
+    ]
+  },
+  {
+    "break": "the template shows a wrong default",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "#       older-turns-chars: 100000",
+    "new": "#       older-turns-chars: 1000",
+    "run": "cargo test -p loopr --lib user_config",
+    "tests": [
+      "user_config_history_sizes_are_in_the_template_with_their_defaults"
+    ]
+  }
+]
+```

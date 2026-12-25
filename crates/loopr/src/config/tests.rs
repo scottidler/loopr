@@ -4,7 +4,7 @@ use std::sync::{Mutex, MutexGuard};
 use tempfile::TempDir;
 use worktree::AttemptCleanupPolicy;
 
-use super::{Config, PLACEHOLDER_API_KEY, WORKTREE_CLEANUP_ENV, resolve_api_key};
+use super::{Config, PLACEHOLDER_API_KEY, WORKTREE_CLEANUP_ENV, resolve_api_key, skipped_user_config};
 
 // All Config::load calls touch process-global env (the generic
 // LOOPR_*__* pass + LOOPR_WORKTREE_CLEANUP_POLICY) AND read the XDG user
@@ -672,4 +672,94 @@ fn loopr_env_without_nesting_marker_is_ignored() {
 
     let cfg = result.expect("LOOPR_TARGET must be ignored by the generic pass");
     assert_eq!(cfg.transport.client_request_secs, 10, "defaults intact");
+}
+
+fn write_user_config(guard: &LoadGuard, body: &str) {
+    let path = guard.xdg_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir xdg");
+    std::fs::write(path, body).expect("write xdg");
+}
+
+fn target_with(body: &str) -> TempDir {
+    let dir = TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join(".loopr")).expect("mkdir .loopr");
+    std::fs::write(dir.path().join(".loopr/config.yml"), body).expect("write target");
+    dir
+}
+
+#[test]
+fn user_config_sets_both_history_sizes() {
+    let g = load_guard();
+    write_user_config(
+        &g,
+        "agents:\n  implementer:\n    latest-turn-chars: 50000\n    older-turns-chars: 7000\n",
+    );
+    let dir = TempDir::new().expect("tempdir");
+    let cfg = Config::load(dir.path()).expect("load");
+    assert_eq!(cfg.agents.implementer.latest_turn_chars, 50_000);
+    assert_eq!(cfg.agents.implementer.older_turns_chars, 7_000);
+}
+
+#[test]
+fn user_config_history_size_loses_to_the_target_file() {
+    let g = load_guard();
+    write_user_config(
+        &g,
+        "agents:\n  implementer:\n    latest-turn-chars: 50000\n    older-turns-chars: 7000\n",
+    );
+    let dir = target_with("agents:\n  implementer:\n    latest-turn-chars: 60000\n");
+    let cfg = Config::load(dir.path()).expect("load");
+    assert_eq!(cfg.agents.implementer.latest_turn_chars, 60_000);
+    assert_eq!(cfg.agents.implementer.older_turns_chars, 7_000);
+}
+
+#[test]
+fn user_config_history_size_loses_to_the_environment() {
+    let g = load_guard();
+    write_user_config(&g, "agents:\n  implementer:\n    latest-turn-chars: 50000\n");
+    let dir = TempDir::new().expect("tempdir");
+    unsafe { std::env::set_var("LOOPR_AGENTS__IMPLEMENTER__LATEST_TURN_CHARS", "8000") };
+    unsafe { std::env::set_var("LOOPR_AGENTS__IMPLEMENTER__OLDER_TURNS_CHARS", "0") };
+    let result = Config::load(dir.path());
+    unsafe { std::env::remove_var("LOOPR_AGENTS__IMPLEMENTER__LATEST_TURN_CHARS") };
+    unsafe { std::env::remove_var("LOOPR_AGENTS__IMPLEMENTER__OLDER_TURNS_CHARS") };
+
+    let cfg = result.expect("load");
+    assert_eq!(cfg.agents.implementer.latest_turn_chars, 8_000);
+    assert_eq!(cfg.agents.implementer.older_turns_chars, 0);
+}
+
+#[test]
+fn user_config_latest_turn_chars_of_100_is_refused() {
+    let g = load_guard();
+    write_user_config(&g, "agents:\n  implementer:\n    latest-turn-chars: 100\n");
+    let dir = TempDir::new().expect("tempdir");
+    let cfg = Config::load(dir.path()).expect("load");
+    let err = cfg.agents.implementer.validate().expect_err("100 is too small");
+    assert!(err.to_string().contains("latest-turn-chars"), "got: {err}");
+}
+
+#[test]
+fn user_config_that_is_skipped_yields_a_one_line_message() {
+    let g = load_guard();
+    write_user_config(&g, "debug: true\nauto_start_implementer: true\nworker_pool_size: 4\n");
+    let skipped = skipped_user_config().expect("the old file is skipped");
+    assert_eq!(skipped.path, g.xdg_config_path());
+    let message = skipped.to_string();
+    assert!(
+        message.contains(&g.xdg_config_path().display().to_string()),
+        "got: {message}"
+    );
+    assert!(message.contains("unknown field `debug`"), "got: {message}");
+    assert_eq!(message.lines().count(), 1, "got: {message}");
+}
+
+#[test]
+fn user_config_that_is_valid_empty_or_missing_yields_no_message() {
+    let g = load_guard();
+    assert!(skipped_user_config().is_none(), "missing file");
+    write_user_config(&g, "# only a comment\n");
+    assert!(skipped_user_config().is_none(), "empty file");
+    write_user_config(&g, "agents:\n  implementer:\n    older-turns-chars: 0\n");
+    assert!(skipped_user_config().is_none(), "valid file");
 }
