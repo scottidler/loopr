@@ -352,6 +352,16 @@ LOOPR_BUDGETS__PER_RUN_COST_USD=10 bin/e2e --build --implementer-model primary -
 - The carry is exercised only if the reviewer rejects something. If it does not, record that the carry was not exercised live.
 - Copy the results the doc needs into this section. `/tmp` is volatile.
 
+**Result (2026-12-25): run `20261225-031738` at `ca956937`, `bin/e2e` exit 3, $5.82, 692 s.** The Plan completed with 3 Ticks, and the target is wrong.
+
+- The new check caught it: contract suite 9 passed, 1 failed (`test_schema`). `main.py` keeps bookmarks in a dict. It never imports `database.py` or reads `DATABASE_PATH`, so nothing persists. Docker, the target's 10 tests and the `/health` curl were all green. The old step would have reported exit 0.
+- Bite: the target's suite went red for all six routes, so it tests the merged `app`. The hypothesis held for the suite, and exit 3 agrees with a reading of the branch.
+- Carry, exercised live: `bd-p35r0` got `change_requested`, and the prompt of the next attempt listed `test_api.py` as carried.
+- Evidence: 3 accepts, 36 criteria, all with a resolved citation. No accept was re-prompted or converted.
+- Why the wrong app was accepted: none of the 10 criteria of the `main.py` Work names `database.py`, SQLite or `DATABASE_PATH`, although the goal says that all six endpoints delegate to `database.py`. Every criterion was met, with evidence.
+- The reviewer then refused the test Work for in-memory state (criterion 13, "isolated SQLite database"). The fix was in `main.py`, outside that Work's scope, so attempt 2 asked for help. The Director retried with the same scope, and the reviewer accepted attempt 3 with the same in-memory fixture it had refused.
+- That accept cites a run of the suite and `cat test_api.py` for criterion 13. Both ran and passed, and neither shows SQLite. This is the relevance limit stated under "What this does not catch".
+
 ## Acceptance Criteria
 
 - [x] `bin/e2e-targets/python-api-check --self-test` exits 0.
@@ -362,8 +372,9 @@ LOOPR_BUDGETS__PER_RUN_COST_USD=10 bin/e2e --build --implementer-model primary -
   - Observed on main: prints nothing, exit 1. The test does not exist yet; Phase 5 writes it.
 - [x] `otto ci` at the repo root exits 0.
   - Observed on main: exit 0, "Workspace CI passed", at `5fed043c`.
-- [ ] In the paid rerun's run dir, this prints `0`: `jq -s 'group_by(.id)|map(.[-1])|map(select(.verdict.kind=="accept"))|map(select((.criteria|length)==0 or any(.criteria[]; .evidence==null)))|length' .loopr/taskstore/reviews.jsonl`
+- [x] In the paid rerun's run dir, this prints `0`: `jq -s 'group_by(.id)|map(.[-1])|map(select(.verdict.kind=="accept"))|map(select((.criteria|length)==0 or any(.criteria[]; .evidence==null)))|length' .loopr/taskstore/reviews.jsonl`
   - Observed on main: `3`, from run `20261225-000818` (3 accepts, 35 criteria, all with null evidence). It counts accepts that lack evidence. Cannot pass until Phase 5 ships and the rerun happens.
+  - Observed after the rerun: `0`, from run `20261225-031738` (3 accepts, 36 criteria).
 
 ## Resolved Decisions
 
