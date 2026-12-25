@@ -226,7 +226,10 @@ fn every_carry_outcome_has_its_own_fact() {
         paths: vec!["a.py".to_string()],
     }));
     assert!(conflict.contains("conflict") && conflict.contains("a.py"), "{conflict}");
-    assert!(reason(Ok(CarryOutcome::AlreadyOnBase)).contains("already in the base"));
+    assert_eq!(
+        prior_work_state(Ok(CarryOutcome::AlreadyOnBase)),
+        Ok(PriorWorkState::AlreadyOnBase)
+    );
     assert!(reason(Ok(CarryOutcome::BaseRolledBack)).contains("undone"));
     assert!(reason(Err(WorktreeError::GitCommand("boom".to_string()))).contains("could not be restored"));
 
@@ -289,6 +292,46 @@ async fn a_worktree_that_cannot_be_cleaned_blocks_the_work() {
     assert!(reason.contains("debris.txt"), "{reason}");
     let left = worktree::list(&target, &target.join(".loopr").join("worktrees")).unwrap();
     assert!(left.is_empty(), "the unusable worktree is removed");
+}
+
+/// A Bundle row that does not decode makes the lookup fail. The retry must not
+/// pass for a first attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_whose_bundles_cannot_be_read_blocks_the_work() {
+    let td = TempDir::new().unwrap();
+    let target = td.path().to_path_buf();
+    git(&target, &["init", "-q", "-b", "main"]);
+    git(&target, &["config", "user.email", "t@example.com"]);
+    git(&target, &["config", "user.name", "t"]);
+    git(&target, &["config", "commit.gpgsign", "false"]);
+    git(&target, &["commit", "--allow-empty", "-q", "-m", "initial"]);
+    let plan = Plan::new("unreadable bundle".to_string());
+    let mut work = Work::new(plan.id.clone(), "w".to_string());
+    work.status = WorkStatus::Ready;
+    let prior = Bundle::new(work.id.clone(), format!("loopr/wk-{}-1", work.id), Vec::new());
+    // The first write registers the `work_id` index that the lookup uses.
+    let first_run = ctx_for_test(target.clone()).await;
+    first_run.store.bundles().create(prior.clone()).await.unwrap();
+    drop(first_run);
+    let mut row = serde_json::to_value(prior).unwrap();
+    row["paths"] = serde_json::json!("not a list");
+    let rows = target.join(".loopr").join("taskstore").join("bundles.jsonl");
+    std::fs::write(rows, format!("{row}\n")).unwrap();
+    let ctx = ctx_for_test(target.clone()).await;
+    assert!(ctx.store.bundles().list_by_work_id(&work.id).await.is_err());
+    ctx.store.plans().create(plan).await.unwrap();
+    ctx.store.works().create(work.clone()).await.unwrap();
+
+    tokio::spawn(Arc::clone(&ctx).spawn_implementer_for_work(work.clone()))
+        .await
+        .unwrap();
+
+    let after = ctx.store.works().get(&work.id).await.unwrap();
+    assert_eq!(after.status, WorkStatus::Blocked);
+    let reason = after.blocked_reason.unwrap();
+    assert!(reason.contains("prior Bundles"), "{reason}");
+    let left = worktree::list(&target, &target.join(".loopr").join("worktrees")).unwrap();
+    assert!(left.is_empty(), "the unused worktree is removed");
 }
 
 #[tokio::test]

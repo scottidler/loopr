@@ -153,11 +153,9 @@ fn newest(bundles: Vec<Bundle>) -> Option<Bundle> {
 fn prior_work_state(result: Result<CarryOutcome, WorktreeError>) -> Result<PriorWorkState, String> {
     let reason = match result {
         Ok(CarryOutcome::Carried { paths }) => return Ok(PriorWorkState::Carried { paths }),
+        Ok(CarryOutcome::AlreadyOnBase) => return Ok(PriorWorkState::AlreadyOnBase),
         Ok(CarryOutcome::Conflict { paths }) => {
             format!("They conflict with changes merged since, in {paths:?}, so this attempt starts clean.")
-        }
-        Ok(CarryOutcome::AlreadyOnBase) => {
-            "They are already in the base this worktree starts from, so there is nothing to carry over.".to_string()
         }
         Ok(CarryOutcome::BaseRolledBack) => {
             "They were built on a merge that has been undone since, so this attempt starts clean.".to_string()
@@ -170,17 +168,20 @@ fn prior_work_state(result: Result<CarryOutcome, WorktreeError>) -> Result<Prior
 
 impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// The plan for the next attempt of `work_id`, or `None` when the Work has
-    /// no Bundle yet.
+    /// no Bundle yet. `Err` is the reason the Work must go `Blocked`: when the
+    /// Bundles cannot be read, a retry would pass for a first attempt and lose
+    /// the prior work without a word.
     #[instrument(name = "daemon.retry_plan", level = "debug", skip_all, fields(work_id = %work_id))]
-    pub(super) async fn retry_plan(&self, work_id: &WorkId) -> Option<RetryPlan> {
+    pub(super) async fn retry_plan(&self, work_id: &WorkId) -> Result<Option<RetryPlan>, String> {
         let bundles = match self.store.bundles().list_by_work_id(work_id).await {
             Ok(bundles) => bundles,
             Err(e) => {
-                warn!(error = %e, "prior-Bundle lookup failed; starting without feedback or prior work");
-                return None;
+                return Err(format!("cannot read this Work's prior Bundles: {e}"));
             }
         };
-        let bundle = newest(bundles)?;
+        let Some(bundle) = newest(bundles) else {
+            return Ok(None);
+        };
         let reviews = self
             .store
             .reviews()
@@ -205,7 +206,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             carry = ?plan.carry,
             "retry: newest Bundle selected"
         );
-        Some(plan)
+        Ok(Some(plan))
     }
 
     /// Bring the planned work into the fresh worktree. `Err` holds the reason

@@ -530,10 +530,8 @@ async fn reject_retry_starts_from_the_base() {
         "{}",
         second.prompt
     );
-    assert!(second.prompt.contains(&format!(
-        "The changes of Bundle {} are NOT in this worktree.",
-        bundles[0].id
-    )));
+    let not_carried = format!("The changes of Bundle {} are NOT in this worktree.", bundles[0].id);
+    assert!(second.prompt.contains(&not_carried), "{}", second.prompt);
 
     daemon.shutdown().await.expect("shutdown");
 }

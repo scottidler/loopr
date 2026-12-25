@@ -115,7 +115,10 @@ pub enum PriorWorkState {
     /// The changes are in the worktree, uncommitted. Paths are repo-relative
     /// and include deleted files.
     Carried { paths: Vec<String> },
-    /// The worktree equals its base, for this reason (one full sentence).
+    /// The worktree equals its base, and the base holds the changes.
+    AlreadyOnBase,
+    /// The worktree equals its base and lacks the changes, for this reason (one
+    /// full sentence).
     NotCarried { reason: String },
 }
 

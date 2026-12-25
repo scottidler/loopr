@@ -332,6 +332,22 @@ fn user_message_says_why_nothing_was_carried() {
 }
 
 #[test]
+fn user_message_says_that_the_base_already_holds_the_work() {
+    let user = user_message_for_prior_work(PriorWorkState::AlreadyOnBase);
+    assert!(
+        user.contains(
+            "## Prior Attempt's Work\nThe changes of Bundle bd-prior are already in the base this worktree starts \
+             from, so there was nothing to carry over.\n"
+        ),
+        "{user}"
+    );
+    assert!(
+        !user.contains("NOT in this worktree") && !user.contains("not committed yet"),
+        "{user}"
+    );
+}
+
+#[test]
 fn user_message_without_a_prior_bundle_has_no_retry_sections() {
     let out = InlineContextBuilder::new()
         .build_for_implementer(

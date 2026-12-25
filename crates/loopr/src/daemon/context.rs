@@ -688,33 +688,43 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
 
         // A retry learns from the Work's newest Bundle: why it did not pass,
         // and its changes. A first attempt has neither.
-        let (worktree, state) = match self.retry_plan(&work.id).await {
-            None => (worktree, StateSummary::default()),
-            Some(plan) => match self.carry_prior_work(worktree, &plan).await {
-                Ok((worktree, prior_work)) => (
-                    worktree,
-                    StateSummary {
+        let prepared = match self.retry_plan(&work.id).await {
+            Ok(None) => Ok((worktree, StateSummary::default())),
+            Ok(Some(plan)) => self
+                .carry_prior_work(worktree, &plan)
+                .await
+                .map(|(worktree, prior_work)| {
+                    let state = StateSummary {
                         rejected_bundle_reason: plan.feedback,
                         prior_work: Some(prior_work),
-                    },
-                ),
-                Err(reason) => {
-                    error!(%reason, "prior work left the worktree unusable; marking Work Blocked");
-                    work.failure_reason = Some(FailureReason::Other(reason.clone()));
-                    work.blocked_reason = Some(reason);
-                    let _ = transition_and_persist_work(
-                        &*self.summary_fanout,
-                        &mut work,
-                        WorkStatus::Blocked,
-                        Role::Reactor,
-                        false,
-                        &self.snapshot,
-                    )
-                    .await;
-                    self.wake_director(&work.parent_id).await;
-                    return;
+                    };
+                    (worktree, state)
+                }),
+            Err(reason) => {
+                if let Err(e) = worktree.cleanup() {
+                    warn!(error = %e, "cleanup of an unused worktree failed (reconcile will sweep)");
                 }
-            },
+                Err(reason)
+            }
+        };
+        let (worktree, state) = match prepared {
+            Ok(prepared) => prepared,
+            Err(reason) => {
+                error!(%reason, "retry cannot start; marking Work Blocked");
+                work.failure_reason = Some(FailureReason::Other(reason.clone()));
+                work.blocked_reason = Some(reason);
+                let _ = transition_and_persist_work(
+                    &*self.summary_fanout,
+                    &mut work,
+                    WorkStatus::Blocked,
+                    Role::Reactor,
+                    false,
+                    &self.snapshot,
+                )
+                .await;
+                self.wake_director(&work.parent_id).await;
+                return;
+            }
         };
 
         let tools = RealTools::new(

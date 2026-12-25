@@ -99,6 +99,7 @@ struct PriorWorkCtx<'a> {
     /// Empty when nothing was carried.
     carried_paths: Vec<String>,
     omitted_paths: usize,
+    already_on_base: bool,
     not_carried_reason: Option<&'a str>,
 }
 
@@ -106,6 +107,7 @@ impl<'a> From<&'a PriorWork> for PriorWorkCtx<'a> {
     fn from(prior: &'a PriorWork) -> Self {
         let (paths, not_carried_reason): (&[String], _) = match &prior.state {
             PriorWorkState::Carried { paths } => (paths, None),
+            PriorWorkState::AlreadyOnBase => (&[], None),
             PriorWorkState::NotCarried { reason } => (&[], Some(reason.as_str())),
         };
         Self {
@@ -117,6 +119,7 @@ impl<'a> From<&'a PriorWork> for PriorWorkCtx<'a> {
                 .map(|p| p.escape_debug().to_string())
                 .collect(),
             omitted_paths: paths.len().saturating_sub(CARRIED_PATHS_CAP),
+            already_on_base: prior.state == PriorWorkState::AlreadyOnBase,
             not_carried_reason,
         }
     }

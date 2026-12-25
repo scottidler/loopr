@@ -92,6 +92,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 
 - `Worktree::carry` runs in `spawn_blocking`, right after `Worktree::create`. `NotClean` blocks the Work with the reason; any other error starts clean, and the prompt says so.
 - `record_integration_failure` writes the integration error on an `IntegrationFailed` Bundle before the Work goes `Blocked`, so the retry can read it.
+- Bundles that cannot be read block the Work: a retry must not pass for a first attempt.
 - Log line: `info!("retry: newest Bundle selected", bundle_id, branch, bundle_status, carry)`.
 
 ## What follows a Work reaching `Done`
