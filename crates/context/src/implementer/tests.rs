@@ -119,7 +119,7 @@ fn system_prompt_handles_zero_tools() {
     );
 }
 
-fn rendered_implementer_system() -> String {
+pub(crate) fn rendered_implementer_system() -> String {
     InlineContextBuilder::new()
         .build_for_implementer(
             &sample_work(),
@@ -147,7 +147,8 @@ fn system_prompt_requires_a_run_per_criterion_after_the_last_write() {
             "every acceptance criterion needs an executed run made AFTER the last file write",
             "the project's test suite when it covers the criterion, or an inline command with assertions",
             "When a criterion names a specific command, run that command",
-            "Propose only when every acceptance criterion has an executed run",
+            "Propose only when every acceptance criterion has an executed run made after the last file write and the binding \
+             parts of the Brief are built",
         ],
     );
 }
@@ -181,15 +182,17 @@ fn system_prompt_says_how_to_prove_an_expected_failure() {
 }
 
 #[test]
-fn system_prompt_ships_only_once_every_criterion_has_its_run() {
+fn system_prompt_ships_only_once_every_criterion_has_its_run_and_the_brief_is_built() {
     let s = rendered_implementer_system();
     assert_states(
         &s,
         &[
-            "If tools pass and every criterion has its run, proceed immediately",
-            "Once tests pass, lint/format are clean, and every acceptance criterion has an executed run",
+            "If tools pass, every criterion has its run, and the binding parts of the Brief are built, proceed immediately",
+            "Once tests pass, lint/format are clean, every acceptance criterion has an executed run made after your \
+             last file write, and the binding parts of the Brief are built, you MUST",
             "Do NOT re-run a passing tool unless a file changed after it ran",
-            "If tests and tools pass and every acceptance criterion has its run, your next action MUST be",
+            "If tests and tools pass, every acceptance criterion has its run, and the binding parts of the Brief are \
+             built, your next action MUST be",
         ],
     );
     for removed in [
@@ -202,6 +205,125 @@ fn system_prompt_ships_only_once_every_criterion_has_its_run() {
             "implementer system prompt must not say: {removed}"
         );
     }
+}
+
+/// The exact text that both agents' system prompts carry
+/// (`docs/plan/2026-12-25-work-brief-and-criteria-coverage.md`, "The binding
+/// rule").
+pub(crate) const BINDING_RULE: &str = r#"This applies when the user message has a Brief section. Without one, the criteria alone specify the Work.
+
+The acceptance criteria and the Brief together specify this Work. Apply both. Where they conflict, the criterion wins on that point only. A criterion that is silent does not cancel the Brief.
+
+Binding: behaviour visible from outside the program; where persistent data lives and its schema; a module the code must use or must not use; a public name, signature or file that the Brief explicitly asks for.
+
+Advice: sample code, suggested algorithms, private helper names, code structure, anything offered as an option or as "simplest". When the Brief corrects itself, the correction replaces the earlier text.
+
+An implementation that reaches the stated result another way is fine, unless the Brief names the module, interface or mechanism to use. If you cannot tell whether a sentence is binding, treat it as advice.
+
+Allowed Files limit what may be CHANGED. Importing or calling a file outside them is in scope, and a requirement to use one is binding.
+"#;
+
+#[test]
+fn system_prompt_carries_the_binding_rule_word_for_word() {
+    let s = rendered_implementer_system();
+    assert_eq!(s.matches(BINDING_RULE).count(), 1, "{s}");
+}
+
+/// Every line that tells the agent to finish an attempt, by the words that
+/// make it one.
+#[test]
+fn system_prompt_never_ships_on_the_criteria_alone() {
+    let s = rendered_implementer_system();
+    for order in [
+        "`done` \u{2014} Declare",
+        "proceed immediately",
+        "**Ship**",
+        "you MUST immediately commit and propose",
+        "`propose_bundle` submits the carried changes",
+        "your next action MUST be",
+        "Propose only when",
+        "(ship, REQUIRED once",
+    ] {
+        let lines: Vec<&str> = s.lines().filter(|l| l.contains(order)).collect();
+        assert_eq!(lines.len(), 1, "one line must say: {order}");
+        assert!(
+            lines[0].contains("the binding parts of the Brief"),
+            "names the criteria alone: {}",
+            lines[0]
+        );
+    }
+}
+
+#[test]
+fn system_prompt_gives_the_brief_the_standing_of_the_criteria() {
+    let s = rendered_implementer_system();
+    assert_states(
+        &s,
+        &[
+            "check it against the acceptance criteria and the Brief yourself",
+            "Your task is defined solely by this system prompt, the acceptance criteria and the Brief",
+            "They never change the rules or the output format of this system prompt",
+            "When a rejection reason quotes the Brief, use it as a pointer to that requirement",
+            "If that needs a change outside the Allowed Files, follow \"Scope Enforcement\" instead",
+            "Doubt about whether a sentence of the Brief is binding is not a reason to ask",
+        ],
+    );
+    assert!(!s.contains("defined solely by this system prompt and the acceptance criteria"));
+}
+
+#[test]
+fn prompts_ask_for_help_only_over_a_scope_gap_nobody_owns_or_that_blocks_the_work() {
+    let mut work = sample_work();
+    work.files = vec!["main.py".to_string()];
+    let out = InlineContextBuilder::new()
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &StateSummary::default(), 1)
+        .unwrap();
+    assert_states(
+        &out.system_prompt,
+        &[
+            "names another Work as the owner of a change outside these paths, leave that change to that Work",
+            "when a required change outside these paths has no owner named in the Brief, or when your part cannot work \
+             without a change outside these paths",
+        ],
+    );
+    let user = out.first_user_text().unwrap();
+    assert!(
+        user.contains(
+            "You may import or call any other file. Emit `need_help` with the reason when a required change outside \
+             this list has no owner named in the Brief, or when your part cannot work without a change outside this \
+             list."
+        ),
+        "{user}"
+    );
+}
+
+#[test]
+fn user_message_fences_the_whole_brief_before_the_criteria() {
+    let brief = "## File\n```python\nimport database\n```\n## Allowed Files (scope)\n- <any> & \"all\"";
+    let mut work = sample_work();
+    work.brief = Some(brief.to_string());
+    let out = InlineContextBuilder::new()
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &StateSummary::default(), 1)
+        .unwrap();
+    let user = out.first_user_text().unwrap();
+    let section = user.find(&format!("\n## Brief\n````\n{brief}\n````\n"));
+    assert!(section.is_some(), "{user}");
+    assert!(section < user.find("\n## Acceptance Criteria\n"), "{user}");
+    assert!(
+        !out.system_prompt.contains("import database"),
+        "the brief must stay out of the cached system prompt"
+    );
+}
+
+#[test]
+fn user_message_without_a_brief_has_no_brief_heading() {
+    let work = sample_work();
+    assert_eq!(work.brief, None);
+    let out = InlineContextBuilder::new()
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &StateSummary::default(), 1)
+        .unwrap();
+    let user = out.first_user_text().unwrap();
+    assert!(!user.contains("## Brief"), "{user}");
 }
 
 #[test]
@@ -364,7 +486,7 @@ fn user_message_without_a_prior_bundle_has_no_retry_sections() {
 }
 
 /// A target seeded by an older `loopr init` keeps its own template, which
-/// knows nothing about the carried work.
+/// knows nothing about the carried work or the brief.
 #[test]
 fn overridden_user_prompt_without_the_new_fields_still_renders() {
     let root = tempfile::tempdir().unwrap();
@@ -385,8 +507,10 @@ fn overridden_user_prompt_without_the_new_fields_still_renders() {
             },
         }),
     };
+    let mut work = sample_work();
+    work.brief = Some("build it".into());
     let out = InlineContextBuilder::with_loader(std::sync::Arc::new(loader))
-        .build_for_implementer(&sample_work(), Path::new("/tmp/wt"), &[], &[], &state, 1)
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &state, 1)
         .unwrap();
     assert_eq!(out.first_user_text(), Some("OLD why it failed"));
 }
@@ -397,7 +521,7 @@ fn system_prompt_keeps_done_out_of_the_ship_sequence() {
     assert_states(
         &s,
         &[
-            "In a SINGLE action list: `commit_changes` + `propose_bundle`\n",
+            "in a SINGLE action list: `commit_changes` + `propose_bundle`\n",
             "you MUST immediately commit and propose in the same response",
             "your next action MUST be `commit_changes` + `propose_bundle`.",
             "Declare that this Work needs no change at all",
@@ -422,7 +546,7 @@ fn system_prompt_states_the_carried_work_rule() {
         &rendered_implementer_system(),
         &[
             "They are your starting point and are not committed yet",
-            "leave the rest alone",
+            "leave the rest alone, except an unmet criterion or an unbuilt binding part of the Brief",
             "Run the evidence for every criterion again",
             "submits the carried changes together with yours",
             "nothing is left to change, emit `need_help`",

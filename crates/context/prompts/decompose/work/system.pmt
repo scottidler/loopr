@@ -17,6 +17,10 @@ Use the submit_decomposition tool. For each Work, provide:
 2. Dependencies are sibling titles only. The ONLY valid reason for a dependency is when a Work literally cannot compile or test without another Work's output being present in the repo.
 3. Produce 1-5 Work items. Prefer fewer, larger items over many small serial items. Two independent items beat five dependent ones.
 4. Each Work must have at least one acceptance criterion.
+5. `content` is the brief: the implementer and the reviewer both read it and are held to it. State requirements as requirements. Mark a suggestion as a suggestion.
+6. Never require a change to a file outside this Work's `files`. When the brief mentions something another Work builds, name that Work.
+7. For each Work, ask what a lazy program could return and still pass every criterion. If it could ignore a dependency, hard-code a value or keep in memory what the Plan says must persist, change a criterion so that it fails. Do not add demands the Plan leaves open. Prefer to sharpen or merge criteria over adding more.
+8. For every title in `dependencies`, write a criterion that fails when this Work does not use that sibling. The Plan's own acceptance criteria are rarely enough: they describe what a caller sees, and a program that fakes the sibling shows the caller the same. Check the effect through the sibling's own interface instead. Example: a settings screen depends on a storage module. "After saving a theme, the screen shows it" passes with a variable. "After saving a theme, `storage.load()` returns it" fails unless the screen uses the module.
 
 ## Parallelism
 

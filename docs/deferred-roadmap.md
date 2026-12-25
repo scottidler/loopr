@@ -244,6 +244,7 @@ These items existed in v4 (the `loopr-v4` repo) and represent the most-evolved s
 ### 3.4 Spec / Phase hierarchy
 
 - **Proposed filename:** `docs/design/<YYYY-MM-DD>-spec-phase-hierarchy.md`
+- **Note:** each Work now keeps the decomposer's text as `Work.brief`, which reverses D5 for storage; markdown emission at each level is still unbuilt. See [2026-12-25-work-brief-and-criteria-coverage.md](plan/2026-12-25-work-brief-and-criteria-coverage.md).
 - **Crates touched:** `domain` (Spec, Phase records, FSMs), `decomposer` (multi-level), `store` (new collections), `context` (prompt assembly per level), `agents` (Coordinator handles Phase activation)
 - **Depends on:** 1.2 (Coordinator gates Phase activation), 2.2 (re-decompose at Spec/Phase level)
 - **What it covers.** Pulls v5's flat Plan -> Work into Plan -> Spec -> Phase -> Work. Both v3 and v4 had this. Doc must define: Spec record, Phase record, FSM for each (Spec status, Phase status), the decomposer's strategy selector that decides which level to decompose to, markdown emission at each level (deferred per scope memo D5 in [docs/design/2026-04-20-hierarchy.md](design/2026-04-20-hierarchy.md)), Phase activation gates, dependency semantics across levels.

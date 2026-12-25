@@ -208,7 +208,7 @@ impl<'a> Citable<'a> {
         format!(
             "Your accept does not count, because its `evidence` is not valid:\n{}\n{}\nFor each criterion, cite a run \
              or check that covers it, or return `change_requested`. Do not cite a run that does not cover the \
-             criterion. Return one complete JSON object matching the Verdict schema.",
+             criterion. Before you accept, check the blocking issues again. Return one complete JSON object matching the Verdict schema.",
             bullets(gaps),
             self.citable_line()
         )

@@ -6,6 +6,7 @@ use std::fmt::Write;
 use std::io;
 use std::path::Path;
 
+use context::dynamic_fence;
 use domain::{Work, WorkStatus};
 
 use crate::summary::{atomic_write, records_root};
@@ -28,6 +29,12 @@ pub fn render_work(work: &Work) -> String {
     s.push_str(&work.title);
     s.push('\n');
     s.push('\n');
+
+    if let Some(brief) = &work.brief {
+        s.push_str("## Brief\n");
+        s.push_str(&dynamic_fence(brief));
+        s.push('\n');
+    }
 
     s.push_str("## Acceptance Criteria\n");
     if work.acceptance_criteria.is_empty() {
@@ -101,6 +108,21 @@ mod tests {
         assert!(out.contains("**Attempts:** 2"));
         assert!(out.contains("## Title\nship feature X"));
         assert!(out.contains("1. X works\n2. tests pass"));
+    }
+
+    #[test]
+    fn render_work_fences_the_brief_longer_than_its_backticks() {
+        let mut w = sample_work();
+        w.brief = Some("## File\n```python\nimport database\n```".to_string());
+        let out = render_work(&w);
+        assert!(
+            out.contains("## Brief\n````\n## File\n```python\nimport database\n```\n````\n\n## Acceptance Criteria\n")
+        );
+    }
+
+    #[test]
+    fn render_work_without_brief_has_no_brief_section() {
+        assert!(!render_work(&sample_work()).contains("## Brief"));
     }
 
     #[test]

@@ -2,6 +2,11 @@
 {{work_title}}
 Work ID: {{work_id}}
 
+{{#if brief}}
+### Brief
+{{brief}}
+
+{{/if}}
 ### Acceptance Criteria
 {{#each acceptance_criteria}}
 - {{this}}

@@ -239,6 +239,10 @@ fn the_requery_says_what_can_be_cited() {
         "{text}"
     );
     assert!(text.contains("or return `change_requested`"), "{text}");
+    assert!(
+        text.contains("Before you accept, check the blocking issues again."),
+        "{text}"
+    );
     let nothing = Citable {
         runs: &[],
         checks: &[],

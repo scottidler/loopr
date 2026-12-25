@@ -7,13 +7,14 @@
 //!    interpolated into the user message on any `LlmError`.
 //! 4. Tool-call input deserialization to `DecomposeResponse`.
 //! 5. Validation: non-empty children, no empty titles, no duplicates
-//!    after normalization, non-empty per-child `files` scope, valid
-//!    scope paths.
+//!    after normalization, non-blank per-child `content`, non-empty
+//!    per-child `files` scope, valid scope paths.
 //! 6. Title-to-`WorkId` mint, dep-graph cycle detection, dep
 //!    resolution.
 //! 7. Build `Vec<Work>` with pre-minted ids, resolved deps, and non-
 //!    empty acceptance criteria (falling back to extraction from
-//!    `content` when the LLM didn't populate the array).
+//!    `content` when the LLM didn't populate the array). Each Work keeps
+//!    its `content`, unchanged, as `brief`.
 //!
 //! The function is pure with respect to the store: no persistence.
 //! The caller (`loopr`'s `plan.create` handler) is responsible for
@@ -439,6 +440,17 @@ fn parse_and_validate(
         ));
     }
 
+    // A blank `content` would leave the Work with no brief.
+    for child in &response.children {
+        if child.content.trim().is_empty() {
+            return Err(ValidationFailure::boxed(
+                DecomposerError::EmptyBrief(child.title.clone()),
+                "empty_brief",
+                render_decompose_response(&response),
+            ));
+        }
+    }
+
     // Empty-scope validation (Phase 14): each child's `files` must be
     // non-empty. `files` is the staging allow-list AND the propose-time
     // scope gate, so a Work with no files has no enforceable boundary.
@@ -550,6 +562,7 @@ fn parse_and_validate(
         // `CriterionResult`s on downstream.
         work.acceptance_criteria = AcceptanceCriteria::from_texts(ac);
         work.files = child.files.clone();
+        work.brief = Some(child.content.clone());
         works.push(work);
     }
     if let Some(title) = empty_ac_title {

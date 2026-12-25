@@ -427,6 +427,48 @@ async fn explicitly_empty_files_array_errors_empty_files() {
     }
 }
 
+fn child_with_content(content: &str) -> ToolCall {
+    tool_call(json!({
+        "children": [{
+            "title": "Blank",
+            "content": content,
+            "acceptance_criteria": ["assert b"],
+            "files": ["src/b.rs"]
+        }]
+    }))
+}
+
+#[tokio::test]
+async fn blank_content_twice_errors_empty_brief() {
+    let dir = TempDir::new().expect("tempdir");
+    let plan = fresh_plan("blank brief");
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(ok(child_with_content(" \n\t ")));
+    llm.queue_tool(ok(child_with_content("")));
+    let err = super::decompose(&plan, dir.path(), &llm, &DecomposerConfig::default())
+        .await
+        .expect_err("blank content");
+    match err {
+        DecomposerError::EmptyBrief(title) => assert_eq!(title, "Blank"),
+        other => panic!("expected EmptyBrief, got {other:?}"),
+    }
+    let body = std::fs::read_to_string(decomposer_transcript_path(dir.path(), &plan)).expect("transcript exists");
+    assert!(body.contains("empty_brief"));
+}
+
+#[tokio::test]
+async fn blank_content_then_filled_succeeds_and_keeps_content_unchanged() {
+    let dir = TempDir::new().expect("tempdir");
+    let content = "  ## File\n\n```python\nimport database\n```\n\n";
+    let works = run_decompose(
+        vec![ok(child_with_content("")), ok(child_with_content(content))],
+        dir.path(),
+    )
+    .await
+    .expect("ok after retry");
+    assert_eq!(works[0].brief.as_deref(), Some(content));
+}
+
 #[tokio::test]
 async fn empty_title_errors_empty_title_with_index() {
     let dir = TempDir::new().expect("tempdir");
@@ -434,7 +476,7 @@ async fn empty_title_errors_empty_title_with_index() {
         "children": [
             {
                 "title": "first",
-                "content": "",
+                "content": "first brief",
                 "acceptance_criteria": ["assert first"]
             },
             {

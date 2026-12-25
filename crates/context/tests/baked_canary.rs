@@ -33,6 +33,7 @@ const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
             "work_title": "test",
             "worktree_path": "/tmp/wt",
             "iteration": 1,
+            "brief": "```\nbuild it\n```\n",
             "acceptance_criteria": [],
             "rejected_bundle_reason": null,
             "prior_iterations": [],
@@ -43,6 +44,7 @@ const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
         json!({
             "work_title": "test",
             "work_id": "wk-test",
+            "brief": "```\nbuild it\n```\n",
             "acceptance_criteria": [],
             "bundle": {
                 "id": "bd-test",

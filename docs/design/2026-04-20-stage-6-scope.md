@@ -184,6 +184,8 @@ existing JSONL row. The v3 source has the fields; v5's port matches.
 
 ### D5. Decomposer output: include `content` markdown field?
 
+**Superseded** by [2026-12-25-work-brief-and-criteria-coverage.md](../plan/2026-12-25-work-brief-and-criteria-coverage.md): `content` is now stored on the Work as `brief`. The text below records the Stage 6 decision.
+
 v3/v4 both emit `content: String` (full markdown of the Work document) in
 the LLM response, then persist to `.md` file. Stage 6 does not emit the
 `.md`, but the LLM output shape still includes it.

@@ -28,6 +28,20 @@ The product is trust in unattended work. Speed and parallelism are side effects.
 - Many checks and balances between the lanes. LLM judges where judgment is needed, executed checks wherever a command can answer.
 - Nothing ranks above verification. No role can accept work that failed a check, including the Director (the per-Plan orchestrating agent).
 
+## The process loopr takes over
+
+Today I run this work by hand, with a human in the loop: [From plan to release, by hand](plan-to-release.md). It works. The aim is to hand loopr a finished plan and have it do the build and the audit without me. Planning stays upstream, and I still merge.
+
+What an agent finds in that doc:
+
+- **The nine steps**, from Plan to Clean up. Each lists what I do, what the session does, what the agents do, what has to pass, and what comes out.
+- **The gates**: which script runs at which step, and what makes it block.
+- **Acceptance criteria that are run before the build**, with an example of the recorded output.
+- **One change traced from plan to release**, with every point where I had to step in. Those are the points loopr has to handle without me, apart from the plan and the merge.
+- **Two reviewers from different vendors disagreeing**, and what each one missed. This is the case for more than one judge.
+- **A failure the process missed**: a red check that the watcher ignored, why, and the rule that came out of it.
+- **90 days of usage**, by step and by model, with how it was counted. The counts do not measure whether the software is better.
+
 ## Requirements
 
 Written as end-state assertions. A change that weakens one of these needs a design doc that says so.

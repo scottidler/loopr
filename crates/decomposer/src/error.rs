@@ -91,6 +91,13 @@ pub enum DecomposerError {
     #[error("child {0:?} has an empty `files` scope; list the files this Work will create or modify")]
     EmptyFiles(String),
 
+    /// A child's `content` was blank (or omitted). It becomes the Work's
+    /// `brief`, the only full statement of what to build that the implementer
+    /// and reviewer get. Takes the same retry-with-error path as
+    /// `EmptyFiles`.
+    #[error("child {0:?} has a blank `content`; write the full brief for this Work")]
+    EmptyBrief(String),
+
     /// A child's `files` scope contained an unusable path: absolute, a
     /// parent-traversal (`..`), or a backslash separator. The per-Work scope
     /// is rendered into the implementer/reviewer prompts (Phase-5 finding

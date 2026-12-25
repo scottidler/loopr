@@ -106,7 +106,12 @@ pub enum WorkStatus {
 /// this Plan" on every tick). `attempt_count`, `session_failure_count`,
 /// `files`, and `assignee` ship with `Default` values; Stage 7
 /// populates them when the Reactor and reviewer wire up. No
-/// `description` field (v0.1.96 removed it). `blocked_reason` ships
+/// `description` field (v0.1.96 removed it). `brief` is not its return:
+/// that was a short optional string that drifted between retries, while
+/// the brief is the decomposer's full text, written once. It reverses
+/// scope memo D5 per
+/// docs/plan/2026-12-25-work-brief-and-criteria-coverage.md.
+/// `blocked_reason` ships
 /// here per docs/design/2026-05-07-dependency-gate.md Phase 1
 /// (resolves scope memo D3 deferral).
 #[derive(Debug, Clone, Serialize, Deserialize, Record)]
@@ -118,6 +123,11 @@ pub struct Work {
     pub updated_at: i64,
     pub created_at: i64,
     pub title: String,
+    /// What the decomposer told the implementer to build: the full markdown
+    /// it wrote for this Work. Written once at decompose time, never
+    /// regenerated. `None` only on rows written before the field existed.
+    #[serde(default)]
+    pub brief: Option<String>,
     #[serde(default)]
     pub assignee: Option<String>,
     #[record(indexed)]
@@ -165,6 +175,7 @@ impl Work {
             updated_at: now,
             created_at: now,
             title,
+            brief: None,
             assignee: None,
             status: WorkStatus::Pending,
             dependencies: Vec::new(),

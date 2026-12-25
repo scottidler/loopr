@@ -1,0 +1,61 @@
+{
+  "id": "bd-8b1zq",
+  "branch_name": "loopr/wk-wk-l9syt-1",
+  "paths": [
+    "main.py"
+  ],
+  "claims": [
+    "from main import app succeeds without errors",
+    "GET /health returns 200 with {\"status\": \"ok\"}",
+    "POST /bookmarks returns 201 with id, title, url, tags",
+    "GET /bookmarks returns 200 with JSON array",
+    "GET /bookmarks/99999 returns 404",
+    "PUT /bookmarks/99999 returns 404",
+    "DELETE /bookmarks/99999 returns 404",
+    "GET /bookmarks/{id} after create returns 200 with correct fields",
+    "PUT /bookmarks/{id} with {\"title\": \"Updated\"} returns 200 with updated title",
+    "DELETE /bookmarks/{id} returns 200 with {\"deleted\": <id>}"
+  ],
+  "loc_changed": 55,
+  "recorded_runs": {
+    "runs": [
+      {
+        "command": "cd /tmp/loopr/e2e/python-api/20261225-031738/.loopr/worktrees/wk-l9syt-1 && python -c 'from main import app; print(\"import ok\")'",
+        "exit_code": 0,
+        "timed_out": false,
+        "output_tail": "import ok\n"
+      },
+      {
+        "command": "cd /tmp/loopr/e2e/python-api/20261225-031738/.loopr/worktrees/wk-l9syt-1 && python -m pytest test_api.py -v 2>&1 | head -60",
+        "exit_code": 0,
+        "timed_out": false,
+        "output_tail": "============================= test session starts ==============================\nplatform linux -- Python 3.11.17, pytest-9.2.0, pluggy-1.7.0 -- /home/user/.local/share/mise/installs/python/3.11/bin/python\ncachedir: .pytest_cache\nrootdir: /tmp/loopr/e2e/python-api/20261225-031738/.loopr/worktrees/wk-l9syt-1\nconfigfile: pyproject.toml\nplugins: anyio-4.16.0\ncollecting ... collected 1 item\n\ntest_api.py::test_stub PASSED                                            [100%]\n\n============================== 1 passed in 0.00s ===============================\n"
+      },
+      {
+        "command": "cd /tmp/loopr/e2e/python-api/20261225-031738/.loopr/worktrees/wk-l9syt-1 && python -c \"\nfrom fastapi.testclient import TestClient\nfrom main import app\n\nclient = TestClient(app)\n\n# Criterion 1: import succeeds (already done)\nprint('Criterion 1: import ok')\n\n# Criterion 2: GET /health\nr = client.get('/health')\nassert r.status_code == 200, f'Expected 200, got {r.status_code}'\nassert r.json() == {'status': 'ok'}, f'Expected ok, got {r.json()}'\nprint('Criterion 2: GET /health ok')\n\n# Criterion 3: POST /bookmarks\nr = client.post('/bookmarks', json={'title': 'T', 'url': 'http://u.com'})\nassert r.status_code == 201, f'Expected 201, got {r.status_code}'\nbody = r.json()\nassert 'id' in body\nassert 'title' in body\nassert 'url' in body\nassert 'tags' in body\nbm_id = body['id']\nprint(f'Criterion 3: POST /bookmarks ok, id={bm_id}')\n\n# Criterion 4: GET /bookmarks\nr = client.get('/bookmarks')\nassert r.status_code == 200, f'Expected 200, got {r.status_code}'\nassert isinstance(r.json(), list)\nprint('Criterion 4: GET /bookmarks ok')\n\n# Criterion 5: GET /bookmarks/99999 -> 404\nr = client.get('/bookmarks/99999')\nassert r.status_code == 404, f'Expected 404, got {r.status_code}'\nprint('Criterion 5: GET /bookmarks/99999 -> 404 ok')\n\n# Criterion 6: PUT /bookmarks/99999 -> 404\nr = client.put('/bookmarks/99999', json={'title': 'x'})\nassert r.status_code == 404, f'Expected 404, got {r.status_code}'\nprint('Criterion 6: PUT /bookmarks/99999 -> 404 ok')\n\n# Criterion 7: DELETE /bookmarks/99999 -> 404\nr = client.delete('/bookmarks/99999')\nassert r.status_code == 404, f'Expected 404, got {r.status_code}'\nprint('Criterion 7: DELETE /bookmarks/99999 -> 404 ok')\n\n# Criterion 8: GET /bookmarks/{id} -> 200 with correct fields\nr = client.get(f'/bookmarks/{bm_id}')\nassert r.status_code == 200, f'Expected 200, got {r.status_code}'\nbody = r.json()\nassert body['id'] == bm_id\nassert body['title'] == 'T'\nassert body['url'] == 'http://u.com'\nprint('Criterion 8: GET /bookmarks/{id} ok')\n\n# Criterion 9: PUT /bookmarks/{id} -> 200 with updated title\nr = client.put(f'/bookmarks/{bm_id}', json={'title': 'Updated'})\nassert r.status_code == 200, f'Expected 200, got {r.status_code}'\nbody = r.json()\nassert body['title'] == 'Updated', f'Expected Updated, got {body[\\\"title\\\"]}'\nprint('Criterion 9: PUT /bookmarks/{id} update ok')\n\n# Criterion 10: DELETE /bookmarks/{id} -> 200 with {deleted: id}\nr = client.delete(f'/bookmarks/{bm_id}')\nassert r.status_code == 200, f'Expected 200, got {r.status_code}'\nbody = r.json()\nassert body == {'deleted': bm_id}, f'Expected deleted={bm_id}, got {body}'\nprint('Criterion 10: DELETE /bookmarks/{id} ok')\n\nprint('All criteria passed!')\n\"\n",
+        "exit_code": 0,
+        "timed_out": false,
+        "output_tail": "/home/user/.local/share/mise/installs/python/3.11.17/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  from starlette.testclient import TestClient as TestClient  # noqa\nCriterion 1: import ok\nCriterion 2: GET /health ok\nCriterion 3: POST /bookmarks ok, id=1\nCriterion 4: GET /bookmarks ok\nCriterion 5: GET /bookmarks/99999 -> 404 ok\nCriterion 6: PUT /bookmarks/99999 -> 404 ok\nCriterion 7: DELETE /bookmarks/99999 -> 404 ok\nCriterion 8: GET /bookmarks/{id} ok\nCriterion 9: PUT /bookmarks/{id} update ok\nCriterion 10: DELETE /bookmarks/{id} ok\nAll criteria passed!\n"
+      },
+      {
+        "command": "cd /tmp/loopr/e2e/python-api/20261225-031738/.loopr/worktrees/wk-l9syt-1 && python -c \"\nfrom main import app\nfrom fastapi.testclient import TestClient\n\nclient = TestClient(app)\n\n# Criterion 1\nprint('Criterion 1: import ok')\n\n# Criterion 2\nr = client.get('/health')\nassert r.status_code == 200 and r.json() == {'status': 'ok'}, f'Failed: {r.status_code} {r.json()}'\nprint('Criterion 2: GET /health ok')\n\n# Criterion 3\nr = client.post('/bookmarks', json={'title': 'T', 'url': 'http://u.com'})\nassert r.status_code == 201\nbody = r.json()\nassert 'id' in body and 'title' in body and 'url' in body and 'tags' in body\nbm_id = body['id']\nprint(f'Criterion 3: POST /bookmarks ok, id={bm_id}')\n\n# Criterion 4\nr = client.get('/bookmarks')\nassert r.status_code == 200 and isinstance(r.json(), list)\nprint('Criterion 4: GET /bookmarks ok')\n\n# Criterion 5\nr = client.get('/bookmarks/99999')\nassert r.status_code == 404\nprint('Criterion 5: GET /bookmarks/99999 -> 404 ok')\n\n# Criterion 6\nr = client.put('/bookmarks/99999', json={'title': 'x'})\nassert r.status_code == 404\nprint('Criterion 6: PUT /bookmarks/99999 -> 404 ok')\n\n# Criterion 7\nr = client.delete('/bookmarks/99999')\nassert r.status_code == 404\nprint('Criterion 7: DELETE /bookmarks/99999 -> 404 ok')\n\n# Criterion 8\nr = client.get(f'/bookmarks/{bm_id}')\nassert r.status_code == 200\nbody = r.json()\nassert body['id'] == bm_id and body['title'] == 'T' and body['url'] == 'http://u.com'\nprint('Criterion 8: GET /bookmarks/{id} ok')\n\n# Criterion 9\nr = client.put(f'/bookmarks/{bm_id}', json={'title': 'Updated'})\nassert r.status_code == 200 and r.json()['title'] == 'Updated'\nprint('Criterion 9: PUT /bookmarks/{id} update ok')\n\n# Criterion 10\nr = client.delete(f'/bookmarks/{bm_id}')\nassert r.status_code == 200 and r.json() == {'deleted': bm_id}\nprint('Criterion 10: DELETE /bookmarks/{id} ok')\n\nprint('All criteria passed!')\n\"",
+        "exit_code": 0,
+        "timed_out": false,
+        "output_tail": "/home/user/.local/share/mise/installs/python/3.11.17/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  from starlette.testclient import TestClient as TestClient  # noqa\nCriterion 1: import ok\nCriterion 2: GET /health ok\nCriterion 3: POST /bookmarks ok, id=2\nCriterion 4: GET /bookmarks ok\nCriterion 5: GET /bookmarks/99999 -> 404 ok\nCriterion 6: PUT /bookmarks/99999 -> 404 ok\nCriterion 7: DELETE /bookmarks/99999 -> 404 ok\nCriterion 8: GET /bookmarks/{id} ok\nCriterion 9: PUT /bookmarks/{id} update ok\nCriterion 10: DELETE /bookmarks/{id} ok\nAll criteria passed!\n"
+      },
+      {
+        "command": "cd /tmp/loopr/e2e/python-api/20261225-031738/.loopr/worktrees/wk-l9syt-1 && python -c \"\nfrom fastapi.testclient import TestClient\nfrom main import app\nclient = TestClient(app)\n\n# Criterion 1\nprint('Criterion 1: import ok')\n\n# Criterion 2\nr = client.get('/health')\nassert r.status_code == 200 and r.json() == {'status': 'ok'}, f'Failed: {r.status_code} {r.json()}'\nprint('Criterion 2: GET /health ok')\n\n# Criterion 3\nr = client.post('/bookmarks', json={'title': 'T', 'url': 'http://u.com'})\nassert r.status_code == 201\nbody = r.json()\nassert 'id' in body and 'title' in body and 'url' in body and 'tags' in body\nbm_id = body['id']\nprint(f'Criterion 3: POST /bookmarks ok, id={bm_id}')\n\n# Criterion 4\nr = client.get('/bookmarks')\nassert r.status_code == 200 and isinstance(r.json(), list)\nprint('Criterion 4: GET /bookmarks ok')\n\n# Criterion 5\nr = client.get('/bookmarks/99999')\nassert r.status_code == 404\nprint('Criterion 5: GET /bookmarks/99999 -> 404 ok')\n\n# Criterion 6\nr = client.put('/bookmarks/99999', json={'title': 'x'})\nassert r.status_code == 404\nprint('Criterion 6: PUT /bookmarks/99999 -> 404 ok')\n\n# Criterion 7\nr = client.delete('/bookmarks/99999')\nassert r.status_code == 404\nprint('Criterion 7: DELETE /bookmarks/99999 -> 404 ok')\n\n# Criterion 8\nr = client.get(f'/bookmarks/{bm_id}')\nassert r.status_code == 200\nb = r.json()\nassert b['id'] == bm_id and b['title'] == 'T' and b['url'] == 'http://u.com'\nprint('Criterion 8: GET /bookmarks/{id} ok')\n\n# Criterion 9\nr = client.put(f'/bookmarks/{bm_id}', json={'title': 'Updated'})\nassert r.status_code == 200 and r.json()['title'] == 'Updated'\nprint('Criterion 9: PUT /bookmarks/{id} update ok')\n\n# Criterion 10\nr = client.delete(f'/bookmarks/{bm_id}')\nassert r.status_code == 200 and r.json() == {'deleted': bm_id}\nprint('Criterion 10: DELETE /bookmarks/{id} ok')\n\nprint('All criteria passed!')\n\"",
+        "exit_code": 0,
+        "timed_out": false,
+        "output_tail": "/home/user/.local/share/mise/installs/python/3.11.17/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n  from starlette.testclient import TestClient as TestClient  # noqa\nCriterion 1: import ok\nCriterion 2: GET /health ok\nCriterion 3: POST /bookmarks ok, id=3\nCriterion 4: GET /bookmarks ok\nCriterion 5: GET /bookmarks/99999 -> 404 ok\nCriterion 6: PUT /bookmarks/99999 -> 404 ok\nCriterion 7: DELETE /bookmarks/99999 -> 404 ok\nCriterion 8: GET /bookmarks/{id} ok\nCriterion 9: PUT /bookmarks/{id} update ok\nCriterion 10: DELETE /bookmarks/{id} ok\nAll criteria passed!\n"
+      }
+    ],
+    "dropped": 0
+  },
+  "check": {
+    "command": "uv run pytest -q",
+    "exit_code": 0,
+    "output": "Using CPython 3.13.17\nCreating virtual environment at: .venv\nwarning: Failed to hardlink files; falling back to full copy. This may lead to degraded performance.\n         If the cache and target directories are on different filesystems, hardlinking may not be supported.\n         If this is intentional, set `export UV_LINK_MODE=copy` or use `--link-mode=copy` to suppress this warning.\nInstalled 28 packages in 39ms\n.                                                                        [100%]\n1 passed in 0.00s\n",
+    "duration_ms": 418
+  }
+}

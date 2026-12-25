@@ -32,6 +32,9 @@ pub(crate) struct ReviewerBundleCtx<'a> {
 pub(crate) struct ReviewerUserCtx<'a> {
     pub(crate) work_title: &'a str,
     pub(crate) work_id: String,
+    /// `work.brief`, already fenced: it holds headings and code fences that
+    /// would otherwise read as prompt sections.
+    pub(crate) brief: Option<String>,
     /// `Criterion <id>: <text>`, with the id from `Criterion.id`.
     pub(crate) acceptance_criteria: Vec<String>,
     /// Per-Work allowed-files scope (`work.files`). Rendered so the reviewer
@@ -81,6 +84,7 @@ pub(crate) fn build_reviewer_user_ctx<'a>(
     ReviewerUserCtx {
         work_title: work.title.as_str(),
         work_id: work.id.to_string(),
+        brief: work.brief.as_deref().map(crate::dynamic_fence),
         acceptance_criteria: work
             .acceptance_criteria
             .iter()

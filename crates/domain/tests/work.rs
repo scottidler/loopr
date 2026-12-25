@@ -118,12 +118,14 @@ fn work_new_distinct_calls_produce_distinct_ids() {
 
 #[test]
 fn work_serde_roundtrip_json() {
-    let work = Work::new(PlanId::new(), "t".to_string());
+    let mut work = Work::new(PlanId::new(), "t".to_string());
+    work.brief = Some("## File\n```rust\nfn main() {}\n```\n".to_string());
     let json = serde_json::to_string(&work).unwrap();
     let back: Work = serde_json::from_str(&json).unwrap();
     assert_eq!(work.id, back.id);
     assert_eq!(work.parent_id, back.parent_id);
     assert_eq!(work.title, back.title);
+    assert_eq!(work.brief, back.brief);
     assert_eq!(work.status, back.status);
     assert_eq!(work.created_at, back.created_at);
     assert_eq!(work.updated_at, back.updated_at);
@@ -133,6 +135,16 @@ fn work_serde_roundtrip_json() {
     assert_eq!(work.acceptance_criteria, back.acceptance_criteria);
     assert_eq!(work.attempt_count, back.attempt_count);
     assert_eq!(work.session_failure_count, back.session_failure_count);
+}
+
+#[test]
+fn work_row_without_brief_loads_as_none() {
+    let mut work = Work::new(PlanId::new(), "t".to_string());
+    work.brief = Some("build it".to_string());
+    let mut row = serde_json::to_value(&work).unwrap();
+    assert!(row.as_object_mut().unwrap().remove("brief").is_some());
+    let back: Work = serde_json::from_value(row).unwrap();
+    assert_eq!(back.brief, None);
 }
 
 #[test]

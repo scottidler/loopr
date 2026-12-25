@@ -1,0 +1,50 @@
+{
+  "id": "wk-l9syt",
+  "title": "FastAPI application: main.py",
+  "files": [
+    "main.py"
+  ],
+  "brief": "## Overview\n\nRewrite `main.py` to implement the full bookmarks REST API using FastAPI. The existing `main.py` is replaced entirely.\n\n## File\n\n`main.py` (modify/replace existing file at repo root)\n\n## Pydantic models\n\n```python\nfrom pydantic import BaseModel\nfrom typing import Optional\n\nclass BookmarkCreate(BaseModel):\n    title: str\n    url: str\n    tags: str = \"\"\n\nclass BookmarkUpdate(BaseModel):\n    title: Optional[str] = None\n    url: Optional[str] = None\n    tags: Optional[str] = None\n```\n\n## Endpoints\n\nAll endpoints call functions from `database.py`. Import `database` and call `database.get_db_path()` inside each handler to pick up the current env var value at request time (important for test isolation).\n\n### `GET /health`\n```\nReturns: {\"status\": \"ok\"}\n```\n\n### `GET /bookmarks`\n```\nReturns: list of bookmark dicts\n```\nCalls `database.list_bookmarks(database.get_db_path())`.\n\n### `POST /bookmarks` — status 201\n```\nBody: BookmarkCreate\nReturns: created bookmark dict\n```\nCalls `database.create_bookmark(db_path, body.title, body.url, body.tags)`.\nUse `response_model` or return with `status_code=201` via `JSONResponse` or by declaring `status_code=201` in the decorator.\n\n### `GET /bookmarks/{id}`\n```\nReturns: bookmark dict or 404\n```\nCalls `database.get_bookmark(db_path, id)`. If result is `None`, raise `HTTPException(status_code=404, detail=\"Not found\")`.\n\n### `PUT /bookmarks/{id}`\n```\nBody: BookmarkUpdate\nReturns: updated bookmark dict or 404\n```\nCalls `database.update_bookmark(db_path, id, body.title, body.url, body.tags)`. Raises 404 if result is `None`.\n\n### `DELETE /bookmarks/{id}`\n```\nReturns: {\"deleted\": id} or 404\n```\nCalls `database.delete_bookmark(db_path, id)`. Raises 404 if `False`. Otherwise returns `{\"deleted\": id}`.\n\n## App instantiation\n\n```python\nfrom fastapi import FastAPI, HTTPException\nimport database\n\napp = FastAPI()\n```\n\nInclude a `if __name__ == \"__main__\":` block that runs uvicorn on `0.0.0.0:8000` for the Docker service entrypoint.\n\n## Notes\n\n- Do not call `database.init_db` at module import time — `get_connection` handles schema creation lazily.\n- Path parameter name must be `id` (integer) in all `/{id}` routes.\n",
+  "acceptance_criteria": [
+    {
+      "id": 1,
+      "text": "`from main import app` succeeds without errors."
+    },
+    {
+      "id": 2,
+      "text": "A `TestClient(app)` `GET /health` returns status 200 and body `{\"status\": \"ok\"}`."
+    },
+    {
+      "id": 3,
+      "text": "A `TestClient(app)` `POST /bookmarks` with `{\"title\": \"T\", \"url\": \"http://u.com\"}` returns status 201 and a body containing `id`, `title`, `url`, `tags`."
+    },
+    {
+      "id": 4,
+      "text": "A `TestClient(app)` `GET /bookmarks` returns status 200 and a JSON array."
+    },
+    {
+      "id": 5,
+      "text": "A `TestClient(app)` `GET /bookmarks/99999` returns status 404."
+    },
+    {
+      "id": 6,
+      "text": "A `TestClient(app)` `PUT /bookmarks/99999` returns status 404."
+    },
+    {
+      "id": 7,
+      "text": "A `TestClient(app)` `DELETE /bookmarks/99999` returns status 404."
+    },
+    {
+      "id": 8,
+      "text": "After creating a bookmark, `GET /bookmarks/{id}` returns 200 with the correct fields."
+    },
+    {
+      "id": 9,
+      "text": "After creating a bookmark, `PUT /bookmarks/{id}` with `{\"title\": \"Updated\"}` returns 200 with `title == 'Updated'`."
+    },
+    {
+      "id": 10,
+      "text": "After creating a bookmark, `DELETE /bookmarks/{id}` returns 200 with body `{\"deleted\": <id>}`."
+    }
+  ]
+}

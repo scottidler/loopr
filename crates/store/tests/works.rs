@@ -99,6 +99,7 @@ async fn create_same_id_twice_returns_already_exists() {
         updated_at: w1.updated_at,
         created_at: w1.created_at,
         title: "second-with-same-id".to_string(),
+        brief: None,
         assignee: None,
         status: WorkStatus::Pending,
         dependencies: vec![],

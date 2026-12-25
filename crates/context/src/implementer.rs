@@ -131,6 +131,9 @@ struct ImplementerUserCtx<'a> {
     work_title: &'a str,
     worktree_path: String,
     iteration: u32,
+    /// `work.brief`, already fenced: it holds headings and code fences that
+    /// would otherwise read as prompt sections.
+    brief: Option<String>,
     acceptance_criteria: Vec<AcCtx<'a>>,
     rejected_bundle_reason: Option<&'a str>,
     prior_work: Option<PriorWorkCtx<'a>>,
@@ -200,6 +203,7 @@ impl ContextBuilder for InlineContextBuilder {
             work_title: work.title.as_str(),
             worktree_path: worktree_path.display().to_string(),
             iteration,
+            brief: work.brief.as_deref().map(crate::dynamic_fence),
             acceptance_criteria,
             rejected_bundle_reason: state.rejected_bundle_reason.as_deref(),
             prior_work: state.prior_work.as_ref().map(PriorWorkCtx::from),
@@ -495,4 +499,4 @@ fn cap_chars(input: &str, cap: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
