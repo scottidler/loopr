@@ -15,6 +15,21 @@
 
 const LOOPR_ARTIFACTS: &[&str] = &[".loopr/"];
 
+/// The harness's own committed store. It is the one `.loopr/` tree that
+/// `.git/info/exclude` does not hide, so it can show up as a dropped path.
+const TASKSTORE_PREFIX: &str = ".loopr/taskstore/";
+
+/// The dropped paths a Bundle records for the reviewer: all of them except the
+/// harness's own store. Other `.loopr/` paths stay, because a run could use a
+/// file that the agent put there.
+pub(crate) fn recorded_dropped_paths(out_of_scope: &[String]) -> Vec<String> {
+    out_of_scope
+        .iter()
+        .filter(|p| !p.starts_with(TASKSTORE_PREFIX))
+        .cloned()
+        .collect()
+}
+
 /// Scope-match semantics (Phase 14). Return `true` when `path` is inside the
 /// Work's declared `scope_files`.
 ///

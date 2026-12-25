@@ -32,6 +32,11 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 - `propose_bundle` returns `ActionResult::Error`, and `force_propose` escalates, when HEAD's tree equals the base's tree.
 - Paths come from git with `-z`, so they are raw. Never compare a path against git output that was read without it.
 
+## What the Reviewer is shown
+
+- `run_reviewer` holds the check outcomes as one ordered list (`ExecutedChecks`): `Check N` in the prompt is `outcomes[N - 1]`, and its `CheckRun` id is `run_ids[N - 1]`.
+- `Bundle.dropped_paths` holds the paths that `propose_bundle` and `force_propose` left uncommitted as out of scope, without the harness's `.loopr/taskstore/` (`scope::recorded_dropped_paths`).
+
 ## System-prompt cache locality
 
 The Anthropic prompt-cache (Phase 4 of `docs/design/2026-04-25-tier1-cleanup.md`) attaches `cache_control: { "type": "ephemeral" }` to the system block at every LLM call. The cache hits when the system prompt is **byte-stable** across calls, so:

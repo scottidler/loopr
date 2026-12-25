@@ -1065,3 +1065,27 @@ async fn recorded_runs_reach_the_message_sent_to_the_llm() {
         "got: {sent}"
     );
 }
+
+#[test]
+fn check_evidence_numbers_every_check_and_names_a_missing_verdict() {
+    let outcome = |command: &str, exit_code: i32, environment_error: Option<&str>| CheckOutcome {
+        command: command.to_string(),
+        exit_code,
+        combined_output: String::new(),
+        duration_ms: 1,
+        environment_error: environment_error.map(str::to_string),
+    };
+    let outcomes = [
+        outcome("cargo test", 0, None),
+        outcome("cargo test", 101, None),
+        outcome("sleep 9", -1, Some("timed out; killed after 5ms")),
+    ];
+    let text = super::render_check_evidence(&outcomes, false);
+    assert!(text.contains("### Check 1 (exit 0): `cargo test`"), "{text}");
+    assert!(text.contains("### Check 2 (exit 101): `cargo test`"), "{text}");
+    assert!(
+        text.contains("### Check 3 (no verdict: timed out; killed after 5ms): `sleep 9`"),
+        "{text}"
+    );
+    assert_eq!(super::render_check_evidence(&[], false), "");
+}

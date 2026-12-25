@@ -42,7 +42,7 @@ use llm::{LlmClient, Message};
 use store::{BundleUpdateError, BundleUpdateSink, CheckRunSink, ReviewSink};
 use telemetry::transcript::{TranscriptIteration, append_iteration, reviewer_path};
 
-use crate::check::CheckRunner;
+use crate::check::{CheckOutcome, CheckRunner};
 use crate::config::ReviewerConfig;
 use crate::retry::{RetryPolicy, with_llm_retry};
 
@@ -211,7 +211,12 @@ where
     // aborts here (env problem -> Blocked, no LLM). Otherwise every command's
     // outcome is persisted as a `CheckRun` and the red set is carried to the
     // code-gate below.
-    let (check_evidence, red_checks, check_run_ids) = run_bundle_checks(deps, bundle, work).await?;
+    let ExecutedChecks {
+        outcomes: check_outcomes,
+        red: red_checks,
+        run_ids: check_run_ids,
+    } = run_bundle_checks(deps, bundle, work).await?;
+    let check_evidence = render_check_evidence(&check_outcomes, deps.ephemeral_checkout);
 
     let (diff, noop_files) = match bundle.head_commit.as_deref() {
         Some(head) => {
@@ -243,7 +248,7 @@ where
     // Append the executed-check evidence to the user message (fenced via the
     // context crate's dynamic-fence helper inside `check_evidence`).
     let base_user = assembled.first_user_text().unwrap_or_default();
-    let user_text = if check_evidence.is_empty() {
+    let user_text = if check_outcomes.is_empty() {
         base_user.to_string()
     } else {
         format!("{base_user}\n\n{check_evidence}")
@@ -354,8 +359,17 @@ struct RedCheck {
     excerpt: String,
 }
 
-/// Run the configured `check_commands` in the Bundle's checkout, persist one
-/// `CheckRun` per command, and return `(prompt_evidence, red_checks)`.
+/// What the configured checks did in one review round. `Check N` in the prompt
+/// is `outcomes[N - 1]`, and `run_ids[N - 1]` is its persisted `CheckRun`.
+#[derive(Default)]
+struct ExecutedChecks {
+    outcomes: Vec<CheckOutcome>,
+    red: Vec<RedCheck>,
+    run_ids: Vec<CheckRunId>,
+}
+
+/// Run the configured `check_commands` in the Bundle's checkout and persist one
+/// `CheckRun` per command.
 ///
 /// Empty `check_commands` is a no-op (checks skipped, verdict proceeds
 /// LLM-only). An environment failure (spawn or timeout) on ANY command returns
@@ -366,14 +380,14 @@ async fn run_bundle_checks<L, S, C>(
     deps: &ReviewerDeps<L, S, C>,
     bundle: &Bundle,
     work: &Work,
-) -> Result<(String, Vec<RedCheck>, Vec<CheckRunId>), ReviewerError>
+) -> Result<ExecutedChecks, ReviewerError>
 where
     L: LlmClient,
     S: BundleUpdateSink + CheckRunSink + ReviewSink,
     C: ContextBuilder,
 {
     if deps.config.check_commands.is_empty() {
-        return Ok((String::new(), Vec::new(), Vec::new()));
+        return Ok(ExecutedChecks::default());
     }
 
     let outcomes = deps
@@ -437,7 +451,6 @@ where
         }
     }
 
-    let evidence = render_check_evidence(&outcomes, deps.ephemeral_checkout);
     debug!(
         bundle_id = %bundle.id,
         work_id = %work.id,
@@ -446,7 +459,11 @@ where
         ephemeral = deps.ephemeral_checkout,
         "reviewer: executed checks complete"
     );
-    Ok((evidence, red_checks, check_run_ids))
+    Ok(ExecutedChecks {
+        outcomes,
+        red: red_checks,
+        run_ids: check_run_ids,
+    })
 }
 
 /// Deterministic accept gate: an `Accept` verdict is overridden to
@@ -501,8 +518,11 @@ fn synthesized_issue(red: &RedCheck) -> ReviewIssue {
 /// Render the executed-check evidence block for the reviewer prompt. Each
 /// command's output is fenced with the context crate's dynamic-fence helper
 /// so untrusted output cannot escape into instruction position.
-fn render_check_evidence(outcomes: &[crate::check::CheckOutcome], ephemeral: bool) -> String {
+fn render_check_evidence(outcomes: &[CheckOutcome], ephemeral: bool) -> String {
     use std::fmt::Write;
+    if outcomes.is_empty() {
+        return String::new();
+    }
     let mut out = String::from(
         "## Executed checks (evidence)\n\nThese checks were executed against the bundle checkout BEFORE this \
          review. Their exit codes are authoritative: an accept over a red (nonzero) check is overridden to \
@@ -514,8 +534,14 @@ fn render_check_evidence(outcomes: &[crate::check::CheckOutcome], ephemeral: boo
              the bundle branch (build caches were cold).\n",
         );
     }
-    for outcome in outcomes {
-        let _ = write!(out, "\n### `{}` — exit {}\n", outcome.command, outcome.exit_code);
+    for (i, outcome) in outcomes.iter().enumerate() {
+        // A check without a verdict (timeout, spawn failure) has no real exit
+        // code. The environment gate stops the review before this today.
+        let status = match &outcome.environment_error {
+            Some(detail) => format!("no verdict: {detail}"),
+            None => format!("exit {}", outcome.exit_code),
+        };
+        let _ = write!(out, "\n### Check {} ({status}): `{}`\n", i + 1, outcome.command);
         let tail = tail_capped(&outcome.combined_output, CHECK_EXCERPT_CAP);
         out.push_str(&context::dynamic_fence(&tail));
     }

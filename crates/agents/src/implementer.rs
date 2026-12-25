@@ -768,6 +768,7 @@ where
     bundle.head_commit = head_after.or(head_before);
     bundle.base_commit = if worktree.sha().is_empty() { None } else { Some(worktree.sha().to_string()) };
     bundle.paths = branch_paths;
+    bundle.dropped_paths = crate::scope::recorded_dropped_paths(&out_of_scope);
     bundle.loc_changed = loc_changed;
     let id = deps.bundles.persist(bundle.clone()).await?;
     bundle.id = id;

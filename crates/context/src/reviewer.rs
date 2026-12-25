@@ -13,6 +13,8 @@ use serde::Serialize;
 
 use domain::{Bundle, RecordedRuns, Work};
 
+use crate::DROPPED_PATHS_CAP;
+
 #[derive(Serialize)]
 pub(crate) struct ReviewerBundleCtx<'a> {
     pub(crate) id: String,
@@ -21,14 +23,17 @@ pub(crate) struct ReviewerBundleCtx<'a> {
     pub(crate) paths_display: String,
     pub(crate) loc_changed_display: String,
     pub(crate) force_proposed: bool,
-    pub(crate) claims: &'a [String],
+    /// Each claim fenced: a claim is agent-written and must not be able to
+    /// read as a harness-recorded line.
+    pub(crate) claims: Vec<String>,
 }
 
 #[derive(Serialize)]
 pub(crate) struct ReviewerUserCtx<'a> {
     pub(crate) work_title: &'a str,
     pub(crate) work_id: String,
-    pub(crate) acceptance_criteria: Vec<&'a str>,
+    /// `Criterion <id>: <text>`, with the id from `Criterion.id`.
+    pub(crate) acceptance_criteria: Vec<String>,
     /// Per-Work allowed-files scope (`work.files`). Rendered so the reviewer
     /// can enforce the "out-of-scope file modifications" criterion against
     /// the actual scope (Phase-5 finding 10). Empty = no restriction.
@@ -76,7 +81,11 @@ pub(crate) fn build_reviewer_user_ctx<'a>(
     ReviewerUserCtx {
         work_title: work.title.as_str(),
         work_id: work.id.to_string(),
-        acceptance_criteria: work.acceptance_criteria.iter().map(|c| c.text.as_str()).collect(),
+        acceptance_criteria: work
+            .acceptance_criteria
+            .iter()
+            .map(|c| format!("Criterion {}: {}", c.id, c.text))
+            .collect(),
         allowed_files: work.files.as_slice(),
         bundle: ReviewerBundleCtx {
             id: bundle.id.to_string(),
@@ -85,22 +94,30 @@ pub(crate) fn build_reviewer_user_ctx<'a>(
             paths_display,
             loc_changed_display,
             force_proposed: bundle.force_proposed,
-            claims: bundle.claims.as_slice(),
+            claims: bundle.claims.iter().map(|c| fenced_claim(c)).collect(),
         },
-        recorded_runs_section: build_recorded_runs_section(&bundle.recorded_runs),
+        recorded_runs_section: build_recorded_runs_section(&bundle.recorded_runs, &bundle.dropped_paths),
         evidence_section,
     }
 }
 
-/// Body of the recorded-runs section. The command is as untrusted as its
+fn fenced_claim(claim: &str) -> String {
+    let mut s = String::from("claim:\n");
+    push_fenced(&mut s, claim);
+    s
+}
+
+/// Body of the recorded-runs section, followed by the dropped paths. The command is as untrusted as its
 /// output (the agent wrote it), so both are fenced; the harness-owned exit
 /// code stays outside the fences.
-fn build_recorded_runs_section(recorded: &RecordedRuns) -> String {
-    if recorded.runs.is_empty() {
-        return "(none recorded)".to_string();
-    }
+///
+/// `Run N` is the 1-based index into `recorded.runs`, and every entry there is
+/// rendered. Runs left out by the count cap have no number.
+fn build_recorded_runs_section(recorded: &RecordedRuns, dropped_paths: &[String]) -> String {
     let mut s = String::new();
-    if recorded.dropped > 0 {
+    if recorded.runs.is_empty() {
+        s.push_str("(none recorded)\n");
+    } else if recorded.dropped > 0 {
         let _ = writeln!(s, "({} older run(s) not shown)\n", recorded.dropped);
     }
     for (i, run) in recorded.runs.iter().enumerate() {
@@ -118,7 +135,32 @@ fn build_recorded_runs_section(recorded: &RecordedRuns) -> String {
         }
         s.push('\n');
     }
+    push_dropped_paths(&mut s, dropped_paths);
     s
+}
+
+/// List the files the recorded runs could use and the Bundle does not hold.
+/// File names are untrusted text: escaped so one name stays on one line, and
+/// fenced.
+fn push_dropped_paths(out: &mut String, dropped_paths: &[String]) {
+    if dropped_paths.is_empty() {
+        return;
+    }
+    out.push_str(
+        "\nFiles changed in the implementer's worktree that are NOT in this Bundle. The runs could use these \
+         files, but the Bundle does not contain them:\n",
+    );
+    let listed = dropped_paths
+        .iter()
+        .take(DROPPED_PATHS_CAP)
+        .map(|p| p.escape_debug().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    push_fenced(out, &listed);
+    let omitted = dropped_paths.len().saturating_sub(DROPPED_PATHS_CAP);
+    if omitted > 0 {
+        let _ = writeln!(out, "({omitted} more file(s) not listed)");
+    }
 }
 
 /// Pre-render the diff or file-contents block as a complete markdown
@@ -151,12 +193,7 @@ fn build_evidence_section(
             // empty paths, and `noop_reason` was never surfaced).
             let mut s = String::from("### Noop Justification\n");
             match noop_reason {
-                Some(reason) if !reason.trim().is_empty() => {
-                    s.push_str(reason);
-                    if !reason.ends_with('\n') {
-                        s.push('\n');
-                    }
-                }
+                Some(reason) if !reason.trim().is_empty() => push_fenced(&mut s, reason),
                 _ => s.push_str("(none given)\n"),
             }
             s.push_str("\n### File Contents\n");

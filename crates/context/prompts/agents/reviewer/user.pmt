@@ -28,7 +28,7 @@ The Work is scoped to these repo-relative paths. Any change to a file outside th
 {{#if bundle.claims}}
 ### Claims
 {{#each bundle.claims}}
-- {{this}}
+{{this}}
 {{/each}}
 
 {{/if}}

@@ -1016,50 +1016,52 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             }
         }
 
-        // Step 4: build ReviewerDeps.
-        // Phase 10: resolve the checkout the executed checks run in. The
-        // implementer worktree is kept warm past review (cleanup deferred in
-        // `spawn_implementer_for_work`) so build caches stay warm; use it when
-        // present. If it is missing (crash), recreate an ephemeral worktree
-        // from the bundle branch and flag it so the CheckRun excerpt records
-        // the cold-cache caveat. `_ephemeral_guard` cleans up the ephemeral
-        // worktree on scope exit (any return path).
-        let (checkout_path, ephemeral_checkout, _ephemeral_guard) = self.resolve_review_checkout(&bundle).await;
-        let check_runner: Arc<dyn CheckRunner> = Arc::new(ProductionCheckRunner::new(self.router.clone(), None));
+        // Step 4: resolve the checkout the executed checks run in, then build
+        // ReviewerDeps. `_ephemeral_guard` reaps a recreated checkout when the
+        // review arm ends. A checkout that cannot be recreated takes the same
+        // route as a check without a verdict.
+        let checkout =
+            checkout::resolve_review_checkout(&self.target, &self.reviewer_config.check_commands, &bundle).await;
+        let reviewer_result = match checkout {
+            Err(e) => Ok(Err(e)),
+            Ok((checkout_path, ephemeral_checkout, _ephemeral_guard)) => {
+                let check_runner: Arc<dyn CheckRunner> =
+                    Arc::new(ProductionCheckRunner::new(self.router.clone(), None));
 
-        // Phase 6: pass the SummaryFanout decorator as the BundleUpdateSink
-        // so per-Bundle summaries land transactionally with the OCC
-        // update; the inner sink is `Arc<Store>` and the decorator's
-        // BundleUpdateSink impl writes the summary on Ok. It also carries
-        // the CheckRunSink impl for Phase 10 executed-check persistence.
-        let deps = ReviewerDeps {
-            llm: Arc::clone(&self.llm),
-            store: &*self.summary_fanout,
-            context: Arc::clone(&self.context_builder),
-            config: self.reviewer_config.clone(),
-            target: self.target.clone(),
-            checkout_path,
-            ephemeral_checkout,
-            check_runner,
-            path_deny_patterns: self.path_deny_patterns.clone(),
-        };
+                // Phase 6: pass the SummaryFanout decorator as the BundleUpdateSink
+                // so per-Bundle summaries land transactionally with the OCC
+                // update; the inner sink is `Arc<Store>` and the decorator's
+                // BundleUpdateSink impl writes the summary on Ok. It also carries
+                // the CheckRunSink impl for Phase 10 executed-check persistence.
+                let deps = ReviewerDeps {
+                    llm: Arc::clone(&self.llm),
+                    store: &*self.summary_fanout,
+                    context: Arc::clone(&self.context_builder),
+                    config: self.reviewer_config.clone(),
+                    target: self.target.clone(),
+                    checkout_path,
+                    ephemeral_checkout,
+                    check_runner,
+                    path_deny_patterns: self.path_deny_patterns.clone(),
+                };
 
-        // Step 5: single LLM turn (plus bounded parse-retry inside run_reviewer).
-        // Panic posture: `catch_unwind` so a panic inside `run_reviewer`
-        // records `FailureReason::Panic`, Blocks the Work, and wakes the
-        // Director instead of silently killing this reviewer task (the
-        // JoinSet would otherwise swallow it). The Bundle stays Triaged
-        // and is superseded by the next recovery sweep's Work-Blocked
-        // entry guard.
-        let call_ctx = llm::CallContext {
-            plan_id: Some(work.parent_id.to_string()),
-            work_id: Some(work.id.to_string()),
-            role: Some("reviewer".to_string()),
+                // Step 5: single LLM turn (plus bounded parse-retry inside run_reviewer).
+                // Panic posture: `catch_unwind` so a panic inside `run_reviewer`
+                // records `FailureReason::Panic`, Blocks the Work, and wakes the
+                // Director instead of silently killing this reviewer task (the
+                // JoinSet would otherwise swallow it). The Bundle stays Triaged
+                // and is superseded by the next recovery sweep's Work-Blocked
+                // entry guard.
+                let call_ctx = llm::CallContext {
+                    plan_id: Some(work.parent_id.to_string()),
+                    work_id: Some(work.id.to_string()),
+                    role: Some("reviewer".to_string()),
+                };
+                std::panic::AssertUnwindSafe(llm::CallContext::scope(call_ctx, run_reviewer(&bundle, &work, &deps)))
+                    .catch_unwind()
+                    .await
+            }
         };
-        let reviewer_result =
-            std::panic::AssertUnwindSafe(llm::CallContext::scope(call_ctx, run_reviewer(&bundle, &work, &deps)))
-                .catch_unwind()
-                .await;
         let verdict = match reviewer_result {
             Err(panic) => {
                 let msg = panic_message(&*panic);
@@ -1202,86 +1204,6 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         self.wake_director(&work.parent_id).await;
     }
 
-    /// Resolve the checkout the Reviewer's executed checks run in. Returns
-    /// `(checkout_path, ephemeral, guard)`:
-    /// - the warm implementer worktree when present (`ephemeral = false`, no
-    ///   guard — the worktree's lifetime is owned by the implementer task,
-    ///   extended past review);
-    /// - an ephemeral, detached worktree recreated from the bundle head when
-    ///   the warm one is missing (crash) (`ephemeral = true`, the guard reaps
-    ///   it on scope exit);
-    /// - `self.target` as an inert fallback when checks are disabled or the
-    ///   branch can't be resolved (checks either won't run or surface a spawn
-    ///   error).
-    async fn resolve_review_checkout(&self, bundle: &Bundle) -> (PathBuf, bool, Option<EphemeralCheckout>) {
-        if self.reviewer_config.check_commands.is_empty() {
-            // Checks disabled: the path is never used to execute anything.
-            return (self.target.clone(), false, None);
-        }
-        let worktree_root = self.target.join(".loopr").join("worktrees");
-        let Some((work_id, seq)) = worktree::parse_branch(&bundle.branch_name) else {
-            warn!(
-                branch = %bundle.branch_name,
-                "reviewer checkout: unparseable bundle branch; falling back to target"
-            );
-            return (self.target.clone(), false, None);
-        };
-        let warm = worktree_root.join(format!("{work_id}-{seq}"));
-        if warm.is_dir() {
-            return (warm, false, None);
-        }
-        // Crash fallback: the warm worktree is gone. Recreate an ephemeral,
-        // detached checkout from the bundle head so checks still run.
-        warn!(
-            work_id = %work_id,
-            worktree = %warm.display(),
-            "reviewer checkout: warm worktree missing; recreating ephemeral from bundle branch"
-        );
-        let ephemeral = worktree_root.join(format!("{work_id}-{seq}-review"));
-        let reference = bundle.head_commit.clone().unwrap_or_else(|| bundle.branch_name.clone());
-        match self.create_ephemeral_checkout(&ephemeral, &reference).await {
-            Ok(()) => {
-                let guard = EphemeralCheckout {
-                    repo: self.target.clone(),
-                    path: ephemeral.clone(),
-                };
-                (ephemeral, true, Some(guard))
-            }
-            Err(e) => {
-                warn!(
-                    error = %e,
-                    "reviewer checkout: ephemeral recreate failed; falling back to target (checks will spawn-fail)"
-                );
-                (self.target.clone(), false, None)
-            }
-        }
-    }
-
-    /// Create an ephemeral, detached worktree at `path` checked out at
-    /// `reference`. Prunes stale registrations first so a crashed worktree's
-    /// leftover metadata doesn't block `git worktree add`.
-    async fn create_ephemeral_checkout(&self, path: &std::path::Path, reference: &str) -> Result<(), String> {
-        let _ = tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(&self.target)
-            .args(["worktree", "prune"])
-            .output()
-            .await;
-        let out = tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(&self.target)
-            .args(["worktree", "add", "--detach"])
-            .arg(path)
-            .arg(reference)
-            .output()
-            .await
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-        Ok(())
-    }
-
     /// Wake the per-Plan Director task so it reacts to a Director-actionable
     /// state change (Bundle Reviewed/Rejected, Work Blocked/Ready)
     /// immediately instead of waiting out its idle poll. A missing entry is
@@ -1309,28 +1231,6 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             bash_denylist: self.bash_denylist.clone(),
             persist_base,
             invocation_id: Some(invocation_id),
-        }
-    }
-}
-
-/// RAII guard that reaps an ephemeral review worktree on drop. Best-effort
-/// synchronous removal, mirroring `Worktree::Drop`'s safety-net posture: a
-/// failed cleanup logs and defers to the startup reconcile sweep. Held in
-/// `spawn_reviewer_for_bundle` for the duration of the review so every return
-/// path (verdict, error, panic-unwind) reaps the ephemeral checkout.
-struct EphemeralCheckout {
-    repo: PathBuf,
-    path: PathBuf,
-}
-
-impl Drop for EphemeralCheckout {
-    fn drop(&mut self) {
-        if let Err(e) = worktree::cleanup_at(&self.repo, &self.path) {
-            warn!(
-                path = %self.path.display(),
-                error = %e,
-                "ephemeral review worktree cleanup failed (reconcile will sweep)"
-            );
         }
     }
 }
@@ -1394,6 +1294,8 @@ mod reap;
 pub(crate) use reap::reap_terminal_work_worktree;
 
 mod retry;
+
+mod checkout;
 
 #[cfg(test)]
 mod tests;

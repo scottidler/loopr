@@ -621,3 +621,23 @@ async fn force_proposed_and_done_bundles_carry_recorded_runs() {
     .await;
     assert_eq!(done.recorded_runs.runs[0].command, "true");
 }
+
+#[tokio::test]
+async fn force_proposed_bundle_records_the_dropped_paths() {
+    let (_dir, repo, base) = init_repo();
+    let mut work = make_work();
+    work.files = vec!["README.md".to_string()];
+    let wt = fake_worktree(&repo, &base, work.id.clone());
+    std::fs::write(wt.path().join("README.md"), "modified\n").unwrap();
+    std::fs::write(wt.path().join("stray.txt"), "out of scope\n").unwrap();
+    let config = ImplementerConfig {
+        max_iterations: 1,
+        ..ImplementerConfig::default()
+    };
+    let llm = FakeLlm::repeating(r#"[{"type":"run_tool","tool":"echo","input":{}}]"#.to_string());
+    let deps = make_deps(llm, config);
+
+    let bundle = run_implementer(&work, &wt, &deps).await.unwrap();
+    assert!(bundle.force_proposed);
+    assert_eq!(bundle.dropped_paths, vec!["stray.txt"]);
+}

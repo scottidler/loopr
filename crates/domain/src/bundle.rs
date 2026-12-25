@@ -154,6 +154,11 @@ pub struct Bundle {
     /// worktree before the commit, not in the Bundle checkout.
     #[serde(default)]
     pub recorded_runs: RecordedRuns,
+    /// Paths left dirty in the implementer's worktree and not committed
+    /// because they are outside the Work's scope. `recorded_runs` could use
+    /// these files; the Bundle does not contain them.
+    #[serde(default)]
+    pub dropped_paths: Vec<String>,
     #[record(indexed)]
     pub status: BundleStatus,
 }
@@ -183,6 +188,7 @@ impl Bundle {
             failure_reason: None,
             model: None,
             recorded_runs: RecordedRuns::default(),
+            dropped_paths: Vec::new(),
             status: BundleStatus::Proposed,
         }
     }

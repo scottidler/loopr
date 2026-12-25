@@ -59,3 +59,11 @@ fn row_written_before_recorded_runs_loads() {
     let b: Bundle = serde_json::from_str(row).unwrap();
     assert_eq!(b.recorded_runs, RecordedRuns::default());
 }
+
+#[test]
+fn row_written_before_dropped_paths_loads() {
+    let mut row = serde_json::to_value(sample_bundle()).unwrap();
+    row.as_object_mut().unwrap().remove("dropped_paths").unwrap();
+    let b: Bundle = serde_json::from_value(row).unwrap();
+    assert!(b.dropped_paths.is_empty());
+}

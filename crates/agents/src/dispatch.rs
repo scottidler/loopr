@@ -537,6 +537,7 @@ async fn propose_bundle(
     bundle.base_commit = if worktree.sha().is_empty() { None } else { Some(worktree.sha().to_string()) };
     bundle.loc_changed = loc_changed;
     bundle.paths = branch_paths.clone();
+    bundle.dropped_paths = scope::recorded_dropped_paths(&total_dropped);
 
     // Phase 6 canonical "implementer produced bundle" event. The
     // earlier daemon-context site is now silent; this is the

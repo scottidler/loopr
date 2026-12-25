@@ -94,6 +94,10 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - `record_integration_failure` writes the integration error on an `IntegrationFailed` Bundle before the Work goes `Blocked`, so the retry can read it.
 - Log line: `info!("retry: newest Bundle selected", bundle_id, branch, bundle_status, carry)`.
 
+## Where a review's checks run
+
+`daemon/context/checkout.rs`. With checks configured: the Work's warm implementer worktree, else an ephemeral detached worktree at the Bundle's `head_commit` (its branch for a no-op Bundle). When neither can be had, the result is `ReviewerError::CheckEnvironment` and the Work goes `Blocked` with no Review, never a run against the target repo. With no check configured, nothing is executed and the target is returned.
+
 ## Operator intervention (Director Phase 2)
 
 `docs/design/2026-05-09-director-phase-2.md` wires three operator-facing mechanisms:

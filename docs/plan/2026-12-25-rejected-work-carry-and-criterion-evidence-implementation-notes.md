@@ -150,3 +150,50 @@
   {"break": "unjudged work is given no feedback", "file": "crates/loopr/src/daemon/context/retry.rs", "old": "None => (Some(NEVER_JUDGED.to_string()), None),", "new": "None => (None, None),", "run": "cargo test -p loopr --test failure_paths unjudged", "tests": ["unjudged_work_is_carried_and_the_retry_is_told"]}
 ]
 ```
+
+## Phase 4: Make the reviewer's evidence citable
+### Design decisions
+- The number shown for each citable item: `Criterion N` is `Criterion.id`; `Run N` is the 1-based index into `Bundle.recorded_runs.runs`; `Check N` is the 1-based index into the outcomes of `ProductionCheckRunner::run`, one per configured command in config order. All runs and all checks in those lists are rendered. Runs dropped by the count cap are not in the list, have no number, and are counted in the "not shown" line. Output tails are cut, items are not.
+- `agents::reviewer::run_bundle_checks` returns `ExecutedChecks { outcomes, red, run_ids }`, and `run_reviewer` renders the prompt section from `outcomes`, so the same ordered list is at hand for validation.
+- Criteria and claims are formatted in Rust, `context/src/reviewer.rs:build_reviewer_user_ctx`: the template fields keep their names, so a prompt overridden on a target shows the ids and the fences too.
+- `dropped_paths` is set where each Bundle is built, `dispatch.rs:propose_bundle` (which both propose arms of `run_implementer` use) and `implementer.rs:force_propose`.
+- The dropped paths leave out `.loopr/taskstore/` only, `scope.rs:recorded_dropped_paths`. The `.loopr/` paths in `.git/info/exclude` never reach git status. The taskstore is committed, so it can be listed, and it is harness data. Any other `.loopr/` path that shows up is kept, because a run could use it.
+- The dropped list is escaped, fenced and capped at `DROPPED_PATHS_CAP` (100), with the rest counted. The persisted list is whole.
+- The review checkout moved to `crates/loopr/src/daemon/context/checkout.rs`, as free functions that a test can call without a daemon.
+- A checkout that cannot be recreated is a `CheckEnvironment` that names all configured commands. No Review is written and the Bundle stays `Triaged`, so the retry carries it as never judged.
+
+### Deviations
+- A no-op Bundle whose warm worktree is missing is still recreated from its branch. When that fails too, it gets the same `CheckEnvironment` instead of the target repo.
+- An unparseable branch name is also a `CheckEnvironment`; it fell back to the target before.
+- A `Check N` heading says "no verdict: <detail>" instead of an exit code when the outcome has an environment error. No prompt reaches this today: the environment gate stops the review first, so a timed-out check is never shown. A timed-out run already renders `timed_out: true`.
+
+### Tradeoffs
+- A `done` Bundle records no dropped paths vs filling them there too: the design names the propose and force-propose paths, and a no-op Bundle cannot integrate.
+
+### Open questions
+- With no check configured, the reviewer reads a no-op Bundle's files from the target repo, not from the Work's worktree. Read from the code, unchanged by this phase.
+- `paths` in the Bundle metadata and the `#### <path>` headings of no-op file contents print file names unescaped. A Work with a declared scope limits them to its own files.
+
+### Tests proven to fail
+
+```bite
+[
+  {"break": "an old row needs dropped_paths", "file": "crates/domain/src/bundle.rs", "old": "#[serde(default)]\n    pub dropped_paths", "new": "pub dropped_paths", "run": "cargo test -p domain --lib bundle::tests", "tests": ["bundle::tests::row_written_before_dropped_paths_loads"]},
+  {"break": "a proposed Bundle records no dropped paths", "file": "crates/agents/src/dispatch.rs", "old": "bundle.dropped_paths = scope::recorded_dropped_paths(&total_dropped);", "new": "", "run": "cargo test -p agents --lib dispatch::tests::propose_bundle", "tests": ["dispatch::tests::propose_bundle_records_the_dropped_paths"]},
+  {"break": "the taskstore is listed as dropped", "file": "crates/agents/src/scope.rs", "old": "!p.starts_with(TASKSTORE_PREFIX)", "new": "!p.starts_with('~') || TASKSTORE_PREFIX.is_empty()", "run": "cargo test -p agents --lib dispatch::tests::propose_bundle", "tests": ["dispatch::tests::propose_bundle_records_the_dropped_paths"]},
+  {"break": "a force-proposed Bundle records no dropped paths", "file": "crates/agents/src/implementer.rs", "old": "bundle.dropped_paths = crate::scope::recorded_dropped_paths(&out_of_scope);", "new": "", "run": "cargo test -p agents --lib implementer::tests::force_propose", "tests": ["implementer::tests::force_proposed_bundle_records_the_dropped_paths"]},
+  {"break": "checks are numbered from zero", "file": "crates/agents/src/reviewer.rs", "old": "i + 1, outcome.command", "new": "i, outcome.command", "run": "cargo test -p agents --lib reviewer::tests::check_evidence", "tests": ["reviewer::tests::check_evidence_numbers_every_check_and_names_a_missing_verdict"]},
+  {"break": "criteria lose their ids", "file": "crates/context/src/reviewer.rs", "old": "format!(\"Criterion {}: {}\", c.id, c.text)", "new": "format!(\"{}\", c.text)", "run": "cargo test -p context --lib reviewer::tests", "tests": ["reviewer::tests::criteria_render_with_their_ids"]},
+  {"break": "claims are not fenced", "file": "crates/context/src/reviewer.rs", "old": "push_fenced(&mut s, claim);", "new": "s.push_str(claim);", "run": "cargo test -p context --lib reviewer::tests", "tests": ["reviewer::tests::multi_line_claim_renders_inside_a_fence", "reviewer::tests::claim_holding_a_fence_cannot_close_its_own"]},
+  {"break": "the noop justification is not fenced", "file": "crates/context/src/reviewer.rs", "old": "=> push_fenced(&mut s, reason),", "new": "=> s.push_str(reason),", "run": "cargo test -p context --lib reviewer::tests", "tests": ["reviewer::tests::noop_justification_renders_inside_a_fence"]},
+  {"break": "run numbers count the dropped runs", "file": "crates/context/src/reviewer.rs", "old": "\"#### Run {}\", i + 1", "new": "\"#### Run {}\", i + 1 + recorded.dropped as usize", "run": "cargo test -p context --lib reviewer::tests", "tests": ["reviewer::tests::run_numbers_follow_the_stored_list_when_older_runs_are_dropped"]},
+  {"break": "dropped file names go into the prompt raw", "file": "crates/context/src/reviewer.rs", "old": ".map(|p| p.escape_debug().to_string())", "new": ".map(|p| p.to_string())", "run": "cargo test -p context --lib reviewer::tests", "tests": ["reviewer::tests::dropped_paths_render_escaped_beside_the_runs"]},
+  {"break": "the dropped list is not capped", "file": "crates/context/src/reviewer.rs", "old": ".take(DROPPED_PATHS_CAP)", "new": ".take(usize::MAX)", "run": "cargo test -p context --lib reviewer::tests", "tests": ["reviewer::tests::dropped_paths_are_capped_and_the_rest_counted"]},
+  {"break": "an empty dropped list renders a section", "file": "crates/context/src/reviewer.rs", "old": "if dropped_paths.is_empty() {", "new": "if dropped_paths.len() > 1000 {", "run": "cargo test -p context --lib reviewer::tests", "tests": ["reviewer::tests::no_dropped_paths_renders_no_section"]},
+  {"break": "a failed recreate is ignored", "file": "crates/loopr/src/daemon/context/checkout.rs", "old": ".map_err(unavailable)?;", "new": ".ok();", "run": "cargo test -p loopr --lib daemon::context::checkout::tests", "tests": ["daemon::context::checkout::tests::unrecreatable_checkout_is_an_environment_failure_not_the_target", "daemon::context::checkout::tests::unrecreatable_checkout_blocks_the_work_without_a_review"]},
+  {"break": "the branch name is left out of the failure", "file": "crates/loopr/src/daemon/context/checkout.rs", "old": "\"unparseable bundle branch {:?}\"", "new": "\"unparseable bundle branch {:.0}\"", "run": "cargo test -p loopr --lib daemon::context::checkout::tests", "tests": ["daemon::context::checkout::tests::unparseable_branch_is_an_environment_failure"]},
+  {"break": "a no-op Bundle is not recreated from its branch", "file": "crates/loopr/src/daemon/context/checkout.rs", "old": "unwrap_or(&bundle.branch_name)", "new": "unwrap_or(\"no-such-ref\")", "run": "cargo test -p loopr --lib daemon::context::checkout::tests", "tests": ["daemon::context::checkout::tests::noop_bundle_is_recreated_from_its_branch"]},
+  {"break": "the warm worktree is not used", "file": "crates/loopr/src/daemon/context/checkout.rs", "old": "if warm.is_dir() {", "new": "if warm.is_file() {", "run": "cargo test -p loopr --lib daemon::context::checkout::tests", "tests": ["daemon::context::checkout::tests::noop_bundle_uses_its_warm_worktree"]},
+  {"break": "a checkout is recreated with no check configured", "file": "crates/loopr/src/daemon/context/checkout.rs", "old": "if check_commands.is_empty() {", "new": "if check_commands.len() > 1000 {", "run": "cargo test -p loopr --lib daemon::context::checkout::tests", "tests": ["daemon::context::checkout::tests::without_checks_the_target_is_returned"]}
+]
+```

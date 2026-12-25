@@ -122,6 +122,9 @@ pub enum PriorWorkState {
 /// Maximum carried paths listed in a prompt; the rest are counted.
 pub const CARRIED_PATHS_CAP: usize = 100;
 
+/// Maximum dropped paths listed in the reviewer prompt; the rest are counted.
+pub const DROPPED_PATHS_CAP: usize = 100;
+
 /// Per-iteration summary. `actions_summary` is capped at
 /// `ITERATION_SUMMARY_CAP` chars (4000) to prevent context blow-up
 /// across long runs.

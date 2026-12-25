@@ -868,3 +868,31 @@ async fn propose_of_an_unchanged_carry_holds_the_whole_diff() {
         other => panic!("expected BundleCreated, got {other:?}"),
     }
 }
+
+/// The Bundle names the files the runs could use and it does not hold. The
+/// harness's own store is left out; other `.loopr/` paths stay.
+#[tokio::test]
+async fn propose_bundle_records_the_dropped_paths() {
+    let (_dir, path, base) = init_repo();
+    let wt = fake_worktree(&path, base);
+    std::fs::write(wt.path().join("README.md"), "changed\n").unwrap();
+    std::fs::write(wt.path().join("helper.py"), "x = 1\n").unwrap();
+    for dir in [".loopr/taskstore", ".loopr/scratch"] {
+        std::fs::create_dir_all(wt.path().join(dir)).unwrap();
+        std::fs::write(wt.path().join(dir).join("f"), "x\n").unwrap();
+    }
+    let tools = FakeTools {
+        response: String::new(),
+    };
+    let work = test_work(vec!["README.md".to_string()]);
+    let action = AgentAction::ProposeBundle { claims: vec![] };
+    let result = dispatch_action(action, &work, &wt, &tools, &CommitContext::test())
+        .await
+        .unwrap();
+    match result {
+        ActionResult::BundleCreated { bundle, .. } => {
+            assert_eq!(bundle.dropped_paths, vec![".loopr/scratch/f", "helper.py"]);
+        }
+        other => panic!("expected BundleCreated, got {other:?}"),
+    }
+}
