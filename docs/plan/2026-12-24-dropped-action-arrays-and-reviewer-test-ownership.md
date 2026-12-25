@@ -232,6 +232,19 @@ Result, run `20261224-181358` at `a9120c57`:
   - the daemon ignores `-l debug` from `bin/e2e` and logs at `info`, so debug spans are absent from `events.log`
   - 3 "bundle branch delete failed" warnings; `~/.config/loopr/loopr.yml` rejected for an unknown field `debug`
 
+Second rerun, run `20261225-000818` at `dc81a186` (code as of `d6fb3028`), approved by the author 2026-12-25:
+
+- `bin/e2e` exit 0. Plan `pl-kwvxt` complete, 3 Works, 4 Bundles, 3 Ticks. 398s, $3.40 (Director $1.88 of it).
+- The retry path worked. Opus rejected `bd-34xr2` because no evidence covered the `pyproject.toml` criterion, and suggested a `grep` to run. The implementer ran it and attempt 2 was accepted. A satisfiable request, satisfied.
+- The drop `warn!` fired twice: 14 actions on `wk-5tpzg`, 3 on `wk-tihoq`.
+- **The merged tests are fake, and every gate passed them.** `test_api.py` on `loopr/plan-pl-kwvxt` builds its own in-memory FastAPI app and never imports `main.py` or `database.py`. "10 passed" at the reviewer check, at Integrator validation and in docker proves nothing about the API. Cause, traced in the transcript:
+  - attempt 1 wrote honest tests (`from main import app`) and all passed
+  - the rejection was about `pyproject.toml` evidence only
+  - attempt 2 started in a fresh worktree from base, without attempt 1's `test_api.py`, and rewrote the tests from scratch against a stand-in app
+  - no criterion on that Work required the tests to import the application, and Opus accepted with every criterion "met"
+- This fires two parked triggers: **retries start from base without the rejected Bundle's commit** (a retry threw away correct work), and **D1, per-criterion evidence in the verdict**. It also shows `bin/e2e` exit 0 is not proof the target is right: its curl check passed against the true API while the test suite tested nothing.
+- The named-command rule was not exercised: the decomposer emitted no docker criterion this time.
+
 ## Acceptance Criteria
 
 - [x] `cargo test -p agents --lib parse::tests::later_action_arrays_are_counted_as_dropped -- --exact 2>&1 | rg -c "1 passed"` prints `1`.
