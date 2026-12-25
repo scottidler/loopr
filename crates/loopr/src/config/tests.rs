@@ -763,3 +763,43 @@ fn user_config_that_is_valid_empty_or_missing_yields_no_message() {
     write_user_config(&g, "agents:\n  implementer:\n    older-turns-chars: 0\n");
     assert!(skipped_user_config().is_none(), "valid file");
 }
+
+#[test]
+fn user_config_that_is_a_dangling_symlink_yields_the_message() {
+    let g = load_guard();
+    let path = g.xdg_config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir xdg");
+    let target = g.xdg_tmp.path().join("dotfiles.yml");
+    std::os::unix::fs::symlink(&target, &path).expect("symlink");
+    let message = skipped_user_config().expect("the link leads nowhere").to_string();
+    assert!(message.contains(&path.display().to_string()), "got: {message}");
+    assert!(message.contains("No such file"), "got: {message}");
+
+    std::fs::write(&target, "agents:\n  implementer:\n    older-turns-chars: 7\n").expect("write target");
+    assert!(skipped_user_config().is_none(), "a link to a valid file");
+    let dir = TempDir::new().expect("tempdir");
+    let cfg = Config::load(dir.path()).expect("load");
+    assert_eq!(cfg.agents.implementer.older_turns_chars, 7);
+}
+
+/// In the template, YAML is indented deeper than the prose around it.
+#[test]
+fn template_agents_block_loads_when_it_is_uncommented() {
+    let _g = load_guard();
+    let template = crate::commands::init::CONFIG_TEMPLATE;
+    let (_, rest) = template.split_once("# agents:\n").expect("an agents block");
+    let (block, _) = rest.split_once("# budgets:\n").expect("a budgets block");
+    let yaml: Vec<&str> = block.lines().filter_map(|line| line.strip_prefix("#     ")).collect();
+    let body = format!("agents:\n  {}\n", yaml.join("\n  "));
+    assert!(
+        body.contains("  implementer:\n") && body.contains("  reviewer:\n"),
+        "{body}"
+    );
+
+    let dir = target_with(&body);
+    let cfg = Config::load(dir.path()).unwrap_or_else(|e| panic!("{e}\n{body}"));
+    let defaults = agents::AgentsConfig::default().implementer;
+    assert_eq!(cfg.agents.implementer.model, cfg.models.primary);
+    assert_eq!(cfg.agents.implementer.latest_turn_chars, defaults.latest_turn_chars);
+    assert_eq!(cfg.agents.reviewer.model, cfg.models.advisor);
+}

@@ -348,9 +348,11 @@ impl Config {
         Ok(config)
     }
 
-    /// The XDG user layer. `Ok(None)` when there is no file or it is empty.
+    /// The XDG user layer. `Ok(None)` when there is no file or it is empty. A
+    /// symlink whose target is gone is not "no file": the user has a config, and
+    /// it does not work.
     fn read_user_layer() -> Result<Option<serde_yaml::Value>, SkippedUserConfig> {
-        let Some(path) = xdg_config_file().filter(|path| path.exists()) else {
+        let Some(path) = xdg_config_file().filter(|path| path.symlink_metadata().is_ok()) else {
             return Ok(None);
         };
         Self::read_optional_layer(&path).map_err(|reason| SkippedUserConfig { path, reason })

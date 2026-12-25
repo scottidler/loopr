@@ -936,3 +936,136 @@ Replaces what the first Phase 1 section says about `ToolResult.changed`, `failed
   }
 ]
 ```
+
+## Phase 2: The settings and the visible warning, fixes after the audit
+
+### Design decisions
+- `crates/loopr/src/commands/init.rs:CONFIG_TEMPLATE` has one `implementer:` block under `agents:` with the model and both sizes. Two blocks could not be enabled together. The test in `config/tests.rs` uncomments the block and loads it.
+- `crates/loopr/src/config.rs:Config::read_user_layer` looks at the link itself, so a symlink whose target is gone gives the skip message.
+
+### Deviations
+- None.
+
+### Tradeoffs
+- `CONFIG_TEMPLATE` is `pub(crate)` vs a second lock for the environment in the `init` tests: `Config::load` reads the environment, and the lock for that is in `config/tests.rs`.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the user layer is read and not merged",
+    "file": "crates/loopr/src/config.rs",
+    "old": "deep_merge(&mut merged, value);\n                have_layer = true;\n            }\n            Ok(None) => {}",
+    "new": "drop(value);\n            }\n            Ok(None) => {}",
+    "run": "cargo test -p loopr --lib user_config",
+    "tests": [
+      "user_config_sets_both_history_sizes",
+      "user_config_history_size_loses_to_the_target_file"
+    ]
+  },
+  {
+    "break": "environment overrides are not applied",
+    "file": "crates/loopr/src/config.rs",
+    "old": "let env_applied = apply_env_overrides(&mut merged);",
+    "new": "let env_applied = false;",
+    "run": "cargo test -p loopr --lib user_config",
+    "tests": [
+      "user_config_history_size_loses_to_the_environment"
+    ]
+  },
+  {
+    "break": "a tiny latest-turn-chars passes validation",
+    "file": "crates/agents/src/config.rs",
+    "old": "self.latest_turn_chars < MIN_LATEST_TURN_CHARS",
+    "new": "self.latest_turn_chars < 1",
+    "run": "cargo test -p loopr --lib user_config",
+    "tests": [
+      "user_config_latest_turn_chars_of_100_is_refused"
+    ]
+  },
+  {
+    "break": "the message leaves out the reason",
+    "file": "crates/loopr/src/config.rs",
+    "old": "self.reason.replace('\\n', \" \")",
+    "new": "\"\"",
+    "run": "cargo test -p loopr --lib user_config",
+    "tests": [
+      "user_config_that_is_skipped_yields_a_one_line_message"
+    ]
+  },
+  {
+    "break": "an empty user file counts as skipped",
+    "file": "crates/loopr/src/config.rs",
+    "old": "return Ok(None);\n        }\n        // Validate",
+    "new": "return Err(\"empty\".to_string());\n        }\n        // Validate",
+    "run": "cargo test -p loopr --lib user_config",
+    "tests": [
+      "user_config_that_is_valid_empty_or_missing_yields_no_message"
+    ]
+  },
+  {
+    "break": "something is said about a usable user config",
+    "file": "crates/loopr/src/config.rs",
+    "old": "eprintln!(\"{skipped}\");\n    }",
+    "new": "eprintln!(\"{skipped}\");\n    } else {\n        eprintln!(\"user config read\");\n    }",
+    "run": "cargo test -p loopr --test daemon user_config",
+    "tests": [
+      "user_config_that_is_valid_is_not_mentioned_by_daemon_start"
+    ]
+  },
+  {
+    "break": "the background start does not announce",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "    announce_skipped_user_config();\n",
+    "new": "",
+    "run": "cargo test -p loopr --test daemon user_config",
+    "tests": [
+      "user_config_that_is_skipped_is_named_by_daemon_start"
+    ]
+  },
+  {
+    "break": "the foreground start does not announce",
+    "file": "crates/loopr/src/lib.rs",
+    "old": "            config::announce_skipped_user_config();\n",
+    "new": "",
+    "run": "cargo test -p loopr --test daemon user_config",
+    "tests": [
+      "user_config_that_is_skipped_is_named_by_foreground_start"
+    ]
+  },
+  {
+    "break": "the template shows a wrong default",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "#       older-turns-chars: 100000",
+    "new": "#       older-turns-chars: 1000",
+    "run": "cargo test -p loopr --lib user_config",
+    "tests": [
+      "user_config_history_sizes_are_in_the_template_with_their_defaults"
+    ]
+  },
+  {
+    "break": "a dangling symlink counts as no file",
+    "file": "crates/loopr/src/config.rs",
+    "old": "path.symlink_metadata().is_ok()",
+    "new": "path.exists()",
+    "run": "cargo test -p loopr --lib user_config",
+    "tests": [
+      "user_config_that_is_a_dangling_symlink_yields_the_message"
+    ]
+  },
+  {
+    "break": "the template has two implementer blocks",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "#       latest-turn-chars: 100000\n",
+    "new": "#     implementer:\n#       latest-turn-chars: 100000\n",
+    "run": "cargo test -p loopr --lib template_agents_block",
+    "tests": [
+      "template_agents_block_loads_when_it_is_uncommented"
+    ]
+  }
+]
+```

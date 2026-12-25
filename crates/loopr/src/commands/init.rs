@@ -131,7 +131,7 @@ fn step_create_loopr_dir(target: &Path) -> Result<StepOutcome, LooprError> {
 /// an empty `validation-commands` list — this file's job is to make the
 /// fix (uncomment + fill in a command) one line away, not to pick a
 /// command on the operator's behalf.
-const CONFIG_TEMPLATE: &str = "\
+pub(crate) const CONFIG_TEMPLATE: &str = "\
 # loopr config -- local overrides for this target.
 # NOT committed to git (.git/info/exclude carries the ignore pattern);
 # edit freely.
@@ -162,25 +162,22 @@ const CONFIG_TEMPLATE: &str = "\
 #   to today -- so a fresh target's behavior is unchanged until an
 #   operator opts in. To split them, put the reviewer on the stronger
 #   model. Haiku (the default `lightweight` tier) is refused at startup
-#   for both roles:
-#
-#     implementer:
-#       model: primary
-#     reviewer:
-#       model: advisor
-#
-#   An unknown tier name fails daemon startup with a named error instead
-#   of silently routing a role to a nonsense model.
+#   for both roles. An unknown tier name fails daemon startup with a named
+#   error instead of silently routing a role to a nonsense model.
 #
 #   How much tool output the implementer sees, in characters.
 #   `latest-turn-chars` is the room for the last turn, shared between its
 #   results, and may not be below 4000. `older-turns-chars` is the room for
 #   all earlier turns together; 0 lists what ran without its output. Both
-#   also work in the user file, ~/.config/loopr/loopr.yml. The defaults:
+#   also work in the user file, ~/.config/loopr/loopr.yml. The sizes below
+#   are the defaults:
 #
 #     implementer:
+#       model: primary
 #       latest-turn-chars: 100000
 #       older-turns-chars: 100000
+#     reviewer:
+#       model: advisor
 #
 # budgets:
 #   `max-concurrent-implementers` (Phase 15) bounds how many Works may run
