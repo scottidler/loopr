@@ -218,16 +218,50 @@ Fixed before the run. The first row that matches wins.
 
 ### Result
 
-Not run yet.
+Run on 2026-12-25, `whitespace-run-20261225-141650` in `~/.local/share/loopr/evidence/`, loopr `v0.7.24-129-gf05d779e`. The Plan stalled after 411 seconds, at $4.77. Loopr changed no file.
 
 | | Loopr | `/plan:build` | + audit | Merged |
 |---|---|---|---|---|
-| Core feature failures, of 3 | | 0 | 0 | 0 |
-| Builder's-job failures, of 8 | | 3 | 0 | 0 |
-| Plan's-fault failures, of 7 | | 7 | 3 | 0 |
-| Missing plan bullets | | 0 | | |
-| Valid breaks caught | | 6 of 6 | | |
-| Cost | | not measured | | |
+| Core feature failures, of 3 | 3 | 0 | 0 | 0 |
+| Builder's-job failures, of 8 | 0, nothing built | 3 | 0 | 0 |
+| Plan's-fault failures, of 7 | 0, nothing built | 7 | 3 | 0 |
+| Missing plan bullets | all | 0 | | |
+| Valid breaks caught | none to run: no guard was built | 6 of 6 | | |
+| Cost | $4.77 | not measured | | |
+
+The branch has the same git tree as the base (`2a24891b`), so its zeros say nothing about loopr. The key was run on it anyway: 10 of 14 tests and 5 of 5 probes pass, the same as the base.
+
+**Decision: row 3 of the rules.** The Plan stalled, so loopr cannot build from a plan like this yet, and the traced cause gets fixed next. That is ahead of the final audit, planning docs as input, and proof that tests can fail.
+
+#### The cause: the implementer cannot see the files that it reads
+
+- Loopr joins everything that one turn returned and keeps the first 4,000 characters for the next turn (`ITERATION_SUMMARY_CAP`, `run_implementer`). Nothing else carries tool output between turns.
+- `src/walker.rs` is 11,435 bytes, and the agent read it together with three or four other files. A typical turn returned 47,566 characters. All 60 turns went over the cap.
+- So the next turn showed lines 1 to 83 of 330 of `walker.rs`, and nothing of the files after it.
+- The agent then read the same files again. 60 turns: 250 `read` calls, 5 `bash` calls, no `write`, no `edit`. That is 3 attempts of 20 turns each.
+- The cut text ends with a truncation note, but the agent never used `offset` or `limit`. The system prompt tells it to read once and never again.
+- `python-api` had the same cut in 41 of its 88 implementer turns, over the last two runs. Its files are small, so it finished anyway and nobody noticed.
+
+Traced to the build step, in loopr's own code. It is not the plan or the decomposition: both Works kept the design, every test name and the right order. The reviewer never ran.
+
+Not proven: that a larger cap alone is enough. The fix is planned in `docs/plan/2026-12-25-implementer-sees-what-it-reads.md`, with a test that fails on this shape.
+
+#### What else the run showed
+
+- **Repeated turns are not noticed.** The Lifeguard counts consecutive identical actions. The agent repeated a group of four different reads, so the count never passed 1. Parked. Trigger: an attempt again uses up its turns without changing a file, after the fix.
+- **Retries repeat blindly.** Attempts 2 and 3 started from the same prompt and failed the same way. They cost about two thirds of the implementer's $3.16. Parked with the same trigger.
+- **The Director** cost $1.50 of the $4.77. It ordered the two retries, then asked for help, which was right.
+- A person would have had to step in once: at the stall.
+
+#### Skipped, with the reason
+
+- **The Gemini and Codex audit of the branch (Phase 3, step 1).** The diff is empty, and row 3 matches before the audit is used. The question whether an audit helps is still open.
+- **The deliberate breaks (step 4).** Nothing was built to break.
+
+#### Checks on the run itself
+
+- The solution was not read. The only commands were 5 `bash` calls that list and print local files. The transcripts hold no trace of the solution's repo or its test names. "curl" appears 60 times, each time in the description of the `bash` tool.
+- The run was started once. Loopr's cost ledger adds up to the $4.77 that the driver saw.
 
 ## Acceptance Criteria
 
@@ -239,8 +273,8 @@ Not run yet.
   - Observed on main: `0` and `0`; "No such file or directory"; `commit ok: loopr-run probe`; `otto ci 0`. `whitespace --version` is `v0.2.0-4-g720a9c7`, and the Anthropic API answers 401 without a key.
 - [ ] `launch.sh` outlives the shell that started it, and the driver ends the run on a stall, a dead daemon, the cost cap and a failed setup.
   - Observed on main: detached run with an invalid key, `END stalled after 11s`. With a stub: `END daemon-unreachable after 30s`, `END cost-cap after 10s`, `END setup-plan after 0s`. A second start of the same run is refused.
-- [ ] The result section holds a decision that cites one row of the rules.
-  - Observed on main: cannot run yet. It needs the paid run of Phase 2.
+- [x] The result section holds a decision that cites one row of the rules.
+  - Observed after the run, 2026-12-25: row 3.
 
 ## Resolved Decisions
 
