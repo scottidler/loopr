@@ -76,6 +76,24 @@ Operator-recovery path: a `Stalled` Plan transitions back to `Active` via the Di
 
 Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.rs` (Layer 2), `tests/director_reconcile.rs::convergence_retry_exhaustion_stalls_plan_and_skips_on_restart` (end-to-end).
 
+## What a retry starts from
+
+`daemon/context/retry.rs`. The Work's newest Bundle (highest attempt number in `branch_name`) is selected once, and decides both the feedback and the carry:
+
+| Newest Bundle | Carry | Feedback |
+|---|---|---|
+| latest Review `ChangeRequested` | yes | the review's issues |
+| no Review | yes | "this work was never judged" |
+| latest Review `Accept`, not integrated | yes | accepted, but not integrated |
+| latest Review `Reject` | no | the reject reason |
+| `IntegrationFailed` | no | the failed validation `CheckRun`, else `Bundle.failure_reason` |
+| reviews unreadable, or `Rejected` with no Review row | no | `Bundle.verification` |
+| no `head_commit` | no | whatever the rows above say |
+
+- `Worktree::carry` runs in `spawn_blocking`, right after `Worktree::create`. `NotClean` blocks the Work with the reason; any other error starts clean, and the prompt says so.
+- `record_integration_failure` writes the integration error on an `IntegrationFailed` Bundle before the Work goes `Blocked`, so the retry can read it.
+- Log line: `info!("retry: newest Bundle selected", bundle_id, branch, bundle_status, carry)`.
+
 ## Operator intervention (Director Phase 2)
 
 `docs/design/2026-05-09-director-phase-2.md` wires three operator-facing mechanisms:

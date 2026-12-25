@@ -8,6 +8,7 @@
 //! - Scenario 2: reject -> recover -> success (one Work, FIFO).
 //! - Scenario 1: multi-Work DAG with dependency unblock (keyed stub).
 //! - Scenario 3: mid-DAG failure + recovery + downstream unblock (keyed).
+//! - Scenario 4: what a retry starts from, per outcome of the prior Bundle.
 //!
 //! The Director is wrapped in `FailureDirectorAwareLlm`, which inspects
 //! its state-summary prompt and emits `accept_bundle` for a Reviewed
@@ -18,6 +19,7 @@
 mod common;
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -28,7 +30,7 @@ use ipc::{MethodName, PROTOCOL_VERSION, PlanCreateResult};
 use llm::{LlmClient, LlmError, Message, MessageContent, MessageRole, ScriptedLlm, ToolCall, ToolSchema, Usage};
 use loopr::transport::IpcClient;
 
-use common::harness::spawn_test_daemon;
+use common::harness::{spawn_test_daemon, spawn_test_daemon_with_config};
 
 // ---------------------------------------------------------------------------
 // Scenario 2: reject -> recover -> success.
@@ -301,6 +303,249 @@ async fn mid_dag_failure_recovers_then_unblocks_downstream() {
     assert!(saw_recovered, "one Work should have recovered from a rejection");
     assert!(saw_clean, "the downstream Work should have a single clean Bundle");
     assert!(!load_ticks(&target, &plan_id).is_empty(), "expected at least one Tick");
+
+    daemon.shutdown().await.expect("shutdown");
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 4: what a retry starts from, per outcome of the prior Bundle.
+// ---------------------------------------------------------------------------
+
+const REVIEWER_CHANGES: &str = r#"{"kind":"change_requested","summary":"evidence is missing","reasons":[
+  {"severity":"error","file":"VERSION.md","message":"no run covers criterion 1"}]}"#;
+const PROPOSE_ONLY: &str = r#"[{"type":"propose_bundle","claims":["VERSION.md is right as it is"]}]"#;
+
+/// The user prompt of an attempt's first call and the worktree at that moment.
+#[derive(Clone, Debug)]
+struct AttemptStart {
+    prompt: String,
+    git_status: String,
+    base: String,
+}
+
+/// Records each implementer call before it is answered. With `advance_base` it
+/// commits `sibling.txt` to the target during attempt 1, so attempt 2 gets an
+/// advanced base.
+#[derive(Clone)]
+struct RetryProbeLlm {
+    inner: FailureDirectorAwareLlm,
+    attempts: Arc<Mutex<Vec<AttemptStart>>>,
+    advance_base: bool,
+}
+
+impl RetryProbeLlm {
+    fn new(stub: ScriptedLlm, advance_base: bool) -> Self {
+        Self {
+            inner: FailureDirectorAwareLlm::new(stub),
+            attempts: Arc::default(),
+            advance_base,
+        }
+    }
+
+    fn attempt(&self, n: usize) -> AttemptStart {
+        self.attempts.lock().unwrap()[n - 1].clone()
+    }
+}
+
+impl LlmClient for RetryProbeLlm {
+    async fn complete_with_tool(
+        &self,
+        system: &str,
+        user: &str,
+        tool: ToolSchema,
+        model: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        self.inner.complete_with_tool(system, user, tool, model).await
+    }
+
+    async fn complete_free(
+        &self,
+        system: &str,
+        messages: &[Message],
+        model: Option<&str>,
+    ) -> Result<(String, Usage), LlmError> {
+        if let Some(MessageContent::Text { text }) = messages.first().and_then(|m| m.content.first())
+            && let Some(path) = text.lines().find_map(|l| l.strip_prefix("Worktree: "))
+        {
+            let path = Path::new(path);
+            let mut attempts = self.attempts.lock().unwrap();
+            attempts.push(AttemptStart {
+                prompt: text.clone(),
+                git_status: git(path, &["status", "--porcelain", "--untracked-files=all"]),
+                base: git(path, &["rev-parse", "HEAD"]),
+            });
+            if self.advance_base && attempts.len() == 1 {
+                // `<target>/.loopr/worktrees/<attempt>`
+                let target = path.ancestors().nth(3).expect("target of a worktree");
+                std::fs::write(target.join("sibling.txt"), "sibling\n").unwrap();
+                git(target, &["add", "sibling.txt"]);
+                git(target, &["commit", "-q", "-m", "sibling"]);
+            }
+        }
+        self.inner.complete_free(system, messages, model).await
+    }
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .expect("git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+}
+
+/// Run a one-Work Plan over the scripted implementer and reviewer replies
+/// until its Tick. Returns the probe, the daemon, and the Bundles by attempt.
+async fn run_retry_scenario(
+    replies: &[&str],
+    advance_base: bool,
+    customize: impl FnOnce(&mut loopr::config::Config),
+) -> (RetryProbeLlm, common::harness::TestDaemon<RetryProbeLlm>, Vec<Bundle>) {
+    let stub = ScriptedLlm::new();
+    stub.queue_tool(Ok(one_work_decomposition()));
+    for reply in replies {
+        stub.queue_free(Ok(reply.to_string()));
+    }
+    let probe = RetryProbeLlm::new(stub, advance_base);
+    let daemon = spawn_test_daemon_with_config(probe.clone(), customize)
+        .await
+        .expect("spawn_test_daemon");
+    let target = daemon.target().to_path_buf();
+    let plan_id = create_plan(&daemon, "Add a VERSION.md file to the repo root").await;
+    wait_for_tick(&target, &plan_id, Duration::from_secs(30))
+        .await
+        .expect("the retry reached a Tick");
+    let work = load_works(&target, &plan_id).remove(0);
+    let mut bundles = load_bundles(&target, work.id.as_ref());
+    bundles.sort_by_key(|b| worktree::parse_branch(&b.branch_name).expect("bundle branch").1);
+    (probe, daemon, bundles)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn change_requested_retry_carries_the_rejected_work() {
+    let write = write_version_bundle();
+    // Attempt 2 proposes and edits nothing.
+    let replies = [write.as_str(), REVIEWER_CHANGES, PROPOSE_ONLY, REVIEWER_ACCEPT];
+    let (probe, daemon, bundles) = run_retry_scenario(&replies, true, |_| {}).await;
+    let target = daemon.target().to_path_buf();
+
+    let first = probe.attempt(1);
+    assert_eq!(first.git_status, "");
+    assert!(!first.prompt.contains("Prior Attempt's Work") && !first.prompt.contains("Prior Bundle"));
+
+    let second = probe.attempt(2);
+    assert_ne!(second.base, first.base, "attempt 2 starts from the advanced base");
+    assert_eq!(
+        second.git_status, "?? VERSION.md",
+        "attempt 1's file is there, uncommitted"
+    );
+    assert!(second.prompt.contains("evidence is missing") && second.prompt.contains("no run covers criterion 1"));
+    let carried = format!(
+        "The changes of Bundle {} are in this worktree, not committed yet:\n- VERSION.md\n",
+        bundles[0].id
+    );
+    assert!(second.prompt.contains(&carried), "{}", second.prompt);
+
+    assert_eq!(bundles.len(), 2);
+    assert_eq!(bundles[1].status, BundleStatus::Merged);
+    assert_eq!(bundles[1].base_commit.as_deref(), Some(second.base.as_str()));
+    let head = bundles[1].head_commit.clone().expect("head_commit");
+    assert_eq!(
+        git(&target, &["diff", "--name-status", &second.base, &head]),
+        "A\tVERSION.md",
+        "the full diff against the current base, and nothing of the sibling"
+    );
+    assert_eq!(git(&target, &["show", &format!("{head}:VERSION.md")]), "v1");
+
+    daemon.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reject_retry_starts_from_the_base() {
+    let write = write_version_bundle();
+    let replies = [write.as_str(), REVIEWER_REJECT, write.as_str(), REVIEWER_ACCEPT];
+    let (probe, daemon, bundles) = run_retry_scenario(&replies, true, |_| {}).await;
+
+    let second = probe.attempt(2);
+    assert_eq!(second.git_status, "", "attempt 2's worktree equals its base");
+    assert!(second.prompt.contains("first attempt rejected on purpose"));
+    assert!(second.prompt.contains(&format!(
+        "The changes of Bundle {} are NOT in this worktree.",
+        bundles[0].id
+    )));
+
+    daemon.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn integration_failure_retry_reads_the_failed_validation_not_the_older_review() {
+    let write = write_version_bundle();
+    let write_v2 = write.replace("v1", "v2");
+    let replies = [
+        write.as_str(),
+        REVIEWER_CHANGES,
+        PROPOSE_ONLY,
+        REVIEWER_ACCEPT,
+        write_v2.as_str(),
+        REVIEWER_ACCEPT,
+    ];
+    let validation = "echo validation-marker; grep -q v2 VERSION.md";
+    let (probe, daemon, bundles) = run_retry_scenario(&replies, false, |config| {
+        config.integrator.validation_commands = vec![validation.to_string()];
+    })
+    .await;
+
+    assert_eq!(bundles[0].status, BundleStatus::Rejected);
+    assert_eq!(bundles[1].status, BundleStatus::IntegrationFailed);
+    match &bundles[1].failure_reason {
+        Some(domain::FailureReason::Other(reason)) => assert!(reason.contains(validation), "{reason}"),
+        other => panic!("the integration error must be recorded, got {other:?}"),
+    }
+
+    let third = probe.attempt(3);
+    assert_eq!(third.git_status, "", "a Bundle that failed integration is not carried");
+    assert!(third.prompt.contains("They failed at integration"), "{}", third.prompt);
+    let fact = format!("the validation command `{validation}` exited 1");
+    assert!(third.prompt.contains(&fact), "{}", third.prompt);
+    assert!(third.prompt.contains("validation-marker\n"), "{}", third.prompt);
+    assert!(!third.prompt.contains("evidence is missing"), "{}", third.prompt);
+
+    daemon.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unjudged_work_is_carried_and_the_retry_is_told() {
+    let write = write_version_bundle();
+    // With no re-prompt left, an unreadable verdict makes the reviewer
+    // escalate, and it writes no Review.
+    let replies = [write.as_str(), "not a verdict", PROPOSE_ONLY, REVIEWER_ACCEPT];
+    let (probe, daemon, bundles) = run_retry_scenario(&replies, false, |config| {
+        config.agents.reviewer.max_requeries = 0;
+    })
+    .await;
+    let target = daemon.target().to_path_buf();
+    assert!(
+        load_reviews(&target, bundles[0].work_id.as_ref())
+            .iter()
+            .all(|r| r.bundle_id != bundles[0].id),
+        "the first Bundle has no Review"
+    );
+
+    let second = probe.attempt(2);
+    assert_eq!(second.git_status, "?? VERSION.md");
+    assert!(
+        second.prompt.contains("This work was never judged"),
+        "{}",
+        second.prompt
+    );
+    assert_eq!(bundles[1].status, BundleStatus::Merged);
 
     daemon.shutdown().await.expect("shutdown");
 }

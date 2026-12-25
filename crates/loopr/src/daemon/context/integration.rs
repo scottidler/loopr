@@ -223,9 +223,11 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 let _ = bundle; // bundle was previously re-fetched here for the inline summary
                 let _ = work;
             }
-            Err(IntegrationError::ValidationFailed {
-                ref command, exit_code, ..
-            }) => {
+            Err(
+                ref e @ IntegrationError::ValidationFailed {
+                    ref command, exit_code, ..
+                },
+            ) => {
                 // Bundles are already IntegrationFailed (integrate() called
                 // fail_all_without_reset before returning). Only Work needs
                 // a state change here.
@@ -234,6 +236,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                     exit_code = ?exit_code,
                     "post-merge validation failed; marking Work Blocked"
                 );
+                self.record_integration_failure(&bundle.id, &e.to_string()).await;
                 let _ = transition_and_persist_work(
                     &*self.summary_fanout,
                     &mut work,
@@ -247,6 +250,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             }
             Err(e) => {
                 error!(error = %e, "integrator terminal; marking Work Blocked");
+                // Before the Work goes Blocked: the retry reads it.
+                self.record_integration_failure(&bundle.id, &e.to_string()).await;
                 // One-step via the Phase 1 InReview -> Blocked override.
                 let _ = transition_and_persist_work(
                     &*self.summary_fanout,

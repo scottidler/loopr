@@ -848,10 +848,15 @@ pub fn render_review_feedback(review: &Review) -> Option<String> {
     if summary.is_empty() && review.reasons.is_empty() {
         return None;
     }
+    let outcome = match review.verdict {
+        Verdict::Accept { .. } => "Reviewer accepted this work",
+        Verdict::ChangeRequested { .. } => "Reviewer requested changes",
+        Verdict::Reject { .. } => "Reviewer rejected this approach",
+    };
     let mut out = if summary.is_empty() {
-        format!("Reviewer requested changes (round {})", review.round)
+        format!("{outcome} (round {})", review.round)
     } else {
-        format!("Reviewer requested changes (round {}): {summary}", review.round)
+        format!("{outcome} (round {}): {summary}", review.round)
     };
     let shown = review.reasons.len().min(REJECTION_REASONS_CAP);
     for issue in review.reasons.iter().take(shown) {

@@ -9,6 +9,7 @@
 //! `BundlesStore::create`. Keeping dispatch store-free makes it
 //! testable without a full taskstore.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -173,6 +174,13 @@ pub async fn dispatch_action<T: ToolExecutor>(
         }
         AgentAction::ProposeBundle { claims } => propose_bundle(worktree, &work.files, claims, commit_ctx).await,
         AgentAction::Done { message } => {
+            if let Some(reason) = done_refusal(worktree, &work.files).await? {
+                warn!(%reason, "dispatch: done refused");
+                return Ok(ActionResult::Error(format!(
+                    "`done` refused: {reason}. `done` means this Work needs no change at all. \
+                     Use `propose_bundle` to submit the changes in this worktree"
+                )));
+            }
             // Finding 5: a noop (`Done`) bundle must give the reviewer
             // evidence to judge "no code needed". Carry the Work's scope
             // as `paths` (the files the reviewer reads) and the operator
@@ -195,9 +203,61 @@ pub async fn dispatch_action<T: ToolExecutor>(
     }
 }
 
+/// Why `done` must be refused, or `None` when the worktree holds no work. A
+/// `done` Bundle is empty whatever the tree holds, so accepting it here would
+/// hide the work that is in the tree.
+///
+/// A Work with no declared scope is not judged on other dirty paths: test
+/// artifacts would make an honest no-op impossible.
+#[instrument(
+    level = "debug",
+    skip_all,
+    fields(work_id = %worktree.work_id(), carried = worktree.carried_paths().len()),
+    err,
+)]
+async fn done_refusal(worktree: &Worktree, scope_files: &[String]) -> Result<Option<String>, DispatchError> {
+    // Empty base sha: test-only construction.
+    if !worktree.sha().is_empty() && rev_parse_head(worktree.path()).await? != worktree.sha() {
+        return Ok(Some("this branch has commits beyond its base".to_string()));
+    }
+    let dirty = git_status_porcelain(worktree.path()).await?;
+    if !scope_files.is_empty() {
+        let (in_scope, _) = scope::partition_by_scope(&dirty, scope_files);
+        if !in_scope.is_empty() {
+            return Ok(Some(format!(
+                "this Work's files have uncommitted changes: {in_scope:?}"
+            )));
+        }
+    }
+    let left = carried_paths_left(worktree, &dirty).await?;
+    if !left.is_empty() {
+        return Ok(Some(format!("the prior attempt's work is still in the tree: {left:?}")));
+    }
+    Ok(None)
+}
+
+/// Carried paths that still differ from the base. HEAD is the base here.
+///
+/// `git status` does not list a carried new file that the current base ignores,
+/// so a carried path that is on disk and not tracked also counts.
+async fn carried_paths_left(worktree: &Worktree, dirty: &[String]) -> Result<Vec<String>, DispatchError> {
+    if worktree.carried_paths().is_empty() {
+        return Ok(Vec::new());
+    }
+    let tracked = git_tracked_files(worktree.path()).await?;
+    Ok(worktree
+        .carried_paths()
+        .iter()
+        .filter(|path| {
+            dirty.contains(path) || (!tracked.contains(*path) && worktree.path().join(path).symlink_metadata().is_ok())
+        })
+        .cloned()
+        .collect())
+}
+
 /// Stage and commit only the dirty paths matching the Work's scope.
 ///
-/// Pipeline: `git status --porcelain --untracked-files=all` -> partition
+/// Pipeline: `git status --porcelain -z --untracked-files=all` -> partition
 /// against `scope_files` (with `.loopr/` always filtered to out-of-scope) ->
 /// `git commit --only -- <in_scope...>`. `--only` snapshots the working-tree
 /// contents of the listed paths into the commit, ignoring any other staged
@@ -384,13 +444,23 @@ async fn propose_bundle(
     // Finding 1: a propose with no new commits leaves HEAD at the
     // worktree BASE sha. Capturing that as `head_commit` would have the
     // reviewer review the base commit's foreign diff against this Work's
-    // ACs. Reject instead (the implementer must commit first or emit
-    // `done`). Skip when the base sha is empty (test-only construction
-    // with a fabricated worktree).
+    // ACs. Reject instead (the implementer must commit first). Skip when
+    // the base sha is empty (test-only construction with a fabricated
+    // worktree).
     if !worktree.sha().is_empty() && head_commit.as_deref() == Some(worktree.sha()) {
         warn!("propose_bundle: HEAD == base sha; no commits to propose");
         return Ok(ActionResult::Error(
-            "no commits to propose; commit your changes first or emit `done` with a reason".to_string(),
+            "no commits to propose: this worktree holds no in-scope change. Make the change first, \
+             or emit `need_help` with the reason if there is nothing to change"
+                .to_string(),
+        ));
+    }
+    if !worktree.sha().is_empty() && !has_net_diff(worktree.path(), worktree.sha()).await? {
+        warn!("propose_bundle: commits make no net change against the base; refusing an empty Bundle");
+        return Ok(ActionResult::Error(
+            "nothing to propose: your commits make no net change against the base. Make the change first, \
+             or emit `need_help` with the reason if there is nothing to change"
+                .to_string(),
         ));
     }
     let loc_changed = compute_loc_changed(worktree.path(), worktree.sha()).await.ok();
@@ -498,7 +568,36 @@ async fn propose_bundle(
 /// visible without paying the patch-id compute cost.
 const PATCH_ID_OVERSIZE_CAP: usize = 1024 * 1024;
 
-/// Run `git status --porcelain --untracked-files=all` and parse the
+/// Whether HEAD's tree differs from the base's. Trees and not commit ids: a
+/// commit plus its revert moves HEAD and changes nothing.
+#[instrument(level = "trace", skip_all, fields(path = %path.display(), base_sha = base_sha), err)]
+pub(crate) async fn has_net_diff(path: &Path, base_sha: &str) -> Result<bool, DispatchError> {
+    let base_tree = format!("{base_sha}^{{tree}}");
+    Ok(rev_parse(path, &base_tree).await? != rev_parse(path, "HEAD^{tree}").await?)
+}
+
+/// Every path in the index, raw.
+#[instrument(level = "trace", skip_all, fields(path = %path.display()), err)]
+async fn git_tracked_files(path: &Path) -> Result<HashSet<String>, DispatchError> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["ls-files", "-z"])
+        .output()
+        .await?;
+    if !output.status.success() {
+        return Err(DispatchError::Git(format!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .split_terminator('\0')
+        .map(str::to_string)
+        .collect())
+}
+
+/// Run `git status --porcelain -z --untracked-files=all` and parse the
 /// result via `scope::parse_porcelain_status`. The `-uall` flag is
 /// load-bearing: without it, untracked directories collapse into a
 /// single `?? new_dir/` entry that exact-path scope matching cannot
@@ -508,7 +607,7 @@ pub(crate) async fn git_status_porcelain(path: &Path) -> Result<Vec<String>, Dis
     let output = Command::new("git")
         .arg("-C")
         .arg(path)
-        .args(["status", "--porcelain", "--untracked-files=all"])
+        .args(["status", "--porcelain", "-z", "--untracked-files=all"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -523,7 +622,7 @@ pub(crate) async fn git_status_porcelain(path: &Path) -> Result<Vec<String>, Dis
     Ok(scope::parse_porcelain_status(&text))
 }
 
-/// Run `git diff --name-only <base_sha>..HEAD`. Used by `propose_bundle`
+/// Run `git diff --name-only -z <base_sha>..HEAD`. Used by `propose_bundle`
 /// to populate `bundle.paths` with the canonical set of paths the
 /// branch touched across all of the implementer's commits, not just
 /// the final staging step.
@@ -533,7 +632,7 @@ pub(crate) async fn git_diff_name_only(path: &Path, base_sha: &str) -> Result<Ve
     let output = Command::new("git")
         .arg("-C")
         .arg(path)
-        .args(["diff", "--name-only", &spec])
+        .args(["diff", "--name-only", "-z", &spec])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -545,8 +644,7 @@ pub(crate) async fn git_diff_name_only(path: &Path, base_sha: &str) -> Result<Ve
         )));
     }
     Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|s| !s.is_empty())
+        .split_terminator('\0')
         .map(str::to_string)
         .collect())
 }
@@ -670,17 +768,21 @@ async fn git_patch_id(
     Ok((patch_id, diff_bytes))
 }
 
-#[instrument(level = "trace", skip_all, fields(path = %path.display()), err)]
 async fn rev_parse_head(path: &Path) -> Result<String, DispatchError> {
+    rev_parse(path, "HEAD").await
+}
+
+#[instrument(level = "trace", skip_all, fields(path = %path.display(), rev = rev), err)]
+async fn rev_parse(path: &Path, rev: &str) -> Result<String, DispatchError> {
     let output = Command::new("git")
         .arg("-C")
         .arg(path)
-        .args(["rev-parse", "HEAD"])
+        .args(["rev-parse", "--verify", rev])
         .output()
         .await?;
     if !output.status.success() {
         return Err(DispatchError::Git(format!(
-            "git rev-parse HEAD failed: {}",
+            "git rev-parse {rev} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         )));
     }

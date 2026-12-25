@@ -304,6 +304,37 @@ async fn force_propose_fires_at_iteration_cap() {
 }
 
 #[tokio::test]
+async fn force_propose_with_an_empty_net_diff_escalates_and_persists_nothing() {
+    for revert in [false, true] {
+        let (_dir, repo, base) = init_repo();
+        let mut work = make_work();
+        work.files = vec!["README.md".to_string()];
+        let wt = fake_worktree(&repo, &base, work.id.clone());
+        std::fs::write(wt.path().join("stray.txt"), "out of scope\n").unwrap();
+        if revert {
+            std::fs::write(wt.path().join("README.md"), "changed\n").unwrap();
+            run(wt.path(), &["commit", "-q", "-am", "work", "--no-gpg-sign"]);
+            run(wt.path(), &["revert", "--no-edit", "HEAD"]);
+        }
+        let config = ImplementerConfig {
+            max_iterations: 1,
+            ..ImplementerConfig::default()
+        };
+        let llm = FakeLlm::repeating(r#"[{"type":"run_tool","tool":"echo","input":{}}]"#.to_string());
+        let deps = make_deps(llm, config);
+
+        match run_implementer(&work, &wt, &deps).await.unwrap_err() {
+            ImplementerError::EscalationNeeded(reason) => assert!(
+                reason.contains("no in-scope change against the base") && reason.contains("stray.txt"),
+                "revert={revert}: {reason}"
+            ),
+            other => panic!("expected EscalationNeeded, got {other:?}"),
+        }
+        assert!(deps.bundles.persisted.lock().unwrap().is_empty(), "revert={revert}");
+    }
+}
+
+#[tokio::test]
 async fn garbage_output_escalates_via_lifeguard() {
     // LLM returns unparseable junk forever. Each iteration burns its
     // requery budget and records a parse failure. Escalation fires

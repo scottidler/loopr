@@ -1,8 +1,8 @@
-//! Filter `git status --porcelain` output by Work scope.
+//! Filter `git status --porcelain -z` output by Work scope.
 //!
 //! Two functions:
 //! - `parse_porcelain_status`: porcelain text into a flat list of file paths.
-//!   Renames and copies (`R old -> new`, `C old -> new`) emit BOTH paths so
+//!   Renames and copies emit BOTH paths so
 //!   `partition_by_scope` can evaluate scope membership for each side.
 //! - `partition_by_scope`: split a dirty-file list into (in_scope,
 //!   out_of_scope) with `LOOPR_ARTIFACTS` always filtered to out_of_scope
@@ -11,7 +11,7 @@
 //! Ported from v4's `agents/executor/action/scope.rs` with two changes:
 //! `LOOPR_ARTIFACTS` is `[".loopr/"]` (v5 puts every orchestrator
 //! artifact under one directory); `parse_porcelain_status` emits both
-//! sides of an `R`/`C` line instead of only the destination.
+//! sides of an `R`/`C` entry instead of only the destination.
 
 const LOOPR_ARTIFACTS: &[&str] = &[".loopr/"];
 
@@ -94,32 +94,27 @@ pub fn out_of_scope_paths(paths: &[String], scope_files: &[String]) -> Vec<Strin
         .collect()
 }
 
-/// Parse `git status --porcelain` output into a flat list of file paths.
-/// Handles status prefixes (M, A, D, ??, R, C) and quoted paths.
+/// Parse `git status --porcelain -z` output into a flat list of file paths.
+/// With `-z` git prints every path raw, so a path with a space or a non-ASCII
+/// character compares equal to a scope entry and to a carried path.
 ///
-/// Renames (`R  old -> new`) and copies (`C  old -> new`) emit BOTH the
-/// old and new path. v4 only emitted the destination, which works under
-/// `git add -A` but loses the source-side under explicit
-/// `git commit --only -- <paths>`: if scope omits the source path, the
-/// rename's deletion side never lands.
+/// Each entry is `XY path`, NUL-terminated. A rename or copy is followed by one
+/// more field with the source path; both are emitted, old before new. v4 only
+/// emitted the destination, which loses the source side under `git commit
+/// --only -- <paths>`: the rename's deletion never lands.
 pub fn parse_porcelain_status(output: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for line in output.lines() {
-        // Format: "XY filename" or "XY old -> new"
-        let Some(rest) = line.get(3..) else { continue };
-        let prefix = line.get(..2).unwrap_or("");
-        let is_rename_or_copy = prefix.starts_with('R') || prefix.starts_with('C');
-        if is_rename_or_copy && rest.contains(" -> ") {
-            let mut parts = rest.splitn(2, " -> ");
-            if let Some(old) = parts.next() {
-                out.push(old.trim_matches('"').to_string());
-            }
-            if let Some(new) = parts.next() {
-                out.push(new.trim_matches('"').to_string());
-            }
-        } else {
-            out.push(rest.trim_matches('"').to_string());
+    let mut fields = output.split_terminator('\0');
+    while let Some(entry) = fields.next() {
+        let (Some(status), Some(path)) = (entry.get(..2), entry.get(3..)) else {
+            continue;
+        };
+        if status.contains(['R', 'C'])
+            && let Some(source) = fields.next()
+        {
+            out.push(source.to_string());
         }
+        out.push(path.to_string());
     }
     out
 }

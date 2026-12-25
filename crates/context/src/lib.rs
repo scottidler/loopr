@@ -93,12 +93,34 @@ impl AssembledContext {
 }
 
 /// Cross-iteration state the Implementer carries. Populated by the
-/// reactor on a retry: if the prior Bundle was rejected, the
-/// reason is threaded through so the LLM sees why.
+/// reactor on a retry from the Work's newest Bundle; both fields are
+/// `None` on a first attempt.
 #[derive(Debug, Clone, Default)]
 pub struct StateSummary {
+    /// Why the newest Bundle did not become a Tick.
     pub rejected_bundle_reason: Option<String>,
+    /// What happened to that Bundle's changes.
+    pub prior_work: Option<PriorWork>,
 }
+
+/// The newest Bundle's changes, as the retry's worktree holds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorWork {
+    pub bundle_id: String,
+    pub state: PriorWorkState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PriorWorkState {
+    /// The changes are in the worktree, uncommitted. Paths are repo-relative
+    /// and include deleted files.
+    Carried { paths: Vec<String> },
+    /// The worktree equals its base, for this reason (one full sentence).
+    NotCarried { reason: String },
+}
+
+/// Maximum carried paths listed in a prompt; the rest are counted.
+pub const CARRIED_PATHS_CAP: usize = 100;
 
 /// Per-iteration summary. `actions_summary` is capped at
 /// `ITERATION_SUMMARY_CAP` chars (4000) to prevent context blow-up

@@ -24,6 +24,14 @@ Ralph Wiggum loops per role. The execute stages of the pipeline. Prompt assembly
 
 A Ralph loop here takes a typed input, uses injected trait impls for side-effects, and returns a typed output. If a function is making orchestration decisions ("also spawn a reviewer", "escalate to director"), pull that into the driver in `loopr` and emit an event instead.
 
+## No empty Bundle
+
+An empty Bundle becomes the Work's newest one and hides the work of an earlier attempt from the next retry. So:
+
+- `done` returns `ActionResult::Error` when the branch is ahead of its base, when a declared-scope path is dirty, or when a carried path still differs from the base (`dispatch::done_refusal`). Other dirty paths do not count: they can be test artifacts.
+- `propose_bundle` returns `ActionResult::Error`, and `force_propose` escalates, when HEAD's tree equals the base's tree.
+- Paths come from git with `-z`, so they are raw. Never compare a path against git output that was read without it.
+
 ## System-prompt cache locality
 
 The Anthropic prompt-cache (Phase 4 of `docs/design/2026-04-25-tier1-cleanup.md`) attaches `cache_control: { "type": "ephemeral" }` to the system block at every LLM call. The cache hits when the system prompt is **byte-stable** across calls, so:

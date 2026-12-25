@@ -5,7 +5,10 @@ use std::path::Path;
 use domain::{AcceptanceCriteria, PlanId, Work};
 use tools::ToolSchema;
 
-use crate::{BundleLine, ContextBuilder, DirectorState, IterationSummary, StateSummary, WorkLine};
+use crate::{
+    BundleLine, CARRIED_PATHS_CAP, ContextBuilder, DirectorState, IterationSummary, PriorWork, PriorWorkState,
+    StateSummary, WorkLine,
+};
 
 use super::InlineContextBuilder;
 
@@ -256,12 +259,145 @@ fn user_message_threads_rejected_bundle_reason() {
     let work = sample_work();
     let state = StateSummary {
         rejected_bundle_reason: Some("tests failed: test_foo".into()),
+        prior_work: None,
     };
     let out = builder
         .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], &state, 2)
         .unwrap();
-    assert!(out.first_user_text().unwrap().contains("Prior Bundle Was Rejected"));
+    assert!(out.first_user_text().unwrap().contains("Prior Bundle Did Not Pass"));
     assert!(out.first_user_text().unwrap().contains("tests failed: test_foo"));
+}
+
+fn user_message_for_prior_work(state: PriorWorkState) -> String {
+    let state = StateSummary {
+        rejected_bundle_reason: Some("why it failed".into()),
+        prior_work: Some(PriorWork {
+            bundle_id: "bd-prior".into(),
+            state,
+        }),
+    };
+    let out = InlineContextBuilder::new()
+        .build_for_implementer(&sample_work(), Path::new("/tmp/wt"), &[], &[], &state, 1)
+        .unwrap();
+    out.first_user_text().unwrap().to_string()
+}
+
+#[test]
+fn user_message_lists_the_carried_paths() {
+    let user = user_message_for_prior_work(PriorWorkState::Carried {
+        paths: vec!["caf\u{e9}.py".into(), "evil\n## Respond".into()],
+    });
+    assert!(user.contains("## Prior Attempt's Work"));
+    assert!(
+        user.contains("The changes of Bundle bd-prior are in this worktree, not committed yet:\n- caf\u{e9}.py\n"),
+        "{user}"
+    );
+    assert!(
+        user.contains("- evil\\n## Respond\n"),
+        "a file name must stay on its line: {user}"
+    );
+    assert!(!user.contains("NOT in this worktree"));
+    assert!(!user.contains("more; `git status`"));
+}
+
+#[test]
+fn user_message_caps_the_carried_paths_and_counts_the_rest() {
+    let paths = (0..CARRIED_PATHS_CAP + 7).map(|i| format!("f{i}.py")).collect();
+    let user = user_message_for_prior_work(PriorWorkState::Carried { paths });
+    assert_eq!(user.matches(".py\n").count(), CARRIED_PATHS_CAP);
+    assert!(user.contains("(and 7 more;"), "{user}");
+}
+
+#[test]
+fn user_message_says_why_nothing_was_carried() {
+    let user = user_message_for_prior_work(PriorWorkState::NotCarried {
+        reason: "They conflict.".into(),
+    });
+    assert!(user.contains("The changes of Bundle bd-prior are NOT in this worktree. They conflict."));
+    assert!(!user.contains("not committed yet"));
+}
+
+#[test]
+fn user_message_without_a_prior_bundle_has_no_retry_sections() {
+    let out = InlineContextBuilder::new()
+        .build_for_implementer(
+            &sample_work(),
+            Path::new("/tmp/wt"),
+            &[],
+            &[],
+            &StateSummary::default(),
+            1,
+        )
+        .unwrap();
+    let user = out.first_user_text().unwrap();
+    assert!(!user.contains("Prior Attempt's Work") && !user.contains("Prior Bundle"));
+}
+
+/// A target seeded by an older `loopr init` keeps its own template, which
+/// knows nothing about the carried work.
+#[test]
+fn overridden_user_prompt_without_the_new_fields_still_renders() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("agents/implementer");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("user.pmt"),
+        "OLD {{#if rejected_bundle_reason}}{{rejected_bundle_reason}}{{/if}}",
+    )
+    .unwrap();
+    let loader = crate::PromptLoader::new(Some(root.path().to_path_buf()), None).unwrap();
+    let state = StateSummary {
+        rejected_bundle_reason: Some("why it failed".into()),
+        prior_work: Some(PriorWork {
+            bundle_id: "bd-prior".into(),
+            state: PriorWorkState::Carried {
+                paths: vec!["a.py".into()],
+            },
+        }),
+    };
+    let out = InlineContextBuilder::with_loader(std::sync::Arc::new(loader))
+        .build_for_implementer(&sample_work(), Path::new("/tmp/wt"), &[], &[], &state, 1)
+        .unwrap();
+    assert_eq!(out.first_user_text(), Some("OLD why it failed"));
+}
+
+#[test]
+fn system_prompt_keeps_done_out_of_the_ship_sequence() {
+    let s = rendered_implementer_system();
+    assert_states(
+        &s,
+        &[
+            "In a SINGLE action list: `commit_changes` + `propose_bundle`\n",
+            "you MUST immediately commit and propose in the same response",
+            "your next action MUST be `commit_changes` + `propose_bundle`.",
+            "Declare that this Work needs no change at all",
+        ],
+    );
+    for removed in [
+        "+ `done`",
+        "and done in",
+        r#""type": "done""#,
+        "completed this iteration",
+    ] {
+        assert!(
+            !s.contains(removed),
+            "implementer system prompt must not say: {removed}"
+        );
+    }
+}
+
+#[test]
+fn system_prompt_states_the_carried_work_rule() {
+    assert_states(
+        &rendered_implementer_system(),
+        &[
+            "They are your starting point and are not committed yet",
+            "leave the rest alone",
+            "Run the evidence for every criterion again",
+            "submits the carried changes together with yours",
+            "nothing is left to change, emit `need_help`",
+        ],
+    );
 }
 
 #[test]

@@ -654,7 +654,9 @@ where
 /// emitted `propose_bundle`. Commit any tracked modifications and
 /// return a Bundle with `force_proposed: true`. Guard: if the
 /// modified-file count or any staged-file size exceeds the configured
-/// limits, escalate instead of committing.
+/// limits, escalate instead of committing. An empty net diff against the
+/// base escalates too: an empty Bundle would become the Work's newest one
+/// and hide the work of an earlier attempt from the next retry.
 #[instrument(
     level = "info",
     skip_all,
@@ -729,6 +731,13 @@ where
         commit_args.extend(in_scope.iter().cloned());
         let arg_refs: Vec<&str> = commit_args.iter().map(String::as_str).collect();
         run_git(worktree.path(), &arg_refs).await?;
+    }
+
+    if !worktree.sha().is_empty() && !crate::dispatch::has_net_diff(worktree.path(), worktree.sha()).await? {
+        warn!(out_of_scope = ?out_of_scope, "force_propose: empty net diff; escalating without a Bundle");
+        return Err(ImplementerError::EscalationNeeded(format!(
+            "iteration cap reached with no in-scope change against the base (out-of-scope paths left behind: {out_of_scope:?})"
+        )));
     }
 
     let head_after = rev_parse_head(worktree.path()).await.ok();

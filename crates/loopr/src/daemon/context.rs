@@ -21,8 +21,7 @@ use uuid::Uuid;
 
 use agents::{
     CheckRunner, Deps, DirectorConfig, DirectorStatusSnapshot, ImplementerConfig, ImplementerError,
-    ProductionCheckRunner, RealTools, ReviewerConfig, ReviewerDeps, ReviewerError, render_review_feedback,
-    run_implementer, run_reviewer,
+    ProductionCheckRunner, RealTools, ReviewerConfig, ReviewerDeps, ReviewerError, run_implementer, run_reviewer,
 };
 use context::{InlineContextBuilder, StateSummary};
 use domain::{Bundle, BundleId, BundleStatus, FailureReason, PlanId, Role, Verdict, Work, WorkId, WorkStatus};
@@ -687,6 +686,37 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             }
         };
 
+        // A retry learns from the Work's newest Bundle: why it did not pass,
+        // and its changes. A first attempt has neither.
+        let (worktree, state) = match self.retry_plan(&work.id).await {
+            None => (worktree, StateSummary::default()),
+            Some(plan) => match self.carry_prior_work(worktree, &plan).await {
+                Ok((worktree, prior_work)) => (
+                    worktree,
+                    StateSummary {
+                        rejected_bundle_reason: plan.feedback,
+                        prior_work: Some(prior_work),
+                    },
+                ),
+                Err(reason) => {
+                    error!(%reason, "prior work left the worktree unusable; marking Work Blocked");
+                    work.failure_reason = Some(FailureReason::Other(reason.clone()));
+                    work.blocked_reason = Some(reason);
+                    let _ = transition_and_persist_work(
+                        &*self.summary_fanout,
+                        &mut work,
+                        WorkStatus::Blocked,
+                        Role::Reactor,
+                        false,
+                        &self.snapshot,
+                    )
+                    .await;
+                    self.wake_director(&work.parent_id).await;
+                    return;
+                }
+            },
+        };
+
         let tools = RealTools::new(
             self.router.clone(),
             self.sandbox,
@@ -696,46 +726,6 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         );
         let tool_schemas = ::tools::all_schemas();
 
-        // F8/bullet 8: thread the most-recent Rejected Bundle's reviewer
-        // feedback into the retry Implementer's StateSummary so it learns WHY
-        // the prior bundle was rejected. Pre-fix this was hardcoded
-        // `StateSummary::default()`, severing the doom-loop feedback channel.
-        //
-        // Phase 11: the feedback is assembled from the persisted `Review`'s
-        // STRUCTURED reasons (capped), not the one-line `Bundle.verification`
-        // string. The full Review stays on disk; the prompt gets the issue
-        // list. Fall back to the verification one-liner only when no Review is
-        // on record (pre-Phase-11 rows or a crash between the two writes).
-        let rejected_bundle_reason = match self.store.bundles().list_by_work_id(&work.id).await {
-            Ok(bundles) => {
-                let latest_rejected = bundles
-                    .into_iter()
-                    .filter(|b| b.status == BundleStatus::Rejected)
-                    .max_by_key(|b| b.updated_at);
-                match latest_rejected {
-                    Some(b) => match self.store.reviews().list_by_bundle(&b.id).await {
-                        Ok(reviews) => reviews
-                            .iter()
-                            .max_by_key(|r| r.round)
-                            .and_then(render_review_feedback)
-                            .or_else(|| Some(b.verification.clone()).filter(|v| !v.trim().is_empty())),
-                        Err(e) => {
-                            warn!(
-                                error = %e, work_id = %work.id, bundle_id = %b.id,
-                                "review feedback lookup failed; falling back to verification string"
-                            );
-                            Some(b.verification).filter(|v| !v.trim().is_empty())
-                        }
-                    },
-                    None => None,
-                }
-            }
-            Err(e) => {
-                warn!(error = %e, work_id = %work.id, "rejected-bundle feedback lookup failed; retrying without it");
-                None
-            }
-        };
-
         let deps = Deps {
             llm: Arc::clone(&self.llm),
             tools,
@@ -743,7 +733,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             context: Arc::clone(&self.context_builder),
             config: self.implementer_config.clone(),
             tool_schemas,
-            state: StateSummary { rejected_bundle_reason },
+            state,
             run_id: Some(self.process_id.to_string()),
         };
 
@@ -1402,6 +1392,8 @@ mod integration;
 // and `spawner.rs` (its module siblings) can call it via `super::`.
 mod reap;
 pub(crate) use reap::reap_terminal_work_worktree;
+
+mod retry;
 
 #[cfg(test)]
 mod tests;

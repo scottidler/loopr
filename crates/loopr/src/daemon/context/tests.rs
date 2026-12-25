@@ -110,7 +110,7 @@ fn panic_message_handles_opaque_payload() {
 // Phase 5: shutdown drain guards + single-span hygiene.
 // ---------------------------------------------------------------------------
 
-mod shutdown {
+pub(super) mod shutdown {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
@@ -137,7 +137,7 @@ mod shutdown {
         Arc::new(AnthropicClient::new(cfg, "test-key".to_string()).unwrap())
     }
 
-    async fn ctx_for_test(target: PathBuf) -> Arc<DaemonContext<AnthropicClient>> {
+    pub(in crate::daemon::context) async fn ctx_for_test(target: PathBuf) -> Arc<DaemonContext<AnthropicClient>> {
         let store = Store::open(&target).await.unwrap();
         let router = Arc::new(LaneRouter::new(SandboxMode::Off).unwrap());
         let bash_denylist = Arc::new(BashDenylist::with_base());

@@ -183,55 +183,64 @@ fn test_out_of_scope_paths_flags_loopr_artifacts() {
 
 #[test]
 fn test_parse_modified_files() {
-    let output = " M main.py\n M test_api.py\n";
+    let output = " M main.py\0 M test_api.py\0";
     let files = parse_porcelain_status(output);
     assert_eq!(files, vec!["main.py", "test_api.py"]);
 }
 
 #[test]
 fn test_parse_added_files() {
-    let output = "A  new_file.py\n";
+    let output = "A  new_file.py\0";
     let files = parse_porcelain_status(output);
     assert_eq!(files, vec!["new_file.py"]);
 }
 
 #[test]
 fn test_parse_deleted_files() {
-    let output = " D old_file.py\n";
+    let output = " D old_file.py\0";
     let files = parse_porcelain_status(output);
     assert_eq!(files, vec!["old_file.py"]);
 }
 
 #[test]
 fn test_parse_untracked_files() {
-    let output = "?? untracked.py\n";
+    let output = "?? untracked.py\0";
     let files = parse_porcelain_status(output);
     assert_eq!(files, vec!["untracked.py"]);
 }
 
 #[test]
 fn test_parse_renamed_emits_both_paths() {
-    // The v4 bug fix: a rename line must emit BOTH old and new so
+    // The v4 bug fix: a rename entry must emit BOTH old and new so
     // `partition_by_scope` can evaluate scope membership for each side.
     // Without this, `git commit --only -- <new>` drops the source-side
     // deletion and the rename lands as a copy on disk.
-    let output = "R  old.py -> new.py\n";
+    let output = "R  new.py\0old.py\0";
     let files = parse_porcelain_status(output);
     assert_eq!(files, vec!["old.py", "new.py"]);
 }
 
 #[test]
 fn test_parse_copied_emits_both_paths() {
-    let output = "C  src.py -> dest.py\n";
+    let output = "C  dest.py\0src.py\0";
     let files = parse_porcelain_status(output);
     assert_eq!(files, vec!["src.py", "dest.py"]);
 }
 
 #[test]
-fn test_parse_quoted_paths_with_spaces() {
-    let output = " M \"path with spaces/file.py\"\n";
+fn test_parse_paths_with_spaces() {
+    let output = " M path with spaces/file.py\0";
     let files = parse_porcelain_status(output);
     assert_eq!(files, vec!["path with spaces/file.py"]);
+}
+
+#[test]
+fn test_parse_worktree_rename_consumes_its_source() {
+    // An intent-to-add rename carries the `R` in the second column. Its source
+    // field must not be read as the next entry.
+    let output = " R new.py\0old.py\0 M after.py\0";
+    let files = parse_porcelain_status(output);
+    assert_eq!(files, vec!["old.py", "new.py", "after.py"]);
 }
 
 #[test]
@@ -243,7 +252,7 @@ fn test_parse_empty_output() {
 
 #[test]
 fn test_parse_mixed_statuses() {
-    let output = " M modified.py\nA  added.py\n D deleted.py\n?? untracked.py\nR  old.py -> renamed.py\n";
+    let output = " M modified.py\0A  added.py\0 D deleted.py\0?? untracked.py\0R  renamed.py\0old.py\0";
     let files = parse_porcelain_status(output);
     assert_eq!(
         files,

@@ -1,0 +1,280 @@
+//! What a retry starts from. The Work's newest Bundle decides both the
+//! feedback the implementer reads and whether that Bundle's changes are
+//! carried into the new worktree, so the two can never describe different
+//! attempts.
+
+use context::{PriorWork, PriorWorkState};
+use domain::{Bundle, BundleId, BundleStatus, CheckRun, FailureReason, Review, Role, TargetKind, Verdict, WorkId};
+use llm::LlmClient;
+use store::{BundleUpdateSink, StoreError};
+use tracing::{debug, info, instrument, warn};
+use worktree::{CarryOutcome, Worktree, WorktreeError};
+
+use super::DaemonContext;
+
+/// Bytes of a failed validation's output shown to the retry. The tail is kept:
+/// test runners print the failure last.
+const VALIDATION_TAIL_BYTES: usize = 4000;
+
+/// Bytes of an integration error kept on the Bundle.
+const INTEGRATION_REASON_BYTES: usize = 2000;
+
+const NEVER_JUDGED: &str = "This work was never judged: the reviewer reached no verdict on it. \
+     Nothing is known to be wrong with it, and nothing is confirmed either.";
+
+/// What the newest Bundle means for the next attempt.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct RetryPlan {
+    bundle_id: BundleId,
+    pub(super) feedback: Option<String>,
+    carry: CarryPlan,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CarryPlan {
+    Carry { base: String, head: String },
+    StartClean { reason: &'static str },
+}
+
+/// Decide the retry from the newest Bundle and its evidence. `reviews` is
+/// `None` when the reviews could not be read.
+fn plan_retry(bundle: &Bundle, reviews: Option<&[Review]>, check_runs: &[CheckRun]) -> RetryPlan {
+    let review = reviews.and_then(|r| r.iter().max_by_key(|r| (r.round, r.created_at)));
+    let (feedback, start_clean) = if bundle.status == BundleStatus::IntegrationFailed {
+        (
+            Some(integration_feedback(bundle, check_runs)),
+            Some("They failed at integration, so this attempt starts clean."),
+        )
+    } else {
+        match review {
+            Some(review) => {
+                let start_clean = matches!(review.verdict, Verdict::Reject { .. })
+                    .then_some("The reviewer rejected the approach, so this attempt starts clean.");
+                let feedback = match &review.verdict {
+                    // Accepted and still retried: the integration broke off
+                    // before it could judge the Bundle.
+                    Verdict::Accept { .. } => Some(format!(
+                        "The reviewer accepted this work, but it was not integrated.\n{}",
+                        integration_feedback(bundle, check_runs)
+                    )),
+                    _ => agents::render_review_feedback(review).or_else(|| verification(bundle)),
+                };
+                (feedback, start_clean)
+            }
+            // A verdict exists but cannot be read, so carrying might revive an
+            // approach the reviewer rejected.
+            None if reviews.is_none() || bundle.status == BundleStatus::Rejected => (
+                verification(bundle),
+                Some("The review of that Bundle could not be read, so this attempt starts clean."),
+            ),
+            None => (Some(NEVER_JUDGED.to_string()), None),
+        }
+    };
+
+    let carry = match (start_clean, &bundle.base_commit, &bundle.head_commit) {
+        (Some(reason), _, _) => CarryPlan::StartClean { reason },
+        (None, _, None) => CarryPlan::StartClean {
+            reason: "That Bundle held no commit, so there is nothing to carry over.",
+        },
+        (None, None, Some(_)) => CarryPlan::StartClean {
+            reason: "That Bundle does not say what it was based on, so its changes cannot be carried over.",
+        },
+        (None, Some(base), Some(head)) => CarryPlan::Carry {
+            base: base.clone(),
+            head: head.clone(),
+        },
+    };
+    RetryPlan {
+        bundle_id: bundle.id.clone(),
+        feedback,
+        carry,
+    }
+}
+
+/// The one-line outcome the reviewer left on the Bundle.
+fn verification(bundle: &Bundle) -> Option<String> {
+    Some(bundle.verification.clone()).filter(|v| !v.trim().is_empty())
+}
+
+/// The failed validation when one ran, else the recorded reason.
+fn integration_feedback(bundle: &Bundle, check_runs: &[CheckRun]) -> String {
+    let failed = check_runs
+        .iter()
+        .filter(|c| c.executor == Role::Integrator && !c.passed())
+        .max_by_key(|c| c.created_at);
+    if let Some(run) = failed {
+        return format!(
+            "Integration failed: after the merge, the validation command `{}` exited {}. Its output ended with:\n{}",
+            run.command,
+            run.exit_code,
+            indent(tail(&run.output_excerpt, VALIDATION_TAIL_BYTES)),
+        );
+    }
+    match &bundle.failure_reason {
+        Some(FailureReason::Other(detail)) => format!("Integration failed:\n{}", indent(detail)),
+        Some(reason) => format!("Integration failed: {reason:?}"),
+        None => "Integration failed. No reason was recorded.".to_string(),
+    }
+}
+
+/// Command output goes into the prompt indented, so no line of it can read as
+/// a heading of the prompt.
+fn indent(text: &str) -> String {
+    text.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n")
+}
+
+fn tail(text: &str, cap: usize) -> &str {
+    let mut start = text.len().saturating_sub(cap);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
+fn head(text: &str, cap: usize) -> &str {
+    let mut end = text.len().min(cap);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// The Bundle of the highest attempt. The attempt number is in the branch name;
+/// `updated_at` would not do, because a late write moves an older Bundle up.
+fn newest(bundles: Vec<Bundle>) -> Option<Bundle> {
+    bundles.into_iter().max_by_key(|b| {
+        let attempt = worktree::parse_branch(&b.branch_name).map(|(_, seq)| seq);
+        (attempt, b.created_at)
+    })
+}
+
+/// What the implementer is told about a carry. `Err` is the reason the Work
+/// must go `Blocked`: the worktree is not equal to its base and must not be used.
+fn prior_work_state(result: Result<CarryOutcome, WorktreeError>) -> Result<PriorWorkState, String> {
+    let reason = match result {
+        Ok(CarryOutcome::Carried { paths }) => return Ok(PriorWorkState::Carried { paths }),
+        Ok(CarryOutcome::Conflict { paths }) => {
+            format!("They conflict with changes merged since, in {paths:?}, so this attempt starts clean.")
+        }
+        Ok(CarryOutcome::AlreadyOnBase) => {
+            "They are already in the base this worktree starts from, so there is nothing to carry over.".to_string()
+        }
+        Ok(CarryOutcome::BaseRolledBack) => {
+            "They were built on a merge that has been undone since, so this attempt starts clean.".to_string()
+        }
+        Err(e @ WorktreeError::NotClean { .. }) => return Err(e.to_string()),
+        Err(_) => "They could not be restored, so this attempt starts clean.".to_string(),
+    };
+    Ok(PriorWorkState::NotCarried { reason })
+}
+
+impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
+    /// The plan for the next attempt of `work_id`, or `None` when the Work has
+    /// no Bundle yet.
+    #[instrument(name = "daemon.retry_plan", level = "debug", skip_all, fields(work_id = %work_id))]
+    pub(super) async fn retry_plan(&self, work_id: &WorkId) -> Option<RetryPlan> {
+        let bundles = match self.store.bundles().list_by_work_id(work_id).await {
+            Ok(bundles) => bundles,
+            Err(e) => {
+                warn!(error = %e, "prior-Bundle lookup failed; starting without feedback or prior work");
+                return None;
+            }
+        };
+        let bundle = newest(bundles)?;
+        let reviews = self
+            .store
+            .reviews()
+            .list_by_bundle(&bundle.id)
+            .await
+            .inspect_err(|e| warn!(error = %e, bundle_id = %bundle.id, "review lookup failed; prior work not carried"))
+            .ok();
+        let check_runs = self
+            .store
+            .check_runs()
+            .list_by_bundle(&bundle.id)
+            .await
+            .unwrap_or_else(|e| {
+                warn!(error = %e, bundle_id = %bundle.id, "check-run lookup failed; feedback omits the validation run");
+                Vec::new()
+            });
+        let plan = plan_retry(&bundle, reviews.as_deref(), &check_runs);
+        info!(
+            bundle_id = %bundle.id,
+            branch = %bundle.branch_name,
+            bundle_status = ?bundle.status,
+            carry = ?plan.carry,
+            "retry: newest Bundle selected"
+        );
+        Some(plan)
+    }
+
+    /// Bring the planned work into the fresh worktree. `Err` holds the reason
+    /// the Work must go `Blocked`; the worktree is removed in that case.
+    #[instrument(name = "daemon.carry_prior_work", level = "debug", skip_all, fields(bundle_id = %plan.bundle_id))]
+    pub(super) async fn carry_prior_work(
+        &self,
+        mut worktree: Worktree,
+        plan: &RetryPlan,
+    ) -> Result<(Worktree, PriorWork), String> {
+        let prior_work = |state| PriorWork {
+            bundle_id: plan.bundle_id.to_string(),
+            state,
+        };
+        let (base, head) = match &plan.carry {
+            CarryPlan::StartClean { reason } => {
+                let reason = reason.to_string();
+                return Ok((worktree, prior_work(PriorWorkState::NotCarried { reason })));
+            }
+            CarryPlan::Carry { base, head } => (base.clone(), head.clone()),
+        };
+        let carried = tokio::task::spawn_blocking(move || {
+            let state = match prior_work_state(worktree.carry(&base, &head)) {
+                Ok(state) => state,
+                Err(reason) => {
+                    if let Err(e) = worktree.cleanup() {
+                        warn!(error = %e, "cleanup of an unusable worktree failed (reconcile will sweep)");
+                    }
+                    return Err(reason);
+                }
+            };
+            Ok((worktree, state))
+        })
+        .await
+        .map_err(|e| format!("carrying the prior attempt's work broke off: {e}"))?;
+        let (worktree, state) = carried.map_err(|reason| format!("retry worktree unusable: {reason}"))?;
+        Ok((worktree, prior_work(state)))
+    }
+
+    /// Record on an `IntegrationFailed` Bundle why it failed, for the retry to
+    /// read. A Bundle in any other state is left alone.
+    pub(super) async fn record_integration_failure(&self, bundle_id: &BundleId, error: &str) {
+        if let Err(e) = self.try_record_integration_failure(bundle_id, error).await {
+            warn!(error = %e, bundle_id = %bundle_id, "integration failure reason not recorded; the retry will not see it");
+        }
+    }
+
+    async fn try_record_integration_failure(&self, bundle_id: &BundleId, error: &str) -> Result<(), String> {
+        let mut bundle = self
+            .store
+            .bundles()
+            .get(bundle_id)
+            .await
+            .map_err(|e: StoreError| e.to_string())?;
+        if bundle.status != BundleStatus::IntegrationFailed {
+            debug!(bundle_id = %bundle_id, status = ?bundle.status, "integration ended without failing the Bundle");
+            return Ok(());
+        }
+        let expected = bundle.updated_at;
+        bundle.failure_reason = Some(FailureReason::Other(
+            head(error, INTEGRATION_REASON_BYTES).trim_end().to_string(),
+        ));
+        self.summary_fanout
+            .update(bundle, expected, Role::Integrator, TargetKind::Normal)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests;

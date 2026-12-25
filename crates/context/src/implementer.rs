@@ -24,8 +24,8 @@ use crate::history::{estimate_message_tokens, trim_history};
 use crate::loader::PromptLoader;
 use crate::reviewer::build_reviewer_user_ctx;
 use crate::{
-    AssembledContext, BundleLine, ContextBuilder, ContextError, DirectorState, ITERATION_SUMMARY_CAP, IterationSummary,
-    ResearchQuery, StateSummary, WorkLine,
+    AssembledContext, BundleLine, CARRIED_PATHS_CAP, ContextBuilder, ContextError, DirectorState,
+    ITERATION_SUMMARY_CAP, IterationSummary, PriorWork, PriorWorkState, ResearchQuery, StateSummary, WorkLine,
 };
 
 /// Rough tokens-per-char estimate (English text averages ~4 chars
@@ -94,6 +94,35 @@ struct PriorIterationCtx<'a> {
 }
 
 #[derive(Serialize)]
+struct PriorWorkCtx<'a> {
+    bundle_id: &'a str,
+    /// Empty when nothing was carried.
+    carried_paths: Vec<String>,
+    omitted_paths: usize,
+    not_carried_reason: Option<&'a str>,
+}
+
+impl<'a> From<&'a PriorWork> for PriorWorkCtx<'a> {
+    fn from(prior: &'a PriorWork) -> Self {
+        let (paths, not_carried_reason): (&[String], _) = match &prior.state {
+            PriorWorkState::Carried { paths } => (paths, None),
+            PriorWorkState::NotCarried { reason } => (&[], Some(reason.as_str())),
+        };
+        Self {
+            bundle_id: &prior.bundle_id,
+            // Escaped: a line break in a file name must not start a prompt line.
+            carried_paths: paths
+                .iter()
+                .take(CARRIED_PATHS_CAP)
+                .map(|p| p.escape_debug().to_string())
+                .collect(),
+            omitted_paths: paths.len().saturating_sub(CARRIED_PATHS_CAP),
+            not_carried_reason,
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct ImplementerUserCtx<'a> {
     work_id: String,
     work_title: &'a str,
@@ -101,6 +130,7 @@ struct ImplementerUserCtx<'a> {
     iteration: u32,
     acceptance_criteria: Vec<AcCtx<'a>>,
     rejected_bundle_reason: Option<&'a str>,
+    prior_work: Option<PriorWorkCtx<'a>>,
     prior_iterations: Vec<PriorIterationCtx<'a>>,
     /// Per-Work allowed-files scope (`work.files`). Rendered as an "Allowed
     /// Files" section so the agent can actually SEE the scope it is told to
@@ -169,6 +199,7 @@ impl ContextBuilder for InlineContextBuilder {
             iteration,
             acceptance_criteria,
             rejected_bundle_reason: state.rejected_bundle_reason.as_deref(),
+            prior_work: state.prior_work.as_ref().map(PriorWorkCtx::from),
             prior_iterations,
             files: work.files.as_slice(),
         };

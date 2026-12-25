@@ -42,8 +42,8 @@ pub enum AgentAction {
     /// description field - Bundle references Work for spec content.
     ProposeBundle { claims: Vec<String> },
 
-    /// No-op completion. Used when the work turned out to require
-    /// no code changes. Emits a Bundle with `noop_reason = Some(...)`
+    /// No-op completion: the Work needs no change at all. Refused when
+    /// the worktree holds work (`dispatch::done_refusal`). Emits a Bundle with `noop_reason = Some(...)`
     /// so downstream can distinguish intentional noops from forced
     /// ones.
     Done { message: String },

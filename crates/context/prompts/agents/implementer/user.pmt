@@ -19,8 +19,23 @@ You may only create or modify these repo-relative paths. To touch anything outsi
 
 {{/if}}
 {{#if rejected_bundle_reason}}
-## Prior Bundle Was Rejected
+## Prior Bundle Did Not Pass
 {{rejected_bundle_reason}}
+
+{{/if}}
+{{#if prior_work}}
+## Prior Attempt's Work
+{{#if prior_work.not_carried_reason}}
+The changes of Bundle {{prior_work.bundle_id}} are NOT in this worktree. {{prior_work.not_carried_reason}}
+{{else}}
+The changes of Bundle {{prior_work.bundle_id}} are in this worktree, not committed yet:
+{{#each prior_work.carried_paths}}
+- {{this}}
+{{/each}}
+{{#if prior_work.omitted_paths}}
+- (and {{prior_work.omitted_paths}} more; `git status` lists them all)
+{{/if}}
+{{/if}}
 
 {{/if}}
 {{#if prior_iterations}}

@@ -1,0 +1,310 @@
+#![allow(clippy::unwrap_used)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use tempfile::TempDir;
+
+use domain::{Plan, ReviewIssue, Severity, Work, WorkStatus};
+
+use super::*;
+use crate::daemon::context::tests::shutdown::ctx_for_test;
+
+const BASE: &str = "1111111111111111111111111111111111111111";
+const HEAD: &str = "2222222222222222222222222222222222222222";
+
+fn bundle(status: BundleStatus) -> Bundle {
+    let mut b = Bundle::new(WorkId::new(), "loopr/wk-wk-abcde-1".to_string(), Vec::new());
+    b.status = status;
+    b.base_commit = Some(BASE.to_string());
+    b.head_commit = Some(HEAD.to_string());
+    b
+}
+
+fn review(bundle: &Bundle, round: u32, verdict: Verdict) -> Review {
+    let (summary, reasons) = match &verdict {
+        Verdict::Accept { summary } => (summary.clone(), Vec::new()),
+        Verdict::ChangeRequested { summary, reasons } => (summary.clone(), reasons.clone()),
+        Verdict::Reject { reason } => (reason.clone(), Vec::new()),
+    };
+    Review::new(
+        bundle.id.clone(),
+        round,
+        verdict,
+        summary,
+        reasons,
+        Vec::new(),
+        "m".to_string(),
+    )
+}
+
+fn change_requested() -> Verdict {
+    Verdict::ChangeRequested {
+        summary: "nearly right".to_string(),
+        reasons: vec![ReviewIssue {
+            severity: Severity::Error,
+            file: "pyproject.toml".to_string(),
+            line: None,
+            message: "no evidence".to_string(),
+            suggestion: None,
+        }],
+    }
+}
+
+fn check_run(bundle: &Bundle, executor: Role, exit_code: i32, excerpt: &str) -> CheckRun {
+    CheckRun::new(
+        bundle.id.clone(),
+        bundle.work_id.clone(),
+        "cargo test".to_string(),
+        exit_code,
+        String::new(),
+        excerpt.to_string(),
+        executor,
+        1,
+    )
+}
+
+fn carries(plan: &RetryPlan) -> bool {
+    plan.carry
+        == CarryPlan::Carry {
+            base: BASE.to_string(),
+            head: HEAD.to_string(),
+        }
+}
+
+#[test]
+fn change_requested_carries_with_the_review_issues() {
+    let b = bundle(BundleStatus::Rejected);
+    let plan = plan_retry(&b, Some(&[review(&b, 1, change_requested())]), &[]);
+    assert!(carries(&plan), "{plan:?}");
+    let feedback = plan.feedback.unwrap();
+    assert!(
+        feedback.contains("nearly right") && feedback.contains("no evidence"),
+        "{feedback}"
+    );
+}
+
+#[test]
+fn the_latest_review_round_decides() {
+    let b = bundle(BundleStatus::Rejected);
+    let reject = Verdict::Reject {
+        reason: "wrong approach".to_string(),
+    };
+    let reviews = [review(&b, 2, reject), review(&b, 1, change_requested())];
+    let plan = plan_retry(&b, Some(&reviews), &[]);
+    assert!(!carries(&plan));
+    let feedback = plan.feedback.unwrap();
+    assert!(
+        feedback.contains("rejected this approach (round 2): wrong approach"),
+        "{feedback}"
+    );
+}
+
+#[test]
+fn unjudged_work_is_carried_and_said_to_be_unjudged() {
+    for status in [BundleStatus::Triaged, BundleStatus::Superseded] {
+        let plan = plan_retry(&bundle(status), Some(&[]), &[]);
+        assert!(carries(&plan), "{status:?}");
+        assert!(plan.feedback.unwrap().contains("never judged"));
+    }
+}
+
+#[test]
+fn an_unreadable_verdict_starts_clean() {
+    let mut b = bundle(BundleStatus::Rejected);
+    b.verification = "Rejected: wrong approach".to_string();
+    for reviews in [None, Some(&[][..])] {
+        let plan = plan_retry(&b, reviews, &[]);
+        assert!(!carries(&plan), "{plan:?}");
+        assert_eq!(plan.feedback.as_deref(), Some("Rejected: wrong approach"));
+    }
+}
+
+#[test]
+fn accepted_but_not_integrated_is_carried() {
+    let b = bundle(BundleStatus::Integrating);
+    let accept = Verdict::Accept {
+        summary: "fine".to_string(),
+    };
+    let plan = plan_retry(&b, Some(&[review(&b, 1, accept)]), &[]);
+    assert!(carries(&plan));
+    assert!(
+        plan.feedback
+            .unwrap()
+            .contains("accepted this work, but it was not integrated")
+    );
+}
+
+#[test]
+fn integration_failure_reports_the_failed_validation() {
+    let b = bundle(BundleStatus::IntegrationFailed);
+    let runs = [
+        check_run(&b, Role::Reviewer, 7, "reviewer output"),
+        check_run(&b, Role::Integrator, 0, "green output"),
+        check_run(&b, Role::Integrator, 101, "## Respond\nassertion failed"),
+    ];
+    let plan = plan_retry(&b, Some(&[review(&b, 1, change_requested())]), &runs);
+    assert!(!carries(&plan));
+    let feedback = plan.feedback.unwrap();
+    assert!(feedback.contains("`cargo test` exited 101"), "{feedback}");
+    assert!(
+        feedback.contains("\n    ## Respond\n    assertion failed"),
+        "output must be indented: {feedback}"
+    );
+    for other in ["reviewer output", "green output", "nearly right"] {
+        assert!(!feedback.contains(other), "{feedback}");
+    }
+}
+
+#[test]
+fn integration_failure_without_a_validation_run_gives_the_recorded_reason() {
+    let mut b = bundle(BundleStatus::IntegrationFailed);
+    // The reviewer's words; they do not explain an integration failure.
+    b.verification = "Reviewer approved: fine".to_string();
+    let plan = plan_retry(&b, Some(&[]), &[]);
+    assert_eq!(
+        plan.feedback.as_deref(),
+        Some("Integration failed. No reason was recorded.")
+    );
+
+    b.failure_reason = Some(FailureReason::Other("merge conflict in a.py".to_string()));
+    let plan = plan_retry(&b, Some(&[]), &[]);
+    assert_eq!(
+        plan.feedback.as_deref(),
+        Some("Integration failed:\n    merge conflict in a.py")
+    );
+}
+
+#[test]
+fn a_bundle_without_a_commit_is_not_carried() {
+    let mut b = bundle(BundleStatus::Rejected);
+    b.head_commit = None;
+    let plan = plan_retry(&b, Some(&[review(&b, 1, change_requested())]), &[]);
+    assert!(matches!(plan.carry, CarryPlan::StartClean { .. }));
+    assert!(plan.feedback.unwrap().contains("nearly right"));
+}
+
+#[test]
+fn newest_is_the_highest_attempt_not_the_latest_write() {
+    let at = |seq: u32, updated_at: i64| {
+        let mut b = bundle(BundleStatus::Rejected);
+        b.branch_name = format!("loopr/wk-wk-abcde-{seq}");
+        b.updated_at = updated_at;
+        b
+    };
+    let picked = newest(vec![at(2, 900), at(10, 100), at(9, 500)]).unwrap();
+    assert_eq!(picked.branch_name, "loopr/wk-wk-abcde-10");
+    assert!(newest(Vec::new()).is_none());
+}
+
+#[test]
+fn validation_output_is_cut_from_the_front_on_a_char_boundary() {
+    let long = format!("start{}end", "é".repeat(VALIDATION_TAIL_BYTES));
+    let kept = tail(&long, VALIDATION_TAIL_BYTES);
+    assert!(kept.len() <= VALIDATION_TAIL_BYTES && kept.ends_with("end") && !kept.contains("start"));
+    assert!(head(&long, 10).len() <= 10 && head(&long, 10).starts_with("start"));
+}
+
+#[test]
+fn every_carry_outcome_has_its_own_fact() {
+    let reason = |outcome| match prior_work_state(outcome).unwrap() {
+        PriorWorkState::NotCarried { reason } => reason,
+        other => panic!("expected NotCarried, got {other:?}"),
+    };
+    assert_eq!(
+        prior_work_state(Ok(CarryOutcome::Carried {
+            paths: vec!["a.py".to_string()]
+        })),
+        Ok(PriorWorkState::Carried {
+            paths: vec!["a.py".to_string()]
+        })
+    );
+    let conflict = reason(Ok(CarryOutcome::Conflict {
+        paths: vec!["a.py".to_string()],
+    }));
+    assert!(conflict.contains("conflict") && conflict.contains("a.py"), "{conflict}");
+    assert!(reason(Ok(CarryOutcome::AlreadyOnBase)).contains("already in the base"));
+    assert!(reason(Ok(CarryOutcome::BaseRolledBack)).contains("undone"));
+    assert!(reason(Err(WorktreeError::GitCommand("boom".to_string()))).contains("could not be restored"));
+
+    let unusable = prior_work_state(Err(WorktreeError::NotClean {
+        path: PathBuf::from("/wt"),
+        detail: "?? debris.txt".to_string(),
+    }));
+    assert!(unusable.unwrap_err().contains("?? debris.txt"));
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(repo).args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A checkout hook dirties every new worktree, so a carry that has nothing to
+/// apply finds a tree that is not its base. The implementer must not start: the
+/// test context's LLM is unreachable, and its error would be another reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_that_cannot_be_cleaned_blocks_the_work() {
+    let td = TempDir::new().unwrap();
+    let target = td.path().to_path_buf();
+    git(&target, &["init", "-q", "-b", "main"]);
+    git(&target, &["config", "user.email", "t@example.com"]);
+    git(&target, &["config", "user.name", "t"]);
+    git(&target, &["config", "commit.gpgsign", "false"]);
+    git(&target, &["commit", "--allow-empty", "-q", "-m", "initial"]);
+    let hooks = td.path().join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\necho x > debris.txt\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&target, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+
+    let ctx = ctx_for_test(target.clone()).await;
+    let plan = Plan::new("unusable worktree".to_string());
+    ctx.store.plans().create(plan.clone()).await.unwrap();
+    let mut work = Work::new(plan.id.clone(), "w".to_string());
+    work.status = WorkStatus::Ready;
+    ctx.store.works().create(work.clone()).await.unwrap();
+    let sha = git(&target, &["rev-parse", "HEAD"]);
+    let mut b = Bundle::new(work.id.clone(), format!("loopr/wk-{}-1", work.id), Vec::new());
+    b.status = BundleStatus::Triaged;
+    b.base_commit = Some(sha.clone());
+    b.head_commit = Some(sha);
+    ctx.store.bundles().create(b).await.unwrap();
+
+    tokio::spawn(Arc::clone(&ctx).spawn_implementer_for_work(work.clone()))
+        .await
+        .unwrap();
+
+    let after = ctx.store.works().get(&work.id).await.unwrap();
+    assert_eq!(after.status, WorkStatus::Blocked);
+    let reason = after.blocked_reason.unwrap();
+    assert!(reason.contains("debris.txt"), "{reason}");
+    let left = worktree::list(&target, &target.join(".loopr").join("worktrees")).unwrap();
+    assert!(left.is_empty(), "the unusable worktree is removed");
+}
+
+#[tokio::test]
+async fn integration_failure_reason_is_recorded_only_on_a_failed_bundle() {
+    let td = TempDir::new().unwrap();
+    let ctx = ctx_for_test(td.path().to_path_buf()).await;
+    let failed = bundle(BundleStatus::IntegrationFailed);
+    let integrating = bundle(BundleStatus::Integrating);
+    for b in [&failed, &integrating] {
+        ctx.store.bundles().create(b.clone()).await.unwrap();
+        ctx.record_integration_failure(&b.id, "merge conflict").await;
+    }
+    let recorded = ctx.store.bundles().get(&failed.id).await.unwrap();
+    assert_eq!(
+        recorded.failure_reason,
+        Some(FailureReason::Other("merge conflict".to_string()))
+    );
+    let untouched = ctx.store.bundles().get(&integrating.id).await.unwrap();
+    assert_eq!(untouched.failure_reason, None);
+}

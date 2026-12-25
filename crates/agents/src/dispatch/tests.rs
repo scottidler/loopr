@@ -722,3 +722,149 @@ async fn real_tools_unknown_tool_name_returns_error() {
     let result = rt.execute("not-a-real-tool", &input, dir.path()).await;
     assert!(matches!(result, Err(DispatchError::Tool(_))));
 }
+
+// ---------------------------------------------------------------------------
+// The `done` guard and the empty-net-diff rule. A `done` Bundle is empty, so
+// accepting it over real work would hide that work from the next retry.
+// ---------------------------------------------------------------------------
+
+async fn dispatch(action: AgentAction, files: &[&str], wt: &Worktree) -> ActionResult {
+    let tools = FakeTools {
+        response: String::new(),
+    };
+    let work = test_work(files.iter().map(|f| f.to_string()).collect());
+    dispatch_action(action, &work, wt, &tools, &CommitContext::test())
+        .await
+        .unwrap()
+}
+
+async fn dispatch_done(files: &[&str], wt: &Worktree) -> ActionResult {
+    let action = AgentAction::Done {
+        message: "nothing to do".into(),
+    };
+    dispatch(action, files, wt).await
+}
+
+async fn dispatch_propose(files: &[&str], wt: &Worktree) -> ActionResult {
+    dispatch(AgentAction::ProposeBundle { claims: vec![] }, files, wt).await
+}
+
+fn assert_done_refused(result: ActionResult, why: &str) {
+    match result {
+        ActionResult::Error(msg) => assert!(msg.contains("propose_bundle") && msg.contains(why), "got: {msg}"),
+        other => panic!("expected `done` to be refused, got {other:?}"),
+    }
+}
+
+/// Commit `files` in a first attempt and carry them into a second one whose
+/// base has moved on by `.gitignore` = `ignore`.
+fn carried_worktree(path: &Path, base: &str, files: &[&str], ignore: &str) -> Worktree {
+    let first = fake_worktree(path, base.to_string());
+    for file in files {
+        std::fs::write(first.path().join(file), "carried\n").unwrap();
+    }
+    run(first.path(), &["add", "-A"]);
+    run(first.path(), &["commit", "-q", "-m", "attempt 1", "--no-gpg-sign"]);
+    let head = run_capture(first.path(), &["rev-parse", "HEAD"]);
+
+    std::fs::write(path.join(".gitignore"), ignore).unwrap();
+    run(path, &["add", "-A"]);
+    run(path, &["commit", "-q", "-m", "sibling", "--no-gpg-sign"]);
+    let mut second = fake_worktree(path, run_capture(path, &["rev-parse", "HEAD"]));
+    second.carry(base, &head).unwrap();
+    assert_eq!(second.carried_paths().len(), files.len());
+    second
+}
+
+#[tokio::test]
+async fn done_on_a_carried_tree_is_refused() {
+    let (_dir, path, base) = init_repo();
+    let wt = carried_worktree(&path, &base, &["new.py"], "");
+    // No declared scope, so only the carry itself can refuse it.
+    assert_done_refused(dispatch_done(&[], &wt).await, "new.py");
+}
+
+#[tokio::test]
+async fn done_on_a_carried_tree_sees_raw_and_ignored_paths() {
+    // Tracked, so only `git status` can report that the carry changed it.
+    let (_dir, path, _) = init_repo();
+    std::fs::write(path.join("caf\u{e9} notes.py"), "original\n").unwrap();
+    run(&path, &["add", "-A"]);
+    run(&path, &["commit", "-q", "-m", "notes", "--no-gpg-sign"]);
+    let base = run_capture(&path, &["rev-parse", "HEAD"]);
+    let wt = carried_worktree(&path, &base, &["caf\u{e9} notes.py"], "");
+    assert_done_refused(dispatch_done(&[], &wt).await, "caf\u{e9} notes.py");
+    drop(wt);
+
+    // `git status` does not list this one: the new base ignores it.
+    let (_dir, path, base) = init_repo();
+    let wt = carried_worktree(&path, &base, &["out.log"], "*.log\n");
+    assert_done_refused(dispatch_done(&[], &wt).await, "out.log");
+}
+
+#[tokio::test]
+async fn done_after_the_carry_is_reverted_works() {
+    let (_dir, path, base) = init_repo();
+    let wt = carried_worktree(&path, &base, &["new.py", "README.md"], "");
+    std::fs::remove_file(wt.path().join("new.py")).unwrap();
+    assert_done_refused(dispatch_done(&[], &wt).await, "README.md");
+    std::fs::write(wt.path().join("README.md"), "initial\n").unwrap();
+    let result = dispatch_done(&["new.py", "README.md"], &wt).await;
+    assert!(matches!(result, ActionResult::Done(_)), "got {result:?}");
+}
+
+#[tokio::test]
+async fn done_with_a_dirty_in_scope_file_is_refused() {
+    let (_dir, path, base) = init_repo();
+    let wt = fake_worktree(&path, base);
+    std::fs::write(wt.path().join("README.md"), "changed\n").unwrap();
+    assert_done_refused(dispatch_done(&["README.md"], &wt).await, "README.md");
+}
+
+#[tokio::test]
+async fn done_ahead_of_the_base_is_refused() {
+    let (_dir, path, base) = init_repo();
+    let wt = fake_worktree(&path, base);
+    std::fs::write(wt.path().join("README.md"), "changed\n").unwrap();
+    run(wt.path(), &["commit", "-q", "-am", "work", "--no-gpg-sign"]);
+    assert_done_refused(dispatch_done(&["README.md"], &wt).await, "beyond its base");
+}
+
+#[tokio::test]
+async fn done_with_only_out_of_scope_artifacts_works() {
+    let (_dir, path, base) = init_repo();
+    let wt = fake_worktree(&path, base);
+    std::fs::write(wt.path().join(".coverage"), "artifact\n").unwrap();
+    for scope in [&[][..], &["README.md"][..]] {
+        let result = dispatch_done(scope, &wt).await;
+        assert!(matches!(result, ActionResult::Done(_)), "scope {scope:?}: {result:?}");
+    }
+}
+
+#[tokio::test]
+async fn propose_bundle_refuses_a_commit_and_its_revert() {
+    let (_dir, path, base) = init_repo();
+    let wt = fake_worktree(&path, base);
+    std::fs::write(wt.path().join("README.md"), "changed\n").unwrap();
+    run(wt.path(), &["commit", "-q", "-am", "work", "--no-gpg-sign"]);
+    run(wt.path(), &["revert", "--no-edit", "HEAD"]);
+    match dispatch_propose(&["README.md"], &wt).await {
+        ActionResult::Error(msg) => assert!(msg.contains("no net change against the base"), "got: {msg}"),
+        other => panic!("expected an empty Bundle to be refused, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn propose_of_an_unchanged_carry_holds_the_whole_diff() {
+    let (_dir, path, base) = init_repo();
+    let file = "caf\u{e9} notes.py";
+    let wt = carried_worktree(&path, &base, &[file, "README.md"], "");
+    match dispatch_propose(&[file, "README.md"], &wt).await {
+        ActionResult::BundleCreated { bundle, dropped } => {
+            assert_eq!(bundle.paths, vec!["README.md".to_string(), file.to_string()]);
+            assert_eq!(bundle.base_commit.as_deref(), Some(wt.sha()));
+            assert!(dropped.is_empty(), "{dropped:?}");
+        }
+        other => panic!("expected BundleCreated, got {other:?}"),
+    }
+}
