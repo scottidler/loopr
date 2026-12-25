@@ -58,6 +58,9 @@ usage() {
     echo "  --skip-eval         Skip the optional Claude evaluation step"
     echo "  --log-level <lvl>   Override log level (default: debug). Use 'info' for terse output."
     echo "  --validation-command <cmd>  integrator.validation-commands entry (repeatable; default: per-target)"
+    echo "  --check-command <cmd>       agents.reviewer.check-commands entry (repeatable; default: none; argv only, no shell)"
+    echo "  --implementer-model <ref>   agents.implementer.model: a tier (primary|advisor) or a model id; Haiku is refused"
+    echo "  --reviewer-model <ref>      agents.reviewer.model: same values as --implementer-model"
     echo "  -h, --help          Show this help"
     echo ""
     echo -e "${BOLD}Examples:${NC}"
@@ -94,6 +97,9 @@ DO_BUILD=false
 SKIP_EVAL=false
 SUBCOMMAND=""
 VALIDATION_COMMANDS=()
+CHECK_COMMANDS=()
+IMPLEMENTER_MODEL=""
+REVIEWER_MODEL=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -106,6 +112,9 @@ while [[ $# -gt 0 ]]; do
         --skip-eval) SKIP_EVAL=true; shift ;;
         --log-level) LOG_LEVEL="$2"; shift 2 ;;
         --validation-command) VALIDATION_COMMANDS+=("$2"); shift 2 ;;
+        --check-command) CHECK_COMMANDS+=("$2"); shift 2 ;;
+        --implementer-model) IMPLEMENTER_MODEL="$2"; shift 2 ;;
+        --reviewer-model) REVIEWER_MODEL="$2"; shift 2 ;;
         -*)          err "Unknown flag: $1"; usage; exit 1 ;;
         *)           E2E_TARGET="$1"; shift ;;
     esac
@@ -141,7 +150,9 @@ if [[ ${#VALIDATION_COMMANDS[@]} -eq 0 ]]; then
     case "${E2E_TARGET}" in
         rust-version|rust-cli)                  VALIDATION_COMMANDS=("cargo test") ;;
         node-api|react-todo)                    VALIDATION_COMMANDS=("npm test") ;;
-        python-api|python-scraper|python-todo)  VALIDATION_COMMANDS=("pytest -q") ;;
+        # uv projects: a bare pytest lacks the target's own dependencies.
+        python-api|python-todo)                 VALIDATION_COMMANDS=("uv run pytest -q") ;;
+        python-scraper)                         VALIDATION_COMMANDS=("pytest -q") ;;
         *)                                       VALIDATION_COMMANDS=("cargo test") ;;
     esac
 fi
@@ -175,7 +186,8 @@ TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 TARGET_BASE="/tmp/loopr/e2e/${E2E_TARGET}"
 RUN_DIR="${TARGET_BASE}/${TIMESTAMP}"
 LATEST_LINK="${TARGET_BASE}/latest"
-MONITOR_DIR="${RUN_DIR}/.monitor"
+# Outside RUN_DIR: the integrator's rollback runs `git clean -fd` in the target.
+MONITOR_DIR="${TARGET_BASE}/monitor/${TIMESTAMP}"
 
 ###############################################################################
 # Cleanup
@@ -380,6 +392,7 @@ README
         mkdir -p "${RUN_DIR}/data"
         (
             cd "${RUN_DIR}"
+            uv lock --quiet
             git init -q
             printf ".venv/\ndata/*.db\n__pycache__/\n.pytest_cache/\n*.pyc\n" > .gitignore
             git add -A
@@ -1013,8 +1026,27 @@ mkdir -p "${RUN_DIR}/.loopr"
     for _vc in "${VALIDATION_COMMANDS[@]}"; do
         printf '    - "%s"\n' "${_vc//\"/\\\"}"
     done
+    if [[ ${#CHECK_COMMANDS[@]} -gt 0 || -n "${IMPLEMENTER_MODEL}${REVIEWER_MODEL}" ]]; then
+        echo "agents:"
+        if [[ -n "${IMPLEMENTER_MODEL}" ]]; then
+            echo "  implementer:"
+            printf '    model: "%s"\n' "${IMPLEMENTER_MODEL}"
+        fi
+        if [[ ${#CHECK_COMMANDS[@]} -gt 0 || -n "${REVIEWER_MODEL}" ]]; then
+            echo "  reviewer:"
+            if [[ -n "${REVIEWER_MODEL}" ]]; then
+                printf '    model: "%s"\n' "${REVIEWER_MODEL}"
+            fi
+            if [[ ${#CHECK_COMMANDS[@]} -gt 0 ]]; then
+                echo "    check-commands:"
+                for _cc in "${CHECK_COMMANDS[@]}"; do
+                    printf '      - "%s"\n' "${_cc//\"/\\\"}"
+                done
+            fi
+        fi
+    fi
 } > "${RUN_DIR}/.loopr/config.yml"
-ok "Wrote .loopr/config.yml (validation-commands: ${VALIDATION_COMMANDS[*]})"
+ok "Wrote .loopr/config.yml (validation-commands: ${VALIDATION_COMMANDS[*]}; check-commands: ${CHECK_COMMANDS[*]:-none}; implementer model: ${IMPLEMENTER_MODEL:-default}; reviewer model: ${REVIEWER_MODEL:-default})"
 
 mkdir -p "${MONITOR_DIR}"
 ok "Monitor dir: ${MONITOR_DIR}"
@@ -1169,28 +1201,39 @@ BG_MONITOR_PID=$!
 # Wait for completion or timeout
 ###############################################################################
 
-log "Daemon running. Timeout: ${TIMEOUT}s. Watching for a Tick on main..."
+log "Daemon running. Timeout: ${TIMEOUT}s. Watching for the Plan to finish..."
 echo ""
 
 SECONDS=0
 TICK_LANDED=false
+PLAN_STATUS=""
+# One Tick lands per integration, so a multi-Work Plan is done only when the
+# Plan itself is terminal, not at the first Tick.
 while (( SECONDS < TIMEOUT )); do
     if ! kill -0 "${DAEMON_PID}" 2>/dev/null; then
         warn "Daemon exited early after ${SECONDS}s"
         break
     fi
-    if [[ -f "${RUN_DIR}/.loopr/taskstore/ticks.jsonl" ]]; then
-        if [[ "$(wc -l < "${RUN_DIR}/.loopr/taskstore/ticks.jsonl")" -gt 0 ]]; then
-            TICK_LANDED=true
-            ok "Tick landed at ${SECONDS}s — goal complete"
-            break
-        fi
+    if [[ "${TICK_LANDED}" == "false" && -s "${RUN_DIR}/.loopr/taskstore/ticks.jsonl" ]]; then
+        TICK_LANDED=true
+        ok "First Tick landed at ${SECONDS}s"
     fi
+    PLAN_STATUS="$(/usr/bin/tail -1 "${RUN_DIR}/.loopr/taskstore/plans.jsonl" 2>/dev/null | jq -r '.status // empty' 2>/dev/null || true)"
+    case "${PLAN_STATUS}" in
+        complete)
+            ok "Plan complete at ${SECONDS}s"
+            break
+            ;;
+        stalled|abandoned|superseded)
+            warn "Plan ended as ${PLAN_STATUS} at ${SECONDS}s"
+            break
+            ;;
+    esac
     sleep 5
 done
 
-if [[ "${TICK_LANDED}" == "false" && ${SECONDS} -ge ${TIMEOUT} ]]; then
-    warn "Timeout reached (${TIMEOUT}s). No Tick landed."
+if [[ "${PLAN_STATUS}" != "complete" && ${SECONDS} -ge ${TIMEOUT} ]]; then
+    warn "Timeout reached (${TIMEOUT}s). Plan status: ${PLAN_STATUS:-unknown}."
 fi
 
 # Stop background monitors before result collection so output is clean
@@ -1300,8 +1343,7 @@ case "${E2E_TARGET}" in
         fi
         echo ""
         (cd "${RUN_DIR}" && docker compose up -d api 2>&1 | /usr/bin/tail -3) || true
-        sleep 3
-        if curl -sf http://localhost:8081/health | grep -q "ok"; then
+        if curl -sf --max-time 2 --retry 30 --retry-delay 1 --retry-all-errors http://localhost:8081/health | grep -q "ok"; then
             ok "GET /health returned ok"
             CREATED=$(curl -sf -X POST http://localhost:8081/bookmarks \
                 -H "Content-Type: application/json" \
@@ -1319,6 +1361,8 @@ case "${E2E_TARGET}" in
         else
             warn "GET /health failed (API may not have started)"; EXIT_CODE=3
         fi
+        # The container writes ./data as root; hand it back or the next run cannot reap this one.
+        (cd "${RUN_DIR}" && docker compose exec -T api chown -R "$(id -u):$(id -g)" /app/data 2>/dev/null || true)
         (cd "${RUN_DIR}" && docker compose down 2>/dev/null || true)
         ;;
 
@@ -1445,8 +1489,7 @@ case "${E2E_TARGET}" in
         fi
         echo ""
         (cd "${RUN_DIR}" && docker compose up -d api 2>&1 | /usr/bin/tail -3) || true
-        sleep 3
-        if curl -sf http://localhost:8082/health | grep -q "ok"; then
+        if curl -sf --max-time 2 --retry 30 --retry-delay 1 --retry-all-errors http://localhost:8082/health | grep -q "ok"; then
             ok "GET /health returned ok"
             CREATED=$(curl -sf -X POST http://localhost:8082/notes \
                 -H "Content-Type: application/json" \
@@ -1464,6 +1507,8 @@ case "${E2E_TARGET}" in
         else
             warn "GET /health failed (API may not have started)"; EXIT_CODE=3
         fi
+        # The container writes ./data as root; hand it back or the next run cannot reap this one.
+        (cd "${RUN_DIR}" && docker compose exec -T api chown -R "$(id -u):$(id -g)" /app/data 2>/dev/null || true)
         (cd "${RUN_DIR}" && docker compose down 2>/dev/null || true)
         ;;
 
@@ -1501,7 +1546,7 @@ case "${E2E_TARGET}" in
         ;;
 esac
 
-if [[ "${TICK_LANDED}" == "false" ]]; then
+if [[ "${PLAN_STATUS}" != "complete" ]]; then
     EXIT_CODE=$(( EXIT_CODE == 0 ? 1 : EXIT_CODE ))
 fi
 echo ""
@@ -1518,6 +1563,7 @@ RESULTS_FILE="${MONITOR_DIR}/results.md"
     echo "- **Timestamp:**  ${TIMESTAMP}"
     echo "- **Run dir:**    ${RUN_DIR}"
     echo "- **Duration:**   ${SECONDS}s"
+    echo "- **Plan status:** ${PLAN_STATUS:-unknown}"
     echo "- **Tick landed:** ${TICK_LANDED}"
     echo "- **Exit code:**  ${EXIT_CODE}"
     echo ""
@@ -1544,7 +1590,7 @@ RESULTS_FILE="${MONITOR_DIR}/results.md"
     echo "## Project tree"
     echo ""
     echo '```'
-    (cd "${RUN_DIR}" && find . -not -path './.git/*' -not -path './.loopr/*' -not -path './target/*' -not -path './.monitor/*' -type f | sort)
+    (cd "${RUN_DIR}" && find . -not -path './.git/*' -not -path './.loopr/*' -not -path './target/*' -not -path './.venv/*' -type f | sort)
     echo '```'
     echo ""
 
@@ -1612,8 +1658,9 @@ echo -e "  Target:     ${E2E_TARGET}"
 echo -e "  Run dir:    ${RUN_DIR}"
 echo -e "  Latest:     ${LATEST_LINK}"
 echo -e "  Duration:   ${SECONDS}s"
+echo -e "  Plan:       ${PLAN_STATUS:-unknown}"
 echo -e "  Tick:       ${TICK_LANDED}"
-echo -e "  Exit code:  ${EXIT_CODE} (0=ok, 1=timeout, 3=verify-failed)"
+echo -e "  Exit code:  ${EXIT_CODE} (0=ok, 1=plan did not complete, 3=verify-failed)"
 echo -e "  Events log: ${EVENTS_LOG:-<unresolved>}"
 echo -e "  Results:    ${RESULTS_FILE}"
 echo -e "${CYAN}===============${NC}"
