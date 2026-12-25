@@ -20,7 +20,7 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{EnvFilter, Layer, Registry};
 
 use domain::WorkId;
-use worktree::Worktree;
+use worktree::{CarryOutcome, Worktree};
 
 #[derive(Debug, Default, Clone)]
 struct CapturedSpan {
@@ -166,4 +166,36 @@ fn worktree_smoke_spans_create_then_cleanup() {
         .expect("ops.try_create_at_seq span");
     cap.find("worktree.ops.remove_worktree")
         .expect("ops.remove_worktree span");
+}
+
+#[test]
+fn carry_span_records_outcome_and_path_count() {
+    let cap = Arc::new(SpanCapture::default());
+    let layer = CaptureLayer { capture: cap.clone() };
+    let sub = Registry::default().with(EnvFilter::new("trace")).with(layer);
+    telemetry::ensure_global_interested_default();
+    let _g = tracing::subscriber::set_default(sub);
+
+    let (dir, repo, sha) = init_repo();
+    let worktree_root = dir.path().join(".loopr").join("worktrees");
+    let work_id = WorkId::from_str("wk-instr2").unwrap();
+
+    let rejected = Worktree::create(&repo, &worktree_root, work_id.clone(), &sha).unwrap();
+    std::fs::write(rejected.path().join("feature.txt"), "feature\n").unwrap();
+    git(rejected.path(), &["add", "-A"]);
+    git(rejected.path(), &["commit", "-q", "-m", "attempt 1"]);
+    let head = git_capture(rejected.path(), &["rev-parse", "HEAD"]);
+
+    let mut retry = Worktree::create(&repo, &worktree_root, work_id, &sha).unwrap();
+    let outcome = retry.carry(&sha, &head).unwrap();
+    assert!(matches!(outcome, CarryOutcome::Carried { .. }), "{outcome:?}");
+
+    let carry = cap.find("worktree.carry").expect("worktree.carry span");
+    let field = |name: &str| carry.fields.get(name).map(String::as_str);
+    assert_eq!(field("work_id"), Some("wk-instr2"));
+    assert_eq!(field("seq"), Some("2"));
+    assert_eq!(field("base_sha"), Some(sha.as_str()));
+    assert_eq!(field("rejected_head"), Some(head.as_str()));
+    assert_eq!(field("outcome"), Some("carried"));
+    assert_eq!(field("paths"), Some("1"));
 }

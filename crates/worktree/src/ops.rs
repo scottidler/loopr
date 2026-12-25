@@ -229,7 +229,7 @@ fn is_seq_taken(output: &Output) -> bool {
     SEQ_TAKEN_PHRASES.iter().any(|p| stderr.contains(p))
 }
 
-fn format_stderr(output: &Output) -> String {
+pub(crate) fn format_stderr(output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let code = output
         .status

@@ -46,3 +46,44 @@
   {"unproven": "bin/e2e-targets/fixtures/python-api/fake/test_api.py::test_delete_not_found", "reason": "negative fixture: it tests its own stand-in app, so no break of the application can fail it; that is what the self-test asserts"}
 ]
 ```
+
+## Phase 2: Carry primitive
+### Design decisions
+- The git steps live in their own module, `crates/worktree/src/carry.rs`. `handle.rs:Worktree::carry` only adds the span, the log line and the remembered paths.
+- Errors come in two classes, `carry.rs:apply`: `WorktreeError::NotClean { path, detail }` means the tree is not equal to the base, so the Work goes `Blocked`. Any other error means the work could not be restored and the tree is clean, so the attempt starts from the base. A reset or status that itself fails is `NotClean`, because nothing proved the tree clean.
+- Carried paths are read from the staged diff before the mixed reset, `carry.rs:try_apply`: it lists deletions, both sides of a rename, and new files that an ignore rule on the base would hide from `git status`.
+- A conflict is decided by unmerged paths, not by the exit code, `carry.rs:try_apply`: a rejected head that does not exist also exits 1.
+- `AlreadyOnBase` is decided by an empty staged diff, `carry.rs:try_apply`: a sibling can land the same content in another commit, and then git does not print "Already up to date".
+- Hooks and rerere are off for every git command of the carry, `carry.rs:carry_cmd`: a `post-index-change` hook also runs on `git reset` and can run on `git status`.
+- Every outcome except `Carried` runs the hard reset, `carry.rs:restore_base`: one path, and it changes nothing when nothing was applied.
+- `worktree.carry` has no `err` clause, `handle.rs:Worktree::carry`: a failed carry on a clean tree is a `warn!`, as the doc says, and only `NotClean` is an `error!`.
+
+### Deviations
+- The vision amendment is a new entry, `a9`, with a pointer in `a4`: the vision's amendment log is append-only and has one id per change.
+- The test repo also turns rerere on and installs a `post-index-change` hook: the doc asks for `merge.ff=only` and `post-merge` only, and these make the other overrides observable.
+
+### Tradeoffs
+- A non-Carried state in `Ok` vs in `Err`: outcomes the design names are `Ok`, and everything else is `Err`, so Phase 3 matches one error variant to find the tree it must not use.
+- A path that is not valid UTF-8 fails the carry vs a lossy name: a lossy name would never match a dirty path in the `done` guard.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {"break": "the squash merge obeys the user's merge.ff=only", "file": "crates/worktree/src/carry.rs", "old": ".args([\"merge\", \"--squash\", \"--ff\", rejected_head])", "new": ".args([\"merge\", \"--squash\", rejected_head])", "run": "cargo test -p worktree --lib handle::tests::carry", "tests": ["handle::tests::carry_applies_rejected_diff_on_an_advanced_base", "handle::tests::carry_conflict_names_the_paths_and_leaves_the_base", "handle::tests::carry_finds_the_change_already_on_the_base"]},
+  {"break": "the target's hooks run", "file": "crates/worktree/src/carry.rs", "old": "\"core.hooksPath=/dev/null\"", "new": "\"core.pager=cat\"", "run": "cargo test -p worktree --lib handle::tests::carry", "tests": ["handle::tests::carry_applies_rejected_diff_on_an_advanced_base"]},
+  {"break": "the changes stay staged", "file": "crates/worktree/src/carry.rs", "old": "[\"reset\", \"--mixed\", \"--quiet\"]", "new": "[\"reset\", \"--soft\", \"--quiet\"]", "run": "cargo test -p worktree --lib handle::tests::carry", "tests": ["handle::tests::carry_applies_rejected_diff_on_an_advanced_base"]},
+  {"break": "a conflict writes a rerere record", "file": "crates/worktree/src/carry.rs", "old": "\"rerere.enabled=false\"", "new": "\"rerere.enabled=true\"", "run": "cargo test -p worktree --lib handle::tests::carry", "tests": ["handle::tests::carry_conflict_names_the_paths_and_leaves_the_base"]},
+  {"break": "the tree is not reset after a conflict", "file": "crates/worktree/src/carry.rs", "old": "[\"reset\", \"--hard\", \"--quiet\", base]", "new": "[\"rev-parse\", \"--quiet\", base]", "run": "cargo test -p worktree --lib handle::tests::carry", "tests": ["handle::tests::carry_conflict_names_the_paths_and_leaves_the_base"]},
+  {"break": "an empty staged diff counts as carried", "file": "crates/worktree/src/carry.rs", "old": "if paths.is_empty() {", "new": "if paths.len() > 1000 {", "run": "cargo test -p worktree --lib handle::tests::carry", "tests": ["handle::tests::carry_finds_the_change_already_on_the_base"]},
+  {"break": "a rolled-back base is carried anyway", "file": "crates/worktree/src/carry.rs", "old": "Some(1) => Ok(false)", "new": "Some(1) => Ok(true)", "run": "cargo test -p worktree --lib handle::tests::carry", "tests": ["handle::tests::carry_refuses_work_built_on_a_rolled_back_base"]},
+  {"break": "the last rejected commit is dropped", "file": "crates/worktree/src/handle.rs", "old": "carry::apply(&self.path, &self.sha, rejected_base, rejected_head)", "new": "carry::apply(&self.path, &self.sha, rejected_base, &format!(\"{rejected_head}~1\"))", "run": "cargo test -p worktree --lib handle::tests::carry", "tests": ["handle::tests::carry_brings_every_commit_a_deletion_and_a_new_file"]},
+  {"break": "a missing commit is reported as a conflict", "file": "crates/worktree/src/carry.rs", "old": "if conflicted.is_empty() {", "new": "if conflicted.len() > 1000 {", "run": "cargo test -p worktree --lib handle::tests::carry", "tests": ["handle::tests::carry_of_a_missing_commit_errors_on_a_clean_tree"]},
+  {"break": "a dirty tree passes the clean check", "file": "crates/worktree/src/carry.rs", "old": "Ok(out) if out.stdout.is_empty()", "new": "Ok(out) if out.stdout.len() < 1000", "run": "cargo test -p worktree --lib handle::tests::carry", "tests": ["handle::tests::carry_reports_a_tree_it_cannot_clean"]},
+  {"break": "the span does not record the outcome", "file": "crates/worktree/src/handle.rs", "old": "span.record(\"outcome\", outcome.name());", "new": "", "run": "cargo test -p worktree --test instrumentation", "tests": ["carry_span_records_outcome_and_path_count"]},
+  {"break": "the NotClean message drops the detail", "file": "crates/worktree/src/error.rs", "old": "is not clean: {detail}", "new": "is not clean{detail:.0}", "run": "cargo test -p worktree --lib error::tests", "tests": ["error::tests::display_not_clean"]}
+]
+```

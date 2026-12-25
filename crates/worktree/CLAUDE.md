@@ -2,12 +2,18 @@
 
 Flat-interior per-attempt git worktree lifecycle. Infrastructure-only: primitives, not orchestration.
 
-Every Work attempt gets a fresh worktree at `<target>/.loopr/worktrees/<work-id>-<seq>/` on branch `loopr/wk-<work-id>-<seq>`. Seq is monotonic per `(work-id)`, allocated internally by `Worktree::create` via an EEXIST-retry loop against git's own "already exists" stderr phrases (with `LC_ALL=C` forced for locale stability). No branch reuse across attempts; no rebase-on-retry; no commit preservation.
+Every Work attempt gets a fresh worktree at `<target>/.loopr/worktrees/<work-id>-<seq>/` on branch `loopr/wk-<work-id>-<seq>`. Seq is monotonic per `(work-id)`, allocated internally by `Worktree::create` via an EEXIST-retry loop against git's own "already exists" stderr phrases (with `LC_ALL=C` forced for locale stability). No branch reuse across attempts; no rebase-on-retry. A retry can carry the rejected diff over as uncommitted changes (`Worktree::carry`); which retries do is the caller's decision.
 
 ## In scope
 
 - `Worktree` RAII handle: owns `path` / `branch` / `work_id` / `seq` / `repo_path` / `consumed`. `Drop` is a crash safety net; routine cleanup is explicit `.cleanup()` inside `tokio::task::spawn_blocking` (sync `git worktree remove` must not starve the tokio executor).
 - `Worktree::create(repo_path, worktree_root, work_id, sha)` — provisions the worktree + branch; caller passes a pre-resolved base SHA (D10: resolved in repo context, never inside the worktree).
+- `Worktree::carry(&mut self, rejected_base, rejected_head) -> Result<CarryOutcome, WorktreeError>`: applies a rejected attempt's diff to a fresh worktree as unstaged changes. HEAD never moves. Call it right after `create`: every outcome except `Carried` resets the tree to the base.
+  - Outcomes: `Carried { paths }`, `Conflict { paths }`, `AlreadyOnBase`, `BaseRolledBack`.
+  - `Err(NotClean { .. })`: the tree is not equal to the base. Never start an implementer in it.
+  - Any other `Err`: the work could not be restored, and the tree is clean.
+  - The commands override `merge.ff`, the target's hooks and rerere, so a user's git config cannot break a carry or leave traces in the target.
+- `Worktree::carried_paths(&self)`: what `carry` brought, repo-relative and unquoted. Empty when nothing was carried.
 - `Worktree::cleanup(self)` — removes the worktree, **keeps the branch** (integrator merges it later).
 - `worktree::delete_branch(repo_path, branch)` — integrator calls this after a Tick publishes; idempotent.
 - `worktree::list(repo_path, worktree_root)` — parses `git worktree list --porcelain`, filtered to paths under `worktree_root`.
@@ -46,6 +52,8 @@ Design doc: [`docs/design/2026-04-21-worktree-lifecycle.md`](../../docs/design/2
 
 `Worktree::cleanup` opens `worktree.cleanup` at `info` with `err` carrying `work_id`, `branch`, `worktree_path`, `seq`. The free functions `worktree::list`, `worktree::cleanup_at`, `worktree::resolve_sha`, `worktree::ensure_loopr_excludes` each open spans at `info`/`debug` with their own scope keys; `list` also records `count` post-parse.
 
+`Worktree::carry` opens `worktree.carry` at `info` with `work_id`, `branch`, `seq`, `base_sha`, `rejected_base`, `rejected_head`; `outcome` and `paths` (a count) are filled at the end, and an `info!("worktree: carry")` repeats them. It carries NO `err` clause: a carry that fails on a clean tree is a `warn!` and the attempt goes on, and only `NotClean` is an `error!`.
+
 Internal git wrappers (`ops::try_create_at_seq`, `ops::remove_worktree`, `ops::prune`, `ops::resolve_sha`, `ops::list_porcelain`) open `worktree.ops.<op>` at `debug` with `err`. The pre-existing `Worktree::Drop` `tracing::warn!` stays as the safety-net signal.
 
 **`delete_branch` is the one exception (caller owns severity).** Both layers -
@@ -68,6 +76,6 @@ Acceptance test: `tests/instrumentation.rs::worktree_smoke_spans_create_then_cle
 ## See also
 
 - [../../CLAUDE.md](../../CLAUDE.md): project-wide rules and crate map
-- [../../docs/vision.md](../../docs/vision.md): "worktree" crate contract (amended 2026-04-21, a1/a2/a3/a4/a5)
+- [../../docs/vision.md](../../docs/vision.md): "worktree" crate contract (amended 2026-04-21, a1/a2/a3/a4/a5, and 2026-12-25, a9)
 - [../../docs/design/2026-04-21-worktree-lifecycle.md](../../docs/design/2026-04-21-worktree-lifecycle.md): this crate's Stage 7 design doc
 - [.otto.yml](.otto.yml): scoped CI for this crate (`otto ci` inside this dir)

@@ -12,10 +12,11 @@
 
 use std::path::{Path, PathBuf};
 
-use tracing::{info, instrument};
+use tracing::{error, info, instrument};
 
 use domain::WorkId;
 
+use crate::carry::{self, CarryOutcome};
 use crate::error::WorktreeError;
 use crate::ops::{self, CreateOutcome};
 
@@ -31,6 +32,7 @@ pub struct Worktree {
     seq: u32,
     repo_path: PathBuf,
     sha: String,
+    carried: Vec<String>,
     consumed: bool,
 }
 
@@ -149,6 +151,7 @@ impl Worktree {
                         seq,
                         repo_path: repo_path.to_path_buf(),
                         sha: sha.to_string(),
+                        carried: Vec::new(),
                         consumed: false,
                     });
                 }
@@ -160,6 +163,60 @@ impl Worktree {
             attempts: MAX_SEQ,
             dir: worktree_root.to_path_buf(),
         })
+    }
+
+    /// Bring a rejected attempt's work (`rejected_base..rejected_head`) into
+    /// this worktree as uncommitted changes on top of `sha()`. HEAD does not
+    /// move. Call it right after `create`, before anything edits the tree:
+    /// every outcome except `Carried` resets the tree to the base.
+    ///
+    /// `Err(WorktreeError::NotClean)` means the tree could not be put back on
+    /// the base and must not be used. Any other `Err` means the work could not
+    /// be restored and the tree is clean, so the attempt can start from the
+    /// base.
+    #[instrument(
+        name = "worktree.carry",
+        level = "info",
+        skip_all,
+        fields(
+            work_id = %self.work_id,
+            branch = %self.branch,
+            seq = self.seq,
+            base_sha = %self.sha,
+            rejected_base = rejected_base,
+            rejected_head = rejected_head,
+            outcome = tracing::field::Empty,
+            paths = tracing::field::Empty,
+        ),
+    )]
+    pub fn carry(&mut self, rejected_base: &str, rejected_head: &str) -> Result<CarryOutcome, WorktreeError> {
+        self.carried.clear();
+        let outcome = carry::apply(&self.path, &self.sha, rejected_base, rejected_head).inspect_err(|e| {
+            if matches!(e, WorktreeError::NotClean { .. }) {
+                error!(error = %e, "worktree: not clean after carry");
+            }
+        })?;
+        if let CarryOutcome::Carried { paths } = &outcome {
+            self.carried.clone_from(paths);
+        }
+
+        let span = tracing::Span::current();
+        span.record("outcome", outcome.name());
+        span.record("paths", outcome.paths().len());
+        info!(
+            seq = self.seq,
+            branch = %self.branch,
+            outcome = outcome.name(),
+            paths = outcome.paths().len(),
+            "worktree: carry"
+        );
+        Ok(outcome)
+    }
+
+    /// Repo-relative paths that `carry` left as uncommitted changes. Empty
+    /// when nothing was carried.
+    pub fn carried_paths(&self) -> &[String] {
+        &self.carried
     }
 
     /// Test-only constructor. Lets tests fabricate a handle with arbitrary
@@ -180,6 +237,7 @@ impl Worktree {
             seq,
             repo_path,
             sha: String::new(),
+            carried: Vec::new(),
             consumed,
         }
     }

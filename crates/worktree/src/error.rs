@@ -14,6 +14,11 @@ pub enum WorktreeError {
     #[error("invalid branch name {0:?}: not a loopr-managed branch")]
     InvalidBranchName(String),
 
+    /// The worktree is not equal to its base after a carry that applied
+    /// nothing. No implementer may start in it.
+    #[error("worktree at {path} is not clean: {detail}")]
+    NotClean { path: PathBuf, detail: String },
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }

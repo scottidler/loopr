@@ -34,6 +34,15 @@ fn display_invalid_branch_name() {
 }
 
 #[test]
+fn display_not_clean() {
+    let e = WorktreeError::NotClean {
+        path: PathBuf::from("/tmp/wt"),
+        detail: "?? debris.txt".into(),
+    };
+    assert_eq!(e.to_string(), "worktree at /tmp/wt is not clean: ?? debris.txt");
+}
+
+#[test]
 fn io_conversion() {
     let io = std::io::Error::other("boom");
     let e: WorktreeError = io.into();

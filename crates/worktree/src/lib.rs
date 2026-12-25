@@ -13,6 +13,7 @@ use tracing::{error, instrument};
 
 use domain::WorkId;
 
+mod carry;
 mod config;
 mod error;
 mod excludes;
@@ -21,6 +22,7 @@ mod info;
 mod ops;
 mod parse;
 
+pub use carry::CarryOutcome;
 pub use config::{AttemptCleanupPolicy, WorktreeConfig};
 pub use error::WorktreeError;
 pub use excludes::ensure_loopr_excludes;
