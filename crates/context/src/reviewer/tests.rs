@@ -343,6 +343,111 @@ fn system_prompt_states_the_evidence_rule() {
     }
 }
 
+fn assert_states(prompt: &str, rules: &[&str]) {
+    for rule in rules {
+        assert!(prompt.contains(rule), "reviewer system prompt must state: {rule}");
+    }
+}
+
+#[test]
+fn system_prompt_distrusts_masked_exit_codes() {
+    let s = rendered_reviewer_system();
+    assert_states(
+        &s,
+        &[
+            "It does not vouch that the work succeeded",
+            "An exit code of 0 proves nothing when the command masks the status",
+            "a pipe (`cmd | tail`, `cmd | head`), `|| true`, or a trailing command after `;`",
+            "Judge such a run by its output",
+            "If the output does not show the result, the run covers nothing",
+        ],
+    );
+    assert!(!s.contains("Exit codes are the one thing the harness vouches for"));
+}
+
+#[test]
+fn system_prompt_limits_the_expected_exit_code_exception() {
+    let s = rendered_reviewer_system();
+    assert_states(
+        &s,
+        &[
+            "the criterion itself expects that exit code",
+            "The exception is for recorded implementer runs only",
+            "A nonzero configured check never counts",
+            "A run that timed out never counts, with no exception",
+        ],
+    );
+    assert!(!s.contains("A run that failed or timed out covers nothing, unless"));
+}
+
+#[test]
+fn system_prompt_requires_the_command_a_criterion_names() {
+    assert_states(
+        &rendered_reviewer_system(),
+        &[
+            "is covered only by a run of that command, or of one that demonstrably exercises the same thing",
+            "A different passing suite does not cover it by default",
+            "When in doubt, ask for the named command to be run",
+        ],
+    );
+}
+
+#[test]
+fn system_prompt_says_what_file_a_missing_evidence_issue_names() {
+    assert_states(
+        &rendered_reviewer_system(),
+        &[
+            "When no file implements it",
+            "the file in Allowed Files most closely tied to the criterion",
+            "or the first Allowed File when none is closer",
+            "choose from the Bundle's `paths` the same way",
+        ],
+    );
+}
+
+#[test]
+fn system_prompt_keeps_notes_out_of_accept() {
+    let s = rendered_reviewer_system();
+    assert_states(
+        &s,
+        &[
+            "`accept` carries `summary` and nothing else",
+            "An `accept` has no field for them",
+            "in the `summary` of an `accept`, or as a `warning` issue in a `change_requested`",
+        ],
+    );
+    for removed in ["emit alongside `accept`", "notes may accompany"] {
+        assert!(!s.contains(removed), "reviewer system prompt must not say: {removed}");
+    }
+}
+
+#[test]
+fn system_prompt_has_one_warning_threshold() {
+    let s = rendered_reviewer_system();
+    assert_states(
+        &s,
+        &[
+            "does not block alone; three or more together do",
+            "no blocking issues; fewer than three warnings",
+            "One or two warnings, or any number of `info` notes, do not force a change request",
+            "an error-severity issue or three or more warnings are present",
+        ],
+    );
+    assert!(!s.contains("concerning but not blocking"));
+}
+
+#[test]
+fn system_prompt_ranks_empty_patch_over_missing_evidence() {
+    assert_states(
+        &rendered_reviewer_system(),
+        &[
+            "One case overrides this: an empty patch body",
+            "This rule wins over the \"Evidence rule\"",
+            "add no missing-evidence issues, even when no run was recorded",
+        ],
+    );
+}
+
 /// The system prompt names user-message sections by their headings; a
 /// renamed heading would leave the evidence rule pointing at nothing.
 #[test]

@@ -60,3 +60,25 @@
 
 ### Open questions
 - None.
+
+## Audit fixes
+
+### Design decisions
+- Reviewer, masked exit codes: the security section now says the harness vouches for which exit code the shell returned, not that the work succeeded. The masking rule itself lives only in the "Evidence rule" (`crates/context/prompts/agents/reviewer/system.pmt`).
+- Reviewer, notes on an `accept`: `Verdict::Accept` has only `summary` and rejects unknown fields, so a note worth keeping goes in the `summary` text. The notes section is issues inside a `change_requested`.
+- Reviewer, one warning threshold: fewer than three warnings can be accepted, three or more cannot. The severity list, the thresholds and the notes heading all say this.
+- Reviewer, empty patch: that rule wins and the verdict holds its single issue. With no diff there is nothing to match evidence against.
+- Implementer: one new section, "Evidence for the reviewer" (`crates/context/prompts/agents/implementer/system.pmt`), holds the rules. The workflow, iteration guidance, rules and example lines carry the added condition, so "ship at once" and "run per criterion" no longer conflict.
+- Implementer, rejection text: it points at a criterion. The duty to run a command comes from the system prompt, and the command comes from the criterion.
+
+### Deviations
+- Reviewer: with no "Allowed Files (scope)" section, the `file` of a missing-evidence issue comes from the Bundle's `paths`. The audit names only the Allowed Files case, and `file` is required in both.
+- Implementer: a criterion that names a command needs that command run. This mirrors the reviewer's new named-command rule, so the two prompts ask for the same thing.
+- Implementer: verification runs again after a command that changed a file, for example a formatter. Without it the ban on re-running passing tools would leave stale evidence.
+
+### Tradeoffs
+- One test per rule vs growing the single evidence-rule test: a dropped rule fails a test whose name says which rule went.
+- Substring assertions on wording vs behavior: whether a model follows the rules is only provable by a live run. No live run was made for these fixes.
+
+### Open questions
+- A criterion can name a command the sandbox cannot run (docker is the likely case). The reviewer now asks for it, and the implementer's only way out is `need_help`. Should the decomposer avoid such criteria, or should the operator's checks cover them?
