@@ -2,7 +2,7 @@
 
 **Author:** Scott A. Idler (drafted with Claude)
 **Date:** 2026-12-25
-**Status:** In Review
+**Status:** Implemented
 **Review Passes Completed:** 5/5 (+ one design panel round, all findings dispositioned)
 **Crates touched:** worktree, domain, agents, context, loopr (plus `bin/e2e`, no crate)
 
@@ -354,13 +354,13 @@ LOOPR_BUDGETS__PER_RUN_COST_USD=10 bin/e2e --build --implementer-model primary -
 
 ## Acceptance Criteria
 
-- [ ] `bin/e2e-targets/python-api-check --self-test` exits 0.
+- [x] `bin/e2e-targets/python-api-check --self-test` exits 0.
   - Observed on main: `bin/e2e-targets/python-api-check --self-test` prints "no such file or directory", exit 127. The script does not exist yet; Phase 1 writes it.
-- [ ] `cargo test -p loopr --test failure_paths change_requested_retry_carries_the_rejected_work -- --exact 2>&1 | rg -c "1 passed"` prints `1`.
+- [x] `cargo test -p loopr --test failure_paths change_requested_retry_carries_the_rejected_work -- --exact 2>&1 | rg -c "1 passed"` prints `1`.
   - Observed on main: prints nothing, exit 1. The test does not exist yet; Phase 3 writes it.
-- [ ] `cargo test -p agents --lib reviewer::tests::accept_without_evidence_becomes_change_requested -- --exact 2>&1 | rg -c "1 passed"` prints `1`.
+- [x] `cargo test -p agents --lib reviewer::tests::accept_without_evidence_becomes_change_requested -- --exact 2>&1 | rg -c "1 passed"` prints `1`.
   - Observed on main: prints nothing, exit 1. The test does not exist yet; Phase 5 writes it.
-- [ ] `otto ci` at the repo root exits 0.
+- [x] `otto ci` at the repo root exits 0.
   - Observed on main: exit 0, "Workspace CI passed", at `5fed043c`.
 - [ ] In the paid rerun's run dir, this prints `0`: `jq -s 'group_by(.id)|map(.[-1])|map(select(.verdict.kind=="accept"))|map(select((.criteria|length)==0 or any(.criteria[]; .evidence==null)))|length' .loopr/taskstore/reviews.jsonl`
   - Observed on main: `3`, from run `20261225-000818` (3 accepts, 35 criteria, all with null evidence). It counts accepts that lack evidence. Cannot pass until Phase 5 ships and the rerun happens.
