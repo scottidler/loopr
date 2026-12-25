@@ -21,7 +21,7 @@ mod tick;
 mod verdict;
 mod work;
 
-pub use bundle::{Bundle, BundleStatus};
+pub use bundle::{Bundle, BundleStatus, RecordedRun, RecordedRuns};
 pub use check::CheckRun;
 pub use criteria::{AcceptanceCriteria, Criterion};
 pub use failure::FailureReason;

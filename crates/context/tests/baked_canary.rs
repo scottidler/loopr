@@ -53,6 +53,7 @@ const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
                 "force_proposed": false,
                 "claims": []
             },
+            "recorded_runs_section": "(none recorded)",
             "evidence_section": "### Diff\n(empty)\n",
         })
     }),

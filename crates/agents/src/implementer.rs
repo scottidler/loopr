@@ -28,6 +28,7 @@ use worktree::Worktree;
 use crate::action::AgentAction;
 use crate::config::ImplementerConfig;
 use crate::dispatch::{ActionResult, CommitContext, DispatchError, ToolExecutor, dispatch_action};
+use crate::evidence::RunLog;
 use crate::lifeguard::{Decision, Lifeguard};
 use crate::parse::{DropReport, parse_actions, parse_one};
 use crate::retry::{RetryPolicy, with_llm_retry};
@@ -262,6 +263,8 @@ where
     let mut work_output_tokens: u64 = 0;
     let mut work_cost_micros: u64 = 0;
 
+    let mut run_log = RunLog::default();
+
     for iteration in 1..=deps.config.max_iterations {
         info!(iteration, work_id = %work.id, "implementer iteration start");
 
@@ -409,9 +412,11 @@ where
                 return Err(ImplementerError::EscalationNeeded(reason));
             }
             let result = dispatch_action(action.clone(), work, worktree, &deps.tools, &commit_ctx).await?;
+            run_log.observe(&action, &result);
             match result {
                 ActionResult::BundleCreated { mut bundle, dropped } => {
                     bundle.model = last_response_model.clone();
+                    bundle.recorded_runs = run_log.into_recorded();
                     summaries.push("propose_bundle (id pending persistence)".to_string());
                     let note = format_dropped_note("propose_bundle", &dropped, &work.files);
                     if !note.is_empty() {
@@ -434,6 +439,7 @@ where
                 }
                 ActionResult::Done(mut bundle) => {
                     bundle.model = last_response_model.clone();
+                    bundle.recorded_runs = run_log.into_recorded();
                     summaries.push("done".to_string());
                     write_implementer_transcript(
                         worktree.repo_path(),
@@ -517,10 +523,12 @@ where
                     match parse_one(&corrected_raw) {
                         Ok(corrected) => {
                             let corrected_result =
-                                dispatch_action(corrected, work, worktree, &deps.tools, &commit_ctx).await?;
+                                dispatch_action(corrected.clone(), work, worktree, &deps.tools, &commit_ctx).await?;
+                            run_log.observe(&corrected, &corrected_result);
                             match corrected_result {
                                 ActionResult::BundleCreated { mut bundle, dropped } => {
                                     bundle.model = last_response_model.clone();
+                                    bundle.recorded_runs = run_log.into_recorded();
                                     summaries.push("corrected -> propose_bundle".to_string());
                                     let note = format_dropped_note("propose_bundle", &dropped, &work.files);
                                     if !note.is_empty() {
@@ -543,6 +551,7 @@ where
                                 }
                                 ActionResult::Done(mut bundle) => {
                                     bundle.model = last_response_model.clone();
+                                    bundle.recorded_runs = run_log.into_recorded();
                                     summaries.push("corrected -> done".to_string());
                                     write_implementer_transcript(
                                         worktree.repo_path(),
@@ -638,7 +647,7 @@ where
     }
 
     // Iteration cap: force-propose path.
-    force_propose(work, worktree, deps, &commit_ctx).await
+    force_propose(work, worktree, deps, &commit_ctx, run_log).await
 }
 
 /// Force-propose path: the LLM produced parseable actions but never
@@ -662,6 +671,7 @@ async fn force_propose<L, T, S, C>(
     worktree: &Worktree,
     deps: &Deps<L, T, S, C>,
     commit_ctx: &CommitContext,
+    run_log: RunLog,
 ) -> Result<Bundle, ImplementerError>
 where
     L: LlmClient,
@@ -745,6 +755,7 @@ where
         vec!["force_proposed: iteration cap reached without propose_bundle".to_string()],
     );
     bundle.force_proposed = true;
+    bundle.recorded_runs = run_log.into_recorded();
     bundle.head_commit = head_after.or(head_before);
     bundle.base_commit = if worktree.sha().is_empty() { None } else { Some(worktree.sha().to_string()) };
     bundle.paths = branch_paths;

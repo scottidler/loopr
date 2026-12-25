@@ -3,7 +3,7 @@ use std::str::FromStr;
 use tempfile::TempDir;
 
 use domain::{Bundle, BundleId, Plan, Work, WorkId};
-use store::{BundlesStore, Store, StoreError};
+use store::{BundlesStore, Store, StoreError, TASKSTORE_SUBPATH};
 
 fn assert_send_sync<T: Send + Sync>() {}
 
@@ -149,4 +149,24 @@ async fn persists_bundles_jsonl_under_loopr_taskstore() {
     let body = std::fs::read_to_string(&bundles_jsonl).expect("read jsonl");
     assert!(body.contains(bundle.id.as_ref()), "bundles.jsonl contains id: {body}");
     assert!(body.contains("persisted"), "branch_name round-trips");
+}
+
+#[tokio::test]
+async fn bundle_row_written_before_recorded_runs_loads_after_reopen() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Store::open(dir.path()).await.expect("open");
+    store.close().await.expect("close");
+
+    let row = r#"{"id":"bd-odax9","work_id":"wk-dzs1f","updated_at":1798161215628,"created_at":1798161215628,"branch_name":"loopr/wk-wk-dzs1f-1","paths":["database.py"],"claims":["all tests pass"],"verification":"","loc_changed":115,"noop_reason":null,"head_commit":"741b2b7e","base_commit":"48151f04","force_proposed":false,"failure_reason":null,"model":"claude-sonnet-4-6","status":"proposed"}"#;
+    let jsonl = dir.path().join(TASKSTORE_SUBPATH).join("bundles.jsonl");
+    std::fs::write(&jsonl, format!("{row}\n")).expect("write old row");
+
+    let store = Store::open(dir.path()).await.expect("reopen");
+    let bundle = store
+        .bundles()
+        .get(&BundleId::from_str("bd-odax9").expect("infallible"))
+        .await
+        .expect("old row loads through the SQLite cache");
+    assert_eq!(bundle.recorded_runs, domain::RecordedRuns::default());
+    store.close().await.expect("close");
 }

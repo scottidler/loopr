@@ -69,6 +69,27 @@ pub enum BundleStatus {
     Superseded,
 }
 
+/// One `bash` command the implementer ran, as the harness saw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordedRun {
+    pub command: String,
+    /// `-1` when the process was killed by a signal or timed out.
+    pub exit_code: i32,
+    pub timed_out: bool,
+    /// Capped tail of the combined stdout+stderr.
+    pub output_tail: String,
+}
+
+/// The runs made after the implementer's last file write, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordedRuns {
+    pub runs: Vec<RecordedRun>,
+    /// Older runs, also after the last write, left out by the count cap.
+    pub dropped: u32,
+}
+
 /// Implementer output record. Persisted at
 /// `<target>/.loopr/taskstore/bundles.jsonl` via the `Record` derive.
 ///
@@ -128,6 +149,11 @@ pub struct Bundle {
     /// `None`.
     #[serde(default)]
     pub model: Option<String>,
+    /// Commands the implementer ran after its last file write. Evidence for
+    /// the Reviewer to weigh, not a gate: they ran in the implementer's
+    /// worktree before the commit, not in the Bundle checkout.
+    #[serde(default)]
+    pub recorded_runs: RecordedRuns,
     #[record(indexed)]
     pub status: BundleStatus,
 }
@@ -156,6 +182,7 @@ impl Bundle {
             force_proposed: false,
             failure_reason: None,
             model: None,
+            recorded_runs: RecordedRuns::default(),
             status: BundleStatus::Proposed,
         }
     }

@@ -1,0 +1,100 @@
+//! `RunLog`: the `bash` runs an implementer attempt made since its last
+//! successful file write. The harness decides what "after the last write"
+//! means; the model never reports it.
+
+use std::collections::VecDeque;
+
+use serde::Deserialize;
+use tracing::{debug, warn};
+
+use domain::{RecordedRun, RecordedRuns};
+
+use crate::action::AgentAction;
+use crate::dispatch::ActionResult;
+use crate::reviewer::tail_capped;
+
+pub(crate) const MAX_RECORDED_RUNS: usize = 10;
+pub(crate) const RUN_OUTPUT_TAIL_BYTES: usize = 2048;
+
+/// The slice of `tools::builtin::bash::Output` the record keeps. Tool
+/// results cross the `ToolExecutor` seam as JSON text.
+#[derive(Deserialize)]
+struct BashResult {
+    combined_output: String,
+    exit_code: i32,
+    timed_out: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct RunLog {
+    runs: VecDeque<RecordedRun>,
+    dropped: u32,
+}
+
+impl RunLog {
+    /// Feed one dispatched action and its result. A failed tool call
+    /// (`ActionResult::Error`) changed no file and has no exit code, so it
+    /// neither clears nor records.
+    pub(crate) fn observe(&mut self, action: &AgentAction, result: &ActionResult) {
+        let (AgentAction::RunTool { tool, input }, ActionResult::ToolOutput(output)) = (action, result) else {
+            return;
+        };
+        match tool.as_str() {
+            "write" | "edit" => self.clear(tool),
+            "bash" => self.record(input, output),
+            _ => {}
+        }
+    }
+
+    fn clear(&mut self, tool: &str) {
+        if !self.runs.is_empty() {
+            debug!(
+                tool,
+                cleared_runs = self.runs.len(),
+                "evidence: file write cleared recorded runs"
+            );
+        }
+        *self = Self::default();
+    }
+
+    fn record(&mut self, input: &serde_json::Value, output: &str) {
+        let Some(command) = input.get("command").and_then(serde_json::Value::as_str) else {
+            warn!("evidence: bash call without a command string; run not recorded");
+            return;
+        };
+        let result: BashResult = match serde_json::from_str(output) {
+            Ok(r) => r,
+            Err(e) => {
+                warn!(error = %e, "evidence: unreadable bash result; run not recorded");
+                return;
+            }
+        };
+        if self.runs.len() == MAX_RECORDED_RUNS {
+            self.runs.pop_front();
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        self.runs.push_back(RecordedRun {
+            command: command.to_string(),
+            exit_code: result.exit_code,
+            timed_out: result.timed_out,
+            output_tail: tail_capped(&result.combined_output, RUN_OUTPUT_TAIL_BYTES),
+        });
+        debug!(
+            exit_code = result.exit_code,
+            timed_out = result.timed_out,
+            recorded_runs = self.runs.len(),
+            dropped_runs = self.dropped,
+            "evidence: bash run recorded"
+        );
+    }
+
+    pub(crate) fn into_recorded(self) -> RecordedRuns {
+        RecordedRuns {
+            runs: self.runs.into(),
+            dropped: self.dropped,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

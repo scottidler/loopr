@@ -34,3 +34,28 @@ fn model_defaults_to_none_on_row_without_field() {
 fn new_bundle_has_no_model() {
     assert_eq!(sample_bundle().model, None);
 }
+
+#[test]
+fn recorded_runs_round_trip() {
+    let mut b = sample_bundle();
+    b.recorded_runs = RecordedRuns {
+        runs: vec![RecordedRun {
+            command: "uv run pytest -q".to_string(),
+            exit_code: 0,
+            timed_out: false,
+            output_tail: "12 passed\n".to_string(),
+        }],
+        dropped: 3,
+    };
+    let json = serde_json::to_string(&b).unwrap();
+    let back: Bundle = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.recorded_runs, b.recorded_runs);
+}
+
+#[test]
+fn row_written_before_recorded_runs_loads() {
+    // Verbatim shape of a bundles.jsonl row from run 20261224-171213, claims trimmed.
+    let row = r#"{"id":"bd-odax9","work_id":"wk-dzs1f","updated_at":1798161215628,"created_at":1798161215628,"branch_name":"loopr/wk-wk-dzs1f-1","paths":["database.py"],"claims":["all tests pass"],"verification":"","loc_changed":115,"noop_reason":null,"head_commit":"741b2b7e8938e3fec3ef6db2c913a62c1e1e2b70","base_commit":"48151f04e4540f3912602c86f483e0aaabef54af","force_proposed":false,"failure_reason":null,"model":"claude-sonnet-4-6","status":"proposed"}"#;
+    let b: Bundle = serde_json::from_str(row).unwrap();
+    assert_eq!(b.recorded_runs, RecordedRuns::default());
+}

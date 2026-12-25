@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use tempfile::TempDir;
 
@@ -13,7 +13,7 @@ use worktree::Worktree;
 
 use super::{BundleSink, BundleSinkError, Deps, ImplementerError, run_implementer};
 use crate::config::ImplementerConfig;
-use crate::dispatch::{DispatchError, ToolExecutor};
+use crate::dispatch::{DispatchError, RealTools, ToolExecutor};
 
 // ---------------------------------------------------------------------------
 // Test scaffolding
@@ -482,4 +482,111 @@ fn over_work_budget_negative_cap_does_not_instantly_trip() {
 fn over_work_budget_nan_cap_does_not_trip() {
     // NaN * 1e6 as u64 also saturates to 0 under the old code; guard it too.
     assert_eq!(super::over_work_budget(Some(f64::NAN), u64::MAX), None);
+}
+
+// ---------------------------------------------------------------------------
+// Recorded runs. RealTools, so the bash result JSON is the production shape.
+// ---------------------------------------------------------------------------
+
+const WRITE: &str = r#"{"type":"run_tool","tool":"write","input":{"path":"feature.txt","content":"new\n"}}"#;
+const PROPOSE: &str = r#"{"type":"propose_bundle","claims":["it works"]}"#;
+
+fn bash(command: &str) -> String {
+    serde_json::json!({"type": "run_tool", "tool": "bash", "input": {"command": command}}).to_string()
+}
+
+/// Run one attempt over scripted replies (each a list of actions) and
+/// return the Bundle as persisted.
+async fn persisted_bundle(replies: Vec<Vec<String>>, config: ImplementerConfig) -> domain::Bundle {
+    let (_dir, repo, base) = init_repo();
+    let work = make_work();
+    let wt = fake_worktree(&repo, &base, work.id.clone());
+    let deps = Deps {
+        llm: FakeLlm::new(replies.iter().map(|r| format!("[{}]", r.join(","))).collect()),
+        tools: RealTools::new(
+            Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap()),
+            tools::SandboxMode::Off,
+            Arc::new(tools::BashDenylist::with_base()),
+            Vec::new(),
+            None,
+        ),
+        bundles: CollectingSink::default(),
+        context: InlineContextBuilder::new(),
+        config,
+        tool_schemas: vec![],
+        state: StateSummary::default(),
+        run_id: None,
+    };
+    run_implementer(&work, &wt, &deps).await.unwrap();
+    deps.bundles.persisted.lock().unwrap().remove(0)
+}
+
+#[tokio::test]
+async fn run_after_last_write_is_recorded() {
+    let command = "test -f feature.txt && echo checked";
+    let bundle = persisted_bundle(
+        vec![vec![WRITE.into(), bash(command)], vec![PROPOSE.into()]],
+        ImplementerConfig::default(),
+    )
+    .await;
+    assert_eq!(bundle.recorded_runs.dropped, 0);
+    assert_eq!(bundle.recorded_runs.runs.len(), 1);
+    let run = &bundle.recorded_runs.runs[0];
+    assert_eq!(run.command, command);
+    assert_eq!(run.exit_code, 0);
+    assert!(!run.timed_out);
+    assert_eq!(run.output_tail, "checked\n");
+}
+
+#[tokio::test]
+async fn run_before_last_write_is_not_recorded() {
+    let bundle = persisted_bundle(
+        vec![vec![bash("echo early")], vec![WRITE.into(), PROPOSE.into()]],
+        ImplementerConfig::default(),
+    )
+    .await;
+    assert_eq!(bundle.recorded_runs, domain::RecordedRuns::default());
+}
+
+#[tokio::test]
+async fn corrected_write_also_clears_recorded_runs() {
+    let bad_edit =
+        r#"{"type":"run_tool","tool":"edit","input":{"path":"README.md","old_string":"absent","new_string":"x"}}"#;
+    let mut replies = vec![vec![bash("echo early"), bad_edit.to_string()]];
+    replies.push(vec![WRITE.into()]);
+    replies.push(vec![PROPOSE.into()]);
+    let bundle = persisted_bundle(replies, ImplementerConfig::default()).await;
+    assert_eq!(bundle.recorded_runs, domain::RecordedRuns::default());
+}
+
+#[tokio::test]
+async fn recorded_runs_keep_the_last_ten_and_count_the_rest() {
+    let mut actions = vec![WRITE.to_string()];
+    actions.extend((1..=12).map(|i| bash(&format!("echo {i}"))));
+    let bundle = persisted_bundle(vec![actions, vec![PROPOSE.into()]], ImplementerConfig::default()).await;
+    assert_eq!(bundle.recorded_runs.dropped, 2);
+    let commands: Vec<&str> = bundle.recorded_runs.runs.iter().map(|r| r.command.as_str()).collect();
+    let expected: Vec<String> = (3..=12).map(|i| format!("echo {i}")).collect();
+    assert_eq!(commands, expected);
+}
+
+#[tokio::test]
+async fn force_proposed_and_done_bundles_carry_recorded_runs() {
+    let one_iteration = ImplementerConfig {
+        max_iterations: 1,
+        ..ImplementerConfig::default()
+    };
+    let forced = persisted_bundle(vec![vec![WRITE.into(), bash("false")]], one_iteration).await;
+    assert!(forced.force_proposed);
+    assert_eq!(forced.recorded_runs.runs[0].exit_code, 1);
+
+    let done = persisted_bundle(
+        vec![vec![
+            bash("true"),
+            r#"{"type":"done","message":"already there"}"#.to_string(),
+        ]],
+        ImplementerConfig::default(),
+    )
+    .await;
+    assert_eq!(done.recorded_runs.runs[0].command, "true");
 }

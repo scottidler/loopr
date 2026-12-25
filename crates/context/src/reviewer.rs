@@ -11,7 +11,7 @@ use std::fmt::Write;
 
 use serde::Serialize;
 
-use domain::{Bundle, Work};
+use domain::{Bundle, RecordedRuns, Work};
 
 #[derive(Serialize)]
 pub(crate) struct ReviewerBundleCtx<'a> {
@@ -34,6 +34,7 @@ pub(crate) struct ReviewerUserCtx<'a> {
     /// the actual scope (Phase-5 finding 10). Empty = no restriction.
     pub(crate) allowed_files: &'a [String],
     pub(crate) bundle: ReviewerBundleCtx<'a>,
+    pub(crate) recorded_runs_section: String,
     pub(crate) evidence_section: String,
 }
 
@@ -86,8 +87,38 @@ pub(crate) fn build_reviewer_user_ctx<'a>(
             force_proposed: bundle.force_proposed,
             claims: bundle.claims.as_slice(),
         },
+        recorded_runs_section: build_recorded_runs_section(&bundle.recorded_runs),
         evidence_section,
     }
+}
+
+/// Body of the recorded-runs section. The command is as untrusted as its
+/// output (the agent wrote it), so both are fenced; the harness-owned exit
+/// code stays outside the fences.
+fn build_recorded_runs_section(recorded: &RecordedRuns) -> String {
+    if recorded.runs.is_empty() {
+        return "(none recorded)".to_string();
+    }
+    let mut s = String::new();
+    if recorded.dropped > 0 {
+        let _ = writeln!(s, "({} older run(s) not shown)\n", recorded.dropped);
+    }
+    for (i, run) in recorded.runs.iter().enumerate() {
+        let _ = writeln!(s, "#### Run {}", i + 1);
+        push_fenced(&mut s, &run.command);
+        let _ = writeln!(s, "exit_code: {}", run.exit_code);
+        if run.timed_out {
+            s.push_str("timed_out: true\n");
+        }
+        if run.output_tail.is_empty() {
+            s.push_str("output: (empty)\n");
+        } else {
+            s.push_str("output tail:\n");
+            push_fenced(&mut s, &run.output_tail);
+        }
+        s.push('\n');
+    }
+    s
 }
 
 /// Pre-render the diff or file-contents block as a complete markdown

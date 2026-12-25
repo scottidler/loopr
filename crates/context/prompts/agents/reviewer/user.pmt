@@ -32,6 +32,9 @@ The Work is scoped to these repo-relative paths. Any change to a file outside th
 {{/each}}
 
 {{/if}}
+### Commands the implementer ran after its last file write (recorded by the harness)
+{{recorded_runs_section}}
+
 {{evidence_section}}
 
 ## Respond

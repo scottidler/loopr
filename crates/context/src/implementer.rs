@@ -196,6 +196,7 @@ impl ContextBuilder for InlineContextBuilder {
             work_id = %work.id,
             diff_chars = diff.len(),
             noop_files_count = noop_files.map(|f| f.len()).unwrap_or(0),
+            recorded_runs = bundle.recorded_runs.runs.len(),
             system_chars = tracing::field::Empty,
             user_chars = tracing::field::Empty,
             token_estimate = tracing::field::Empty,

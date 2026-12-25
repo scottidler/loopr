@@ -7,6 +7,7 @@ mod check;
 mod config;
 mod director;
 mod dispatch;
+mod evidence;
 mod implementer;
 mod lifeguard;
 mod parse;

@@ -1037,3 +1037,31 @@ fn render_issue_summary_includes_every_reason() {
     assert!(out.contains("[warning]"));
     assert!(out.contains("suggestion: fix"));
 }
+
+#[tokio::test]
+async fn recorded_runs_reach_the_message_sent_to_the_llm() {
+    let (_dir, repo, sha) = init_repo_with_commit();
+    let work = sample_work();
+    let mut bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
+    bundle.recorded_runs.runs.push(domain::RecordedRun {
+        command: "python -c 'assert True'".to_string(),
+        exit_code: 0,
+        timed_out: false,
+        output_tail: "All tests passed!\n".to_string(),
+    });
+    let llm = CapturingLlm {
+        captured: Mutex::new(String::new()),
+        response: r#"{"kind":"accept","summary":"ok"}"#.to_string(),
+    };
+    let deps = make_deps(llm, CollectingSink::default(), repo, ReviewerConfig::default());
+    run_reviewer(&bundle, &work, &deps).await.unwrap();
+
+    let sent = deps.llm.captured.lock().unwrap();
+    assert!(
+        sent.contains(
+            "### Commands the implementer ran after its last file write (recorded by the harness)\n\
+             #### Run 1\n```\npython -c 'assert True'\n```\nexit_code: 0\n"
+        ),
+        "got: {sent}"
+    );
+}

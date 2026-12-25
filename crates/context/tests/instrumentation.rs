@@ -134,6 +134,7 @@ fn context_smoke_spans_implementer_and_reviewer() {
         Some(&*bundle.id.to_string())
     );
     assert!(rev.fields.contains_key("diff_chars"));
+    assert_eq!(rev.fields.get("recorded_runs").map(String::as_str), Some("0"));
     assert!(rev.fields.contains_key("system_chars"));
 }
 

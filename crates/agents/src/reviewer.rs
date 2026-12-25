@@ -524,7 +524,7 @@ fn render_check_evidence(outcomes: &[crate::check::CheckOutcome], ephemeral: boo
 
 /// Retain the last `cap` bytes of `s` (char-boundary safe), prefixed with an
 /// omission marker when truncated.
-fn tail_capped(s: &str, cap: usize) -> String {
+pub(crate) fn tail_capped(s: &str, cap: usize) -> String {
     if s.len() <= cap {
         return s.to_string();
     }

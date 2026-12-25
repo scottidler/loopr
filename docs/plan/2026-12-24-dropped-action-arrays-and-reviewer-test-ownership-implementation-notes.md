@@ -18,3 +18,26 @@
 
 ### Open questions
 - None.
+
+## Phase 2: Record implementer runs on the Bundle and show them to the reviewer
+
+### Design decisions
+- The new field is `Bundle.recorded_runs: RecordedRuns { runs: Vec<RecordedRun>, dropped: u32 }` with `RecordedRun { command, exit_code, timed_out, output_tail }` (`crates/domain/src/bundle.rs`). One field holds the runs and the dropped count, so they cannot drift apart.
+- `RunLog` (`crates/agents/src/evidence.rs`) owns the "after the last write" rule, the caps and the reset. `run_implementer` feeds it every dispatched action, including the corrected action from the re-prompt path. A cleared log also resets the dropped count.
+- A failed tool call neither clears nor records: a failed write changed no file, and a denied command has no exit code.
+- A bash result that cannot be parsed is not recorded and emits one `warn!`. A missing run makes the reviewer stricter, so this fails closed.
+- `build_recorded_runs_section` (`crates/context/src/reviewer.rs`) fences the command as well as the output. The agent wrote the command, so it can carry a forged line too. The exit code sits outside the fences.
+- The section heading is static text in `reviewer/user.pmt`: "### Commands the implementer ran after its last file write (recorded by the harness)". Each run renders under "#### Run N".
+- The `agents` ordering tests run `RealTools`, so a change to the bash result's JSON shape breaks them.
+
+### Deviations
+- `done` and force-proposed Bundles carry the recorded runs too. The doc names only `propose_bundle`. The reviewer sees all three kinds, and an empty list on the other two would claim "(none recorded)" when runs exist.
+- One test added in `crates/store/tests/bundles.rs`: an old row loads through the store's SQLite cache on reopen. The doc lists three crates; no `store` source changed.
+- The summary renderers in `crates/loopr/src/summary/` read `Bundle` by field and needed no change.
+
+### Tradeoffs
+- Full command text vs a capped command: the doc caps output only, and the reviewer judges a run by its command text, so a cut command would hide the asserts.
+- Parsing the tool's JSON text vs widening `ToolExecutor` to return a typed result: the parse stays in one private struct and leaves the trait and its fakes alone.
+
+### Open questions
+- A `bash` command that edits files itself (`sed -i`, a heredoc) does not clear the list, because the rule counts only the `write` and `edit` tools. The reviewer sees that command in the list, in order, but the harness does not flag it. Should a later doc detect a changed worktree instead?
