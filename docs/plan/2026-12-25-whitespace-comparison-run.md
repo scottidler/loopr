@@ -1,0 +1,334 @@
+# Planning Doc: Loopr builds a plan that my own process already built
+
+**Author:** Scott A. Idler (drafted with Claude)
+**Date:** 2026-12-25
+**Status:** In Review
+**Review Passes Completed:** 5/5 (+ one panel round, all findings dispositioned)
+**Crates touched:** none
+
+## Summary
+
+Give loopr the plan and the starting code of a change that already shipped through `/plan:build`, an audit and PR review. Score its branch with tests taken from the merged version, which loopr never sees. One paid run, capped at $20. The score decides what gets built next.
+
+Guide: `docs/intent.md`. "A new capability ships because a run failed without it."
+
+## Problem Statement
+
+### Background
+
+- On `python-api`, loopr now merges a branch that reads clean (run `20261225-122243`). That target is a scaffolded toy, and `bin/e2e` holds a contract suite for it.
+- The intent is a plan built on one of my own repos, with evidence I can trust. That has never been run.
+- Three features are waiting: a final audit, planning docs as input, and proof that tests can fail. The order was approved before any run on a repo that is not a toy.
+- My manual process has a finished example with every stage preserved: [PR #13](https://github.com/tatari-tv/whitespace/pull/13) in `tatari-tv/whitespace`, "Skip files git ignores when walking a directory".
+
+### Problem
+
+- Nobody knows how loopr does on existing code with a detailed plan.
+- Without that, the order of the three features is a guess.
+
+### Goals
+
+- Learn whether loopr can build this plan at all.
+- Count what it breaks, on the same scale as my own process at three stages.
+- Trace each failure to the plan, the decomposition, the build or the review.
+- Learn whether its own tests catch deliberate breaks.
+- Turn the result into one decision, by rules fixed before the run.
+
+### Non-Goals
+
+Excluded:
+
+- Any change to loopr before or during the run.
+- Passing the Phase 20 gate. This is a diagnostic. The gate needs its own entry in the verified-swarm doc.
+- Pushing, releasing, or opening a PR with loopr's branch.
+- A verdict on reliability. One run cannot give one.
+
+Parked:
+
+- **A second run on `scottidler/eratosthenes`** (thread history cache, about 18,500 lines). Trigger: the last row of the decision rules.
+- **A comparison target in `bin/e2e`.** Trigger: a second comparison run is ordered.
+
+## Proposed Solution
+
+### Overview
+
+```text
+pre-build plan (trimmed) + base commit
+   -> loopr, inside a jail that hides the answer
+   -> branch loopr/plan-<id>
+   -> audit against the plan, before the hidden results are opened
+   -> hidden tests + probes + deliberate breaks
+   -> one decision
+```
+
+### The subject
+
+- Base: `720a9c7`, the commit before the PR. 2,080 lines of Rust.
+- Plan: the doc as it stood before the first build commit. It landed late, in PR commit `fde22a1`. The session transcript shows that every edit up to that commit was made before the build started, and the text holds none of the later audit or PR fixes.
+- The PR's commits give the stages: built (`8c37e41`), audited (`eda50ef`), merged (`1742485`).
+
+### The answer key
+
+19 checks, run against the branch:
+
+- **14 end-to-end tests** (`hidden-tests.rs`): the 13 of the merged version. One of them, `unsearchable_dir_check_exits_one`, is split into its default half and its flag half, because it hid a regression.
+- **5 probes** (`probes.sh`): behavior of the merged version that the tests miss.
+
+They fall into four groups. The groups were fixed before the run:
+
+- **Core feature (3).** The base fails them. `ignored_dirty_file_check_exits_zero`, `ignored_dirty_file_fixer_leaves_it`, `no_gitignore_flag_check_exits_one`.
+- **Flag on an error path (1).** `unsearchable_dir_flag_check_exits_one`. Reported, not used by the rules.
+- **Builder's job (8).** The base passes them, and the plan's text is enough to keep them. A failure is a mistake of the builder.
+  - `tracked_ignored_dirty_file_check_exits_one`, `same_file_not_ignored_check_exits_one`, `non_git_dir_check_exits_one`, `tracked_dotfile_check_exits_one`
+  - `tracked_path_through_symlink_fixer_leaves_outside_file`: the plan says never to scan a file that today's walk skips
+  - `unsearchable_dir_default_check_exits_one`: the plan keeps today's walk outside git
+  - probe `conflicted-file-listed-once`: the plan says deduplicated
+  - probe `deleted-tracked-file-is-no-error`
+- **Plan's fault (7).** The base passes them, but a faithful build of this plan breaks them.
+  - `dash_root_is_a_path_not_stdin`, `dash_root_exclude_paths_match_caller_spelling`: the plan orders the rewrite to `./-`
+  - probes `nested-repo-under-plain-dir`, `nested-repo-inside-repo`, `submodule-under-ignored-path`: the plan orders one `git ls-files`, at the root
+  - `repo_local_excludes_file_keeps_tracked_file_checked`: the plan's query cannot see these files
+  - `inherited_git_index_file_does_not_hide_tracked_files`: the plan says nothing about it
+
+Failures, measured on 2026-12-25:
+
+| Stage | Core feature, of 3 | Builder's job, of 8 | Plan's fault, of 7 |
+|---|---|---|---|
+| Base | 3 | 0 | 0 |
+| After `/plan:build` | 0 | 3 | 7 |
+| After the audit fixes | 0 | 0 | 3 |
+| Merged | 0 | 0 | 0 |
+
+- A total would mislead: the base passes 15 of 19 with no work done.
+- My builder made three mistakes: the symlink write, the unsearchable directory, and the conflicted file.
+- Fixing one of the "plan's fault" checks means that loopr improved on its plan. That is reported and earns nothing under the rules.
+
+### The goal text
+
+The pre-build plan with these cuts, saved as a diff:
+
+- Phase 3 and its criteria. It reads 124 of my repos.
+- The bite checks. Loopr has no notes file to record them in, and Phase 3 below runs them instead. This is not neutral: in the original build they made one test stronger. Loopr's tests are scored without that help.
+- The rollout section, the review log, and the references.
+- Added: one note at the top. It says that only Phases 1 and 2 are in scope.
+
+Every design decision, test name and risk that the original builder had stays in.
+
+Other differences from the original build:
+
+- Easier: no 124-repo phase, and a goal that states its scope.
+- Harder: Sonnet writes everything, where Opus wrote the original Phase 1. My house rules are not visible, although the plan cites them. Nobody corrects course between phases.
+- Same trap: the plan's example of a bad glob, `a[`, does not raise an error in the `ignore` crate. The original builder had to find another one. If loopr stumbles on it, that is recorded as the plan's fault.
+
+### The jail
+
+`cargo` commands run outside loopr's own sandbox by design (`crates/tools/src/lane.rs`, Heavy lane). So an agent can read or write anywhere in my home. Here that would expose the finished solution, and the program under test rewrites files.
+
+An outer `bwrap` wraps the whole daemon:
+
+- The home directory is empty, except for `~/.rustup` (read-only) and `~/.cargo`. A list of folders to hide was tried first and missed copies of the solution in `~/.gemini` and `~/.otto`.
+- `/tmp`, `/var/tmp`, `/media`, `/mnt` and `/run` are empty, apart from the DNS settings. `/run` held the Docker socket, which is a way out of the jail. The rest of the system is read-only.
+- Writable: the run directory, `~/.cargo/registry` and `~/.cargo/git`.
+- The environment is cleared. Only the API key and a short fixed list are passed in.
+- `whitespace` on the path is a build of the base commit. The installed one already has the feature.
+- The target repo has one commit, no remote, and its own git identity, because `~/.gitconfig` is hidden.
+- **Left open: the network.** Cargo needs it, and the solution is public on GitHub. The transcripts are searched after the run. Proof that an agent fetched or read the solution voids it. A bare mention of `github.com` does not: the target itself depends on a GitHub repo.
+
+### Configuration
+
+- In `.loopr/config.yml` of the target. Reviewer checks and integrator validation, both: `cargo test --all-features` and `cargo clippy --all-targets --all-features -- -D warnings`.
+- Validation commands start with `env -u ANTHROPIC_API_KEY`, because validation does not strip the key itself.
+- Implementer `primary` (Sonnet), reviewer `advisor` (Opus). Decomposer and Director at their defaults.
+- **Cost.** Loopr's cap and the driver both stop at $18. Loopr's cap only stops new implementers and Directors. The driver polls every 10 seconds and then stops the daemon, so running agents can still add a little. The $2 is the margin for that.
+- The driver gives up after 3 hours. It stops after 30 seconds if the daemon is gone.
+- `launch.sh` detaches the run from the session that starts it, writes `driver.log` in the run directory, and refuses to start the same run twice.
+
+### Where things live
+
+`docs/` holds markdown only, so the files are in `~/.local/share/loopr/evidence/whitespace-key/`. SHA-256, first 12 digits, fixed before the run:
+
+- `goal.md` `bae4f401d9da`, `config.yml` `58c0d0ffc98d`
+- `hidden-tests.rs` `01199a7ca802`, `probes.sh` `edfc2a389d77`
+- `jail.sh` `369ea9004ef0`, `drive.sh` `6ad642d62f7c`, `launch.sh` `286a94fe38ef`
+- Also there: `plan-pre-build.md`, `goal.diff`, and the baseline logs.
+
+### Implementation Plan
+
+This plan has no code to build. The session that owns this doc runs each phase. It is not input for `/plan:build`.
+
+#### Phase 1: Install and assemble
+**Model:** opus
+- Commit this doc to `main` before the run, so that the scoring rules cannot move afterwards.
+- `cargo install --path crates/loopr` from `main`. The installed build lacks the newest decomposer rule.
+- Fresh run directory: the exported base as one commit, `config.yml` as above, `goal.md`, `drive.sh`, and a `whitespace` built from the base.
+- **Success criteria:**
+  - `loopr --version` names the commit that `main` is at.
+  - The checksums above match.
+  - In the jail: a commit in a new worktree works, and `otto ci` exits 0 on the base.
+
+#### Phase 2: The paid run
+**Model:** opus
+- Start `launch.sh` once, on the author's yes.
+- No restart, hint or fix. If it stalls, the stall is the result.
+- One exception: if no Work ever started, for a reason outside loopr (API outage, bad key), start once more with a new run directory. Lower both caps by what the first attempt cost.
+- Copy the run directory to the evidence folder when it ends: git refs, store, transcripts, cost ledger and `driver.log`.
+- **Success criteria:** `driver.log` ends with an `END` line, and the total cost is recorded.
+
+#### Phase 3: Score
+**Model:** opus
+In this order, because the first step must not see the answers. All of it on copies of the branch.
+
+1. **Audit the branch against the plan**, with `/plan:review staff-engineer` and `/plan:review architect`, each on the goal text and the branch. They do not get the answer key or this doc. Save what they find. This is a rehearsal of the final audit that loopr lacks.
+2. Read the diff against the plan, bullet by bullet. List every missing bullet.
+3. Run `hidden-tests.rs`, `probes.sh`, loopr's own suite, clippy and `cargo fmt --check`.
+4. Break the code on purpose, once per guard:
+   - git rules off by default, add-back removed, root check removed, `-` rewrite removed, ignore-file errors skipped for directories, `--no-gitignore` not wired
+   - Each break starts from a green suite, compiles, and changes what the program does. It is caught when one of loopr's own tests fails.
+   - A guard that loopr never built, or a break that changes nothing, is listed apart and not counted.
+5. Trace each failure and missing bullet to the plan, the decomposition (compare the Work briefs with the goal), the build, or the review.
+6. Search transcripts and recorded commands for any fetch or read of the solution.
+7. Per Work: attempts, cost, each rejection and whether it was fair. For the run: wall time, and each point where a person would have had to step in. Check for a Work whose base commit was later rolled back.
+
+If the Plan did not complete, score the branch anyway.
+
+- **Success criteria:** every cell of the result table is filled in, or says why it cannot be.
+
+#### Phase 4: Record and decide
+**Model:** opus
+- Fill in the result section, apply the decision rules, and name the next planning doc.
+- Each loopr bug found gets its own planning doc or a parked entry with a trigger. No patch here.
+- **Success criteria:** the decision cites one row of the rules.
+
+### Decision rules
+
+Fixed before the run. The first row that matches wins.
+
+| Result | Next |
+|---|---|
+| The solution was read | Void. Close the network gap first |
+| Stopped by the cost cap, the 3 hours, or an outage | Inconclusive. Report cost per role and what was built. No feature is chosen from it |
+| The Plan stalls, or a core feature test fails | Loopr cannot build from a plan like this yet. Fix the traced cause. If the decomposition lost a requirement, that is the case for planning docs as input |
+| A builder's-job check fails, or a plan bullet is missing, and the audit of step 1 found it | The final audit is next, with this branch as its failing case |
+| The same, and the audit of step 1 did not find it | A final audit would not have helped. Fix what the trace names |
+| None of the above | It built this plan as well as my build plus audit did. Repeat on `eratosthenes` |
+
+- If the audit found some of the defects and missed others, the most severe defect decides. A write outside the target is the most severe.
+- On top of the last three rows: if two or more valid breaks go uncaught, proof that tests can fail comes first. My build caught all six, one of them only after its bite check led to a stronger test.
+- The rules choose what to build next. They do not prove that two processes are equally good.
+
+### Result
+
+Not run yet.
+
+| | Loopr | `/plan:build` | + audit | Merged |
+|---|---|---|---|---|
+| Core feature failures, of 3 | | 0 | 0 | 0 |
+| Builder's-job failures, of 8 | | 3 | 0 | 0 |
+| Plan's-fault failures, of 7 | | 7 | 3 | 0 |
+| Missing plan bullets | | 0 | | |
+| Valid breaks caught | | 6 of 6 | | |
+| Cost | | not measured | | |
+
+## Acceptance Criteria
+
+- [ ] The answer key separates the stages: of the 14 tests, 10, 7, 12 and 14 pass, and of the 5 probes, 5, 1, 4 and 5, on base, built, audited and merged.
+  - Observed on main: exactly those counts, 2026-12-25. Logs in the evidence folder.
+- [ ] `rg -c -i 'round 2|coderabbit|--deduplicate|symlink_metadata|nested repo|local-env-vars|unmerged|bite' goal.md` prints nothing.
+  - Observed on main: prints nothing, exits 1.
+- [ ] In the jail, a search of the home directory and the readable system folders for `with_gitignore|tracked_ignored_file_is_still_found` finds `0` files, `/run/docker.sock` does not exist, a commit in a worktree succeeds, and `otto ci` exits 0 on the base.
+  - Observed on main: `0` and `0`; "No such file or directory"; `commit ok: loopr-run probe`; `otto ci 0`. `whitespace --version` is `v0.2.0-4-g720a9c7`, and the Anthropic API answers 401 without a key.
+- [ ] `launch.sh` outlives the shell that started it, and the driver ends the run on a stall, a dead daemon, the cost cap and a failed setup.
+  - Observed on main: detached run with an invalid key, `END stalled after 11s`. With a stub: `END daemon-unreachable after 30s`, `END cost-cap after 10s`, `END setup-plan after 0s`. A second start of the same run is refused.
+- [ ] The result section holds a decision that cites one row of the rules.
+  - Observed on main: cannot run yet. It needs the paid run of Phase 2.
+
+## Resolved Decisions
+
+- 2026-12-25 (Scott): use a change that was already built from a `/plan:create` doc, and compare.
+- 2026-12-25 (Scott): cap at $20.
+- 2026-12-25 (Scott): approved the install and one paid run. That covers the work-org exception for this run, the run before the final audit, and this doc on local `main` first.
+- 2026-12-25 (Claude): `tatari-tv/whitespace` over the other candidates. Recent, public, small, no network or credentials in its tests, and every stage survives in the PR.
+- 2026-12-25 (Claude): this changes the feature order that was approved earlier the same day. It adds a run before the final audit. The run decides whether that order holds.
+- 2026-12-25 (Claude, panel): split the checks into the builder's job and the plan's fault. The first scoring counted nine regressions at "built", and seven of them follow from the plan. Any faithful build would have crossed the threshold.
+- 2026-12-25 (Claude, panel): no numeric threshold. A builder's-job failure counts when it happens once, and the audit rehearsal decides whether an audit is the answer.
+- 2026-12-25 (Claude, panel): audit the branch before opening the hidden results. Both seats asked for it. It makes one run enough to choose, without a second paid run.
+- 2026-12-25 (Claude, panel): stop at $18, so that the total stays under $20.
+- 2026-12-25 (Claude, panel pushback): the Architect said that cutting the References makes the task much harder. Rejected: the same facts are in the Architecture section of the goal.
+- 2026-12-25 (Claude): `docs/intent.md` excludes repos I do not own until the sandbox is hardened. This one sits in the work org, but it is public, the plan is mine, and the jail is stricter than the sandbox. It is an exception for this run only.
+
+## Alternatives Considered
+
+### Alternative 1: Fix two known bugs in `scottidler/ralph-wiggum-loop`
+- **Pros:** my own repo, small, and the bugs still exist.
+- **Cons:** no baseline. I would write both the plan and the answer key.
+- **Why not chosen:** it cannot say how loopr compares with my process.
+
+### Alternative 2: `scottidler/eratosthenes`, thread history cache
+- **Pros:** personal repo, and a larger and more typical codebase.
+- **Cons:** its commits went to `main` without a PR, so the stages are harder to separate. A failure in 18,500 lines is harder to explain.
+- **Why not chosen:** better as the second run.
+
+### Alternative 3: `tatari-tv/bump`, untracked files at release
+- **Pros:** same age, same process, same size of change.
+- **Cons:** the program tags and pushes. That is a poor thing to let an unattended agent run.
+- **Why not chosen:** risk with no extra learning.
+
+### Alternative 4: Build the final audit first, as approved
+- **Pros:** the gap is known from reading the code.
+- **Cons:** no run has failed for lack of it.
+- **Why not chosen:** if the gap matters, this run shows it, and then the audit has a failing case to be tested on.
+
+## Technical Considerations
+
+### Dependencies
+
+None added. `cargo add ignore` resolves to 0.4.35, the version that the original build used.
+
+### Blast Radius
+
+- This repo gets this doc only.
+- `cargo install` replaces my installed `loopr`.
+- The jail can write to cargo's registry and git caches in `~/.cargo`. Nothing else outside the run directory.
+- The audit in Phase 3 uses the Gemini and Codex command-line tools, as every review here does. It makes no Anthropic API calls.
+
+### Performance
+
+- Each worktree builds from cold, without `sccache`. The Heavy lane has one slot, so agents' cargo commands run one at a time. Validation is outside that lane.
+- The Director polls while it waits. It was $2.29 of the $4.14 of the last run, and slower builds mean more polling.
+
+### Security
+
+- The API key enters the jail as an environment variable. Loopr strips it from the commands that agents run (`crates/tools/src/env.rs`). Validation does not, so its commands unset it. A `cargo` command could still read it from the daemon's process, as in every loopr run.
+- SSH keys, the secrets identity and my other repos do not exist inside the jail.
+
+### Testing Strategy
+
+- The answer key was run on four known stages before the run.
+- The jail, the launcher and the driver were rehearsed with an invalid key, and the driver's stop conditions with a stub.
+
+### Rollout Plan
+
+- None. Nothing ships from this doc.
+
+## Risks and Mitigations
+
+| Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|
+| The plan is too large for one decomposition (8192 output tokens), and it stalls | Med | High | That is a result: row 3 |
+| Two Works edit `src/walker.rs` and collide | Med | Med | That is a result. Recorded per Work |
+| The implementer reads the solution on GitHub | Low | High | Transcript search; row 1 |
+| The model knows the change from training | Low | Med | Merged on 2026-12-19, long after these models were trained |
+| A hidden test fails on a detail that the plan left open | Low | Med | The groups were fixed before the run, from the text of the plan |
+| The cap stops the run early | Low | Med | Row 2: inconclusive, with the cost per role |
+| I read the result kindly, because I built loopr's last changes | Med | Med | Rules and numbers are committed first; the diff is read before loopr's reviews |
+
+## Open Questions
+
+None.
+
+## References
+
+- `docs/intent.md`, `docs/plan-to-release.md`
+- `docs/plan/2026-12-25-work-brief-and-criteria-coverage.md`: the last run, and the order that this doc questions
+- `docs/design/2026-07-11-verified-swarm.md`: the Phase 20 gate
+- [PR #13](https://github.com/tatari-tv/whitespace/pull/13)
