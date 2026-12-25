@@ -263,6 +263,30 @@ Not proven: that a larger cap alone is enough. The fix is planned in `docs/plan/
 - The solution was not read. The only commands were 5 `bash` calls that list and print local files. The transcripts hold no trace of the solution's repo or its test names. "curl" appears 60 times, each time in the description of the `bash` tool.
 - The run was started once. Loopr's cost ledger adds up to the $4.77 that the driver saw.
 
+### Result of the second run
+
+Run on 2026-12-25, `whitespace-run-20261225-154611`, loopr `v0.7.24-135-gea36cafa`, with the fix from `docs/plan/2026-12-25-implementer-sees-what-it-reads.md`. Same goal, base, key and jail. The Plan stalled after 441 seconds, at $2.50. All loopr branches equal the base, so the score is the same as in the first run: 3 core feature failures, and nothing built to judge.
+
+**Decision: row 3 again.** The Plan stalled, so the traced cause gets fixed next.
+
+#### The cause: a reply over 8,192 tokens ends the attempt
+
+- The file-reading bug is gone. Turn 2 showed all five files whole, 49,598 characters, in all three attempts. No result was cut in any turn.
+- The agent then wrote code instead of reading again. In attempts 1 and 2 its first reply with code reached 8,192 output tokens, the value of `llm.max-tokens`. In attempt 3 that happened in turn 5.
+- `extract_text_block` (`crates/llm/src/anthropic.rs`) turns such a reply into `Fatal(ContextExhausted)`. The implementer does not ask again. The attempt ends, its text is lost, and the next attempt starts from the base with the same prompt.
+- Attempt 3 first made 5 edits in `Cargo.toml`, `src/cli.rs` and `src/config.rs`. They were lost with the attempt.
+- The name misleads: the context was not exhausted. The prompt was about 24,000 tokens.
+- Traced to the build step, in loopr's own code. The 8,192 was chosen for the decomposer's reply (`crates/llm/src/config.rs`).
+
+This was known. `docs/plan/2026-12-24-dropped-action-arrays-and-reviewer-test-ownership.md` parked it as "Output-token truncation treated as fatal", after it hit two `python-api` runs, to be revisited when a run stalls on it. This run did.
+
+#### Cost and checks
+
+- Implementer $0.81 for 9 calls, Director $1.59 for 25 calls, decomposer $0.10. Both paid runs together: $7.27.
+- The Director cost twice as much as the agent that writes the code. It polls while it waits.
+- The transcript holds no trace of the solution.
+- The Gemini and Codex audit and the deliberate breaks were skipped again, because the diff is empty.
+
 ## Acceptance Criteria
 
 - [ ] The answer key separates the stages: of the 14 tests, 10, 7, 12 and 14 pass, and of the 5 probes, 5, 1, 4 and 5, on base, built, audited and merged.

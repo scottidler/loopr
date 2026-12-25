@@ -239,6 +239,7 @@ Approved by author: one paid `whitespace` run, capped at $20, once the fix is in
   - Observed on main: with `100000` the daemon does not start, because the key is unknown.
 - [ ] In the rerun, `git diff --stat main` of at least one Work branch in the run directory is not empty.
   - Observed on main: `git diff --stat main` is empty for all three attempts of the failed run. Needs the run of Step B.
+  - Observed after Step B, 2026-12-25: **not met as written.** All branches equal the base. The cause that this doc fixes is gone: every turn showed its files whole, and attempt 3 made 5 edits in 3 files. The edits were lost, because a reply over 8,192 output tokens ends an attempt. That is a different defect. See "Result of the second run" in the comparison doc.
 
 ## Resolved Decisions
 
