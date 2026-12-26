@@ -16,7 +16,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::digest::cost::format_dollars;
+use crate::digest::cost::{RATES_AS_OF, format_dollars};
 use crate::session::SessionId;
 use crate::xdg::{XdgError, session_dir};
 
@@ -194,7 +194,7 @@ pub fn render_session_digest(session_id: &SessionId, agg: &SessionAggregate) -> 
         "- Cache: {} written, {} read\n",
         agg.llm_cache_write_tokens, agg.llm_cache_read_tokens
     ));
-    out.push_str(&format!("- Cost: {cost} _(rates as of 2026-04-25)_\n\n"));
+    out.push_str(&format!("- Cost: {cost} _(rates as of {RATES_AS_OF})_\n\n"));
     if agg.escalations > 0 {
         out.push_str(&format!(
             "## Escalations\n\n{} lifeguard escalation(s).\n\n",

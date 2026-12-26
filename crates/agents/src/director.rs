@@ -15,7 +15,8 @@
 //!    GoalComplete (`Ok(true)` exits the run).
 //! 2. Build `context::DirectorState` from store snapshots.
 //! 3. Call `context.build_for_director` to assemble system prompt + state
-//!    user message.
+//!    user message. `skip.rs` decides whether this pass needs the call; a
+//!    skipped one counts as the answer `done`.
 //! 4. Inner parse-retry sub-loop: re-prompt on parse failure within the
 //!    same iteration; only successful turns enter cross-iteration history,
 //!    avoiding the user/user adjacency that would arise if a failed turn's
@@ -835,6 +836,7 @@ pub struct DirectorSession {
     current_mode: DirectorMode,
     needs_operator_iters: u32,
     grace_ms: i64,
+    call_skip: CallSkip,
 }
 
 impl DirectorSession {
@@ -858,6 +860,7 @@ impl DirectorSession {
             current_mode: DirectorMode::Normal,
             needs_operator_iters: 0,
             grace_ms,
+            call_skip: CallSkip::default(),
         }
     }
 
@@ -979,6 +982,8 @@ impl DirectorSession {
         let assembled = deps
             .context
             .build_for_director(&state, &self.history, deps.config.token_budget)?;
+        let skip_call = self.call_skip.decide(&state, &assembled);
+        stage.output("call_skipped", &skip_call);
 
         // 4. Same-iteration parse-retry sub-loop. Only a successful turn
         //    enters cross-iteration history; failed turns stay local to the
@@ -993,6 +998,9 @@ impl DirectorSession {
         // binding) and counts only THIS iteration's parse-retry turns.
         let mut requeries_used: u32 = 0;
         let actions: Vec<DirectorAction> = loop {
+            if skip_call {
+                break CallSkip::answer();
+            }
             let model = deps.config.model.as_str();
             let (reply, _usage) = reply::call(&deps.llm, &assembled.system_prompt, &messages, model).await?;
             let parsed = match &reply {
@@ -1002,6 +1010,7 @@ impl DirectorSession {
             match parsed {
                 Ok((parsed, raw)) => {
                     self.lifeguard.reset_parse_failures();
+                    self.call_skip.answered(&assembled, &parsed);
                     // Append the successful turn (state user msg + assistant)
                     // to cross-iteration history before breaking.
                     if let Some(last) = assembled.messages.last() {
@@ -1436,10 +1445,12 @@ fn pattern_observation_trigger(obs: &PatternObservation) -> &'static str {
 pub mod mode;
 pub mod pattern;
 pub mod reconcile;
+mod skip;
 mod stage;
 pub use mode::{DirectorMode, next_mode};
 pub use pattern::{ActionFingerprint, DirectorPatternTracker, PatternConfig, PatternObservation, compute_state_hash};
 pub use reconcile::reconcile_director;
+use skip::CallSkip;
 
 #[cfg(test)]
 mod tests;

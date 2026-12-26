@@ -1302,6 +1302,7 @@ mod operator;
 // same reason (keeps this file under the bloat-task cap).
 mod cutoff;
 mod restart;
+mod skip;
 
 // `reconcile_director` sweep tests (goal-complete detection + Phase 3
 // stuck-state recovery), same reason (keeps this file under the

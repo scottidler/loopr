@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::digest::cost::{cost_micros, format_dollars, rate_for};
+use crate::digest::cost::{RATES_AS_OF, cost_micros, format_dollars, rate_for};
 
 /// Counters accumulated during one daemon (or CLI) lifetime. Held
 /// inside `Arc<Mutex<_>>` by the daemon's `DaemonContext` so handler
@@ -201,7 +201,7 @@ pub fn render_process_digest(snapshot: &ProcessSnapshot, ended_at: SystemTime) -
         "- Cache: {} written, {} read\n",
         snapshot.llm_cache_write_tokens, snapshot.llm_cache_read_tokens
     ));
-    out.push_str(&format!("- Cost: {cost} _(rates as of 2026-04-25)_\n\n"));
+    out.push_str(&format!("- Cost: {cost} _(rates as of {RATES_AS_OF})_\n\n"));
     if snapshot.escalations > 0 {
         out.push_str(&format!(
             "## Escalations\n\n{} lifeguard escalation(s).\n\n",

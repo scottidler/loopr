@@ -7,7 +7,12 @@
 //!
 //! Sourced from Anthropic's published pricing page; the digest body
 //! includes a footnote `(rates as of <date>)` so a stale entry is
-//! self-evident in the rendered file. Update is a one-line change.
+//! self-evident in the rendered file. An update changes the rates and
+//! [`RATES_AS_OF`].
+
+/// The day the table was last compared with
+/// <https://platform.claude.com/docs/en/about-claude/pricing>.
+pub const RATES_AS_OF: &str = "2026-12-25";
 
 /// Per-1M-token rate in U.S. micro-dollars (`u64`). Storing micros
 /// keeps every downstream multiplication / addition in integer space;
@@ -26,14 +31,14 @@ pub struct ModelRate {
 /// Look up a rate by concrete model id (e.g. `claude-opus-4-7`,
 /// `claude-sonnet-4-6`, `claude-haiku-4-5-20251001`).
 ///
-/// Rates as of 2026-04-25 (per the published Anthropic pricing page).
+/// Rates as of [`RATES_AS_OF`].
 pub fn rate_for(model: &str) -> Option<ModelRate> {
     match model {
         "claude-opus-4-7" => Some(ModelRate {
-            input_per_million_micros: 15_000_000,
-            output_per_million_micros: 75_000_000,
-            cache_write_per_million_micros: 18_750_000,
-            cache_read_per_million_micros: 1_500_000,
+            input_per_million_micros: 5_000_000,
+            output_per_million_micros: 25_000_000,
+            cache_write_per_million_micros: 6_250_000,
+            cache_read_per_million_micros: 500_000,
         }),
         "claude-sonnet-4-6" => Some(ModelRate {
             input_per_million_micros: 3_000_000,
@@ -42,10 +47,10 @@ pub fn rate_for(model: &str) -> Option<ModelRate> {
             cache_read_per_million_micros: 300_000,
         }),
         m if m.starts_with("claude-haiku-4-5") => Some(ModelRate {
-            input_per_million_micros: 800_000,
-            output_per_million_micros: 4_000_000,
-            cache_write_per_million_micros: 1_000_000,
-            cache_read_per_million_micros: 80_000,
+            input_per_million_micros: 1_000_000,
+            output_per_million_micros: 5_000_000,
+            cache_write_per_million_micros: 1_250_000,
+            cache_read_per_million_micros: 100_000,
         }),
         _ => None,
     }
@@ -112,6 +117,29 @@ mod tests {
         // 1M cache_write at $3.75/1M + 1M cache_read at $0.30/1M
         let expected = 3_750_000 + 300_000;
         assert_eq!(cost_micros("claude-sonnet-4-6", 0, 0, 1_000_000, 1_000_000), expected);
+    }
+
+    /// Input, output, cache write and cache read, in dollars per 1M tokens.
+    #[test]
+    fn rates_match_the_price_list() {
+        for (model, input, output, cache_write, cache_read) in [
+            ("claude-opus-4-7", 5.0, 25.0, 6.25, 0.5),
+            ("claude-sonnet-4-6", 3.0, 15.0, 3.75, 0.3),
+            ("claude-haiku-4-5-20251001", 1.0, 5.0, 1.25, 0.1),
+        ] {
+            let dollars = |i, o, w, r| cost_micros(model, i, o, w, r) as f64 / 1_000_000.0;
+            let million = 1_000_000;
+            assert_eq!(dollars(million, 0, 0, 0), input, "{model} input");
+            assert_eq!(dollars(0, million, 0, 0), output, "{model} output");
+            assert_eq!(dollars(0, 0, million, 0), cache_write, "{model} cache write");
+            assert_eq!(dollars(0, 0, 0, million), cache_read, "{model} cache read");
+        }
+    }
+
+    #[test]
+    fn a_million_tokens_each_way_cost_30_dollars_on_opus_and_6_on_haiku() {
+        assert_eq!(cost_micros("claude-opus-4-7", 1_000_000, 1_000_000, 0, 0), 30_000_000);
+        assert_eq!(cost_micros("claude-haiku-4-5", 1_000_000, 1_000_000, 0, 0), 6_000_000);
     }
 
     #[test]

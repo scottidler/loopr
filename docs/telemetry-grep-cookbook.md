@@ -193,6 +193,17 @@ grep '"name":"director.accept_bundle"' events.log \
   | jq '{plan_id: .span.plan_id, bundle_id: .span.bundle_id}'
 ```
 
+**How many passes went without a model call?**
+
+A pass is skipped while something runs and the state is still the one that the model answered with `done`. It counts as another `done`. In the trace, the `direct` stage has `call_skipped: true`.
+
+```
+grep '"message":"director: model call skipped"' events.log \
+  | jq '{plan_id: .fields.plan_id, skipped: .fields.skipped}'
+```
+
+`skipped` is the number in a row, 18 at most.
+
 **How many times did the Director restart, and why?**
 
 ```
