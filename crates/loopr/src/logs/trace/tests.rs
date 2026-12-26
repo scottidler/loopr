@@ -201,3 +201,26 @@ fn attempt_names_the_files_that_its_patch_lacks() {
     );
     assert!(shown.contains("not in the patch, not UTF-8: latin.txt"), "{shown}");
 }
+
+#[test]
+fn full_reads_as_the_conversation_when_each_call_holds_its_new_messages() {
+    let said = |role: &str, text: &str| json!({ "role": role, "content": [{ "type": "text", "text": text }] });
+    let round = |second, call, from, messages: Value| {
+        let body = json!({ "model": "sonnet", "messages": messages });
+        let data = json!({ "event": "request", "call": call, "messages_from": from, "body": body });
+        line(second, "call", Some("wk-a"), call, data)
+    };
+    let lines = vec![
+        round(1, 1, 0, json!([said("user", "the brief")])),
+        round(
+            2,
+            2,
+            1,
+            json!([said("assistant", "a request"), said("user", "a result")]),
+        ),
+    ];
+    let full = render(&entries(&lines), true, utc());
+    let texts: Vec<&str> = full.lines().filter_map(|l| l.trim().strip_prefix("text: ")).collect();
+    assert_eq!(texts, ["the brief", "a request", "a result"]);
+    assert!(full.contains("messages_from: 1\n"), "{full}");
+}

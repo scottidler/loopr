@@ -20,7 +20,7 @@ use telemetry::digest::process::ProcessSnapshot;
 use crate::call::CallContext;
 use crate::client::LlmClient;
 use crate::error::LlmError;
-use crate::message::Message;
+use crate::message::{Message, Turn};
 use crate::tool::{ToolCall, ToolSchema};
 use crate::usage::Usage;
 
@@ -216,6 +216,24 @@ impl<L: LlmClient + Send + Sync> LlmClient for MeteredLlmClient<L> {
                 Err(e)
             }
         }
+    }
+
+    async fn converse(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        let result = self.inner.converse(system, messages, tools, model).await;
+        let billed = match &result {
+            Ok((_, usage)) => Some(usage),
+            Err(e) => e.billed_usage(),
+        };
+        if let Some(usage) = billed {
+            self.meter(usage).await;
+        }
+        result
     }
 
     fn model(&self) -> &str {

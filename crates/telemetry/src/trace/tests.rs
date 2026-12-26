@@ -52,10 +52,11 @@ fn trace_lines_that_failed_are_counted_before_the_next_one() {
     let td = tempfile::tempdir().unwrap();
     let dir = td.path().join("later");
     let trace = Trace::new(dir.join(TRACE_FILENAME));
-    trace.record("one", TraceIds::default(), &Value::Null);
-    trace.record("two", TraceIds::default(), &Value::Null);
+    let record = |kind| trace.record(kind, TraceIds::default(), &Value::Null);
+    assert!(!record("one"), "the caller learns that the line is missing");
+    assert!(!record("two"));
     std::fs::create_dir(&dir).unwrap();
-    trace.record("three", TraceIds::default(), &Value::Null);
+    assert!(record("three"));
     trace.record("four", TraceIds::default(), &Value::Null);
 
     let lines = lines(trace.path());
@@ -71,7 +72,7 @@ fn trace_lines_from_many_threads_stay_whole() {
     let big = json!("x".repeat(20_000));
     std::thread::scope(|s| {
         for _ in 0..8 {
-            s.spawn(|| (0..20).for_each(|_| trace.record("tool", TraceIds::default(), &big)));
+            s.spawn(|| (0..20).for_each(|_| assert!(trace.record("tool", TraceIds::default(), &big))));
         }
     });
     let lines = lines(trace.path());

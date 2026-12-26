@@ -144,11 +144,8 @@ pub enum FatalReason {
     /// or the base URL was malformed.
     ConfigInvalid(String),
 
-    /// A code path that is type-level-defined but not yet wired for
-    /// production. Returned by `AnthropicClient` when it encounters
-    /// `ToolUse`/`ToolResult` message content before the 2.1
-    /// Researcher ships. Encountering this is always a caller error.
-    NotImplemented { feature: String },
+    /// This `LlmClient` has no such call. The value is the call's name.
+    NotSupported(&'static str),
 }
 
 #[cfg(test)]

@@ -35,6 +35,7 @@ pub fn estimate_message_tokens(msg: &Message) -> usize {
             MessageContent::Text { text } => text.len(),
             MessageContent::ToolUse { input, .. } => serde_json::to_string(input).map(|s| s.len()).unwrap_or(0),
             MessageContent::ToolResult { content, .. } => content.len(),
+            MessageContent::Other(block) => block.to_string().len(),
         })
         .sum::<usize>()
         / CHARS_PER_TOKEN

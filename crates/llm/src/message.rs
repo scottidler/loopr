@@ -1,18 +1,11 @@
 //! `Message`: the multi-turn conversation unit consumed by
-//! `LlmClient::complete_free`.
+//! `LlmClient::complete_free` and `LlmClient::converse`, and `Turn`, what the
+//! latter returns.
 //!
-//! Lives in `llm` (not `agents`) because `LlmClient::complete_free`
-//! consumes `&[Message]` in its public trait signature. `llm` depends
+//! Lives in `llm` (not `agents`) because the public trait signature of
+//! `LlmClient` has `&[Message]`. `llm` depends
 //! only on `domain` + `telemetry`; `agents` depends on `llm`.
 //! Putting `Message` in `agents` would create a `llm → agents` cycle.
-//!
-//! `MessageContent` variants:
-//! - `Text` — plain text, the only variant used by Director and
-//!   Implementer self-correction loops.
-//! - `ToolUse` / `ToolResult` — typed stubs for the Researcher's
-//!   tool-calling arc (2.1). `AnthropicClient` returns
-//!   `Fatal(NotImplemented)` if it encounters them until 2.1 wires the
-//!   full path.
 
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +26,7 @@ pub enum MessageRole {
 }
 
 /// The payload of a single content block within a message.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MessageContent {
     /// Plain text. Used by Director (state summaries), Implementer
@@ -41,17 +34,49 @@ pub enum MessageContent {
     /// Anthropic wire format and satisfies serde's internal-tag
     /// requirement (a map, not a bare string).
     Text { text: String },
-    /// A tool-invocation request emitted by the assistant. Defined
-    /// now for type completeness; `AnthropicClient` returns
-    /// `Fatal(NotImplemented)` until 2.1 activates this path.
+    /// A tool request of the assistant. When `input` is not an object, the
+    /// model wrote no valid one: the tool must not run. Text that is not JSON
+    /// is a JSON string here, as the model wrote it. The API wants an object,
+    /// so `AnthropicClient` sends such a block back with `{}`.
     ToolUse {
         id: String,
         name: String,
         input: serde_json::Value,
     },
-    /// The result of a tool invocation, returned by the user turn.
-    /// Paired with a preceding `ToolUse` block. Same staged-stub rule.
-    ToolResult { tool_use_id: String, content: String },
+    /// The result of a tool request, in the user message right after it. The
+    /// API refuses a conversation in which a request has no result.
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
+    },
+    /// A block of a type that this crate does not know, such as `thinking`. It
+    /// goes back to the API as it came.
+    #[serde(untagged)]
+    Other(serde_json::Value),
+}
+
+/// One reply in a conversation with tools.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Turn {
+    /// In the order in which the model wrote them. When the reply was cut off,
+    /// the last one can be incomplete.
+    pub content: Vec<MessageContent>,
+    pub stop_reason: StopReason,
+}
+
+/// Why the model stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// It waits for the results of its tool requests.
+    ToolUse,
+    EndTurn,
+    /// The reply reached `max-tokens`.
+    MaxTokens,
+    /// The conversation and the reply filled the model's context window.
+    ContextFull,
+    Refusal,
 }
 
 impl Message {
@@ -80,6 +105,7 @@ impl Message {
             content: vec![MessageContent::ToolResult {
                 tool_use_id: tool_use_id.into(),
                 content: content.into(),
+                is_error: false,
             }],
         }
     }

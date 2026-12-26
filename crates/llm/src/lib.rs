@@ -2,10 +2,8 @@
 //! tool schemas, and context assembly: prompt assembly lives in
 //! `agents`; this crate is the API-bounds layer only.
 //!
-//! Stage 6 surface is small on purpose: one trait, one method, one
-//! concrete impl (Anthropic). Streaming, multi-turn history, model-
-//! tier resolution, and cost-accounting spans are Stage 7+ concerns
-//! tracked in the design doc.
+//! One trait, `LlmClient`, and one backend, Anthropic's Messages API. Its
+//! replies are streamed and put together before a caller sees them.
 
 mod anthropic;
 mod call;
@@ -23,11 +21,11 @@ mod usage;
 mod stub;
 
 pub use anthropic::AnthropicClient;
-pub use call::CallContext;
+pub use call::{CallContext, TracedConversation};
 pub use client::LlmClient;
 pub use config::{LlmConfig, MAX_REPLY_TOKENS};
 pub use error::{FatalReason, LlmError, RetryableReason};
-pub use message::{Message, MessageContent, MessageRole};
+pub use message::{Message, MessageContent, MessageRole, StopReason, Turn};
 pub use metered::{CostSink, MeteredLlmClient};
 pub use stage::{PanicPayload, STAGE_KIND, StageRun, catch_panic, panic_message};
 pub use tier::ModelTiers;

@@ -21,7 +21,7 @@ pub struct LlmConfig {
     pub model: String,
 
     /// Longest reply, in output tokens, for every role: 1 to
-    /// `MAX_REPLY_TOKENS`, see `validate`. The request timeout follows from it.
+    /// `MAX_REPLY_TOKENS`, see `validate`. The time limits of a call follow from it.
     pub max_tokens: u32,
 
     /// Sampling temperature in [0, 1]. `None` means "do not send the
@@ -43,10 +43,9 @@ pub struct LlmConfig {
     pub api_base_url: String,
 }
 
-/// Highest `max-tokens`. Replies are not streamed, and such a call has to stay
-/// under 10 minutes. Anthropic's Python SDK expects 128,000 output tokens per
-/// hour, so this is what fits into 10 minutes.
-pub const MAX_REPLY_TOKENS: u32 = 21_333;
+/// Highest `max-tokens`: the longest reply that every model of the tiers can
+/// write. Haiku 4.5 has the lowest limit, the others allow 128,000.
+pub const MAX_REPLY_TOKENS: u32 = 64_000;
 
 impl LlmConfig {
     /// `Err` holds a sentence that names the key and the reason.
@@ -59,8 +58,8 @@ impl LlmConfig {
         }
         if got > MAX_REPLY_TOKENS {
             return Err(format!(
-                "llm.max-tokens is {got}, and may be at most {MAX_REPLY_TOKENS}: loopr does not stream replies, \
-                 and a call that is not streamed must stay under 10 minutes"
+                "llm.max-tokens is {got}, and may be at most {MAX_REPLY_TOKENS}: the default `lightweight` model, \
+                 Haiku 4.5, cannot write a longer reply"
             ));
         }
         Ok(())

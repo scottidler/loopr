@@ -158,8 +158,9 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   `max-tokens` is the longest reply of the model, in output tokens, for
 #   every role. A longer reply is cut off: the implementer's complete actions
 #   at its start still run, and the other roles are asked again. Valid: 1 to
-#   21333, because loopr does not stream replies and a call must stay under
-#   10 minutes. The default:
+#   64000, because the default `lightweight` model cannot write a longer
+#   reply. A higher value also means waiting longer for a reply that does not
+#   come. The default:
 #
 #     max-tokens: 20000
 #

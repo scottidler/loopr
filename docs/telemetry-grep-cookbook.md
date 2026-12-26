@@ -31,6 +31,12 @@ JSON object each, with `ts`, `kind`, the ids (`plan`, `work`, `attempt`,
 `bundle`, `role`, `iteration`) and `data`. The kinds are `call`, `stage`,
 `check`, `tool`, `turn`, `attempt` and `lost`.
 
+A request line with `messages_from` belongs to a conversation with tools. Its
+`body.messages` holds only the messages that are new, and `messages_from` is the
+position of the first. To put the conversation together, go through the lines of
+one attempt: keep the messages before `messages_from`, drop the rest, add the
+line's own.
+
 **What did the model reply when it was cut off?**
 
 ```

@@ -157,3 +157,353 @@
   }
 ]
 ```
+
+## Phase 3: Tool calling and streaming in the client
+
+### Design decisions
+- A streamed reply is put together in `crates/llm/src/anthropic/stream.rs`, which does no I/O. `exchange` hands its JSON to the same readers and the same reply line as before.
+- A reply counts as streamed when its status is good and its content type is `text/event-stream`. Everything else is read whole, as before.
+- Reading stops at `message_stop`. A server that keeps the connection open afterwards does not hold up the call.
+- `stream` is set in one place, a wrapper around the request body in `anthropic/exchange.rs`, so no request can miss it.
+- Tool input that is not JSON is a JSON string in `ToolUse.input`, with the text that the model wrote. So the loop of Phase 6 can check `input.is_object()` and quote the text. `complete_with_tool` fails on such input, as before.
+- `text` and `tool_use` blocks that lack a field are an error. Kept as an unknown block, a tool request would never get its result.
+- Request lines of `converse` leave out the cache marker on the last message. With it, a conversation that is put together from the trace would have markers in old places. The markers on the wire are tested.
+- The `error` event also maps `billing_error`, `not_found_error` and `request_too_large` to their HTTP status, which are fatal. The plan names the other types.
+- The span and log code of the three calls is one function now, `record_result` in `crates/llm/src/anthropic.rs`. The messages are the same.
+- The error for tool input that is not an object no longer quotes the input. Since replies are streamed, that would be the whole raw text, and `crates/llm/CLAUDE.md` forbids tool input in logs.
+
+### Deviations
+- `ScriptedLlm::remaining()` keeps its two numbers. Queued replies for `converse` are counted by `remaining_turns()`, and `is_empty()` looks at all three.
+- Also changed, not in the plan: `docs/telemetry-grep-cookbook.md` says how to put a conversation together, because the lines change in this phase.
+- `FatalReason::NotSupported` is new. The plan asks for a "not supported" error and names no type.
+
+### Tradeoffs
+- The system prompt and the tools are in every request line vs only when they change: the plan asks for the messages only. It costs their size once per round.
+- Tests with a paused clock move it by hand, one second at a time (`run_clock` in `crates/llm/tests/stream.rs`) vs letting tokio jump: tokio jumped to the timeout while bytes were still on their way. 150 runs in a row and 400 runs with 48 at a time had no failure.
+
+### Open questions
+- `loopr logs trace` shows a refusal or a full context window as `ok, refusal`, not in capital letters like other problems. Should Phase 6 change that?
+- For Phase 5: the API can answer with an empty text block and refuses one that is sent back. `converse` keeps such a block.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a piece of a block goes to the newest block",
+    "file": "crates/llm/src/anthropic/stream.rs",
+    "old": ".rfind(|block| block.index == index)",
+    "new": ".rfind(|_| true)",
+    "run": "cargo test -p llm --test stream",
+    "tests": [
+      "two_requests_in_one_streamed_reply_keep_their_own_input"
+    ]
+  },
+  {
+    "break": "the token counts of message_delta are ignored",
+    "file": "crates/llm/src/anthropic/stream.rs",
+    "old": "Value::Object(usage) => merge(usage, &event[\"usage\"]),",
+    "new": "Value::Object(_) => {}",
+    "run": "cargo test -p llm --test stream",
+    "tests": [
+      "streamed_tool_request_reads_like_a_normal_reply",
+      "calls_of_the_other_roles_read_a_streamed_reply"
+    ]
+  },
+  {
+    "break": "input that is not JSON becomes {} without a word, as in v4",
+    "file": "crates/llm/src/anthropic/stream.rs",
+    "old": "_ => Value::String(self.partial_input),",
+    "new": "_ => json!({}),",
+    "run": "cargo test -p llm --test stream",
+    "tests": [
+      "cut_off_request_comes_back_with_the_blocks_before_it",
+      "input_that_is_not_json_is_kept_as_text_and_goes_back_as_an_object"
+    ]
+  },
+  {
+    "break": "input that is not an object goes back to the API as it is",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "let input = if input.is_object() { input.clone() } else { json!({}) };",
+    "new": "let input = input.clone();",
+    "run": "cargo test -p llm --test stream",
+    "tests": [
+      "input_that_is_not_json_is_kept_as_text_and_goes_back_as_an_object"
+    ]
+  },
+  {
+    "break": "each chunk is decoded alone, as in v4",
+    "file": "crates/llm/src/anthropic/stream.rs",
+    "old": "if part.ends_with(b\"\\n\") {",
+    "new": "if !part.is_empty() {",
+    "run": "cargo test -p llm --test stream",
+    "tests": [
+      "character_split_over_two_chunks_stays_whole"
+    ]
+  },
+  {
+    "break": "an overloaded API counts as a server error",
+    "file": "crates/llm/src/anthropic/stream.rs",
+    "old": "\"overloaded_error\" => 529",
+    "new": "\"overloaded_error\" => 500",
+    "run": "cargo test -p llm --test stream",
+    "tests": [
+      "error_event_maps_like_its_http_status"
+    ]
+  },
+  {
+    "break": "a stream that breaks off counts as a finished reply, as in v4",
+    "file": "crates/llm/src/anthropic/exchange.rs",
+    "old": "Ok(None) => Err(stream::broken(\"the stream ended before the reply was complete\")),",
+    "new": "Ok(None) => break Ok(()),",
+    "run": "cargo test -p llm --test stream",
+    "tests": [
+      "stream_without_message_stop_is_retryable_and_its_start_is_in_the_trace"
+    ]
+  },
+  {
+    "break": "no limit on silence",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": ".read_timeout(silence)",
+    "new": "",
+    "run": "cargo test -p llm --test stream",
+    "tests": [
+      "stream_that_goes_silent_ends_at_the_limit",
+      "server_that_sends_nothing_ends_at_the_same_limit"
+    ]
+  },
+  {
+    "break": "the whole call may take only as long as one silence",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "CALL_LIMIT_IN_SILENCES: u32 = 2",
+    "new": "CALL_LIMIT_IN_SILENCES: u32 = 1",
+    "run": "cargo test -p llm --test stream",
+    "tests": [
+      "slow_stream_goes_on_as_long_as_something_comes",
+      "stream_of_nothing_but_pings_ends_at_twice_the_limit"
+    ]
+  },
+  {
+    "break": "the text of a thinking block is dropped",
+    "file": "crates/llm/src/anthropic/stream.rs",
+    "old": "\"thinking_delta\" => self.append(\"thinking\", delta),",
+    "new": "\"thinking_delta\" => {}",
+    "run": "cargo test -p llm --test stream",
+    "tests": [
+      "block_of_an_unknown_type_goes_back_as_it_came"
+    ]
+  },
+  {
+    "break": "only bare line feeds end a line",
+    "file": "crates/llm/src/anthropic/stream.rs",
+    "old": "self.line(line.trim_ascii_end(), retry_after)?;",
+    "new": "self.line(line.strip_suffix(b\"\\n\").unwrap_or(&line), retry_after)?;",
+    "run": "cargo test -p llm --lib anthropic::stream",
+    "tests": [
+      "event_may_have_windows_line_ends_comments_and_several_data_lines"
+    ]
+  },
+  {
+    "break": "an unknown event ends the reply",
+    "file": "crates/llm/src/anthropic/stream.rs",
+    "old": "unknown => debug!(kind = unknown, \"event of a streamed reply is not known and skipped\"),",
+    "new": "unknown => return Err(broken(unknown)),",
+    "run": "cargo test -p llm --lib anthropic::stream",
+    "tests": [
+      "event_of_an_unknown_type_is_skipped"
+    ]
+  },
+  {
+    "break": "message_stop without a message is a finished reply",
+    "file": "crates/llm/src/anthropic/stream.rs",
+    "old": "if self.message.is_none() {",
+    "new": "if false {",
+    "run": "cargo test -p llm --lib anthropic::stream",
+    "tests": [
+      "events_that_make_no_sense_are_retryable"
+    ]
+  },
+  {
+    "break": "the retry-after header is ignored for an error event",
+    "file": "crates/llm/src/anthropic/stream.rs",
+    "old": "classify_status(status, event[\"error\"].to_string(), retry_after)",
+    "new": "classify_status(status, event[\"error\"].to_string(), retry_after.and(None))",
+    "run": "cargo test -p llm --lib anthropic::stream",
+    "tests": [
+      "rate_limit_event_takes_the_wait_from_the_header"
+    ]
+  },
+  {
+    "break": "no cache marker on the last message",
+    "file": "crates/llm/src/anthropic/converse.rs",
+    "old": "if let Some(Value::Object(block)) = last {",
+    "new": "if let Some(Value::Object(block)) = last.filter(|_| false) {",
+    "run": "cargo test -p llm --test converse",
+    "tests": [
+      "converse_sends_tools_and_blocks_and_marks_system_and_last_block",
+      "second_converse_traces_only_the_new_messages_and_sends_all"
+    ]
+  },
+  {
+    "break": "every request line holds the whole conversation",
+    "file": "crates/llm/src/call.rs",
+    "old": ".take_while(|(old, new)| old == new).count()",
+    "new": ".take(0).count()",
+    "run": "cargo test -p llm --test converse",
+    "tests": [
+      "second_converse_traces_only_the_new_messages_and_sends_all",
+      "request_lines_put_together_are_the_conversation"
+    ]
+  },
+  {
+    "break": "nothing is remembered of the last request line",
+    "file": "crates/llm/src/call.rs",
+    "old": ".take_while(|(old, new)| old == new).count()",
+    "new": ".take(0).count()",
+    "run": "cargo test -p llm --lib call::",
+    "tests": [
+      "conversation_is_shared_by_clones_and_new_in_a_new_context"
+    ]
+  },
+  {
+    "break": "a lost request line counts as written",
+    "file": "crates/llm/src/call.rs",
+    "old": "*known = if write(first_new) { hashes } else { Vec::new() };",
+    "new": "write(first_new);\n        *known = hashes;",
+    "run": "cargo test -p llm --test converse",
+    "tests": [
+      "request_line_after_a_lost_one_holds_the_whole_conversation"
+    ]
+  },
+  {
+    "break": "the trace reports a lost line as written",
+    "file": "crates/telemetry/src/trace.rs",
+    "old": "                false\n",
+    "new": "                true\n",
+    "run": "cargo test -p llm --test converse",
+    "tests": [
+      "request_line_after_a_lost_one_holds_the_whole_conversation"
+    ]
+  },
+  {
+    "break": "complete_free touches the hashes of the conversation",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "self.exchange(&body, None, |status, bytes, retry_after| {\n            classify_free_response",
+    "new": "self.exchange(&body, Some(&[]), |status, bytes, retry_after| {\n            classify_free_response",
+    "run": "cargo test -p llm --test converse",
+    "tests": [
+      "complete_free_between_two_rounds_leaves_the_conversation_alone"
+    ]
+  },
+  {
+    "break": "the metered client does not count converse",
+    "file": "crates/llm/src/metered.rs",
+    "old": "        if let Some(usage) = billed {",
+    "new": "        if let Some(usage) = billed.filter(|_| false) {",
+    "run": "cargo test -p llm --test converse",
+    "tests": [
+      "converse_through_the_metered_client_writes_its_cost_line"
+    ]
+  },
+  {
+    "break": "a refusal counts as a normal end",
+    "file": "crates/llm/src/anthropic/converse.rs",
+    "old": "=> StopReason::Refusal",
+    "new": "=> StopReason::EndTurn",
+    "run": "cargo test -p llm --test converse",
+    "tests": [
+      "stop_reasons_are_told_apart"
+    ]
+  },
+  {
+    "break": "HTTP 529 is a server error like any other",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "reason: RetryableReason::Overloaded,",
+    "new": "reason: RetryableReason::ServerError { status: code },",
+    "run": "cargo test -p llm --test converse",
+    "tests": [
+      "http_error_of_converse_is_read_as_for_the_other_calls"
+    ]
+  },
+  {
+    "break": "a tool request without an id is kept like an unknown block",
+    "file": "crates/llm/src/anthropic/converse.rs",
+    "old": "None | Some(\"text\" | \"tool_use\")",
+    "new": "None",
+    "run": "cargo test -p llm --test converse",
+    "tests": [
+      "request_without_an_id_is_an_error_that_carries_its_usage"
+    ]
+  },
+  {
+    "break": "a client without converse answers with another error",
+    "file": "crates/llm/src/client.rs",
+    "old": "FatalReason::NotSupported(\"converse\")",
+    "new": "FatalReason::BadRequest(\"converse\".into())",
+    "run": "cargo test -p llm --test converse",
+    "tests": [
+      "converse_of_a_client_without_it_is_a_fatal_error"
+    ]
+  },
+  {
+    "break": "the stub takes the default reply before the one for the model",
+    "file": "crates/llm/src/stub.rs",
+    "old": "pop(model.map(str::to_string)).or_else(|| pop(None))",
+    "new": "pop(None).or_else(|| pop(model.map(str::to_string)))",
+    "run": "cargo test -p llm --features stub --lib stub::",
+    "tests": [
+      "converse_takes_keyed_then_model_then_default_replies"
+    ]
+  },
+  {
+    "break": "the stub does not say which call found no reply",
+    "file": "crates/llm/src/stub.rs",
+    "old": "ScriptedLlm: converse called with empty queue",
+    "new": "ScriptedLlm: no reply",
+    "run": "cargo test -p llm --features stub --lib stub::",
+    "tests": [
+      "converse_panics_when_empty"
+    ]
+  },
+  {
+    "break": "is_error is written for a good result too",
+    "file": "crates/llm/src/message.rs",
+    "old": "#[serde(default, skip_serializing_if = \"std::ops::Not::not\")]",
+    "new": "#[serde(default)]",
+    "run": "cargo test -p llm --test message",
+    "tests": [
+      "message_content_tool_result_without_is_error_is_a_good_one"
+    ]
+  },
+  {
+    "break": "a block of an unknown type is refused",
+    "file": "crates/llm/src/message.rs",
+    "old": "    #[serde(untagged)]\n",
+    "new": "",
+    "run": "cargo test -p llm --test message",
+    "tests": [
+      "message_content_of_an_unknown_type_roundtrips_unchanged"
+    ]
+  },
+  {
+    "break": "a block of an unknown type counts as nothing",
+    "file": "crates/context/src/history.rs",
+    "old": "MessageContent::Other(block) => block.to_string().len()",
+    "new": "MessageContent::Other(_) => 0",
+    "run": "cargo test -p context --lib history::",
+    "tests": [
+      "block_of_an_unknown_type_counts_with_its_json"
+    ]
+  },
+  {
+    "break": "--full leaves out the first message of a call",
+    "file": "crates/loopr/src/logs/trace/whole.rs",
+    "old": "for item in items {",
+    "new": "for item in items.iter().skip(1) {",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": [
+      "full_reads_as_the_conversation_when_each_call_holds_its_new_messages"
+    ]
+  }
+]
+```

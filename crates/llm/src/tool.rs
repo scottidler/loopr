@@ -14,7 +14,7 @@ use serde::Serialize;
 /// input_schema}`. The schema is `serde_json::Value` rather than a
 /// typed struct so the decomposer can ship any JSON Schema the
 /// Anthropic API accepts without cluttering `llm` with caller-specific
-/// shape. Validation that the returned `ToolCall.input` matches this
+/// shape. Validation that the returned input matches this
 /// schema is the caller's job; `llm` reports only "tool-use block
 /// present and well-formed JSON" vs. "absent or unparseable" as
 /// `FatalReason::SchemaValidation`.

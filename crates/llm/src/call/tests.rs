@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use super::*;
 
 #[tokio::test]
@@ -50,4 +52,21 @@ async fn iteration_set_inside_the_scope_is_seen_by_the_clone_outside() {
     // Outside of a scope there is nothing to set, and nothing to leak into.
     CallContext::begin_iteration(9);
     assert_eq!(CallContext::current().iteration.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn conversation_is_shared_by_clones_and_new_in_a_new_context() {
+    let messages = [Value::from("a"), Value::from("b")];
+    let first_new = |ctx: &CallContext| {
+        let mut at = None;
+        ctx.conversation.write_new(&messages, |first_new| {
+            at = Some(first_new);
+            true
+        });
+        at.unwrap()
+    };
+    let attempt = CallContext::default();
+    assert_eq!(first_new(&attempt), 0);
+    assert_eq!(first_new(&attempt.clone()), 2);
+    assert_eq!(first_new(&CallContext::default()), 0);
 }

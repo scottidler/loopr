@@ -90,11 +90,15 @@ impl Trace {
         &self.path
     }
 
-    /// Append one line. A failure is logged and counted, never returned.
-    pub fn record(&self, kind: &str, ids: TraceIds<'_>, data: &Value) {
+    /// Append one line and return whether it was written. A failure is logged
+    /// and counted here, so most callers have nothing to do about it.
+    pub fn record(&self, kind: &str, ids: TraceIds<'_>, data: &Value) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match self.write(&mut state, kind, ids, data) {
-            Ok(()) => state.lost = 0,
+            Ok(()) => {
+                state.lost = 0;
+                true
+            }
             Err(e) => {
                 state.file = None;
                 state.lost += 1;
@@ -105,6 +109,7 @@ impl Trace {
                     error = %e,
                     "trace line could not be written"
                 );
+                false
             }
         }
     }

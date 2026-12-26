@@ -1,17 +1,12 @@
-//! The `LlmClient` trait: a single buffered, non-streaming
-//! tool-constrained completion call.
-//!
-//! Stage 6 shape locked by scope memo D6. Streaming, multi-turn
-//! history, and model-tier resolution are Stage 7+ concerns and land
-//! as additional trait methods on this same trait when the agents
-//! crate motivates them.
+//! The `LlmClient` trait: a call with one forced tool, a call for plain text,
+//! and one call of a conversation with tools. Each returns the whole reply.
 //!
 //! Generics rather than `dyn` (scope memo U+4). `#[trait_variant::make(Send)]`
 //! generates the explicit `+ Send` bound on returned futures (tokio-spawned
 //! tasks need it) from a clean `async fn` source.
 
-use crate::error::LlmError;
-use crate::message::Message;
+use crate::error::{FatalReason, LlmError};
+use crate::message::{Message, Turn};
 use crate::tool::{ToolCall, ToolSchema};
 use crate::usage::Usage;
 
@@ -59,9 +54,9 @@ pub trait LlmClient {
     /// blocks are discarded by the backend. The returned `Usage`
     /// carries the same per-call counts as `complete_with_tool`.
     ///
-    /// `ToolUse`/`ToolResult` content blocks in `messages` are type-
-    /// level defined but not yet wired; `AnthropicClient` returns
-    /// `Fatal(NotImplemented)` if encountered until 2.1 ships.
+    /// For a conversation with tool requests and results use
+    /// [`converse`](LlmClient::converse): the API wants the tools described in
+    /// the same request.
     ///
     /// `model` overrides the configured default when `Some`. `None`
     /// uses the client's configured model (the common case).
@@ -71,6 +66,30 @@ pub trait LlmClient {
         messages: &[Message],
         model: Option<&str>,
     ) -> Result<(String, Usage), LlmError>;
+
+    /// One call of a conversation with tools. The model may ask for any of
+    /// `tools`, for several at once, or for none.
+    ///
+    /// A reply that was cut off is not an error here, unlike in the other two
+    /// calls: the caller has to see the blocks that are complete.
+    ///
+    /// The default refuses the call, so a test fake for a role without tools
+    /// does not need it.
+    async fn converse(
+        &self,
+        _system: &str,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        // `trait_variant` makes this a plain `fn` that returns a future, and
+        // leaves the body as it is.
+        async {
+            Err(LlmError::Fatal {
+                reason: FatalReason::NotSupported("converse"),
+            })
+        }
+    }
 
     /// The client's configured default model ID (the value used when a
     /// call passes `model: None`). Surfaced so callers that record the
@@ -110,6 +129,16 @@ impl<L: LlmClient + Send + Sync + ?Sized> LlmClient for std::sync::Arc<L> {
         model: Option<&str>,
     ) -> Result<(String, Usage), LlmError> {
         (**self).complete_free(system, messages, model).await
+    }
+
+    async fn converse(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        (**self).converse(system, messages, tools, model).await
     }
 
     fn model(&self) -> &str {

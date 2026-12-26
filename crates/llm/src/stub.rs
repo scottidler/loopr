@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::client::LlmClient;
 use crate::error::LlmError;
-use crate::message::{Message, MessageContent};
+use crate::message::{Message, MessageContent, Turn};
 use crate::tool::{ToolCall, ToolSchema};
 use crate::usage::Usage;
 
@@ -25,8 +25,10 @@ use crate::usage::Usage;
 type ModelKey = Option<String>;
 type ToolQueue = VecDeque<Result<ToolCall, LlmError>>;
 type FreeQueue = VecDeque<Result<String, LlmError>>;
+type TurnQueue = VecDeque<Result<Turn, LlmError>>;
 type ToolMap = HashMap<ModelKey, ToolQueue>;
 type FreeMap = HashMap<ModelKey, FreeQueue>;
+type TurnMap = HashMap<ModelKey, TurnQueue>;
 
 /// Prompt-content-keyed responses. Each entry is `(needle, response)`;
 /// a `complete_*` call selects the first entry whose `needle` is a
@@ -37,6 +39,7 @@ type FreeMap = HashMap<ModelKey, FreeQueue>;
 /// Reviewer (both call `complete_free` with `model: None`).
 type ToolKeyed = Vec<(String, Result<ToolCall, LlmError>)>;
 type FreeKeyed = Vec<(String, Result<String, LlmError>)>;
+type TurnKeyed = Vec<(String, Result<Turn, LlmError>)>;
 
 #[derive(Clone, Default)]
 pub struct ScriptedLlm {
@@ -44,6 +47,8 @@ pub struct ScriptedLlm {
     free_responses: Arc<Mutex<FreeMap>>,
     tool_keyed: Arc<Mutex<ToolKeyed>>,
     free_keyed: Arc<Mutex<FreeKeyed>>,
+    turns: Arc<Mutex<TurnMap>>,
+    turns_keyed: Arc<Mutex<TurnKeyed>>,
     /// `Usage` returned with every response. Defaults to all-zero /
     /// model-`None`; metering tests call `set_usage` to script real token
     /// counts + a model id (finding 7).
@@ -132,6 +137,35 @@ impl ScriptedLlm {
             .push((needle.to_string(), result));
     }
 
+    /// Queue a reply for `converse` on the default route (model=None).
+    pub fn queue_turn(&self, result: Result<Turn, LlmError>) {
+        self.queue_turn_inner(None, result);
+    }
+
+    /// Queue a reply for `converse` routed to a specific model.
+    pub fn queue_turn_for(&self, model: &str, result: Result<Turn, LlmError>) {
+        self.queue_turn_inner(Some(model.to_string()), result);
+    }
+
+    fn queue_turn_inner(&self, key: ModelKey, result: Result<Turn, LlmError>) {
+        let mut turns = self.turns.lock().expect("turns lock");
+        turns.entry(key).or_default().push_back(result);
+    }
+
+    /// Queue a reply for `converse` keyed by prompt content, like
+    /// `queue_free_keyed`. A conversation keeps its first message, so a needle
+    /// from there matches every call of it.
+    pub fn queue_turn_keyed(&self, needle: &str, result: Result<Turn, LlmError>) {
+        let mut keyed = self.turns_keyed.lock().expect("turns_keyed lock");
+        keyed.push((needle.to_string(), result));
+    }
+
+    /// Replies for `converse` that no call has taken yet.
+    pub fn remaining_turns(&self) -> usize {
+        let turns = self.turns.lock().expect("turns lock");
+        turns.values().map(VecDeque::len).sum::<usize>() + self.turns_keyed.lock().expect("turns_keyed lock").len()
+    }
+
     /// Script the `Usage` returned with every subsequent response.
     /// Lets a metering test assert that token counts + the response model
     /// flow through `MeteredLlmClient` / costs.jsonl. Default is
@@ -146,9 +180,10 @@ impl ScriptedLlm {
 
     pub fn is_empty(&self) -> bool {
         let (t, f) = self.remaining();
-        t == 0 && f == 0
+        t == 0 && f == 0 && self.remaining_turns() == 0
     }
 
+    /// Tool and free responses that no call has taken yet.
     pub fn remaining(&self) -> (usize, usize) {
         let t: usize = self
             .tool_responses
@@ -255,6 +290,28 @@ impl LlmClient for ScriptedLlm {
         }
     }
 
+    async fn converse(
+        &self,
+        system: &str,
+        messages: &[Message],
+        _tools: &[ToolSchema],
+        model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        let haystack = messages_haystack(system, messages);
+        let result = take_keyed(&self.turns_keyed, &haystack).or_else(|| {
+            let mut turns = self.turns.lock().expect("turns lock");
+            let mut pop = |key: ModelKey| turns.get_mut(&key).and_then(VecDeque::pop_front);
+            pop(model.map(str::to_string)).or_else(|| pop(None))
+        });
+        match result {
+            Some(result) => result.map(|turn| (turn, self.usage())),
+            None => panic!(
+                "ScriptedLlm: converse called with empty queue for model={model:?} (turns remaining: {})",
+                self.remaining_turns()
+            ),
+        }
+    }
+
     fn model(&self) -> &str {
         "scripted-stub-model"
     }
@@ -264,6 +321,7 @@ impl LlmClient for ScriptedLlm {
 mod tests {
     use super::*;
     use crate::error::FatalReason;
+    use crate::message::StopReason;
     use serde_json::json;
 
     fn tool_call(input: serde_json::Value) -> ToolCall {
@@ -300,6 +358,35 @@ mod tests {
         assert_eq!(stub.complete_free("", &[], None).await.unwrap().0, "first");
         assert_eq!(stub.complete_free("", &[], None).await.unwrap().0, "second");
         assert!(stub.is_empty());
+    }
+
+    fn turn(text: &str) -> Turn {
+        Turn {
+            content: vec![MessageContent::Text { text: text.into() }],
+            stop_reason: StopReason::EndTurn,
+        }
+    }
+
+    #[tokio::test]
+    async fn converse_takes_keyed_then_model_then_default_replies() {
+        let stub = ScriptedLlm::new();
+        stub.queue_turn(Ok(turn("default")));
+        stub.queue_turn_for("opus", Ok(turn("opus")));
+        stub.queue_turn_keyed("WORK-A", Ok(turn("keyed")));
+        assert_eq!(stub.remaining_turns(), 3);
+        assert!(!stub.is_empty());
+        for (prompt, expected) in [("WORK-A", "keyed"), ("WORK-A", "opus"), ("WORK-A", "default")] {
+            let messages = [Message::user(prompt)];
+            let (got, _) = stub.converse("", &messages, &[], Some("opus")).await.unwrap();
+            assert_eq!(got, turn(expected));
+        }
+        assert!(stub.is_empty());
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "converse called with empty queue")]
+    async fn converse_panics_when_empty() {
+        let _ = ScriptedLlm::new().converse("", &[], &[], None).await;
     }
 
     #[tokio::test]

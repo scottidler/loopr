@@ -1,26 +1,25 @@
-//! `AnthropicClient`: the one concrete `LlmClient` impl shipped in
-//! Stage 6. Talks to Anthropic's Messages API with `tool_choice`
-//! locked to a caller-supplied tool. No SSE, no multi-turn, no retry.
+//! `AnthropicClient`: the `LlmClient` that talks to Anthropic's Messages API.
+//! One HTTP call per invocation, no retry.
 //!
-//! Seam layering matches the trait's contract: one buffered HTTP call
-//! per invocation; the status code and response shape are classified
-//! into `LlmError` variants per the table in the design doc; the
-//! first matching `tool_use` content block becomes the returned
-//! `ToolCall`.
+//! `exchange.rs` sends a request and returns the whole reply, `stream.rs` puts
+//! a streamed one together, and `converse.rs` is the call with tools. The
+//! status code and the reply are classified into `LlmError` variants here.
 
+mod converse;
 mod exchange;
+mod stream;
 
 use std::time::{Duration, Instant};
 
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tracing::{Instrument, debug, info_span, instrument, warn};
 
 use crate::client::LlmClient;
 use crate::config::LlmConfig;
 use crate::error::{FatalReason, LlmError, RetryableReason};
-use crate::message::{Message, MessageContent};
+use crate::message::{Message, MessageContent, MessageRole, Turn};
 use crate::tool::{ToolCall, ToolSchema};
 use crate::usage::Usage;
 
@@ -31,27 +30,28 @@ use crate::usage::Usage;
 /// Security → Telemetry payload rules.
 const PROMPT_PREVIEW_MAX_BYTES: usize = 4096;
 
-/// Base wall-clock ceiling for any Anthropic call, before the
-/// max_tokens-scaled component. The daemon is async, so other IPC
-/// traffic is unaffected while a call is outstanding; the ceiling exists
-/// only to guarantee a call eventually returns an error instead of
-/// hanging forever.
+/// Longest silence of the API, before the max_tokens-scaled component. The
+/// daemon is async, so other IPC traffic is unaffected while a call is
+/// outstanding; the limit exists only to guarantee that a call eventually
+/// returns an error instead of hanging forever.
 const BASE_TIMEOUT_SECS: u64 = 60;
 
 /// Conservative per-token output rate (tokens/sec) used to size the
-/// timeout. A near-`max_tokens` response generating at this floor rate
-/// must not be aborted mid-flight (finding 6: a flat 120s aborted
-/// legitimate large responses, which were then billed in full AND
-/// retried into the same wall). Real throughput is far higher; this is a
-/// pessimistic floor so the ceiling scales with the work requested.
+/// limit. The API can hold back a long tool input until it is complete, and
+/// whether it sends pings meanwhile is not documented. So a reply near
+/// `max_tokens` must not be aborted at this rate: it would be billed in full
+/// and retried into the same limit. Real throughput is far higher.
 const TIMEOUT_OUTPUT_TOKENS_PER_SEC: u64 = 40;
 
-/// Wall-clock ceiling for a single Anthropic call, scaled by the
-/// configured `max_tokens`: `BASE + max_tokens / RATE`. The default of
-/// 20,000 gives 60 + 500 = 560s; a 1024-token call → 60 + 25 = 85s.
+/// How long the API may be silent, before the first byte and between two
+/// chunks: `BASE + max_tokens / RATE`. The default of 20,000 gives 560s.
 fn scaled_timeout_secs(max_tokens: u32) -> u64 {
     BASE_TIMEOUT_SECS + (max_tokens as u64) / TIMEOUT_OUTPUT_TOKENS_PER_SEC
 }
+
+/// The whole call may take this many times the limit on silence. Pings reset
+/// that limit, and a call has to end at some point.
+const CALL_LIMIT_IN_SILENCES: u32 = 2;
 
 /// Anthropic Messages API version header value. Pinned to a known-
 /// stable date; upgrade deliberately when a specific newer feature is
@@ -118,9 +118,11 @@ impl AnthropicClient {
         headers.insert("x-api-key", key_val);
         headers.insert("anthropic-version", HeaderValue::from_static(ANTHROPIC_VERSION));
 
+        let silence = Duration::from_secs(scaled_timeout_secs(config.max_tokens));
         let http = reqwest::Client::builder()
             .default_headers(headers)
-            .timeout(Duration::from_secs(scaled_timeout_secs(config.max_tokens)))
+            .read_timeout(silence)
+            .timeout(silence * CALL_LIMIT_IN_SILENCES)
             .build()
             .map_err(|e| LlmError::Fatal {
                 reason: FatalReason::ConfigInvalid(format!("reqwest client build failed: {e}")),
@@ -162,6 +164,16 @@ struct ToolSchemaWire<'a> {
     name: &'a str,
     description: &'a str,
     input_schema: &'a Value,
+}
+
+impl<'a> From<&'a ToolSchema> for ToolSchemaWire<'a> {
+    fn from(tool: &'a ToolSchema) -> Self {
+        Self {
+            name: &tool.name,
+            description: &tool.description,
+            input_schema: &tool.input_schema,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -214,7 +226,7 @@ fn build_system_block(system: &str) -> Value {
     if system.is_empty() {
         return Value::Null;
     }
-    serde_json::json!([{
+    json!([{
         "type": "text",
         "text": system,
         "cache_control": { "type": "ephemeral" }
@@ -264,39 +276,7 @@ impl LlmClient for AnthropicClient {
             .instrument(span.clone())
             .await;
 
-        let elapsed = started.elapsed().as_millis() as u64;
-        let _enter = span.enter();
-        span.record("duration_ms", elapsed);
-        // Record token + cost fields on BOTH success and billed-error
-        // (max_tokens truncation / schema refusal): those 200s cost
-        // tokens that must show on the cost span too (vision cost audit).
-        if let Some(usage) = usage_to_record(&result) {
-            record_usage_span(&span, effective_model, usage);
-        }
-        match &result {
-            Ok((_, usage)) => {
-                span.record("outcome", "ok");
-                debug!(
-                    target: "llm.anthropic.cache",
-                    created = usage.cache_creation_input_tokens,
-                    read = usage.cache_read_input_tokens,
-                    ratio = usage.cache_hit_ratio(),
-                    "llm.anthropic call succeeded"
-                );
-            }
-            Err(LlmError::Retryable { reason }) => {
-                span.record("outcome", "retryable");
-                warn!(reason = %reason, "llm.anthropic call failed (retryable)");
-            }
-            Err(LlmError::Fatal { reason }) => {
-                span.record("outcome", "fatal");
-                warn!(reason = ?reason, "llm.anthropic call failed (fatal)");
-            }
-            Err(e @ LlmError::Truncated { .. }) => {
-                span.record("outcome", "truncated");
-                warn!(error = %e, "llm.anthropic reply cut off");
-            }
-        }
+        record_result(&span, "llm.anthropic", effective_model, started, &result);
         result
     }
 
@@ -343,36 +323,46 @@ impl LlmClient for AnthropicClient {
             .instrument(span.clone())
             .await;
 
-        let elapsed = started.elapsed().as_millis() as u64;
-        let _enter = span.enter();
-        span.record("duration_ms", elapsed);
-        if let Some(usage) = usage_to_record(&result) {
-            record_usage_span(&span, effective_model, usage);
+        record_result(&span, "llm.anthropic.free", effective_model, started, &result);
+        result
+    }
+
+    async fn converse(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        let effective_model = model.unwrap_or(&self.config.model);
+        let span = info_span!(
+            "llm.anthropic.converse",
+            model = %effective_model,
+            system_len = system.len(),
+            message_count = messages.len(),
+            tool_count = tools.len(),
+            system_preview = %truncate_preview(system),
+            temperature_present = self.config.temperature.is_some(),
+            duration_ms = tracing::field::Empty,
+            outcome = tracing::field::Empty,
+            stop_reason = tracing::field::Empty,
+            input_tokens = tracing::field::Empty,
+            output_tokens = tracing::field::Empty,
+            cost_micros = tracing::field::Empty,
+            model_returned = tracing::field::Empty,
+            cache_creation_input_tokens = tracing::field::Empty,
+            cache_read_input_tokens = tracing::field::Empty,
+            cache_hit_ratio = tracing::field::Empty,
+        );
+        let started = Instant::now();
+        let result = self
+            .send_converse_request(system, messages, tools, effective_model)
+            .instrument(span.clone())
+            .await;
+        if let Ok((turn, _)) = &result {
+            span.record("stop_reason", tracing::field::debug(turn.stop_reason));
         }
-        match &result {
-            Ok((_, usage)) => {
-                span.record("outcome", "ok");
-                debug!(
-                    target: "llm.anthropic.cache",
-                    created = usage.cache_creation_input_tokens,
-                    read = usage.cache_read_input_tokens,
-                    ratio = usage.cache_hit_ratio(),
-                    "llm.anthropic.free call succeeded"
-                );
-            }
-            Err(LlmError::Retryable { reason }) => {
-                span.record("outcome", "retryable");
-                warn!(reason = %reason, "llm.anthropic.free call failed (retryable)");
-            }
-            Err(LlmError::Fatal { reason }) => {
-                span.record("outcome", "fatal");
-                warn!(reason = ?reason, "llm.anthropic.free call failed (fatal)");
-            }
-            Err(e @ LlmError::Truncated { .. }) => {
-                span.record("outcome", "truncated");
-                warn!(error = %e, "llm.anthropic.free reply cut off");
-            }
-        }
+        record_result(&span, "llm.anthropic.converse", effective_model, started, &result);
         result
     }
 
@@ -388,17 +378,13 @@ impl AnthropicClient {
         messages: &[Message],
         model: &str,
     ) -> Result<(String, Usage), LlmError> {
-        let mut wire_messages: Vec<AnthropicFreeMessage> = Vec::with_capacity(messages.len());
-        for m in messages {
-            let role = match m.role {
-                crate::message::MessageRole::User => "user",
-                crate::message::MessageRole::Assistant => "assistant",
-            };
-            wire_messages.push(AnthropicFreeMessage {
-                role: role.to_string(),
-                content: to_wire_content(&m.content)?,
-            });
-        }
+        let wire_messages = messages
+            .iter()
+            .map(|m| AnthropicFreeMessage {
+                role: wire_role(&m.role).to_string(),
+                content: to_wire_content(&m.content),
+            })
+            .collect();
         let body = AnthropicFreeRequest {
             model: model.to_string(),
             max_tokens: self.config.max_tokens,
@@ -407,7 +393,7 @@ impl AnthropicClient {
             messages: wire_messages,
         };
 
-        self.exchange(&body, |status, bytes, retry_after| {
+        self.exchange(&body, None, |status, bytes, retry_after| {
             classify_free_response(status, bytes, self.config.max_tokens, retry_after)
         })
         .await
@@ -429,18 +415,14 @@ impl AnthropicClient {
                 role: "user",
                 content: user,
             }],
-            tools: [ToolSchemaWire {
-                name: &tool.name,
-                description: &tool.description,
-                input_schema: &tool.input_schema,
-            }],
+            tools: [tool.into()],
             tool_choice: ToolChoiceWire {
                 kind: "tool",
                 name: &tool.name,
             },
         };
 
-        self.exchange(&body, |status, bytes, retry_after| {
+        self.exchange(&body, None, |status, bytes, retry_after| {
             classify_response(status, bytes, &tool.name, self.config.max_tokens, retry_after)
         })
         .await
@@ -496,30 +478,41 @@ fn validate_api_base_url(url_str: &str) -> Result<(), LlmError> {
 /// - Exactly one `Text` block → a bare JSON string (plain string form,
 ///   matching the existing single-turn wire shape for cache locality).
 /// - Any other combination → a JSON array of content-block objects.
-/// - `ToolUse`/`ToolResult` blocks → `Fatal(NotImplemented)` until 2.1
-///   wires the full Researcher path.
-fn to_wire_content(blocks: &[MessageContent]) -> Result<Value, LlmError> {
-    if blocks.len() == 1
-        && let MessageContent::Text { text } = &blocks[0]
-    {
-        return Ok(Value::String(text.clone()));
+fn to_wire_content(blocks: &[MessageContent]) -> Value {
+    match blocks {
+        [MessageContent::Text { text }] => Value::String(text.clone()),
+        blocks => blocks.iter().map(to_wire_block).collect(),
     }
-    let mut arr = Vec::with_capacity(blocks.len());
-    for block in blocks {
-        match block {
-            MessageContent::Text { text } => {
-                arr.push(serde_json::json!({"type": "text", "text": text}));
-            }
-            MessageContent::ToolUse { .. } | MessageContent::ToolResult { .. } => {
-                return Err(LlmError::Fatal {
-                    reason: crate::error::FatalReason::NotImplemented {
-                        feature: "ToolUse/ToolResult message content (deferred to 2.1)".into(),
-                    },
-                });
-            }
+}
+
+fn to_wire_block(block: &MessageContent) -> Value {
+    match block {
+        MessageContent::Text { text } => json!({ "type": "text", "text": text }),
+        MessageContent::ToolUse { id, name, input } => {
+            // The API refuses any other input, also in a request that failed.
+            let input = if input.is_object() { input.clone() } else { json!({}) };
+            json!({ "type": "tool_use", "id": id, "name": name, "input": input })
         }
+        MessageContent::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } => {
+            let mut block = json!({ "type": "tool_result", "tool_use_id": tool_use_id, "content": content });
+            if *is_error {
+                block["is_error"] = true.into();
+            }
+            block
+        }
+        MessageContent::Other(block) => block.clone(),
     }
-    Ok(Value::Array(arr))
+}
+
+fn wire_role(role: &MessageRole) -> &'static str {
+    match role {
+        MessageRole::User => "user",
+        MessageRole::Assistant => "assistant",
+    }
 }
 
 /// Truncate a prompt to `PROMPT_PREVIEW_MAX_BYTES` for span emission,
@@ -546,6 +539,48 @@ fn usage_to_record<T>(result: &Result<(T, Usage), LlmError>) -> Option<&Usage> {
     match result {
         Ok((_, usage)) => Some(usage),
         Err(e) => e.billed_usage(),
+    }
+}
+
+/// Record on `span` how a call ended, and log it as an event inside the span.
+/// Token and cost fields are recorded on billed errors too (a reply that was
+/// cut off, a refused schema): those 200s cost tokens that must show on the
+/// span (vision cost audit).
+fn record_result<T>(
+    span: &tracing::Span,
+    call: &str,
+    effective_model: &str,
+    started: Instant,
+    result: &Result<(T, Usage), LlmError>,
+) {
+    let _enter = span.enter();
+    span.record("duration_ms", started.elapsed().as_millis() as u64);
+    if let Some(usage) = usage_to_record(result) {
+        record_usage_span(span, effective_model, usage);
+    }
+    match result {
+        Ok((_, usage)) => {
+            span.record("outcome", "ok");
+            debug!(
+                target: "llm.anthropic.cache",
+                created = usage.cache_creation_input_tokens,
+                read = usage.cache_read_input_tokens,
+                ratio = usage.cache_hit_ratio(),
+                "{call} call succeeded"
+            );
+        }
+        Err(LlmError::Retryable { reason }) => {
+            span.record("outcome", "retryable");
+            warn!(reason = %reason, "{call} call failed (retryable)");
+        }
+        Err(LlmError::Fatal { reason }) => {
+            span.record("outcome", "fatal");
+            warn!(reason = ?reason, "{call} call failed (fatal)");
+        }
+        Err(e @ LlmError::Truncated { .. }) => {
+            span.record("outcome", "truncated");
+            warn!(error = %e, "{call} reply cut off");
+        }
     }
 }
 
@@ -603,6 +638,19 @@ fn classify_status(code: u16, body_text: String, retry_after: Option<u64>) -> Ll
     }
 }
 
+/// The JSON of a good reply, or the error of its status.
+fn read_body(status: reqwest::StatusCode, body: &[u8], retry_after: Option<u64>) -> Result<Value, LlmError> {
+    if !status.is_success() {
+        let body_text = String::from_utf8_lossy(body).to_string();
+        return Err(classify_status(status.as_u16(), body_text, retry_after));
+    }
+    serde_json::from_slice(body).map_err(|e| LlmError::Retryable {
+        reason: RetryableReason::MalformedBody {
+            detail: format!("non-JSON response body: {e}"),
+        },
+    })
+}
+
 #[instrument(
     name = "llm.anthropic.classify_response",
     level = "debug",
@@ -617,17 +665,7 @@ fn classify_response(
     max_tokens: u32,
     retry_after: Option<u64>,
 ) -> Result<(ToolCall, Usage), LlmError> {
-    if status.is_success() {
-        let parsed: Value = serde_json::from_slice(body).map_err(|e| LlmError::Retryable {
-            reason: RetryableReason::MalformedBody {
-                detail: format!("non-JSON response body: {e}"),
-            },
-        })?;
-        return extract_tool_call(&parsed, expected_tool_name, max_tokens);
-    }
-
-    let body_text = String::from_utf8_lossy(body).to_string();
-    Err(classify_status(status.as_u16(), body_text, retry_after))
+    extract_tool_call(&read_body(status, body, retry_after)?, expected_tool_name, max_tokens)
 }
 
 #[instrument(
@@ -643,17 +681,7 @@ fn classify_free_response(
     max_tokens: u32,
     retry_after: Option<u64>,
 ) -> Result<(String, Usage), LlmError> {
-    if status.is_success() {
-        let parsed: Value = serde_json::from_slice(body).map_err(|e| LlmError::Retryable {
-            reason: RetryableReason::MalformedBody {
-                detail: format!("non-JSON response body: {e}"),
-            },
-        })?;
-        return extract_text_block(&parsed, max_tokens);
-    }
-
-    let body_text = String::from_utf8_lossy(body).to_string();
-    Err(classify_status(status.as_u16(), body_text, retry_after))
+    extract_text_block(&read_body(status, body, retry_after)?, max_tokens)
 }
 
 /// Pull the `usage` object out of a Messages-API response and stamp it
@@ -679,6 +707,16 @@ fn extract_usage(response: &Value) -> Usage {
     };
     usage.model = response.get("model").and_then(Value::as_str).map(str::to_string);
     usage
+}
+
+fn content_of<'a>(response: &'a Value, usage: &Usage) -> Result<&'a [Value], LlmError> {
+    let content = response.get("content").and_then(Value::as_array);
+    content.map(Vec::as_slice).ok_or_else(|| LlmError::Fatal {
+        reason: FatalReason::SchemaValidation {
+            message: "response missing `content` array".into(),
+            usage: usage.clone(),
+        },
+    })
 }
 
 /// The error for a reply that reached the output limit, `None` for any other.
@@ -713,15 +751,7 @@ fn extract_text_block(response: &Value, max_tokens: u32) -> Result<(String, Usag
 
     let usage = extract_usage(response);
 
-    let content = response
-        .get("content")
-        .and_then(Value::as_array)
-        .ok_or_else(|| LlmError::Fatal {
-            reason: FatalReason::SchemaValidation {
-                message: "response missing `content` array".into(),
-                usage: usage.clone(),
-            },
-        })?;
+    let content = content_of(response, &usage)?;
 
     for block in content {
         let kind = block.get("type").and_then(Value::as_str);
@@ -765,15 +795,7 @@ fn extract_tool_call(
 
     let usage = extract_usage(response);
 
-    let content = response
-        .get("content")
-        .and_then(Value::as_array)
-        .ok_or_else(|| LlmError::Fatal {
-            reason: FatalReason::SchemaValidation {
-                message: "response missing `content` array".into(),
-                usage: usage.clone(),
-            },
-        })?;
+    let content = content_of(response, &usage)?;
 
     for block in content {
         let kind = block.get("type").and_then(Value::as_str);
@@ -797,7 +819,7 @@ fn extract_tool_call(
         if !input.is_object() && !input.is_array() {
             return Err(LlmError::Fatal {
                 reason: FatalReason::SchemaValidation {
-                    message: format!("tool_use input unparseable: expected object or array, got {input}"),
+                    message: "tool_use input unparseable: expected object or array".into(),
                     usage: usage.clone(),
                 },
             });

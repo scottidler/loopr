@@ -78,7 +78,7 @@ fn max_tokens_is_valid_from_1_to_the_limit() {
     for max_tokens in [1, 20_000, MAX_REPLY_TOKENS] {
         assert_eq!(with(max_tokens).validate(), Ok(()));
     }
-    for (max_tokens, why) in [(0, "at least 1"), (MAX_REPLY_TOKENS + 1, "does not stream")] {
+    for (max_tokens, why) in [(0, "at least 1"), (MAX_REPLY_TOKENS + 1, "longer reply")] {
         let err = with(max_tokens).validate().unwrap_err();
         assert!(err.contains("llm.max-tokens") && err.contains(why), "{err}");
     }

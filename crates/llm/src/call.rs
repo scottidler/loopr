@@ -20,8 +20,9 @@
 //! the scope writes its lines with the right ids. See [`CallContext::record`].
 
 use std::future::Future;
-use std::sync::Arc;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::Value;
 use telemetry::{Trace, TraceIds};
@@ -42,8 +43,35 @@ pub struct CallContext {
     /// The turn of the agent loop, 0 before the first. Shared by all clones,
     /// so a clone kept outside the scope sees the turn the agent is in.
     pub iteration: Arc<AtomicU32>,
+    /// What the trace has of the conversation of this attempt. Shared by all
+    /// clones, and new with every context that is built from the default.
+    pub conversation: Arc<TracedConversation>,
     /// Where [`CallContext::record`] writes.
     pub trace: Option<Arc<Trace>>,
+}
+
+/// A hash of each message of the last request line of a conversation. A request
+/// line then holds only the messages that are new: written in full each time,
+/// the trace would grow with the square of the number of calls.
+#[derive(Debug, Default)]
+pub struct TracedConversation(Mutex<Vec<u64>>);
+
+impl TracedConversation {
+    /// Let `write` write the request line for `messages`. It gets the position
+    /// of the first message that differs from the last request line. When it
+    /// returns `false`, the line is lost and the next one starts from 0.
+    pub(crate) fn write_new(&self, messages: &[Value], write: impl FnOnce(usize) -> bool) {
+        let hashes: Vec<u64> = messages.iter().map(hash_of).collect();
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let first_new = known.iter().zip(&hashes).take_while(|(old, new)| old == new).count();
+        *known = if write(first_new) { hashes } else { Vec::new() };
+    }
+}
+
+fn hash_of(message: &Value) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    message.hash(&mut hasher);
+    hasher.finish()
 }
 
 tokio::task_local! {
@@ -71,17 +99,18 @@ impl CallContext {
         Self::current().iteration.store(iteration, Ordering::Relaxed);
     }
 
-    /// Write one line to the trace, stamped with the ids of this context.
+    /// Write one line to the trace, stamped with the ids of this context, and
+    /// return whether it was written.
     /// Without a trace the line is dropped with a `warn!`, so that a call site
     /// outside of any context does not go unnoticed.
-    pub fn record(&self, kind: &str, data: Value) {
+    pub fn record(&self, kind: &str, data: Value) -> bool {
         let Some(trace) = &self.trace else {
             tracing::warn!(
                 kind,
                 role = self.role.as_deref(),
                 "no trace in the call context; line dropped"
             );
-            return;
+            return false;
         };
         let ids = TraceIds {
             plan: self.plan_id.as_deref(),
@@ -91,7 +120,7 @@ impl CallContext {
             role: self.role.as_deref(),
             iteration: self.iteration.load(Ordering::Relaxed),
         };
-        trace.record(kind, ids, &data);
+        trace.record(kind, ids, &data)
     }
 }
 

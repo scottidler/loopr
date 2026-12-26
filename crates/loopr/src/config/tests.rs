@@ -814,14 +814,14 @@ fn llm_block_with_only_max_tokens_loads() {
     assert_eq!(cfg.llm.max_tokens, 1234);
     assert_eq!(cfg.llm.model, llm::LlmConfig::default().model);
 
-    let dir = target_with("llm:\n  max-tokens: 21333\n");
-    assert_eq!(Config::load(dir.path()).expect("load").llm.max_tokens, 21_333);
+    let dir = target_with("llm:\n  max-tokens: 64000\n");
+    assert_eq!(Config::load(dir.path()).expect("load").llm.max_tokens, 64_000);
 }
 
 #[test]
 fn llm_max_tokens_out_of_range_is_refused_with_the_key_and_the_reason() {
     let _g = load_guard();
-    for (max_tokens, why) in [(0, "at least 1"), (21_334, "does not stream")] {
+    for (max_tokens, why) in [(0, "at least 1"), (64_001, "longer reply")] {
         let dir = target_with(&format!("llm:\n  max-tokens: {max_tokens}\n"));
         let err = Config::load(dir.path()).expect_err("out of range").to_string();
         assert!(err.contains("llm.max-tokens") && err.contains(why), "got: {err}");

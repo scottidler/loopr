@@ -140,3 +140,14 @@ fn tool_use_input_uses_json_serialized_length() {
     let expected = serde_json::to_string(&large_input).unwrap().len() / super::CHARS_PER_TOKEN;
     assert_eq!(estimate_message_tokens(&msg), expected);
 }
+
+#[test]
+fn block_of_an_unknown_type_counts_with_its_json() {
+    let block = json!({ "type": "thinking", "thinking": "x".repeat(400) });
+    let msg = Message {
+        role: llm::MessageRole::Assistant,
+        content: vec![MessageContent::Other(block.clone())],
+    };
+    let expected = block.to_string().len() / super::CHARS_PER_TOKEN;
+    assert_eq!(estimate_message_tokens(&msg), expected);
+}

@@ -55,13 +55,34 @@ fn message_content_tool_use_roundtrip() {
 fn message_content_tool_result_roundtrip() {
     let c = MessageContent::ToolResult {
         tool_use_id: "tu_abc".to_string(),
-        content: "file.rs: ok".to_string(),
+        content: "no such file".to_string(),
+        is_error: true,
     };
     let v = serde_json::to_value(&c).unwrap();
-    assert_eq!(v["type"], json!("tool_result"));
-    assert_eq!(v["tool_use_id"], json!("tu_abc"));
-    let back: MessageContent = serde_json::from_value(v).unwrap();
-    assert!(matches!(back, MessageContent::ToolResult { tool_use_id, .. } if tool_use_id == "tu_abc"));
+    assert_eq!(
+        v,
+        json!({ "type": "tool_result", "tool_use_id": "tu_abc", "content": "no such file", "is_error": true })
+    );
+    assert_eq!(serde_json::from_value::<MessageContent>(v).unwrap(), c);
+}
+
+#[test]
+fn message_content_tool_result_without_is_error_is_a_good_one() {
+    let v = json!({ "type": "tool_result", "tool_use_id": "tu_abc", "content": "ok" });
+    let c: MessageContent = serde_json::from_value(v.clone()).unwrap();
+    assert!(
+        matches!(&c, MessageContent::ToolResult { is_error: false, .. }),
+        "{c:?}"
+    );
+    assert_eq!(serde_json::to_value(&c).unwrap(), v, "`false` is not written");
+}
+
+#[test]
+fn message_content_of_an_unknown_type_roundtrips_unchanged() {
+    let v = json!({ "type": "thinking", "thinking": "hm", "signature": "sig" });
+    let c: MessageContent = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(c, MessageContent::Other(v.clone()));
+    assert_eq!(serde_json::to_value(&c).unwrap(), v);
 }
 
 #[test]
@@ -85,7 +106,7 @@ fn message_tool_result_constructor_produces_tool_result_block() {
     let m = Message::tool_result("tu_1", "output text");
     assert!(matches!(m.role, MessageRole::User));
     assert!(
-        matches!(&m.content[0], MessageContent::ToolResult { tool_use_id, content }
+        matches!(&m.content[0], MessageContent::ToolResult { tool_use_id, content, is_error: false }
         if tool_use_id == "tu_1" && content == "output text")
     );
 }

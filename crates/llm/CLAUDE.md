@@ -5,8 +5,10 @@ The network boundary for LLM API calls. Agnostic of prompt content, tool schemas
 ## In scope
 
 - `LlmClient` trait: swappable LLM backends, typed request/response
-- `AnthropicClient` default impl: Messages API, one request and one whole reply (no streaming), retry on transient errors
-- The `call` lines of the trace, written in `anthropic/exchange.rs`: the request body before it is sent, and the reply or error after it
+- `AnthropicClient` default impl: Messages API, one request and one reply per call, no retry. Errors are typed as retryable or fatal, and the caller retries
+- `converse`: one call of a conversation with tools. It returns a `Turn`, the content blocks in order and the stop reason. The loop around it is `agents`' job. See "Conversations with tools"
+- Streaming, for every call: `anthropic/stream.rs` puts the events together into the JSON body of a normal reply, so the code that reads replies and the trace do not know the difference. A server that answers with plain JSON works too
+- The `call` lines of the trace, written in `anthropic/exchange.rs`: the request body before it is sent, and the reply or error after it. A stream that broke off leaves what had arrived
 - `CallContext` (whose ids a line carries) and `StageRun` (the two `stage` lines of one run of a pipeline stage)
 - Cost accounting: every call emits `tracing` spans with `input_tokens`, `output_tokens`, `cost_usd`, and the concrete model ID returned by the API
 - Model tier resolution: given a tier name (`primary`, `lightweight`, `advisor`) or a literal model ID, return the concrete model to call
@@ -16,6 +18,7 @@ The network boundary for LLM API calls. Agnostic of prompt content, tool schemas
 
 - **Prompt assembly / `ContextBuilder`.** Lives in `agents`. `llm` receives ready-to-send `Message` vectors, not raw templates or tool schemas. Rationale: `llm` cannot depend on `tools` (would re-couple network and subprocess concerns), so it cannot render tool schemas into prompts. `agents` is the first crate that sees `llm` + `tools` + `domain` + `store` simultaneously; that is where assembly belongs.
 - Tool execution itself — that's `tools`
+- Running a tool loop, and what to do with a cut-off reply in one: `agents`
 - Retry / escalation / advisor strategy selection — that's `agents`
 - Record persistence — that's `store`
 
@@ -25,15 +28,28 @@ This crate owns *how we talk to an LLM*, not *what we say*. If you find yourself
 
 The Architect's Round 2 finding motivates this boundary: `ContextBuilder` placed in `llm` cannot see the `tools` crate and cannot render tool schemas — which is the whole point of context assembly. Moving assembly up to `agents` resolves the visibility problem.
 
+## Conversations with tools
+
+- **Input that is not an object:** `ToolUse.input` then holds what the model wrote, as a JSON string when it is not JSON. The caller must not run the tool. On the wire the block goes back with `{}`, because the API wants an object.
+- **Unknown blocks**, such as `thinking`, are `MessageContent::Other` and go back unchanged. A `text` or `tool_use` block that lacks a field is an error.
+- **A cut-off reply is not an error** in `converse`. In the other two calls it is `Truncated`.
+- **Cache markers:** one on the system prompt, which covers the tools too, and one on the last block of the last message.
+- **The trace** gets only the messages that are new since the last request line, and `messages_from`, the position of the first. To put a conversation together: for each line, keep the messages before `messages_from`, drop the rest, add the line's own. `CallContext.conversation` remembers a hash per message, so every attempt needs its own context. After a line that could not be written, the next one holds everything. The marker on the last message is not in these lines.
+- **Default:** a client without `converse` answers `Fatal(NotSupported)`. So do test fakes; `ScriptedLlm` has `queue_turn`.
+
+## Time limits
+
+`read_timeout` limits the silence, before the first byte and between two chunks, to `scaled_timeout_secs(max_tokens)`. The whole call may take twice that, because pings reset the first limit. Only `message_stop` makes a streamed reply complete: a connection that closes before it is a retryable error.
+
 ## Dependencies
 
 `domain` (for record types that travel in prompts as structured context), `telemetry` (for span emission), workspace-shared (`tokio`, `reqwest` or `ureq`, `serde`, `serde_json`, `eyre`). Added via `cargo add` at the time code needs them.
 
 ## Instrumentation
 
-`AnthropicClient::complete_with_tool` and `complete_free` keep their existing manual `info_span!("llm.anthropic", ...)` shape: model, system_len, user_len, system_preview / user_preview (truncated to PROMPT_PREVIEW_MAX_BYTES), duration_ms, outcome (`ok` / `retryable` / `fatal` / `truncated`). Phase 4 of the Tier-1 cleanup added prompt-cache fields: `cache_creation_input_tokens`, `cache_read_input_tokens`, and `cache_hit_ratio` are recorded on every `Ok` outcome. A debug event under target `llm.anthropic.cache` mirrors the same triple so log readers can grep for cache activity without parsing span fields. Never emit tool schemas, ToolCall.input, headers, or the API key into a span or event; the trace is where whole bodies go, and the API key is a header, so it is in neither.
+`AnthropicClient::complete_with_tool` and `complete_free` keep their existing manual `info_span!("llm.anthropic", ...)` shape: model, system_len, user_len, system_preview / user_preview (truncated to PROMPT_PREVIEW_MAX_BYTES), duration_ms, outcome (`ok` / `retryable` / `fatal` / `truncated`). Phase 4 of the Tier-1 cleanup added prompt-cache fields: `cache_creation_input_tokens`, `cache_read_input_tokens`, and `cache_hit_ratio` are recorded on every `Ok` outcome. A debug event under target `llm.anthropic.cache` mirrors the same triple so log readers can grep for cache activity without parsing span fields. `converse` has the span `llm.anthropic.converse` with the same recorded fields plus `stop_reason`, `message_count` and `tool_count`, and no preview of the messages. Never emit tool schemas, ToolCall.input, headers, or the API key into a span or event; the trace is where whole bodies go, and the API key is a header, so it is in neither.
 
-`AnthropicClient::new` now opens `llm.anthropic.new` (`info`, `err`) carrying model + api_base_url + max_tokens. Helper functions `validate_api_base_url`, `classify_response`, `classify_free_response` open their own `debug` spans with `err` so an HTTP-level failure carries status + body length on the span without inlining the response body. The existing `tests/span.rs` snapshot covers the manual outer spans; the new `#[instrument]` attributes are exercised via the test suite's mock-server flows.
+`AnthropicClient::new` now opens `llm.anthropic.new` (`info`, `err`) carrying model + api_base_url + max_tokens. Helper functions `validate_api_base_url`, `classify_response`, `classify_free_response`, `classify_converse_response` open their own `debug` spans with `err` so an HTTP-level failure carries status + body length on the span without inlining the response body. The existing `tests/span.rs` snapshot covers the manual outer spans; the new `#[instrument]` attributes are exercised via the test suite's mock-server flows.
 
 ## See also
 

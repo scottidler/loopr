@@ -2,7 +2,9 @@
 //!
 //! The request line is on disk before the request goes out, and the reply line
 //! after the reply is classified, whatever came back. Both carry the same
-//! `call` number. A request without a reply means that the process died or the
+//! `call` number. A streamed reply is put together first (`stream.rs`), so its
+//! line looks like any other; when the stream broke off, it holds what had
+//! arrived. A request without a reply means that the process died or the
 //! call was aborted. The trace is written here because only here the raw body,
 //! the status and the text of a cut-off reply exist.
 
@@ -10,13 +12,14 @@ use std::error::Error;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
+use reqwest::{Response, StatusCode};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tracing::debug;
 
 use super::AnthropicClient;
+use super::stream::{self, StreamedReply};
 use crate::call::CallContext;
 use crate::error::{FatalReason, LlmError, RetryableReason};
 
@@ -26,17 +29,22 @@ const CALL_KIND: &str = "call";
 static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
 
 impl AnthropicClient {
-    /// Send `body` once and let `classify` turn the status, the bytes and the
-    /// `retry-after` seconds into the result.
+    /// Send `body` once, ask for a streamed reply, and let `classify` turn the
+    /// status, the bytes and the `retry-after` seconds into the result.
+    ///
+    /// `conversation` holds the messages of a `converse` call without cache
+    /// markers. Its request line holds only the new ones, see
+    /// [`TracedConversation`](crate::call::TracedConversation).
     pub(super) async fn exchange<T>(
         &self,
         body: &impl Serialize,
+        conversation: Option<&[Value]>,
         classify: impl FnOnce(StatusCode, &[u8], Option<u64>) -> Result<T, LlmError>,
     ) -> Result<T, LlmError> {
-        let payload = serde_json::to_vec(body).map_err(|e| LlmError::Fatal {
+        let payload = serde_json::to_vec(&Streamed { body, stream: true }).map_err(|e| LlmError::Fatal {
             reason: FatalReason::BadRequest(format!("request body cannot be serialized: {e}")),
         })?;
-        let line = ReplyLine::after_request(&payload);
+        let line = ReplyLine::after_request(&payload, conversation);
 
         let sent = self
             .http
@@ -66,19 +74,19 @@ impl AnthropicClient {
             "anthropic response headers"
         );
         let head = Some(ReplyHead { status, request_id });
-        let bytes = match response.bytes().await {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                let detail = error_chain(&e);
-                let err = LlmError::Retryable {
-                    reason: RetryableReason::MalformedBody {
-                        detail: format!("failed to read response body: {e}"),
-                    },
-                };
-                line.write(head, None, err_outcome(&err), Some(detail));
-                return Err(err);
+        let (arrived, end) = if status.is_success() && is_event_stream(response.headers()) {
+            read_stream(response, retry_after).await
+        } else {
+            match response.bytes().await {
+                Ok(bytes) => (Some(bytes.into()), Ok(())),
+                Err(e) => (None, Err(unread(&e))),
             }
         };
+        if let Err(Unread { err, detail }) = end {
+            line.write(head, arrived.as_deref(), err_outcome(&err), Some(detail));
+            return Err(err);
+        }
+        let bytes = arrived.unwrap_or_default();
 
         let result = classify(status, &bytes, retry_after);
         match &result {
@@ -87,6 +95,58 @@ impl AnthropicClient {
         }
         result
     }
+}
+
+/// A request body that asks for a streamed reply.
+#[derive(Serialize)]
+struct Streamed<'a, T> {
+    #[serde(flatten)]
+    body: &'a T,
+    stream: bool,
+}
+
+/// Why a reply was not read to its end. `detail` is for the trace.
+struct Unread {
+    err: LlmError,
+    detail: String,
+}
+
+fn unread(e: &reqwest::Error) -> Unread {
+    Unread {
+        err: LlmError::Retryable {
+            reason: RetryableReason::MalformedBody {
+                detail: format!("failed to read response body: {e}"),
+            },
+        },
+        detail: error_chain(e),
+    }
+}
+
+fn is_event_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .is_some_and(|value| value.as_bytes().starts_with(stream::EVENT_STREAM.as_bytes()))
+}
+
+/// Read events up to `message_stop`. Returns the body of a normal reply, or of
+/// what had arrived of one when the second value is an error.
+async fn read_stream(mut response: Response, retry_after: Option<u64>) -> (Option<Vec<u8>>, Result<(), Unread>) {
+    let mut reply = StreamedReply::default();
+    let end = loop {
+        let pushed = match response.chunk().await {
+            Ok(Some(chunk)) => reply.push(&chunk, retry_after),
+            Ok(None) => Err(stream::broken("the stream ended before the reply was complete")),
+            Err(e) => break Err(unread(&e)),
+        };
+        if let Err(err) = pushed {
+            let detail = err.to_string();
+            break Err(Unread { err, detail });
+        }
+        if reply.is_finished() {
+            break Ok(());
+        }
+    };
+    (reply.into_body().map(|body| body.to_string().into_bytes()), end)
 }
 
 struct ReplyHead {
@@ -104,13 +164,20 @@ struct ReplyLine {
 impl ReplyLine {
     /// Write the request line. `payload` is the body as it goes out. The API
     /// key is a header, so it is not in there.
-    fn after_request(payload: &[u8]) -> Self {
+    fn after_request(payload: &[u8], conversation: Option<&[Value]>) -> Self {
         let context = CallContext::current();
         let call = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
-        context.record(
-            CALL_KIND,
-            json!({ "event": "request", "call": call, "body": json_or_text(payload) }),
-        );
+        let mut data = json!({ "event": "request", "call": call, "body": json_or_text(payload) });
+        match conversation {
+            None => {
+                context.record(CALL_KIND, data);
+            }
+            Some(messages) => context.conversation.write_new(messages, |first_new| {
+                data["messages_from"] = first_new.into();
+                data["body"]["messages"] = messages[first_new..].into();
+                context.record(CALL_KIND, data)
+            }),
+        }
         Self {
             context,
             call,

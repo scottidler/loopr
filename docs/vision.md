@@ -41,7 +41,7 @@ Explicit non-goals, extracted from v1–v4 post-mortems:
 | `telemetry` | Tracing subscriber init, run-id allocation, span conventions, log-query helpers | - |
 | `store` | Typed wrapper around `scottidler/taskstore`; JSONL + SQLite cache + git-hooks install; anti-corruption layer | `derive`, `taskstore` |
 | `domain` | Records + FSM const transition tables only; no I/O, no persistence | `derive`, `taskstore-traits` (trait-only; no I/O transitively) |
-| `llm` | `LlmClient` trait + Anthropic backend (whole replies, no streaming); model tier resolution. **No prompt assembly** — that's `agents`. | `domain`, `telemetry` |
+| `llm` | `LlmClient` trait + Anthropic backend (calls with one tool, for text, and in a conversation with tools; streamed, returned whole); model tier resolution. **No prompt assembly**: that is `agents`. | `domain`, `telemetry` |
 | `tools` | `Tool` trait + built-in tool impls (`Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob`) + lane classification (`Local`/`Net`/`Heavy`) + bwrap sandbox integration | `domain`, `telemetry` |
 | `worktree` | Sibling git worktree lifecycle + registry + daemon-startup crash recovery | `domain`, `telemetry`, `tools` (environment rule only) |
 | `ipc` | Typed daemon-client wire protocol (messages + framing, no transport) | `domain` |
@@ -111,7 +111,7 @@ The pure symbol layer. Records and invariants only.
 
 The LLM API-bounds crate. Agnostic of what we say; owns how we say it on the wire.
 
-- `LlmClient` trait — swappable LLM backends. Default impl is Anthropic Messages API: one request, one whole reply, retry on transient errors.
+- `LlmClient` trait: swappable LLM backends. Default impl is Anthropic Messages API: one request and one reply per call. The reply is streamed and put together before the caller sees it. Retries are up to the caller. `converse` is one call of a conversation with tools; the loop around it lives in `agents`.
 - Model tier resolution: given a tier name (`primary`, `lightweight`, `advisor`) or a literal model ID, returns the concrete model to call. Records the concrete returned model ID on every span.
 - Cost accounting: emits `tracing` spans with `input_tokens`, `output_tokens`, `cost_usd`, and the concrete model ID.
 - **Does NOT do prompt assembly.** `llm` takes ready-to-send `Message` vectors. `agents::ContextBuilder` is the only place that assembles them (because it's the only crate that sees `domain` + `store` + `llm` + `tools` simultaneously).
