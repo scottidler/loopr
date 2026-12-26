@@ -37,7 +37,29 @@ pub(crate) fn promote_unblocked_siblings<L: LlmClient + Send + Sync + 'static>(
     ctx: Arc<DaemonContext<L>>,
     plan_id: PlanId,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
-    let span = tracing::info_span!("daemon.promote_unblocked_siblings", plan_id = %plan_id);
+    start_works(ctx, plan_id, false)
+}
+
+/// Start everything that waits for an Implementer: what
+/// [`promote_unblocked_siblings`] starts, and every `Ready` Work. A `Ready` Work
+/// has no attempt when the daemon ended before it began, or when it was marked
+/// on a stalled Plan. Its dependencies are not asked for again.
+///
+/// A Work that is started twice begins once: the second one finds a newer
+/// version in the store.
+pub(crate) fn start_waiting_works<L: LlmClient + Send + Sync + 'static>(
+    ctx: Arc<DaemonContext<L>>,
+    plan_id: PlanId,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+    start_works(ctx, plan_id, true)
+}
+
+fn start_works<L: LlmClient + Send + Sync + 'static>(
+    ctx: Arc<DaemonContext<L>>,
+    plan_id: PlanId,
+    ready_too: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+    let span = tracing::info_span!("daemon.promote_unblocked_siblings", plan_id = %plan_id, ready_too);
     Box::pin(
         async move {
             let siblings = match ctx.store.works().list_by_parent_id(&plan_id).await {
@@ -56,7 +78,11 @@ pub(crate) fn promote_unblocked_siblings<L: LlmClient + Send + Sync + 'static>(
             let ready: HashSet<WorkId> = graph.ready_set(&done).into_iter().collect();
             let pending_ready: Vec<Work> = siblings
                 .into_iter()
-                .filter(|w| w.status == WorkStatus::Pending && ready.contains(&w.id))
+                .filter(|w| match w.status {
+                    WorkStatus::Pending => ready.contains(&w.id),
+                    WorkStatus::Ready => ready_too,
+                    _ => false,
+                })
                 .collect();
             // Pre-spawn drain guard: this runs as the continuation of an
             // integrator completing (`Integrated -> Done` promotes siblings).

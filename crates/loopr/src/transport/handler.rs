@@ -9,8 +9,6 @@ use std::sync::Arc;
 
 use tracing::{debug, info, instrument, warn};
 
-use agents::{DirectorDeps, DirectorError, run_director};
-use futures_util::FutureExt;
 use ipc::{
     BudgetResetResult, BundleSummary, DIRECTOR_CHAT_MESSAGE_BYTE_CAP, DaemonRequest, DaemonResponse,
     DirectorChatParams, DirectorChatResult, DirectorStatusParams, DirectorStatusResult, DirectorStatusSnapshot,
@@ -21,7 +19,7 @@ use ipc::{
 use llm::LlmClient;
 use store::{PlanUpdateError, PlanUpdateSink, StoreError};
 
-use crate::daemon::context::DaemonSpawner;
+use crate::daemon::runner::{self, Ended};
 use crate::daemon::{DAEMON_VERSION, DaemonContext};
 
 /// Per-connection handshake state. Every new connection starts `Pending`;
@@ -85,7 +83,7 @@ where
         Method::PlanOverride(params) => handle_plan_override(req.id, params, ctx).await,
         Method::WorkOverride(params) => handle_work_override(req.id, params, ctx).await,
         Method::DirectorStatus(params) => handle_director_status(req.id, params, ctx).await,
-        Method::BudgetReset => handle_budget_reset(req.id, ctx),
+        Method::BudgetReset => handle_budget_reset(req.id, ctx).await,
         // `events.subscribe` is a LONG-LIVED stream intercepted in
         // `transport::server::handle_client` BEFORE it reaches this
         // one-shot dispatcher (see `serve_event_stream`). Reaching this arm
@@ -246,14 +244,19 @@ fn build_plan_rollup<L: LlmClient + Send + Sync + 'static>(
 }
 
 /// `budget.reset` (Phase 15 of `docs/design/2026-07-11-verified-swarm.md`):
-/// clear the daemon's one-shot per-run budget soft-pause guard so a
-/// budget-tripped daemon resumes spawning new implementers/Directors on
-/// its next reactive sweep. Synchronous and infallible (a single atomic
-/// swap), so no `.await` and no error arm.
+/// clear the daemon's one-shot per-run budget soft-pause guard, and start the
+/// Works and the runner of every active Plan. With the cap still exceeded, they
+/// wait again.
 #[instrument(name = "ipc.budget_reset", level = "info", skip_all, fields(request_id = id))]
-fn handle_budget_reset<L: LlmClient + Send + Sync + 'static>(id: u64, ctx: &Arc<DaemonContext<L>>) -> DaemonResponse {
+async fn handle_budget_reset<L: LlmClient + Send + Sync + 'static>(
+    id: u64,
+    ctx: &Arc<DaemonContext<L>>,
+) -> DaemonResponse {
     let was_tripped = ctx.reset_budget_event();
     info!(request_id = id, was_tripped, "budget.reset: soft-pause guard cleared");
+    if let Err(e) = runner::resume_active_plans(ctx).await {
+        return store_err_response(id, e, "plans");
+    }
     let result = BudgetResetResult { was_tripped };
     match serde_json::to_value(result) {
         Ok(v) => DaemonResponse::ok(id, v),
@@ -323,16 +326,7 @@ where
     // DAG). This restores Stage 4's ACK-and-exit intent: the client no
     // longer blocks on decompose and never trips the request timeout on a
     // successful Plan.
-    {
-        let task_ctx = Arc::clone(ctx);
-        let plan_for_task = plan_snapshot.clone();
-        ctx.plan_create_tasks.lock().await.spawn(async move {
-            if task_ctx.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
-                return;
-            }
-            decompose_and_dispatch(&task_ctx, plan_for_task, id).await;
-        });
-    }
+    runner::start(ctx, &plan_snapshot.id).await;
 
     let result = PlanCreateResult { plan: plan_snapshot };
     match serde_json::to_value(&result) {
@@ -341,21 +335,25 @@ where
     }
 }
 
-/// Decompose a persisted Plan into Works, persist them, and spawn the
-/// initial Implementers + the per-Plan Director. Runs on a
-/// `plan_create_tasks` task (Phase B async ACK), so it carries its own
-/// span — `tokio::spawn` detaches it from the handler's span.
+/// Decompose a persisted Plan into Works, persist them, and start the first
+/// Implementers. A job of `daemon::runner`, which starts the Director after it
+/// and stalls the Plan when this gives up. Runs on a `plan_create_tasks` task
+/// (Phase B async ACK), so it carries its own span — `tokio::spawn` detaches it
+/// from the handler's span.
 ///
 /// The background is saved before the Works. After a crash in between, the
 /// Plan has no Works, and the next start decomposes it again. The other way
 /// round, its background would be lost.
-///
-/// On an error the Plan stalls, with the reason.
-#[tracing::instrument(level = "info", skip_all, fields(request_id, plan_id = %plan.id))]
-pub(crate) async fn decompose_and_dispatch<L>(ctx: &Arc<DaemonContext<L>>, mut plan: domain::Plan, request_id: u64)
+#[tracing::instrument(level = "info", skip_all, fields(plan_id = %plan.id))]
+pub(crate) async fn decompose_and_dispatch<L>(ctx: &Arc<DaemonContext<L>>, mut plan: domain::Plan) -> Ended
 where
     L: LlmClient + Send + Sync + 'static,
 {
+    if let Err(e) = forget_background(ctx, &mut plan).await {
+        return Ended::GaveUp(format!(
+            "the background of an earlier decomposition could not be cleared: {e}"
+        ));
+    }
     let mut stage = llm::StageRun::new(ctx.decomposer_call(&plan.id), "decompose");
     stage.input("plan", &plan);
     stage.input("config", &ctx.decomposer_config);
@@ -369,17 +367,11 @@ where
         Ok(decomposer::Decomposition { works, background }) => {
             stage.output("background", &background);
             save_background(ctx, &plan.id, background).await;
-            save_and_start_works(ctx, plan, works, request_id, stage).await;
+            save_and_start_works(ctx, plan, works, stage).await
         }
         Err(e) => {
-            warn!(
-                request_id,
-                plan_id = %plan.id,
-                error = %e,
-                "plan.create persisted Plan but decomposer failed; Plan -> Stalled"
-            );
             stage.fail(&e);
-            stall_plan(ctx, &mut plan, format!("the decomposition failed: {e}")).await;
+            Ended::GaveUp(format!("the decomposition failed: {e}"))
         }
     }
 }
@@ -418,7 +410,7 @@ where
 /// Empty the background of a Plan without Works before it is decomposed again.
 /// It belongs to a decomposition that was lost, and would pass for the new one
 /// if that one failed or could not be saved.
-pub(crate) async fn forget_background<L>(ctx: &DaemonContext<L>, plan: &mut domain::Plan) -> Result<(), PlanUpdateError>
+async fn forget_background<L>(ctx: &DaemonContext<L>, plan: &mut domain::Plan) -> Result<(), PlanUpdateError>
 where
     L: LlmClient + Send + Sync + 'static,
 {
@@ -440,16 +432,20 @@ where
         .await
 }
 
-/// Read `plan` again, and end `stage` when it is no longer active. A Plan that
-/// cannot be read stalls, so that the operator sees it.
-async fn still_active<L>(ctx: &Arc<DaemonContext<L>>, plan: &mut domain::Plan, stage: &mut llm::StageRun) -> bool
+/// Read `plan` again. When it is no longer active or cannot be read, end `stage`
+/// and return how the decomposition ends.
+async fn still_active<L>(
+    ctx: &Arc<DaemonContext<L>>,
+    plan: &mut domain::Plan,
+    stage: &mut llm::StageRun,
+) -> Result<(), Ended>
 where
     L: LlmClient + Send + Sync + 'static,
 {
     match ctx.store.plans().get(&plan.id).await {
         Ok(current) if current.status == domain::PlanStatus::Active => {
             *plan = current;
-            true
+            Ok(())
         }
         Ok(current) => {
             info!(plan_id = %plan.id, status = %current.status, "Plan is no longer active; none of its Works starts");
@@ -457,32 +453,30 @@ where
                 "the Plan is {} by now; none of its Works starts",
                 current.status
             ));
-            false
+            Err(Ended::Done)
         }
         Err(e) => {
-            warn!(plan_id = %plan.id, error = %e, "Plan not readable after the decomposition; Plan -> Stalled");
             let reason = format!("the Plan could not be read after the decomposition: {e}");
             stage.fail(&reason);
-            stall_plan(ctx, plan, reason).await;
-            false
+            Err(Ended::GaveUp(reason))
         }
     }
 }
 
-/// Save the Works of a decomposition, and start them and the Director. The
+/// Save the Works of a decomposition, and start them. The
 /// operator can end the Plan at any time, so its status is read again right
 /// before the Works are saved, and again before anything starts.
 async fn save_and_start_works<L>(
     ctx: &Arc<DaemonContext<L>>,
     mut plan: domain::Plan,
     works: Vec<domain::Work>,
-    request_id: u64,
     mut stage: llm::StageRun,
-) where
+) -> Ended
+where
     L: LlmClient + Send + Sync + 'static,
 {
-    if !still_active(ctx, &mut plan, &mut stage).await {
-        return;
+    if let Err(ended) = still_active(ctx, &mut plan, &mut stage).await {
+        return ended;
     }
     let count = works.len();
     // F4: persist with collision re-minting. `create_many` now
@@ -492,16 +486,9 @@ async fn save_and_start_works<L>(
     let (works, ids) = match persist_works_with_remint(&ctx.store, works).await {
         Ok(pair) => pair,
         Err(e) => {
-            warn!(
-                request_id,
-                plan_id = %plan.id,
-                error = %e,
-                "plan.create persisted Plan but works.create_many failed; Plan -> Stalled"
-            );
             let reason = format!("the Works could not be saved: {e}");
             stage.fail(&reason);
-            stall_plan(ctx, &mut plan, reason).await;
-            return;
+            return Ended::GaveUp(reason);
         }
     };
     // Only now: saving can give the Works new ids.
@@ -512,10 +499,10 @@ async fn save_and_start_works<L>(
     if let Ok(mut snap) = ctx.snapshot.lock() {
         snap.works_created += works.len() as u32;
     } else {
-        warn!(request_id, plan_id = %plan.id, "decompose_and_dispatch: snapshot Mutex poisoned; works_created dropped");
+        warn!(plan_id = %plan.id, "decompose_and_dispatch: snapshot Mutex poisoned; works_created dropped");
     }
-    if !still_active(ctx, &mut plan, &mut stage).await {
-        return;
+    if let Err(ended) = still_active(ctx, &mut plan, &mut stage).await {
+        return ended;
     }
     stage.succeed();
     // Dep gate: partition into unblocked (all deps Done or
@@ -547,7 +534,6 @@ async fn save_and_start_works<L>(
         }
     }
     info!(
-        request_id,
         plan_id = %plan.id,
         work_count = count,
         ids = ?ids,
@@ -558,7 +544,7 @@ async fn save_and_start_works<L>(
     for work in unblocked {
         ctx.spawn_implementer_registered(work.clone()).await;
     }
-    spawn_director_for_plan(ctx, plan.id.clone()).await;
+    Ended::Done
 }
 
 /// Persist a decomposed Work batch, re-minting ids on collision (F4).
@@ -615,30 +601,6 @@ fn remint_work_batch(works: Vec<domain::Work>) -> Vec<domain::Work> {
             w
         })
         .collect()
-}
-
-/// Transition a Plan to `Stalled` (Reactor role) after a decompose or
-/// Works-persist failure, so the operator sees a stuck Plan via
-/// `loopr plans` / `loopr show` instead of a deceptive `Active` Plan
-/// with zero Works and no Director. Best-effort: a failed transition is
-/// logged, not propagated (the client already received its ACK). Recovery
-/// is the operator's `loopr plan override <id> --to active`, which decomposes
-/// it again.
-async fn stall_plan<L>(ctx: &Arc<DaemonContext<L>>, plan: &mut domain::Plan, reason: String)
-where
-    L: LlmClient + Send + Sync + 'static,
-{
-    if let Err(e) = crate::daemon::context::stall_and_persist_plan(
-        &*ctx.summary_fanout,
-        plan,
-        Vec::new(),
-        reason,
-        domain::Role::Reactor,
-    )
-    .await
-    {
-        warn!(plan_id = %plan.id, error = %e, "failed to transition Plan -> Stalled after decompose failure");
-    }
 }
 
 /// Handle `record.list`. Fetches the full records for the requested kind
@@ -886,9 +848,9 @@ where
 /// daemon runs `Plan::override_status(target, Role::Director)` and
 /// persists the result. Today the only practical case is `Stalled ->
 /// Active` (revive an escalated Plan). On the successful Stalled ->
-/// Active transition, the daemon respawns a Director task for the
-/// Plan so the operator does not need to restart the daemon to resume
-/// supervision. Phase 10 of
+/// Active transition, the daemon resumes the Plan: its waiting Works and its
+/// runner start (`daemon::runner`). When its Works cannot be read, that revival
+/// is refused, because "no Works" would decompose the Plan again. Phase 10 of
 /// `docs/design/2026-05-09-director-phase-2.md`.
 #[instrument(
     name = "ipc.plan_override",
@@ -917,6 +879,8 @@ where
         }
     };
 
+    // Until the revival is written and its runner knows of it. See `Runners`.
+    let mut runners = ctx.runners.lock().await;
     let mut plan = match ctx.store.plans().get(&plan_id).await {
         Ok(p) => p,
         Err(e) => {
@@ -930,14 +894,26 @@ where
     // SummaryFanout sink) like every other Plan writer, instead of a raw
     // `store.plans().update`. That gives OCC, the per-record summary
     // fanout, and the terminal-state event — all of which the raw write
-    // bypassed. Children are fetched for the summary render (best-effort;
-    // an empty list only degrades the summary, never blocks the override).
-    let children = ctx.store.works().list_by_parent_id(&plan_id).await.unwrap_or_default();
-    // Captured before `children` is moved into the transition: a
-    // Stalled->Active revival with zero Works must re-decompose (bullet 13).
-    let plan_has_works = !children.is_empty();
+    // bypassed. Children are fetched for the summary render (best-effort, except
+    // for a revival).
     let revived = prior_status == domain::PlanStatus::Stalled && target_status == domain::PlanStatus::Active;
-    if revived && !plan_has_works {
+    let children = match ctx.store.works().list_by_parent_id(&plan_id).await {
+        Ok(children) => children,
+        Err(e) if revived => {
+            warn!(request_id = id, plan_id = %plan_id, error = %e, "plan.override: Works not readable; revival refused");
+            return DaemonResponse::err(
+                id,
+                RpcError::Internal(format!(
+                    "the Plan stays stalled, because its Works could not be read: {e}"
+                )),
+            );
+        }
+        Err(e) => {
+            warn!(request_id = id, plan_id = %plan_id, error = %e, "plan.override: Works not readable; the summary lists none");
+            Vec::new()
+        }
+    };
+    if revived && children.is_empty() {
         // It belongs to a decomposition whose Works were never saved.
         plan.background = None;
     }
@@ -984,31 +960,12 @@ where
         "plan.override: persisted"
     );
 
-    // Stalled -> Active means the operator revived an escalated Plan.
     if revived {
-        if plan_has_works {
-            // Normal revival: respawn the Director so supervision resumes
-            // without a daemon restart. No-op (warn) during shutdown.
-            spawn_director_for_plan(ctx, plan_id.clone()).await;
-        } else {
-            // Bullet 13: a zero-Works Plan stalled during/before
-            // decomposition (decompose failure, or a shutdown/drain that
-            // skipped `decompose_and_dispatch`). Re-enter
-            // `decompose_and_dispatch`, which re-decomposes, persists
-            // Works, spawns Implementers, AND spawns the Director —
-            // closing the dead-end where `plan override --to active`
-            // neither re-decomposed nor revisited. Runs on the
-            // `plan_create_tasks` pool (the decompose LLM call is ~18s).
-            info!(request_id = id, plan_id = %plan_id, "plan.override: zero-Works revival; re-decomposing");
-            let task_ctx = Arc::clone(ctx);
-            let plan_for_task = plan.clone();
-            ctx.plan_create_tasks.lock().await.spawn(async move {
-                if task_ctx.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
-                    return;
-                }
-                decompose_and_dispatch(&task_ctx, plan_for_task, id).await;
-            });
-        }
+        runners.run_again(&plan_id);
+    }
+    drop(runners);
+    if revived {
+        runner::resume(ctx, &plan_id).await;
     }
 
     let result = PlanOverrideResult { plan };
@@ -1029,7 +986,8 @@ where
 ///   post-abort Work goes `Blocked` and the Director is woken for recovery.
 /// - `Blocked -> Ready` (RETRY): re-dispatch an Implementer so the Work
 ///   does not sit `Ready` until an unrelated sibling completion triggers
-///   `promote_unblocked_siblings`.
+///   `promote_unblocked_siblings`. On a Plan that is not active the
+///   Implementer does not start, and the revival of the Plan starts it.
 ///
 /// `Integrated -> Done` runs `finish_done_work`, as every writer of that edge
 /// must.
@@ -1079,14 +1037,14 @@ where
     // InProgress with no live task) is benign: we still override to Blocked.
     let is_abort = prior_status == domain::WorkStatus::InProgress && target_status == domain::WorkStatus::Blocked;
     if is_abort {
-        let handle = ctx
+        let handles = ctx
             .implementer_abort_handles
             .lock()
             .ok()
             .and_then(|mut m| m.remove(&work_id));
-        match handle {
-            Some(h) => {
-                h.abort();
+        match handles {
+            Some(handles) => {
+                handles.iter().for_each(tokio::task::AbortHandle::abort);
                 info!(request_id = id, work_id = %work_id, "work.override: fired implementer AbortHandle");
             }
             None => {
@@ -1332,97 +1290,6 @@ fn map_store_error(err: StoreError) -> RpcError {
             "illegal FSM transition on {record_kind}: {from} -> {to} (role: {role})"
         )),
     }
-}
-
-/// Spawn a Director task into `ctx.director_tasks` for the given Plan.
-/// Director Phase 3 wiring: every newly-created Plan gets a per-Plan
-/// Director task that polls TaskStore, accepts Reviewed Bundles, and
-/// recovers Blocked Works. Errors at task-exit emit `error!`; the
-/// Director's restart logic and lifeguard handle recoverable failures
-/// in-task.
-async fn spawn_director_for_plan<L>(ctx: &Arc<DaemonContext<L>>, plan_id: domain::PlanId)
-where
-    L: LlmClient + Send + Sync + 'static,
-{
-    if ctx.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
-        warn!(plan_id = %plan_id, "shutdown in progress; skipping Director spawn");
-        return;
-    }
-    // Budget soft pause (vision Budgets): the per-run cost cap also gates
-    // Director spawns (Opus is the most expensive role). On breach, do not
-    // spawn; the Plan stays Active and a Director is reconciled later when
-    // budget is reset by an operator.
-    if ctx.budget_blocks_spawn("director", plan_id.as_ref()) {
-        return;
-    }
-    let operator_notify = Arc::new(tokio::sync::Notify::new());
-    ctx.operator_notifies
-        .write()
-        .await
-        .insert(plan_id.clone(), Arc::clone(&operator_notify));
-    let call_ctx = ctx.director_call(&plan_id);
-    let deps = DirectorDeps {
-        llm: Arc::clone(&ctx.llm),
-        store: Arc::clone(&ctx.summary_fanout),
-        context: Arc::clone(&ctx.context_builder),
-        spawner: DaemonSpawner(Arc::clone(ctx)),
-        config: ctx.director_config.clone(),
-        shutdown: Arc::clone(&ctx.shutdown_notify),
-        operator_notify,
-        director_statuses: Arc::clone(&ctx.director_statuses),
-    };
-    let mut directors = ctx.director_tasks.lock().await;
-    let plan_id_for_log = plan_id.clone();
-    let operator_notifies = Arc::clone(&ctx.operator_notifies);
-    let director_statuses = Arc::clone(&ctx.director_statuses);
-    let plan_id_for_cleanup = plan_id.clone();
-    // Capture the exact Notify this task inserted so the exit cleanup can
-    // compare-before-remove: a Stalled -> Active override may respawn a
-    // fresh Director (inserting a NEW Notify) before this task's cleanup
-    // runs; an unconditional remove would delete the respawn's Notify.
-    let notify_for_cleanup = Arc::clone(&deps.operator_notify);
-    directors.spawn(async move {
-        // Panic posture: `catch_unwind` so a panic inside `run_director`
-        // is logged and the per-Plan Notify + status-snapshot cleanup
-        // below still runs (the JoinSet would otherwise swallow the
-        // panic and leak both sidecar entries).
-        let result = std::panic::AssertUnwindSafe(llm::CallContext::scope(call_ctx, run_director(&plan_id, &deps)))
-            .catch_unwind()
-            .await;
-        match result {
-            Ok(Ok(())) => info!(plan_id = %plan_id_for_log, "director task exited Ok"),
-            Ok(Err(DirectorError::NeedHelp(reason))) => warn!(
-                plan_id = %plan_id_for_log,
-                reason = %reason,
-                "director exited with NeedHelp"
-            ),
-            Ok(Err(e)) => tracing::error!(plan_id = %plan_id_for_log, error = %e, "director exited with error"),
-            Err(panic) => {
-                let msg = crate::daemon::context::panic_message(&*panic);
-                tracing::error!(plan_id = %plan_id_for_log, panic = %msg, "director task panicked");
-            }
-        }
-        // Phase 9: drop the per-Plan operator Notify on Director task
-        // exit, but ONLY if the map still holds the Notify THIS task
-        // inserted (compare-before-remove) — a respawned Director may have
-        // replaced it. See startup_reconcile_directors for the rationale.
-        {
-            let mut map = operator_notifies.write().await;
-            if map
-                .get(&plan_id_for_cleanup)
-                .is_some_and(|n| Arc::ptr_eq(n, &notify_for_cleanup))
-            {
-                map.remove(&plan_id_for_cleanup);
-            }
-        }
-        // Director Phase 2 follow-ups (Item 3): drop the per-Plan
-        // status snapshot on task exit so a subsequent
-        // `director.status` IPC call returns `snapshot: None` (the
-        // "not running" wire form) instead of stale data.
-        if let Ok(mut m) = director_statuses.write() {
-            m.remove(&plan_id_for_cleanup);
-        }
-    });
 }
 
 #[cfg(test)]

@@ -118,6 +118,10 @@ fn result_of(output: &Value) -> String {
             .join(", ")
     } else if output["goal_done"] == true {
         "the goal is done".to_string()
+    } else if output["plan_inactive"] == true {
+        "nothing, because the Plan is not active".to_string()
+    } else if output["shutting_down"] == true {
+        "no model call, because the daemon ends".to_string()
     } else if let Some(id) = output["tick"]["id"].as_str() {
         format!("Tick {id}")
     } else {

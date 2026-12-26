@@ -188,6 +188,30 @@ fn stages_that_failed_or_never_ended_say_so() {
 }
 
 #[test]
+fn a_pass_of_the_director_says_why_it_did_nothing() {
+    let pass = |second, output| {
+        let data = json!({ "event": "output", "stage": "direct", "outcome": "ok", "error": null, "output": output });
+        line(second, "stage", None, 1, data)
+    };
+    let lines = vec![
+        pass(
+            1,
+            json!({ "plan_inactive": true, "not_carried_out": [{ "action": "done" }] }),
+        ),
+        pass(2, json!({ "shutting_down": true })),
+    ];
+    let shown = render(&entries(&lines), false, utc());
+    assert!(
+        shown.contains("stage direct ok: nothing, because the Plan is not active"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("stage direct ok: no model call, because the daemon ends"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn full_prints_the_request_and_the_reply_whole_and_control_characters_spelled_out() {
     let long = "y".repeat(400);
     let lines = vec![

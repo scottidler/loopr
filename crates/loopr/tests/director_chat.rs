@@ -213,7 +213,7 @@ fn seed_note(target: &std::path::Path, plan_id: &domain::PlanId, message: &str) 
 
 /// Seed a Plan plus one `Blocked` child Work directly through the Store.
 /// Two reasons the child Work matters for the restart-pickup path:
-///   1. `startup_reconcile_directors` RE-DECOMPOSES (rather than spawning a
+///   1. `resume_active_plans` RE-DECOMPOSES (rather than spawning a
 ///      Director) for an Active Plan with ZERO Works. On a credential-less
 ///      box that decompose hits a real Anthropic 401 and drives the Plan to
 ///      `Stalled` before a note is ever seeded; daemon #2 then filters the
@@ -241,7 +241,7 @@ fn seed_plan_with_work(target: &std::path::Path, goal: &str) -> domain::PlanId {
 /// Restart-pickup proof (`docs/design/2026-05-12-director-phase-2-followups.md`
 /// Phase 1): a note that arrives while the daemon is DOWN must be ingested by
 /// the post-restart Director's first iteration. The cold-boot boundary unit
-/// tests cannot reach is `startup_reconcile_directors` spawning a fresh
+/// tests cannot reach is `resume_active_plans` spawning a fresh
 /// Director from persisted state whose first `list_unread_notes_for_plan`
 /// call finds the note.
 ///
@@ -283,7 +283,7 @@ fn note_persists_across_daemon_restart() {
     let chat_msg = "post-restart pickup probe";
     let _note_id = seed_note(target, &plan_id, chat_msg);
 
-    // 4. Fork daemon #2. `startup_reconcile_directors` finds the still-Active
+    // 4. Fork daemon #2. `resume_active_plans` finds the still-Active
     //    Plan, spawns a fresh Director, whose first iteration lists (and thus
     //    observes) the seeded note before it ever reaches the LLM call.
     let _stop2 = DaemonAutoStop::for_target(target);

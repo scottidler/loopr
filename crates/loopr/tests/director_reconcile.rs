@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
-//! Integration tests for `startup_reconcile_directors` (Director Phase 1
-//! follow-up, Phase 2 of `docs/design/2026-05-09-director-phase-1-followups.md`).
+//! Integration tests for how a start of the daemon resumes the active Plans
+//! (`daemon/runner.rs`; Director Phase 1 follow-up, Phase 2 of `docs/design/2026-05-09-director-phase-1-followups.md`).
 //!
 //! The startup reconcile path is what allows a daemon restart to resume
 //! per-Plan Director supervision without manual intervention. Two cases:
@@ -14,7 +14,7 @@
 //!
 //! The tests pre-seed `plans.jsonl` via a real `Store` opened on a fresh
 //! `TempDir`, close that store, then call `build_context` (which runs
-//! reconcile -> startup_reconcile_directors). They assert `director_tasks`
+//! reconcile -> resume_active_plans). They assert `director_tasks`
 //! count immediately, before any `.await` between the lock and the
 //! assertion gives the runtime a chance to schedule the spawned task —
 //! `JoinSet::len` counts spawned-but-not-joined tasks regardless of
@@ -22,6 +22,7 @@
 
 mod common;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -157,7 +158,7 @@ async fn cold_boot_skips_stalled_plan() {
 /// Ready` action; Layer-2's retry-budget cap (default 3, so 99 >= 3)
 /// transitions the Plan to Stalled and exits with NeedHelp. We then
 /// build a fresh DaemonContext on the same target and assert that the
-/// startup_reconcile_directors filter does NOT respawn a Director —
+/// resume_active_plans filter does NOT respawn a Director —
 /// this is what would have happened pre-fix and would have looped on
 /// every restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -221,7 +222,7 @@ async fn convergence_retry_exhaustion_stalls_plan_and_skips_on_restart() {
     };
 
     // Second context: a fresh daemon boot against the same target. The
-    // Plan is now Stalled on disk; startup_reconcile_directors's filter
+    // Plan is now Stalled on disk; resume_active_plans's filter
     // (`status == PlanStatus::Active`) skips it, and director_tasks
     // stays empty — exactly the cold-boot loop fix.
     let ctx = build_test_context(&target).await;
@@ -362,7 +363,7 @@ async fn restart_shows_no_old_background_when_the_decomposition_fails() {
 
 /// Otherwise Works would start under a list that is not theirs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn restart_waits_when_the_old_background_cannot_be_cleared() {
+async fn restart_stalls_when_the_old_background_cannot_be_cleared() {
     let tempdir = TempDir::new().unwrap();
     init_git_repo(tempdir.path());
     let target = tempdir.path();
@@ -381,8 +382,18 @@ async fn restart_waits_when_the_old_background_cannot_be_cleared() {
         breaks: None,
     };
     let ctx = build_test_context_with_llm(target, llm).await;
-    assert!(ctx.plan_create_tasks.lock().await.is_empty());
-    assert_eq!(ctx.director_tasks.lock().await.len(), 0);
+    while ctx.plan_create_tasks.lock().await.join_next().await.is_some() {}
+    // The stall is a write of the Plan too. It is tried until it works.
+    let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+    permissions.set_mode(0o644);
+    std::fs::set_permissions(&file, permissions).unwrap();
+    while ctx.director_tasks.lock().await.join_next().await.is_some() {}
+
+    let saved = ctx.store.plans().get(&plan.id).await.unwrap();
+    assert_eq!(saved.status, PlanStatus::Stalled);
+    let reason = saved.stalled_reason.unwrap();
+    assert!(reason.contains("could not be cleared"), "{reason}");
+    assert!(ctx.store.works().list().await.unwrap().is_empty());
     teardown(ctx).await;
 }
 

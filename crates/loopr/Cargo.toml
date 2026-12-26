@@ -53,5 +53,6 @@ assert_cmd = "2.2.1"
 libc = "0.2.186"
 llm = { path = "../llm", features = ["stub"] }
 predicates = "3.1.4"
+rusqlite = { version = "0.38", features = ["bundled"] }
 tempfile = "3.27.0"
 wiremock = "0.6.5"

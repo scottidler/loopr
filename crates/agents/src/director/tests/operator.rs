@@ -11,12 +11,12 @@
 use std::sync::Arc;
 
 use serde_json::json;
-use tokio::sync::Notify;
 
 use domain::{OperatorNote, Plan, PlanId, PlanStatus, WorkStatus};
 
 use super::{FakeLlm, FakeStore, RecordingSpawner, fast_config, make_deps, make_work};
 use crate::director::{DirectorError, DirectorSession, run_director};
+use crate::shutdown::Shutdown;
 
 // ---------------------------------------------------------------------------
 // Phase 9: Operator note path
@@ -52,7 +52,7 @@ async fn operator_note_renders_demotes_conservative_and_marks_read() {
     let mut config = fast_config();
     config.patterns = crate::config::DirectorConfig::default().patterns;
     config.max_work_attempts = 100;
-    let deps = make_deps(llm, store, spawner.clone(), config, Arc::new(Notify::new()));
+    let deps = make_deps(llm, store, spawner.clone(), config, Shutdown::default());
 
     // Two deterministic iterations: iter 1 must render the note, iter 2 must
     // NOT (mark-read on the iter-1 LLM round-trip clears the unread flag).
@@ -94,7 +94,7 @@ async fn unread_note_remains_unread_on_lifeguard_escalation() {
 
     let llm = FakeLlm::repeating("not json".to_string());
     let spawner = Arc::new(RecordingSpawner::default());
-    let shutdown = Arc::new(Notify::new());
+    let shutdown = Shutdown::default();
     let mut config = fast_config();
     config.max_requeries = 0;
     config.max_parse_failures = 3;
@@ -130,7 +130,7 @@ async fn unread_note_marked_read_after_render() {
     let llm = FakeLlm::repeating(json!([{ "action": "done", "summary": "ack" }]).to_string());
     let spawner = Arc::new(RecordingSpawner::default());
     let config = fast_config();
-    let deps = make_deps(llm, store, spawner.clone(), config, Arc::new(Notify::new()));
+    let deps = make_deps(llm, store, spawner.clone(), config, Shutdown::default());
 
     // Single iteration: the LLM round-trip that parses successfully must
     // mark the note read (render-then-mark ordering).
@@ -173,7 +173,7 @@ async fn nine_unread_notes_renders_and_reads_only_the_newest_eight() {
 
     let llm = FakeLlm::repeating(json!([{ "action": "done", "summary": "ok" }]).to_string());
     let spawner = Arc::new(RecordingSpawner::default());
-    let deps = make_deps(llm, store, spawner.clone(), fast_config(), Arc::new(Notify::new()));
+    let deps = make_deps(llm, store, spawner.clone(), fast_config(), Shutdown::default());
 
     let mut session = DirectorSession::new(plan_id.clone(), &deps.config);
     session.run_once(&deps).await.expect("run_once Ok");
@@ -229,7 +229,7 @@ async fn needs_operator_grace_exceeded_stalls_plan_and_returns_need_help() {
         .to_string(),
     );
     let spawner = Arc::new(RecordingSpawner::default());
-    let shutdown = Arc::new(Notify::new());
+    let shutdown = Shutdown::default();
 
     let mut config = fast_config();
     config.max_work_attempts = 100;
@@ -284,7 +284,7 @@ async fn needs_operator_grace_stalls_exactly_on_nth_iteration() {
     config.patterns.escalation_threshold = 2;
     config.patterns.window = 4;
     config.needs_operator_grace_iters = 3;
-    let deps = make_deps(llm, store, spawner, config, Arc::new(Notify::new()));
+    let deps = make_deps(llm, store, spawner, config, Shutdown::default());
 
     let mut session = DirectorSession::new(plan_id.clone(), &deps.config);
     // iter 1: Conservative (grace counter stays 0).
@@ -320,7 +320,7 @@ async fn grace_counter_does_not_trip_outside_needs_operator() {
     let spawner = Arc::new(RecordingSpawner::default());
     let mut config = fast_config();
     config.needs_operator_grace_iters = 2;
-    let deps = make_deps(llm, store, spawner.clone(), config, Arc::new(Notify::new()));
+    let deps = make_deps(llm, store, spawner.clone(), config, Shutdown::default());
 
     // Run 5 deterministic iterations. `done` is a NON-mutating action,
     // so (post-Phase-4 fix) it never trips SameActionTripped — a run of
@@ -371,7 +371,7 @@ async fn director_status_snapshot_records_iteration_and_action() {
     );
     let spawner = Arc::new(RecordingSpawner::default());
     let config = fast_config();
-    let deps = make_deps(llm, store, spawner.clone(), config, Arc::new(Notify::new()));
+    let deps = make_deps(llm, store, spawner.clone(), config, Shutdown::default());
 
     // Single iteration: the snapshot write site (step 6b) must fire
     // every iteration and expose the action's kind + target id.

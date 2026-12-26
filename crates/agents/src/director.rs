@@ -11,6 +11,8 @@
 //! goal-completion audit.
 //!
 //! Loop shape (mirrors Implementer's outer-loop + parse-retry sub-loop):
+//! 0. Read the Plan's status, here and again after step 3. On a Plan that is
+//!    not active, the run ends and nothing is carried out.
 //! 1. Reconcile sweep promotes `Integrated` Works to `Done` and reports
 //!    GoalComplete (`Ok(true)` exits the run).
 //! 2. Build `context::DirectorState` from store snapshots.
@@ -60,6 +62,7 @@ use crate::parse::{
     strip_markdown_fences,
 };
 use crate::reply::{self, Reply, ask_again, cut_off};
+use crate::shutdown::Shutdown;
 
 /// LLM-emitted instruction. Serialized as `{"action": "<kind>", ...}`.
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -398,9 +401,8 @@ where
     pub context: C,
     pub spawner: P,
     pub config: DirectorConfig,
-    /// Fires when the daemon is shutting down; Director exits its sleep loop.
-    /// Injected from `DaemonContext::shutdown_notify` at spawn time.
-    pub shutdown: Arc<Notify>,
+    /// Read before each model call, and ends every sleep.
+    pub shutdown: Shutdown,
     /// Phase 9: per-Plan wake-up channel. The IPC handler for
     /// `director.chat` calls `notify_one()` on the matching Plan's
     /// `Notify` after persisting the OperatorNote so the Director
@@ -629,7 +631,7 @@ const RESTART_BACKOFF_BASE: Duration = Duration::from_millis(250);
 const RESTART_BACKOFF_CAP: Duration = Duration::from_secs(10);
 
 /// Exponential backoff for restart attempt `restart` (1-based), capped.
-fn restart_backoff(restart: u32) -> Duration {
+pub fn restart_backoff(restart: u32) -> Duration {
     let shift = restart.saturating_sub(1).min(16);
     let scaled = RESTART_BACKOFF_BASE.saturating_mul(1u32 << shift);
     scaled.min(RESTART_BACKOFF_CAP)
@@ -693,7 +695,7 @@ where
                 // milliseconds. Interruptible by shutdown.
                 tokio::select! {
                     biased;
-                    _ = deps.shutdown.notified() => {
+                    _ = deps.shutdown.wait() => {
                         info!(plan_id = %plan_id, "director shutdown during restart backoff; exiting");
                         return Ok(());
                     }
@@ -730,7 +732,7 @@ fn restart_reason_for(err: &DirectorError) -> &'static str {
 /// retry-budget exhaustion, NeedsOperator-grace timeout, the
 /// iteration/wall-clock caps, and an LLM-emitted `need_help`. Persisting
 /// `Stalled` BEFORE returning is load-bearing: a daemon restart's
-/// `startup_reconcile_directors` skips a Stalled Plan instead of
+/// `resume_active_plans` skips a Stalled Plan instead of
 /// respawning a Director that would immediately re-trip the same exit
 /// (the invisible-Active-stall bug for `need_help`). A re-fetch +
 /// `Stalled -> Stalled` no-op is benign (idempotent if already Stalled, and
@@ -800,6 +802,9 @@ pub fn director_accept_bundle<P: WorkSpawner>(plan_id: &PlanId, bundle_id: &Bund
 /// - `GoalDone` — `reconcile_director` reported all works terminal with at
 ///   least one Done; the outer loop returns `Ok(())` to the restart
 ///   dispatcher, which propagates it to the daemon as "Plan complete."
+/// - `PlanInactive`: somebody else stalled or ended the Plan. The reply, if
+///   there was one, is not carried out.
+/// - `ShuttingDown`: the daemon ends, so no further model call is made.
 /// - `Continue { took_action }` — the iteration ran to completion without
 ///   tripping a terminal error; the outer loop sleeps for
 ///   `poll_interval_secs` (if any action was dispatched) or
@@ -812,6 +817,8 @@ pub fn director_accept_bundle<P: WorkSpawner>(plan_id: &PlanId, bundle_id: &Bund
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectorIterOutcome {
     GoalDone,
+    PlanInactive,
+    ShuttingDown,
     Continue { took_action: bool },
 }
 
@@ -886,6 +893,12 @@ impl DirectorSession {
         P: WorkSpawner,
     {
         let plan_id = &self.plan_id;
+
+        // The sweep below gives orders too.
+        if !plan_is_active(plan_id, &deps.store).await? {
+            stage.output("plan_inactive", &true);
+            return Ok(DirectorIterOutcome::PlanInactive);
+        }
 
         // 1. Reconcile sweep.
         let goal_done = reconcile_director(plan_id, &deps.store, &deps.spawner, self.grace_ms).await?;
@@ -1002,6 +1015,10 @@ impl DirectorSession {
             if skip_call {
                 break CallSkip::answer();
             }
+            if deps.shutdown.requested() {
+                stage.output("shutting_down", &true);
+                return Ok(DirectorIterOutcome::ShuttingDown);
+            }
             let model = deps.config.model.as_str();
             let (reply, _usage) = reply::call(&deps.llm, &assembled.system_prompt, &messages, model).await?;
             let parsed = match &reply {
@@ -1010,6 +1027,13 @@ impl DirectorSession {
             };
             match parsed {
                 Ok((parsed, raw)) => {
+                    // The model took long enough for the operator to stall the
+                    // Plan. Its notes stay unread for the next Director.
+                    if !plan_is_active(plan_id, &deps.store).await? {
+                        stage.output("plan_inactive", &true);
+                        stage.output("not_carried_out", &parsed.actions);
+                        return Ok(DirectorIterOutcome::PlanInactive);
+                    }
                     self.parse_failures.reset();
                     self.call_skip.answered(&assembled, &parsed);
                     // Append the successful turn (state user msg + assistant)
@@ -1124,7 +1148,7 @@ impl DirectorSession {
                     // (the recovery path); other override targets are
                     // unrelated to retry semantics. Persist Plan ->
                     // Stalled BEFORE returning NeedHelp so a daemon
-                    // restart's `startup_reconcile_directors` skips the
+                    // restart's `resume_active_plans` skips the
                     // Plan instead of respawning a Director that would
                     // immediately re-exhaust the same budget. Layer 1
                     // (in `transition_and_persist_work`) makes
@@ -1238,7 +1262,7 @@ impl DirectorSession {
         //     do it here so a single point owns the reset logic. The
         //     trip transitions the Plan to `Stalled` (Director role) and
         //     exits with `NeedHelp`; persist BEFORE NeedHelp so a daemon
-        //     restart's `startup_reconcile_directors` skips the Stalled
+        //     restart's `resume_active_plans` skips the Stalled
         //     Plan instead of respawning a Director that would re-trip
         //     the same counter.
         if self.current_mode == DirectorMode::NeedsOperator && unread_note_ids.is_empty() {
@@ -1297,7 +1321,7 @@ impl DirectorSession {
 }
 
 /// One restart-attempt of the Director loop. Returns `Ok(())` on
-/// GoalComplete or shutdown; surface-level errors propagate to the
+/// GoalComplete, on a Plan that is not active, or on a shutdown; surface-level errors propagate to the
 /// outer restart dispatcher. Constructs a `DirectorSession` and drives
 /// it via `run_once` + a sleep/shutdown `select!` per iteration.
 async fn run_director_inner<L, S, C, P>(
@@ -1315,7 +1339,9 @@ where
     let session_start = Instant::now();
     loop {
         match session.run_once(deps).await? {
-            DirectorIterOutcome::GoalDone => return Ok(()),
+            DirectorIterOutcome::GoalDone | DirectorIterOutcome::PlanInactive | DirectorIterOutcome::ShuttingDown => {
+                return Ok(());
+            }
             DirectorIterOutcome::Continue { took_action } => {
                 // Record progress for the outer restart-budget reset
                 // (bullet 7): this is the count of iterations that
@@ -1375,7 +1401,7 @@ where
                 // `DirectorSession::run_once` directly and never reach this select.
                 tokio::select! {
                     biased;
-                    _ = deps.shutdown.notified() => {
+                    _ = deps.shutdown.wait() => {
                         info!(plan_id = %plan_id, "director shutdown notified; exiting");
                         return Ok(());
                     }
@@ -1443,11 +1469,13 @@ fn pattern_observation_trigger(obs: &PatternObservation) -> &'static str {
     }
 }
 
+mod active;
 pub mod mode;
 pub mod pattern;
 pub mod reconcile;
 mod skip;
 mod stage;
+use active::plan_is_active;
 pub use mode::{DirectorMode, next_mode};
 pub use pattern::{ActionFingerprint, DirectorPatternTracker, PatternConfig, PatternObservation, compute_state_hash};
 pub use reconcile::reconcile_director;

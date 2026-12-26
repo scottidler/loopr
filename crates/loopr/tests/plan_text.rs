@@ -134,8 +134,6 @@ impl LlmClient for Agents {
         model: Option<&str>,
     ) -> Result<(String, Usage), LlmError> {
         let reply = if model == Some(DIRECTOR_MODEL) {
-            // Its loop has to end by itself: without a poll interval it can
-            // miss the shutdown.
             match self.reviewer.lock().unwrap().len() {
                 2 => json!([{"action": "need_help", "reason": "the test has what it needs"}]),
                 _ => json!([{"action": "done", "summary": "nothing to do"}]),

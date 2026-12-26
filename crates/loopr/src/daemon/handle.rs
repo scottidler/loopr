@@ -8,10 +8,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use tokio::sync::Notify;
-
+use agents::Shutdown;
 use llm::LlmClient;
 
 use crate::daemon::DaemonContext;
@@ -19,8 +17,7 @@ use crate::daemon::sentinel;
 
 #[derive(Clone)]
 pub struct DaemonHandle {
-    shutting_down: Arc<AtomicBool>,
-    shutdown_notify: Arc<Notify>,
+    shutdown: Shutdown,
     socket_path: PathBuf,
 }
 
@@ -29,8 +26,7 @@ impl DaemonHandle {
     /// handle's view of the socket matches where `serve_core` binds.
     pub fn from_context<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<DaemonContext<L>>) -> Self {
         Self {
-            shutting_down: ctx.shutting_down.clone(),
-            shutdown_notify: ctx.shutdown_notify.clone(),
+            shutdown: ctx.shutdown(),
             socket_path: sentinel::socket_path(&ctx.target),
         }
     }
@@ -44,7 +40,6 @@ impl DaemonHandle {
     /// integrator backoff sleep, and reviewer wait sites all select on
     /// `shutdown_notify.notified()`, so this unblocks them.
     pub fn shutdown(&self) {
-        self.shutting_down.store(true, Ordering::Relaxed);
-        self.shutdown_notify.notify_waiters();
+        self.shutdown.request();
     }
 }

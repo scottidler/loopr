@@ -16,6 +16,8 @@ use domain::{
 use llm::{LlmClient, LlmError, Message, ToolCall, ToolSchema as LlmToolSchema, Usage};
 use store::StoreError;
 
+use crate::shutdown::Shutdown;
+
 use super::{
     DirectorAction, DirectorDeps, DirectorError, DirectorIterOutcome, DirectorSession, DirectorStore, WorkSpawner,
     build_director_state, parse_director_actions, run_director,
@@ -303,12 +305,9 @@ struct FakeLlm {
     /// assert that the user prompt's mode label changes after the
     /// pattern tracker fires.
     last_user_messages: Mutex<Vec<String>>,
-    /// Optional `(notify, threshold)`: when `call_count` reaches
-    /// `threshold`, the LLM fires `notify.notify_waiters()` from
-    /// inside `complete_free` before returning. Used to drive
-    /// deterministic shutdown in tests that previously used a wall-
-    /// clock `tokio::spawn(sleep + notify)` and flaked under load.
-    shutdown_after: Option<(Arc<Notify>, u32)>,
+    /// Optional `(shutdown, threshold)`: the call with this number asks for a
+    /// shutdown before it returns, so no test depends on a timer.
+    shutdown_after: Option<(Shutdown, u32)>,
 }
 
 impl FakeLlm {
@@ -344,13 +343,9 @@ impl FakeLlm {
         }
     }
 
-    /// Fire `notify` after the Nth `complete_free` call. The notify
-    /// is sent BEFORE returning the Nth response, so the Director
-    /// loop's next `select!` between the LLM-returned action and the
-    /// shutdown Notify resolves deterministically without depending
-    /// on a wall-clock timer.
-    fn with_shutdown_after(mut self, notify: Arc<Notify>, calls: u32) -> Self {
-        self.shutdown_after = Some((notify, calls));
+    /// Ask for a shutdown during the Nth call and every later one.
+    fn with_shutdown_after(mut self, shutdown: Shutdown, calls: u32) -> Self {
+        self.shutdown_after = Some((shutdown, calls));
         self
     }
 
@@ -407,19 +402,12 @@ impl LlmClient for FakeLlm {
                 q.remove(0)
             }
         };
-        // Fire deterministic shutdown after the configured Nth call.
-        // MUST use `notify_one`, not `notify_waiters`: the Director isn't
-        // currently parked on `shutdown.notified()` when we fire (it's
-        // mid-iteration consuming our LLM response). `notify_waiters`
-        // wakes only currently-parked waiters and drops the signal if
-        // none — the Director would never see it. `notify_one` stores a
-        // permit that the next `.notified()` call (the iteration's
-        // step-7 sleep select!) consumes immediately, exiting the loop
-        // deterministically.
-        if let Some((notify, threshold)) = &self.shutdown_after
+        // What the daemon does. Nobody waits at this moment: the Director is in
+        // the middle of this call.
+        if let Some((shutdown, threshold)) = &self.shutdown_after
             && count >= *threshold
         {
-            notify.notify_one();
+            shutdown.request();
         }
         Ok((payload, Usage::default()))
     }
@@ -427,12 +415,12 @@ impl LlmClient for FakeLlm {
 
 /// Fake `DirectorStore` returning the works/bundles set at construction.
 /// Holds an optional Plan so the Layer-2 retry-budget cap test can read +
-/// write it; tests that don't exercise the cap leave it at the default.
+/// write it; without one, `get_plan` returns an active Plan.
 #[derive(Default)]
 struct FakeStore {
     works: Mutex<Vec<Work>>,
     bundles: Mutex<Vec<Bundle>>,
-    plan: Mutex<Option<Plan>>,
+    plan: Arc<Mutex<Option<Plan>>>,
     notes: Mutex<Vec<OperatorNote>>,
     reviews: Mutex<Vec<Review>>,
     check_runs: Mutex<Vec<CheckRun>>,
@@ -451,7 +439,7 @@ impl FakeStore {
         Self {
             works: Mutex::new(works),
             bundles: Mutex::new(bundles),
-            plan: Mutex::new(Some(plan)),
+            plan: Arc::new(Mutex::new(Some(plan))),
             ..Default::default()
         }
     }
@@ -492,10 +480,11 @@ impl DirectorStore for FakeStore {
     }
 
     async fn get_plan(&self, plan_id: &PlanId) -> Result<Plan, StoreError> {
-        self.plan.lock().unwrap().clone().ok_or(StoreError::RecordNotFound {
-            collection: "plans",
-            id: plan_id.to_string(),
-        })
+        Ok(self.plan.lock().unwrap().clone().unwrap_or_else(|| {
+            let mut active = Plan::new("no plan set".to_string());
+            active.id = plan_id.clone();
+            active
+        }))
     }
 
     async fn update_plan(&self, plan: Plan, _expected_updated_at: i64) -> Result<(), StoreError> {
@@ -716,7 +705,7 @@ fn make_deps<L: LlmClient>(
     store: FakeStore,
     spawner: Arc<RecordingSpawner>,
     config: DirectorConfig,
-    shutdown: Arc<Notify>,
+    shutdown: Shutdown,
 ) -> DirectorDeps<L, FakeStore, StubContextBuilder, Arc<RecordingSpawner>> {
     DirectorDeps {
         llm,
@@ -843,7 +832,7 @@ async fn run_director_done_action_sleeps_then_observes_goal_complete() {
     let store = FakeStore::with(vec![done], vec![]);
     let llm = FakeLlm::never_called();
     let spawner = Arc::new(RecordingSpawner::default());
-    let shutdown = Arc::new(Notify::new());
+    let shutdown = Shutdown::default();
 
     let deps = make_deps(llm, store, spawner.clone(), fast_config(), shutdown);
     run_director(&plan_id, &deps).await.expect("director exits Ok");
@@ -868,7 +857,7 @@ async fn run_director_done_action_does_not_terminate_loop() {
     let store = FakeStore::with(vec![pending], vec![]);
     let llm = FakeLlm::repeating(json!([{ "action": "done", "summary": "no-op" }]).to_string());
     let spawner = Arc::new(RecordingSpawner::default());
-    let deps = make_deps(llm, store, spawner.clone(), fast_config(), Arc::new(Notify::new()));
+    let deps = make_deps(llm, store, spawner.clone(), fast_config(), Shutdown::default());
 
     let mut session = DirectorSession::new(plan_id.clone(), &deps.config);
     let outcome = session.run_once(&deps).await.expect("run_once Ok");
@@ -899,7 +888,7 @@ async fn run_director_accept_bundle_invokes_spawner() {
     let store = FakeStore::with(vec![work], vec![bundle.clone()]);
     let llm = FakeLlm::repeating(json!([{ "action": "accept_bundle", "bundle_id": bundle_id_s }]).to_string());
     let spawner = Arc::new(RecordingSpawner::default());
-    let deps = make_deps(llm, store, spawner.clone(), fast_config(), Arc::new(Notify::new()));
+    let deps = make_deps(llm, store, spawner.clone(), fast_config(), Shutdown::default());
 
     let mut session = DirectorSession::new(plan_id.clone(), &deps.config);
     session.run_once(&deps).await.expect("run_once Ok");
@@ -918,7 +907,7 @@ async fn run_director_all_done_first_reconcile_skips_llm() {
     let store = FakeStore::with(vec![done], vec![]);
     let llm = FakeLlm::never_called();
     let spawner = Arc::new(RecordingSpawner::default());
-    let shutdown = Arc::new(Notify::new());
+    let shutdown = Shutdown::default();
 
     let deps = make_deps(llm, store, spawner, fast_config(), shutdown);
     run_director(&plan_id, &deps).await.expect("Ok");
@@ -935,7 +924,7 @@ async fn run_director_three_parse_failures_escalates_lifeguard() {
     let store = FakeStore::with(vec![pending], vec![]);
     let llm = FakeLlm::repeating("garbage not json at all".to_string());
     let spawner = Arc::new(RecordingSpawner::default());
-    let shutdown = Arc::new(Notify::new());
+    let shutdown = Shutdown::default();
 
     let deps = make_deps(llm, store, spawner, fast_config(), shutdown);
     let err = run_director(&plan_id, &deps).await.expect_err("must escalate");
@@ -961,7 +950,7 @@ async fn run_director_need_help_exits_immediately() {
         json!([{ "action": "need_help", "reason": "stuck plan" }]).to_string(),
     ]);
     let spawner = Arc::new(RecordingSpawner::default());
-    let shutdown = Arc::new(Notify::new());
+    let shutdown = Shutdown::default();
 
     let mut config = fast_config();
     // Even with restarts available, NeedHelp must short-circuit and exit.
@@ -1016,7 +1005,7 @@ async fn override_to_ready_below_cap_dispatches_through_spawner() {
 
     let mut config = fast_config();
     config.max_work_attempts = 3;
-    let deps = make_deps(llm, store, spawner.clone(), config, Arc::new(Notify::new()));
+    let deps = make_deps(llm, store, spawner.clone(), config, Shutdown::default());
 
     let mut session = DirectorSession::new(plan_id.clone(), &deps.config);
     session.run_once(&deps).await.expect("run_once Ok");
@@ -1052,7 +1041,7 @@ async fn override_to_ready_at_cap_stalls_plan_and_returns_need_help() {
         .to_string(),
     ]);
     let spawner = Arc::new(RecordingSpawner::default());
-    let shutdown = Arc::new(Notify::new());
+    let shutdown = Shutdown::default();
 
     let mut config = fast_config();
     config.max_work_attempts = 3;
@@ -1099,7 +1088,7 @@ async fn a_repeated_retry_order_does_not_stall_the_last_attempt() {
         let spawner = Arc::new(RecordingSpawner::default());
         let mut config = fast_config();
         config.max_work_attempts = 3;
-        let deps = make_deps(llm, store, spawner.clone(), config, Arc::new(Notify::new()));
+        let deps = make_deps(llm, store, spawner.clone(), config, Shutdown::default());
 
         let mut session = DirectorSession::new(plan_id.clone(), &deps.config);
         session.run_once(&deps).await.expect("run_once Ok");
@@ -1133,7 +1122,7 @@ async fn override_to_non_ready_skips_cap_check() {
 
     let mut config = fast_config();
     config.max_work_attempts = 3;
-    let deps = make_deps(llm, store, spawner.clone(), config, Arc::new(Notify::new()));
+    let deps = make_deps(llm, store, spawner.clone(), config, Shutdown::default());
 
     let mut session = DirectorSession::new(plan_id.clone(), &deps.config);
     session.run_once(&deps).await.expect("run_once Ok");
@@ -1170,7 +1159,7 @@ async fn override_to_ready_with_zero_cap_trips_on_first_attempt() {
         .to_string(),
     ]);
     let spawner = Arc::new(RecordingSpawner::default());
-    let shutdown = Arc::new(Notify::new());
+    let shutdown = Shutdown::default();
 
     let mut config = fast_config();
     config.max_work_attempts = 0;
@@ -1213,7 +1202,7 @@ async fn override_to_ready_with_high_cap_below_attempt_dispatches() {
 
     let mut config = fast_config();
     config.max_work_attempts = 5;
-    let deps = make_deps(llm, store, spawner.clone(), config, Arc::new(Notify::new()));
+    let deps = make_deps(llm, store, spawner.clone(), config, Shutdown::default());
 
     let mut session = DirectorSession::new(plan_id.clone(), &deps.config);
     session.run_once(&deps).await.expect("run_once Ok");
@@ -1245,7 +1234,7 @@ async fn run_director_repeated_override_promotes_mode_to_conservative() {
     let blocked = make_work(plan_id.clone(), "wk-1", WorkStatus::Blocked);
     let work_id_s = blocked.id.to_string();
     let store = FakeStore::with(vec![blocked], vec![]);
-    let shutdown = Arc::new(Notify::new());
+    let shutdown = Shutdown::default();
 
     // Deterministic shutdown: fire after the LLM's 4th call. The Director
     // FSM transitions Normal -> Conservative on the 3rd identical override
@@ -1308,6 +1297,7 @@ mod operator;
 
 // Phase 2 restart-budget-reset regression lives in its own submodule,
 // same reason (keeps this file under the bloat-task cap).
+mod active;
 mod cutoff;
 mod restart;
 mod skip;

@@ -179,6 +179,11 @@ The `reconcile_director` sweep emits one `info!` per recovery action (`director:
 
 Per-area contract tests in `tests/agents_visibility.rs`, `tests/reviewer_ac_visibility.rs`, `tests/bundle_manifest_visibility.rs`, `tests/director_visibility.rs` parse the production-shape `events.log` and assert presence + required fields. Operator grep patterns: [`docs/telemetry-grep-cookbook.md`](../../docs/telemetry-grep-cookbook.md).
 
+## A Plan that is not active, and a shutdown
+
+- The Director reads the Plan's status before each pass (`director/active.rs`), and again when a reply came. On a Plan that is not active it carries out nothing and `run_director` returns `Ok`. The notes of the operator stay unread then. A status that cannot be read is an error, never "active".
+- `Shutdown` (`shutdown.rs`) is the flag and the wake-up of the daemon in one. `notify_waiters` wakes only who waits at that moment, so `requested()` is read before each model call, and `wait()` reads the flag before it sleeps. Never wait on the bare `Notify`. A test ends a run with `Shutdown::request`, as the daemon does.
+
 ## Passes of the Director without a call
 
 `director/skip.rs` decides it, in `iterate`, after the state is rendered. The module's `decide` holds the conditions. What to keep when changing it:

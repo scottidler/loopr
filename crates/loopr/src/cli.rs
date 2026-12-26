@@ -327,8 +327,8 @@ pub enum DirectorCmd {
 #[derive(Subcommand, Debug)]
 pub enum BudgetCmd {
     /// Clear the daemon's one-shot per-run budget soft-pause guard, so a
-    /// budget-tripped daemon resumes spawning new implementers/Directors
-    /// on its next reactive sweep. Phase 15 of
+    /// budget-tripped daemon starts the waiting Works and the Director of
+    /// every active Plan. Phase 15 of
     /// `docs/design/2026-07-11-verified-swarm.md`. Note: the guard is
     /// re-derived from `budgets.per-run-cost-usd` vs. live spend on every
     /// spawn attempt, so if the cap itself was not also raised (a

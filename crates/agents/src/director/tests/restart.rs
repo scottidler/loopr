@@ -12,13 +12,13 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use serde_json::json;
-use tokio::sync::Notify;
 
 use domain::{PlanId, WorkStatus};
 use llm::{LlmClient, LlmError, Message, RetryableReason, ToolCall, ToolSchema as LlmToolSchema, Usage};
 
 use super::{FakeStore, RecordingSpawner, fast_config, make_deps, make_work};
 use crate::director::run_director;
+use crate::shutdown::Shutdown;
 
 /// `FakeLlm` variant that returns `Err` on specific 1-based call numbers
 /// and a fixed `{action: done}` response otherwise. The queue-based
@@ -29,11 +29,10 @@ use crate::director::run_director;
 struct FlakyLlm {
     call_count: Mutex<u32>,
     error_at: Vec<u32>,
-    /// Mirrors `FakeLlm::with_shutdown_after`: fire `notify.notify_one()`
-    /// once `call_count` reaches `threshold`, so the test can end the
-    /// (otherwise-infinite) Director loop deterministically once it has
+    /// Mirrors `FakeLlm::with_shutdown_after`: ask for a shutdown once
+    /// `call_count` reaches `threshold`, so the test can end the (otherwise-infinite) Director loop deterministically once it has
     /// proven it survived past the budget-exhaustion point.
-    shutdown_after: Option<(Arc<Notify>, u32)>,
+    shutdown_after: Option<(Shutdown, u32)>,
 }
 
 impl FlakyLlm {
@@ -45,8 +44,8 @@ impl FlakyLlm {
         }
     }
 
-    fn with_shutdown_after(mut self, notify: Arc<Notify>, calls: u32) -> Self {
-        self.shutdown_after = Some((notify, calls));
+    fn with_shutdown_after(mut self, shutdown: Shutdown, calls: u32) -> Self {
+        self.shutdown_after = Some((shutdown, calls));
         self
     }
 
@@ -77,10 +76,10 @@ impl LlmClient for FlakyLlm {
             *c += 1;
             *c
         };
-        if let Some((notify, threshold)) = &self.shutdown_after
+        if let Some((shutdown, threshold)) = &self.shutdown_after
             && count >= *threshold
         {
-            notify.notify_one();
+            shutdown.request();
         }
         if self.error_at.contains(&count) {
             return Err(LlmError::Retryable {
@@ -110,14 +109,14 @@ impl LlmClient for FlakyLlm {
 ///   HEALTHY_ITERS_BEFORE_RESTART_RESET`, so the budget resets and a
 ///   3rd restart attempt begins instead of the loop terminating.
 /// - Restart attempt 3's first call (#13) succeeds and fires the
-///   shutdown notify, so the test observes a clean `Ok(())` exit rather
+///   shutdown, so the test observes a clean `Ok(())` exit rather
 ///   than the `Err` a pre-fix run would have returned at call #12.
 #[tokio::test]
 async fn run_director_healthy_run_resets_budget_on_final_restart_arm() {
     let plan_id = PlanId::new();
     let pending = make_work(plan_id.clone(), "wk-pending", WorkStatus::Pending);
     let store = FakeStore::with(vec![pending], vec![]);
-    let shutdown = Arc::new(Notify::new());
+    let shutdown = Shutdown::default();
 
     let llm = FlakyLlm::new(vec![1, 12]).with_shutdown_after(shutdown.clone(), 13);
     let spawner = Arc::new(RecordingSpawner::default());

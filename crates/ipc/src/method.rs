@@ -53,9 +53,8 @@ pub enum MethodName {
     DirectorStatus,
     /// Clear the daemon's one-shot per-run budget soft-pause
     /// (`DaemonContext::budget_event_sent`) so a budget-tripped daemon
-    /// resumes spawning implementers after the operator raises
-    /// `budgets.per-run-cost-usd` (or restarts the target with a fresh
-    /// cap). Phase 15 of `docs/design/2026-07-11-verified-swarm.md`.
+    /// starts the waiting Works and the Director of every active Plan, when the
+    /// live cost is below `budgets.per-run-cost-usd` again. Phase 15 of `docs/design/2026-07-11-verified-swarm.md`.
     /// Takes no params.
     #[strum(serialize = "budget.reset")]
     BudgetReset,

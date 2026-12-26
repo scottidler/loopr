@@ -22,11 +22,13 @@ use uuid::Uuid;
 
 use agents::{
     AttemptEnd, AttemptFiles, CheckRunner, Deps, DirectorConfig, DirectorStatusSnapshot, ImplementerConfig,
-    ImplementerError, ProductionCheckRunner, RealTools, ReviewerConfig, ReviewerDeps, ReviewerError, finish_attempt,
-    run_implementer, run_reviewer,
+    ImplementerError, ProductionCheckRunner, RealTools, ReviewerConfig, ReviewerDeps, ReviewerError, Shutdown,
+    finish_attempt, run_implementer, run_reviewer,
 };
 use context::{InlineContextBuilder, StateSummary};
-use domain::{Bundle, BundleId, BundleStatus, FailureReason, PlanId, Role, Verdict, Work, WorkId, WorkStatus};
+use domain::{
+    Bundle, BundleId, BundleStatus, FailureReason, PlanId, PlanStatus, Role, Verdict, Work, WorkId, WorkStatus,
+};
 use futures_util::FutureExt;
 // Stage 8 used to consume `BundleUpdateError` here; Director Phase 3
 // shifts that match into the `WorkSpawner::accept_bundle` path which
@@ -42,6 +44,8 @@ use telemetry::digest::process::ProcessSnapshot;
 use telemetry::{ProcessId, SessionId, Trace};
 use tools::{BashDenylist, LaneRouter, SandboxMode, ToolContext};
 use worktree::{AttemptCleanupPolicy, Worktree};
+
+use crate::daemon::runner::Runners;
 
 /// Exponential backoff schedule for Integrator retries on transient
 /// errors (`IntegrationError::Update(Stale)` or `Store(_)`). Five
@@ -197,7 +201,8 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     pub integrator_config: IntegratorConfig,
     /// Configuration for the Director per-Plan supervisor (poll/idle
     /// intervals, restart cap, parse-failure cap, model, token budget).
-    /// Cloned per Plan when `handle_plan_create` spawns the Director.
+    /// Cloned per Director. `max_restarts` also limits how often
+    /// `daemon::runner` starts one again.
     pub director_config: DirectorConfig,
     /// Decomposition knobs (`max_children`). Passed by reference into
     /// `decomposer::decompose` on every `plan.create`.
@@ -230,9 +235,12 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     /// In-flight Director tasks (one per active Plan). Drained AFTER
     /// `integrator_tasks` at shutdown so a Director that triggers a
     /// final Integrator can finish before the Director itself winds
-    /// down. Spawned by `handle_plan_create` and (after a daemon
-    /// restart) `startup_reconcile_directors`.
+    /// down. Filled by `daemon::runner`, which also runs the short jobs here
+    /// that complete or stall a Plan.
     pub director_tasks: Mutex<JoinSet<()>>,
+    /// The Plans that have a runner: a decomposition or a Director. See
+    /// `daemon::runner`.
+    pub runners: Mutex<Runners>,
     /// In-flight `WorkSpawner`-issued tasks. The Director's
     /// `accept_bundle`, `override_work`, and `assign_work` calls each
     /// spawn into this pool so shutdown can drain them deterministically
@@ -269,7 +277,10 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     /// task finishes (`prune_finished_abort_handles`, called by the pool
     /// reaper). `std::sync::Mutex`: every access is a short, non-async
     /// insert/remove/prune, never held across an `.await`.
-    pub implementer_abort_handles: Arc<StdMutex<HashMap<WorkId, AbortHandle>>>,
+    ///
+    /// A Work can have more than one: when two orders to start it wait in the
+    /// queue, the store lets one of them begin. An abort fires them all.
+    pub implementer_abort_handles: Arc<StdMutex<HashMap<WorkId, Vec<AbortHandle>>>>,
     /// Phase 2 sidecar map: live Reviewer tasks indexed by `BundleId`.
     pub reviewer_bundle_ids: Arc<StdRwLock<HashMap<BundleId, ()>>>,
     /// Phase 2 sidecar map: live Integrator tasks indexed by `BundleId`.
@@ -278,10 +289,8 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     /// channels. The `director.chat` IPC handler resolves the Plan's
     /// `Arc<Notify>` from this map and calls `notify_one()` after the
     /// note is persisted, preempting the Director's inter-iteration
-    /// sleep. Inserts happen in `handle_plan_create` and
-    /// `startup_reconcile_directors`; removal happens in
-    /// `transition_and_persist_plan` when the Plan reaches a terminal
-    /// state. Using `tokio::sync::RwLock` so the async chat handler
+    /// sleep. The Director's runner (`daemon/runner/director.rs`) inserts
+    /// and removes it. Using `tokio::sync::RwLock` so the async chat handler
     /// can `await` while reading.
     pub operator_notifies: Arc<RwLock<HashMap<PlanId, Arc<Notify>>>>,
     /// Director Phase 2 follow-ups (Item 3): per-Plan status sidecar.
@@ -310,7 +319,7 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     pub server_timeouts: crate::transport::ServerTimeouts,
     /// Per-run cumulative LLM cost cap in U.S. dollars (`budgets.
     /// per-run-cost-usd`). `None` = unlimited. Checked at the spawn gates
-    /// (`spawn_implementer_for_work`, `spawn_director_for_plan`) against
+    /// (`spawn_implementer_for_work`, `daemon::runner`) against
     /// the live `ProcessSnapshot` cost; on breach the daemon stops
     /// spawning new agents (soft pause, vision Budgets).
     pub per_run_cost_usd: Option<f64>,
@@ -403,6 +412,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             reviewer_tasks: Mutex::new(JoinSet::new()),
             integrator_tasks: Mutex::new(JoinSet::new()),
             director_tasks: Mutex::new(JoinSet::new()),
+            runners: Mutex::new(Runners::default()),
             work_spawner_tasks: Mutex::new(JoinSet::new()),
             plan_create_tasks: Mutex::new(JoinSet::new()),
             implementer_work_ids: Arc::new(StdRwLock::new(HashMap::new())),
@@ -474,9 +484,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     }
 
     /// `budget.reset` IPC verb body (Phase 15). Clears the one-shot
-    /// `budget_event_sent` soft-pause guard so a budget-tripped daemon
-    /// resumes dispatching new implementer spawns on its next reactive
-    /// sweep, without a restart. Returns the PRIOR value (`true` = the
+    /// `budget_event_sent` soft-pause guard; the handler then resumes the
+    /// active Plans. Returns the PRIOR value (`true` = the
     /// daemon had actually tripped, so this reset mattered; `false` = the
     /// guard was already clear, a no-op). Does not touch
     /// `per_run_cost_usd` itself — the operator is expected to raise the
@@ -485,6 +494,27 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// calling this, or the very next spawn attempt re-trips the guard.
     pub fn reset_budget_event(&self) -> bool {
         self.budget_event_sent.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The shutdown signal of this daemon.
+    pub(crate) fn shutdown(&self) -> Shutdown {
+        Shutdown::new(Arc::clone(&self.shutting_down), Arc::clone(&self.shutdown_notify))
+    }
+
+    /// Whether an Implementer may start on `work`. If not, the Work keeps its
+    /// status, and the revival of its Plan starts it.
+    async fn plan_is_active(&self, work: &Work) -> bool {
+        match self.store.plans().get(&work.parent_id).await {
+            Ok(plan) if plan.status == PlanStatus::Active => true,
+            Ok(plan) => {
+                info!(plan_id = %plan.id, status = %plan.status, "the Plan is not active; the Work does not start");
+                false
+            }
+            Err(e) => {
+                error!(plan_id = %work.parent_id, error = %e, "the Plan could not be read; the Work does not start");
+                false
+            }
+        }
     }
 
     /// Build a per-invocation `ToolContext` for one tool call.
@@ -516,7 +546,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         let handle = tasks.spawn(Arc::clone(self).spawn_implementer_for_work(work));
         match self.implementer_abort_handles.lock() {
             Ok(mut m) => {
-                m.insert(wid, handle);
+                m.entry(wid).or_default().push(handle);
             }
             Err(_) => {
                 warn!(work_id = %wid, "implementer_abort_handles poisoned; abort handle not registered");
@@ -535,7 +565,10 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// a map slot.
     pub fn prune_finished_abort_handles(&self) {
         match self.implementer_abort_handles.lock() {
-            Ok(mut m) => m.retain(|_, handle| !handle.is_finished()),
+            Ok(mut m) => m.retain(|_, handles| {
+                handles.retain(|handle| !handle.is_finished());
+                !handles.is_empty()
+            }),
             Err(_) => warn!("implementer_abort_handles poisoned; skipping prune"),
         }
     }
@@ -601,6 +634,11 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         // below) and is re-driven cheaply on later sweeps; in-flight work
         // finishes. The first breach emits one `budget.exceeded` event.
         if self.budget_blocks_spawn("implementer", work.id.as_ref()) {
+            return;
+        }
+
+        // Here and not where the order was given, because orders wait in a queue.
+        if !self.plan_is_active(&work).await {
             return;
         }
 
@@ -1310,7 +1348,7 @@ pub use transition::{
 };
 
 mod siblings;
-pub(crate) use siblings::{block_dependent_siblings, promote_unblocked_siblings};
+pub(crate) use siblings::{block_dependent_siblings, promote_unblocked_siblings, start_waiting_works};
 
 // `DaemonSpawner` and the `WorkSpawner` impl that consumed ~330 lines
 // here live in `spawner.rs` next door so this file stays under the
@@ -1344,7 +1382,7 @@ pub(crate) mod calls;
 mod stages;
 
 mod completion;
-pub(crate) use completion::{complete_plan_if_finished, finish_done_work};
+pub(crate) use completion::{complete_plan_if_finished, finish_done_work, is_finished};
 
 #[cfg(test)]
 mod tests;

@@ -18,6 +18,7 @@ mod reply;
 mod retry;
 mod reviewer;
 pub mod scope;
+mod shutdown;
 
 pub use action::AgentAction;
 pub use attempt::{AttemptEnd, AttemptFiles, KeptAttempt, finish_attempt};
@@ -27,7 +28,7 @@ pub use director::{
     ActionFingerprint, DirectorAction, DirectorDeps, DirectorError, DirectorMode, DirectorPatternTracker,
     DirectorStatusMap, DirectorStatusSnapshot, DirectorStore, PatternConfig, PatternObservation, WorkSpawner,
     build_director_state, compute_state_hash, director_accept_bundle, next_mode, parse_director_actions,
-    reconcile_director, run_director,
+    reconcile_director, restart_backoff, run_director,
 };
 pub use dispatch::{ActionResult, CommitContext, DispatchError, RealTools, ToolExecutor, dispatch_action};
 pub use implementer::{BundleSink, BundleSinkError, Deps, ImplementerError, list_paths, run_implementer};
@@ -39,6 +40,7 @@ pub use reviewer::{
     parse_verdict, read_file_contents, render_issue_summary, render_review_feedback, run_reviewer, strip_commit_header,
     truncate_diff,
 };
+pub use shutdown::Shutdown;
 // `BundleUpdateSink` / `BundleUpdateError` were relocated to `store` per
 // docs/design/2026-04-22-integrator.md (Phase 1c cross-doc reconciliation).
 // Consumers should import from `store` directly: `use store::{BundleUpdateSink,

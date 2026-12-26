@@ -37,15 +37,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use agents::{DirectorDeps, DirectorError, run_director};
 use domain::{Bundle, BundleStatus, FailureReason, PlanStatus, Role, TargetKind};
-use futures_util::FutureExt;
 use llm::LlmClient;
 use store::Store;
 
-use crate::daemon::context::{
-    DaemonContext, DaemonSpawner, block_dependent_siblings, complete_plan_if_finished, promote_unblocked_siblings,
-};
+use crate::daemon::context::{DaemonContext, block_dependent_siblings, complete_plan_if_finished};
+use crate::daemon::runner;
 use crate::error::LooprError;
 
 /// Summary of one reconcile pass, returned so the daemon can log it and
@@ -102,7 +99,7 @@ fn log_corruption(record_kind: &'static str, corruption: &[store::CorruptionEntr
 ///    refuse to proceed (return `CorruptionGate`) unless
 ///    `accept_corruption`.
 /// 3. **Spawn phase** — `requeue_bundles` (consumes the already-scanned
-///    Bundles), `sweep_dep_promotions`, `startup_reconcile_directors`.
+///    Bundles), `settle_finished_works`, `runner::resume_active_plans`.
 ///    Runs BEFORE `accept_loop` binds, so no handler races the spawns.
 #[tracing::instrument(name = "daemon.reconcile", level = "info", skip_all, fields(target = %ctx.target.display()), err)]
 pub async fn reconcile<L>(ctx: &Arc<DaemonContext<L>>, accept_corruption: bool) -> Result<ReconcileReport, LooprError>
@@ -142,16 +139,13 @@ where
     // ---- Spawn phase ----
     requeue_bundles(ctx, bundles, &mut report).await;
 
-    // Dep gate: crash-recovery promotion sweep. For each Active Plan,
-    // promote any Pending Works whose deps are now all Done. This closes
-    // the gap where a dep went Done before a crash and left its
-    // dependents stranded in Pending forever.
-    sweep_dep_promotions(ctx).await;
+    settle_finished_works(ctx).await;
 
-    // Director Phase 3 wiring: respawn a Director task for every
-    // non-terminal Plan so a daemon restart resumes per-Plan supervision
-    // without manual intervention.
-    startup_reconcile_directors(ctx).await;
+    // Last, because it starts agents. A Plan that is not listed here would stay
+    // active without a runner, so a failed read ends the start.
+    runner::resume_active_plans(ctx)
+        .await
+        .map_err(|e| LooprError::DaemonStartup(format!("the Plans could not be read: {e}")))?;
 
     tracing::info!(
         cleaned = report.cleaned,
@@ -375,7 +369,7 @@ where
             BundleStatus::Reviewed => {
                 // Director Phase 3: Reviewed bundles wait for the
                 // per-Plan Director to emit `accept_bundle`. The startup
-                // hook below (`startup_reconcile_directors`) respawns
+                // `runner::resume_active_plans` below starts
                 // a Director for every Active Plan, so a Bundle stranded
                 // at Reviewed across a daemon restart is picked up on the
                 // Director's first poll. The Stage 8 inline auto-accept
@@ -406,31 +400,28 @@ where
     }
 }
 
-/// Crash-recovery dep promotion sweep. For each Active Plan, calls
-/// `promote_unblocked_siblings` so any Works whose deps went Done
-/// before the crash but were never promoted get their Implementers
-/// spawned now, and completes a Plan whose last Work went Done just before
-/// the crash. Best-effort: failures are logged and skipped.
-async fn sweep_dep_promotions<L>(ctx: &Arc<DaemonContext<L>>)
+/// Make up for what a crash left undone after a Work ended: block the dependents
+/// of one that was given up, and complete a Plan whose last Work is `Done`.
+/// `runner::resume_active_plans` starts what is left. Best-effort: failures are
+/// logged and skipped.
+async fn settle_finished_works<L>(ctx: &Arc<DaemonContext<L>>)
 where
     L: LlmClient + Send + Sync + 'static,
 {
     let plans = match ctx.store.plans().list().await {
         Ok(p) => p,
         Err(e) => {
-            tracing::warn!(error = %e, "sweep_dep_promotions: plans().list() failed; skipping");
+            tracing::warn!(error = %e, "settle_finished_works: plans().list() failed; skipping");
             return;
         }
     };
     let active_plans: Vec<_> = plans.into_iter().filter(|p| p.status == PlanStatus::Active).collect();
     tracing::debug!(
         plan_count = active_plans.len(),
-        "sweep_dep_promotions: scanning Active Plans"
+        "settle_finished_works: scanning Active Plans"
     );
     for plan in active_plans {
         let plan_id = plan.id.clone();
-        // Promotion: spawn implementers for newly unblocked Works.
-        promote_unblocked_siblings(Arc::clone(ctx), plan_id.clone()).await;
         // Blocking: mark Pending Works whose deps are irrecoverably terminal.
         // Fetch siblings once for the blocking sweep.
         if let Ok(siblings) = ctx.store.works().list_by_parent_id(&plan_id).await {
@@ -443,127 +434,9 @@ where
                 }
             }
         }
-        complete_plan_if_finished(ctx, &plan_id).await;
-    }
-}
-
-/// Director Phase 3 startup hook. Lists every Active Plan and spawns a
-/// `run_director` task into `ctx.director_tasks`. A daemon restart with an
-/// in-flight Plan resumes Director supervision without manual
-/// intervention. Best-effort: store errors are logged and skipped so a
-/// single bad Plan does not block boot.
-async fn startup_reconcile_directors<L>(ctx: &Arc<DaemonContext<L>>)
-where
-    L: LlmClient + Send + Sync + 'static,
-{
-    let plans = match ctx.store.plans().list().await {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::warn!(error = %e, "startup_reconcile_directors: plans().list() failed; skipping");
-            return;
+        if let Err(e) = complete_plan_if_finished(ctx, &plan_id).await {
+            tracing::warn!(plan_id = %plan_id, error = %e, "the Plan could not be completed; its runner tries again");
         }
-    };
-    let active: Vec<_> = plans.into_iter().filter(|p| p.status == PlanStatus::Active).collect();
-    tracing::info!(
-        plan_count = active.len(),
-        "startup_reconcile_directors: scanning Active Plans"
-    );
-    for mut plan in active {
-        let plan_id = plan.id.clone();
-        // Bullet 13: an Active Plan with zero Works was stalled during or
-        // before decomposition — a shutdown/drain that skipped
-        // `decompose_and_dispatch`, or a crash mid-decompose. Re-enter
-        // `decompose_and_dispatch` (which re-decomposes, persists Works,
-        // spawns Implementers, AND spawns the Director) instead of
-        // spawning a Director to supervise nothing. A store error here
-        // falls through to the normal Director spawn (safe default: don't
-        // re-decompose on uncertainty).
-        let zero_works = matches!(ctx.store.works().list_by_parent_id(&plan_id).await, Ok(w) if w.is_empty());
-        if zero_works {
-            tracing::info!(plan_id = %plan_id, "startup_reconcile_directors: Active Plan with zero Works; re-decomposing");
-            if let Err(e) = crate::transport::handler::forget_background(ctx, &mut plan).await {
-                tracing::warn!(plan_id = %plan_id, error = %e, "background of the lost decomposition not cleared; the Plan waits for the next start");
-                continue;
-            }
-            let task_ctx = Arc::clone(ctx);
-            ctx.plan_create_tasks.lock().await.spawn(async move {
-                if task_ctx.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
-                    return;
-                }
-                crate::transport::handler::decompose_and_dispatch(&task_ctx, plan, 0).await;
-            });
-            continue;
-        }
-        // Budget soft pause (vision Budgets): a daemon that booted already
-        // over its per-run cap must not reconcile a fresh Director.
-        if ctx.budget_blocks_spawn("director", plan_id.as_ref()) {
-            continue;
-        }
-        let operator_notify = Arc::new(tokio::sync::Notify::new());
-        ctx.operator_notifies
-            .write()
-            .await
-            .insert(plan_id.clone(), Arc::clone(&operator_notify));
-        let call_ctx = ctx.director_call(&plan_id);
-        let deps = DirectorDeps {
-            llm: Arc::clone(&ctx.llm),
-            store: Arc::clone(&ctx.summary_fanout),
-            context: Arc::clone(&ctx.context_builder),
-            spawner: DaemonSpawner(Arc::clone(ctx)),
-            config: ctx.director_config.clone(),
-            shutdown: Arc::clone(&ctx.shutdown_notify),
-            operator_notify,
-            director_statuses: Arc::clone(&ctx.director_statuses),
-        };
-        let mut directors = ctx.director_tasks.lock().await;
-        let plan_id_for_log = plan_id.clone();
-        let operator_notifies = Arc::clone(&ctx.operator_notifies);
-        let director_statuses = Arc::clone(&ctx.director_statuses);
-        let plan_id_for_cleanup = plan_id.clone();
-        // Compare-before-remove token (see spawn_director_for_plan): a
-        // respawned Director may replace this Notify before our cleanup.
-        let notify_for_cleanup = Arc::clone(&deps.operator_notify);
-        directors.spawn(async move {
-            // Panic posture: `catch_unwind` so a panic inside
-            // `run_director` is logged and the per-Plan Notify +
-            // status-snapshot cleanup below still runs.
-            let result = std::panic::AssertUnwindSafe(llm::CallContext::scope(call_ctx, run_director(&plan_id, &deps)))
-                .catch_unwind()
-                .await;
-            match result {
-                Ok(Ok(())) => tracing::info!(plan_id = %plan_id_for_log, "director task exited Ok"),
-                Ok(Err(DirectorError::NeedHelp(reason))) => tracing::warn!(
-                    plan_id = %plan_id_for_log,
-                    reason = %reason,
-                    "director exited with NeedHelp"
-                ),
-                Ok(Err(e)) => tracing::error!(plan_id = %plan_id_for_log, error = %e, "director exited with error"),
-                Err(panic) => {
-                    let msg = crate::daemon::context::panic_message(&*panic);
-                    tracing::error!(plan_id = %plan_id_for_log, panic = %msg, "director task panicked");
-                }
-            }
-            // Phase 9: drop the per-Plan operator Notify on Director task
-            // exit, but ONLY if the map still holds the Notify THIS task
-            // inserted (compare-before-remove) — a Stalled -> Active
-            // override may have respawned a Director with a fresh Notify.
-            {
-                let mut map = operator_notifies.write().await;
-                if map
-                    .get(&plan_id_for_cleanup)
-                    .is_some_and(|n| Arc::ptr_eq(n, &notify_for_cleanup))
-                {
-                    map.remove(&plan_id_for_cleanup);
-                }
-            }
-            // Director Phase 2 follow-ups (Item 3): drop the per-Plan
-            // status snapshot on task exit so a subsequent
-            // `director.status` IPC call returns the "not running"
-            // wire form instead of stale data.
-            if let Ok(mut m) = director_statuses.write() {
-                m.remove(&plan_id_for_cleanup);
-            }
-        });
     }
 }
 

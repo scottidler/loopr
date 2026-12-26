@@ -219,6 +219,13 @@ fn runs_of(target: &Path, stage: &str) -> Vec<Run> {
         .collect()
 }
 
+/// The Director's last pass: it finds the goal done, or the Plan complete
+/// already.
+fn last_pass(run: &Run) -> bool {
+    let output = &run.output["data"]["output"];
+    output["goal_done"] == true || output["plan_inactive"] == true
+}
+
 /// Wait until the trace holds a finished run that `wanted` accepts.
 async fn wait_for_run(target: &Path, wanted: impl Fn(&Run) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -242,8 +249,7 @@ async fn context_for(
     init_git_repo(&target);
     let mut config = Config::default();
     config.tools.sandbox = SandboxMode::Off;
-    // A Director that sleeps hears the shutdown at once; one in the middle of an
-    // iteration misses it.
+    // Fewer passes in the trace than with no interval at all.
     config.agents.director.poll_interval_secs = 1;
     config.agents.director.idle_interval_secs = 1;
     config.agents.director.needs_operator_grace_iters = u32::MAX;
@@ -322,7 +328,7 @@ async fn trace_stage_shows_what_went_into_and_out_of_a_plan_with_a_retry() {
             config.integrator.validation_commands = vec!["env | cut -d= -f1".to_string()];
             config.llm.api_key_env = "CARGO_MANIFEST_DIR".to_string();
         },
-        |run| run.output["data"]["output"]["goal_done"] == true,
+        last_pass,
     )
     .await;
     let target = dir.path();

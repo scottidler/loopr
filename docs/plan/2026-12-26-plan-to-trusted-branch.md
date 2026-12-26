@@ -712,7 +712,7 @@ So code can read phases, order and criteria. It cannot read which files a phase 
 **Part:** Part 4: The final audit
 - What blocks, the question to the other reviewer, the fix Work with its files, the rule on existing tests, the second round, `loopr audit dismiss`.
 - **Success criteria:**
-  - A daemon test `final_audit`: a proven defect creates one Work, a Director runs, the fix is merged, the second audit is clean, and the Plan completes. 
+  - A daemon test `final_audit`: a proven defect creates one Work, a Director runs, the fix is merged, the second audit is clean, and the Plan completes.
   - A missing feature, broken on both versions, blocks after a yes of the other reviewer and not after a no.
   - A fix that deletes an old test is sent back. A fix that breaks another goal is found in the second round.
   - The same defect after the last round stalls. A finding without a proof never blocks. A dismissed one does not block, and its reason is shown.

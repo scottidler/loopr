@@ -1,4 +1,4 @@
-//! What `decompose_and_dispatch` saves, and in which order; and the reason that
+//! What a decomposition saves, and in which order; and the reason that
 //! each daemon-side stall leaves.
 
 use std::path::PathBuf;
@@ -56,6 +56,12 @@ fn break_writes(td: &TempDir, collection: &str) -> PathBuf {
     file
 }
 
+/// As `plan.create` does it, until the decomposition has ended.
+async fn run_decomposition<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<DaemonContext<L>>, plan: &Plan) {
+    runner::start(ctx, &plan.id).await;
+    while ctx.plan_create_tasks.lock().await.join_next().await.is_some() {}
+}
+
 async fn directors<L: LlmClient + Send + Sync + 'static>(ctx: &DaemonContext<L>) -> usize {
     ctx.director_tasks.lock().await.len()
 }
@@ -79,7 +85,7 @@ async fn override_plan<L: LlmClient + Send + Sync + 'static>(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_background_is_saved_with_the_works() {
     let (_td, ctx, plan) = ctx_with_plan().await;
-    decompose_and_dispatch(&ctx, plan.clone(), 1).await;
+    run_decomposition(&ctx, &plan).await;
     let saved = ctx.store.plans().get(&plan.id).await.unwrap();
     assert_eq!(saved.status, PlanStatus::Active);
     assert_eq!(saved.background, Some(vec![slow_item()]));
@@ -92,7 +98,7 @@ async fn a_plan_abandoned_during_the_decomposition_gets_nothing() {
     let (_td, ctx, plan) = ctx_with_plan().await;
     // The decomposition still holds the Plan as it was.
     override_plan(&ctx, &plan, "abandoned").await;
-    decompose_and_dispatch(&ctx, plan.clone(), 1).await;
+    decompose_and_dispatch(&ctx, plan.clone()).await;
     assert!(ctx.llm.inner.is_empty(), "the model was asked");
     let saved = ctx.store.plans().get(&plan.id).await.unwrap();
     assert_eq!(saved.status, PlanStatus::Abandoned);
@@ -106,7 +112,7 @@ async fn a_plan_abandoned_during_the_decomposition_gets_nothing() {
 async fn a_plan_whose_background_cannot_be_saved_still_starts() {
     let (td, ctx, plan) = ctx_with_plan().await;
     break_writes(&td, "plans");
-    decompose_and_dispatch(&ctx, plan.clone(), 1).await;
+    run_decomposition(&ctx, &plan).await;
     let saved = ctx.store.plans().get(&plan.id).await.unwrap();
     assert_eq!(saved.background, None, "not recorded");
     let trace = std::fs::read_to_string(td.path().join(".loopr/daemon.trace.jsonl")).unwrap();
@@ -123,7 +129,7 @@ async fn a_plan_whose_background_cannot_be_saved_still_starts() {
 async fn works_that_cannot_be_saved_stall_a_plan_that_has_its_background() {
     let (td, ctx, plan) = ctx_with_plan().await;
     let file = break_writes(&td, "works");
-    decompose_and_dispatch(&ctx, plan.clone(), 1).await;
+    run_decomposition(&ctx, &plan).await;
     let saved = ctx.store.plans().get(&plan.id).await.unwrap();
     assert_eq!(saved.status, PlanStatus::Stalled);
     let reason = saved.stalled_reason.unwrap();
@@ -193,7 +199,7 @@ async fn a_plan_abandoned_after_its_background_is_saved_gets_no_works() {
     save_background(&ctx, &plan.id, vec![slow_item()]).await;
     override_plan(&ctx, &plan, "abandoned").await;
     let stage = llm::StageRun::new(ctx.decomposer_call(&plan.id), "decompose");
-    save_and_start_works(&ctx, plan.clone(), one_work(&plan), 1, stage).await;
+    save_and_start_works(&ctx, plan.clone(), one_work(&plan), stage).await;
 
     let saved = ctx.store.plans().get(&plan.id).await.unwrap();
     assert_eq!(saved.background, Some(vec![slow_item()]), "abandoned after this write");
@@ -219,7 +225,7 @@ async fn a_plan_abandoned_after_its_works_are_saved_starts_none() {
 
     let decomposition = tokio::spawn({
         let (ctx, plan) = (Arc::clone(&ctx), plan.clone());
-        async move { decompose_and_dispatch(&ctx, plan, 1).await }
+        async move { decompose_and_dispatch(&ctx, plan).await }
     });
     let start = std::time::Instant::now();
     while ctx.store.works().list().await.unwrap().is_empty() {

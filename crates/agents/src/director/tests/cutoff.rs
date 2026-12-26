@@ -17,7 +17,7 @@ async fn cut_off_reply_makes_the_director_ask_again_without_a_restart() {
     };
     let spawner = Arc::new(RecordingSpawner::default());
     let llm = Script::default().cut(&cut).whole(&whole);
-    let deps = make_deps(llm, store, spawner, config, Arc::new(Notify::new()));
+    let deps = make_deps(llm, store, spawner, config, Shutdown::default());
 
     let err = run_director(&plan_id, &deps).await.unwrap_err();
     assert!(
@@ -45,7 +45,7 @@ async fn cut_off_reply_stays_out_of_the_history_of_the_director() {
     };
     let spawner = Arc::new(RecordingSpawner::default());
     let llm = Script::default().cut("[{").whole(&whole);
-    let deps = make_deps(llm, store, spawner, config, Arc::new(Notify::new()));
+    let deps = make_deps(llm, store, spawner, config, Shutdown::default());
 
     let err = run_director(&plan_id, &deps).await.unwrap_err();
     assert!(

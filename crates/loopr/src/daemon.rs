@@ -23,6 +23,7 @@ pub mod context;
 pub(crate) mod fork;
 pub(crate) mod git;
 pub mod handle;
+pub mod runner;
 pub(crate) mod sentinel;
 pub(crate) mod startup;
 pub(crate) mod summary_fanout;
@@ -1071,8 +1072,7 @@ fn spawn_signal_watcher<L: LlmClient + Send + Sync + 'static>(
             _ = term.recv() => tracing::info!("signal watcher: SIGTERM received"),
             _ = intr.recv() => tracing::info!("signal watcher: SIGINT received"),
         }
-        ctx.shutting_down.store(true, std::sync::atomic::Ordering::Relaxed);
-        ctx.shutdown_notify.notify_waiters();
+        ctx.shutdown().request();
     })
 }
 

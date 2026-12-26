@@ -1,0 +1,321 @@
+//! One runner per Plan: a decomposition, a Director, or a short job that
+//! completes or stalls the Plan.
+//!
+//! [`Runners`] says which Plans have one. A [`start`] while one runs only asks it
+//! to run again. When a job ends, [`next_job`] decides under the same lock what
+//! follows, so a Plan that was revived in the meantime is not left alone.
+//!
+//! No active Plan stays without a runner. The job that ends on one is followed
+//! by another (with a limit when nothing got better), or the Plan stalls with
+//! the reason, or it waits for the budget, and `budget.reset` starts it.
+
+mod director;
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::mem::{Discriminant, discriminant};
+use std::pin::Pin;
+use std::sync::Arc;
+
+use agents::restart_backoff;
+use domain::{Plan, PlanId, PlanStatus, Role};
+use llm::LlmClient;
+use store::StoreError;
+use tracing::{debug, error, info, warn};
+
+use crate::daemon::DaemonContext;
+use crate::daemon::context::{
+    complete_plan_if_finished, is_finished, panic_message, stall_and_persist_plan, start_waiting_works,
+};
+use crate::transport::handler::decompose_and_dispatch;
+
+type BoxedFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// The Plans that have a runner, and whether it has to run again.
+///
+/// Whoever revives a Plan holds the lock from before the write until
+/// [`run_again`](Self::run_again). Otherwise the Director that has just stalled
+/// the Plan could end in between and stall it once more.
+#[derive(Default)]
+pub struct Runners(HashMap<PlanId, bool>);
+
+impl Runners {
+    /// Ask the runner of this Plan to look again when it ends. `false` when the
+    /// Plan has none.
+    pub fn run_again(&mut self, plan_id: &PlanId) -> bool {
+        match self.0.get_mut(plan_id) {
+            Some(again) => {
+                *again = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn take_again(&mut self, plan_id: &PlanId) -> bool {
+        self.0.get_mut(plan_id).is_some_and(std::mem::take)
+    }
+}
+
+/// How a job ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// As it should. The store says what follows.
+    Done,
+    /// Another try would not help. The Plan stalls with this reason.
+    GaveUp(String),
+    /// It may be tried again.
+    Broke(String),
+}
+
+enum Job {
+    Decompose(Box<Plan>),
+    Direct,
+    Complete,
+    /// Only when the first write of the stall failed.
+    Stall(String),
+}
+
+/// Start the Works of a Plan that wait for an Implementer, and its runner.
+/// For a revival, a start of the daemon and a reset of the budget.
+pub(crate) async fn resume<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<DaemonContext<L>>, plan_id: &PlanId) {
+    start_waiting_works(Arc::clone(ctx), plan_id.clone()).await;
+    start(ctx, plan_id).await;
+}
+
+pub(crate) async fn resume_active_plans<L: LlmClient + Send + Sync + 'static>(
+    ctx: &Arc<DaemonContext<L>>,
+) -> Result<(), StoreError> {
+    let mut plans = ctx.store.plans().list().await?;
+    plans.retain(|p| p.status == PlanStatus::Active);
+    info!(plan_count = plans.len(), "resuming the active Plans");
+    for plan in plans {
+        resume(ctx, &plan.id).await;
+    }
+    Ok(())
+}
+
+/// Make sure that an active Plan has a runner. The one place that starts any.
+///
+/// Boxed, because the spawn chain leads back here (E0391).
+pub(crate) fn start<L: LlmClient + Send + Sync + 'static>(
+    ctx: &Arc<DaemonContext<L>>,
+    plan_id: &PlanId,
+) -> BoxedFuture {
+    let (ctx, plan_id) = (Arc::clone(ctx), plan_id.clone());
+    Box::pin(async move {
+        let mut runners = ctx.runners.lock().await;
+        if ctx.shutdown().requested() {
+            warn!(plan_id = %plan_id, "shutdown in progress; the Plan waits for the next start");
+            return;
+        }
+        if runners.run_again(&plan_id) {
+            debug!(plan_id = %plan_id, "the Plan has a runner; it looks again when it ends");
+            return;
+        }
+        let mut failures = 0;
+        let job = match look(&ctx, &plan_id).await {
+            Some(Job::Stall(reason)) => try_to_stall(&ctx, &plan_id, reason, &mut failures).await,
+            job => job,
+        };
+        let Some(job) = job else { return };
+        runners.0.insert(plan_id.clone(), false);
+        drop(runners);
+        spawn(ctx, plan_id, job, failures).await;
+    })
+}
+
+/// Put `job` into its pool. The registry is not locked here: the drain of a pool
+/// holds the pool's lock while it waits for jobs that need the registry.
+fn spawn<L: LlmClient + Send + Sync + 'static>(
+    ctx: Arc<DaemonContext<L>>,
+    plan_id: PlanId,
+    job: Job,
+    failures: u32,
+) -> BoxedFuture {
+    Box::pin(async move {
+        let mut tasks = match job {
+            Job::Decompose(_) => ctx.plan_create_tasks.lock().await,
+            Job::Direct | Job::Complete | Job::Stall(_) => ctx.director_tasks.lock().await,
+        };
+        // Under the lock: this pool may be drained already.
+        if ctx.shutdown().requested() {
+            return;
+        }
+        tasks.spawn(run(Arc::clone(&ctx), plan_id, job, failures));
+    })
+}
+
+/// Do `job` and what follows it. A job of the other pool moves there.
+async fn run<L: LlmClient + Send + Sync + 'static>(
+    ctx: Arc<DaemonContext<L>>,
+    plan_id: PlanId,
+    mut job: Job,
+    mut failures: u32,
+) {
+    loop {
+        let ran = discriminant(&job);
+        let was_decomposition = matches!(job, Job::Decompose(_));
+        // Boxed for the same reason as `run_implementer`.
+        let work = Box::pin(carry_out(&ctx, &plan_id, job, failures));
+        let ended = match llm::catch_panic(work).await {
+            Ok(ended) => ended,
+            Err(panic) => {
+                let message = panic_message(&*panic);
+                error!(plan_id = %plan_id, panic = %message, "the runner of the Plan panicked");
+                Ended::Broke(format!("the last run panicked: {message}"))
+            }
+        };
+        let Some(next) = next_job(&ctx, &plan_id, ran, ended, &mut failures).await else {
+            return;
+        };
+        if matches!(next, Job::Decompose(_)) != was_decomposition {
+            return spawn(ctx, plan_id, next, failures).await;
+        }
+        job = next;
+    }
+}
+
+async fn carry_out<L: LlmClient + Send + Sync + 'static>(
+    ctx: &Arc<DaemonContext<L>>,
+    plan_id: &PlanId,
+    job: Job,
+    failures: u32,
+) -> Ended {
+    if failures > 0 {
+        let shutdown = ctx.shutdown();
+        tokio::select! {
+            _ = shutdown.wait() => return Ended::Done,
+            _ = tokio::time::sleep(restart_backoff(failures)) => {}
+        }
+    }
+    match job {
+        Job::Decompose(plan) => decompose_and_dispatch(ctx, *plan).await,
+        Job::Direct => director::direct(ctx, plan_id).await,
+        Job::Complete => match complete_plan_if_finished(ctx, plan_id).await {
+            Ok(()) => Ended::Done,
+            Err(e) => Ended::Broke(format!(
+                "every Work is finished, but the Plan could not be completed: {e}"
+            )),
+        },
+        Job::Stall(reason) => Ended::GaveUp(reason),
+    }
+}
+
+/// What follows a job. Without anything, the Plan has no runner any more.
+async fn next_job<L: LlmClient + Send + Sync + 'static>(
+    ctx: &Arc<DaemonContext<L>>,
+    plan_id: &PlanId,
+    ran: Discriminant<Job>,
+    ended: Ended,
+    failures: &mut u32,
+) -> Option<Job> {
+    let mut runners = ctx.runners.lock().await;
+    let again = runners.take_again(plan_id);
+    let next = if ctx.shutdown().requested() {
+        None
+    } else {
+        decide(ctx, plan_id, again, ran, ended, failures).await
+    };
+    if next.is_none() {
+        runners.0.remove(plan_id);
+    }
+    next
+}
+
+async fn decide<L: LlmClient + Send + Sync + 'static>(
+    ctx: &Arc<DaemonContext<L>>,
+    plan_id: &PlanId,
+    again: bool,
+    ran: Discriminant<Job>,
+    ended: Ended,
+    failures: &mut u32,
+) -> Option<Job> {
+    let reason = match ended {
+        // Somebody revived the Plan after this reason came up.
+        Ended::GaveUp(reason) if !again => return try_to_stall(ctx, plan_id, reason, failures).await,
+        Ended::GaveUp(reason) | Ended::Broke(reason) => reason,
+        Ended::Done => "its runner ended and left the Plan as it was".to_string(),
+    };
+    let next = match look(ctx, plan_id).await? {
+        Job::Stall(reason) => return try_to_stall(ctx, plan_id, reason, failures).await,
+        next => next,
+    };
+    if again || discriminant(&next) != ran {
+        *failures = 0;
+        return Some(next);
+    }
+    *failures += 1;
+    let limit = ctx.director_config.max_restarts;
+    if *failures > limit {
+        return try_to_stall(
+            ctx,
+            plan_id,
+            format!("given up after {limit} restarts: {reason}"),
+            failures,
+        )
+        .await;
+    }
+    warn!(plan_id = %plan_id, failures, limit, %reason, "starting the runner of the Plan again");
+    Some(next)
+}
+
+/// What an active Plan needs now, from the store alone. `None` when it is not
+/// active, or when it waits for the budget.
+async fn look<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<DaemonContext<L>>, plan_id: &PlanId) -> Option<Job> {
+    let plan = match ctx.store.plans().get(plan_id).await {
+        Ok(plan) => plan,
+        Err(StoreError::RecordNotFound { .. }) => return None,
+        Err(e) => return Some(Job::Stall(format!("the Plan could not be read: {e}"))),
+    };
+    if plan.status != PlanStatus::Active {
+        return None;
+    }
+    // A failed read is not "no Works": that would decompose the Plan again.
+    let works = match ctx.store.works().list_by_parent_id(plan_id).await {
+        Ok(works) => works,
+        Err(e) => return Some(Job::Stall(format!("the Works of the Plan could not be read: {e}"))),
+    };
+    if works.is_empty() {
+        return Some(Job::Decompose(Box::new(plan)));
+    }
+    if is_finished(&works) {
+        return Some(Job::Complete);
+    }
+    if ctx.budget_blocks_spawn("director", plan_id.as_ref()) {
+        warn!(plan_id = %plan_id, "the Plan waits for the budget; `loopr budget reset` starts it");
+        return None;
+    }
+    Some(Job::Direct)
+}
+
+/// Stall an active Plan. When that cannot be saved, stalling it is the next job,
+/// until it is.
+async fn try_to_stall<L: LlmClient + Send + Sync + 'static>(
+    ctx: &Arc<DaemonContext<L>>,
+    plan_id: &PlanId,
+    reason: String,
+    failures: &mut u32,
+) -> Option<Job> {
+    let stalled = match ctx.store.plans().get(plan_id).await {
+        Ok(plan) if plan.status != PlanStatus::Active => return None,
+        Err(StoreError::RecordNotFound { .. }) => return None,
+        Ok(mut plan) => {
+            // Only for the summary.
+            let works = ctx.store.works().list_by_parent_id(plan_id).await.unwrap_or_default();
+            stall_and_persist_plan(&*ctx.summary_fanout, &mut plan, works, reason.clone(), Role::Reactor).await
+        }
+        Err(e) => Err(e.to_string()),
+    };
+    match stalled {
+        Ok(()) => {
+            warn!(plan_id = %plan_id, %reason, "Plan -> Stalled");
+            None
+        }
+        Err(e) => {
+            *failures = failures.saturating_add(1);
+            error!(plan_id = %plan_id, %reason, error = %e, "the stall could not be saved; trying again");
+            Some(Job::Stall(reason))
+        }
+    }
+}

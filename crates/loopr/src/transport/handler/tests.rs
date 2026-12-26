@@ -378,8 +378,8 @@ async fn plan_create_with_failing_llm_still_persists_plan_and_leaves_works_empty
     );
 }
 
-/// `decompose_and_dispatch` unconditionally spawns a per-Plan Director
-/// alongside the Implementer, and both draw calls from
+/// `daemon::runner` starts a per-Plan Director after the decomposition, next
+/// to the Implementer, and both draw calls from
 /// the SAME underlying `ScriptedLlm` FIFO queue when wrapped directly —
 /// racing the single queued Implementer response against the Director's
 /// own first iteration. This wrapper (mirrors
@@ -1294,17 +1294,15 @@ async fn work_override_abort_inprogress_fires_handle_and_stamps_operator_abort()
     let work_id = work.id.clone();
     ctx.store.works().create(work).await.unwrap();
 
-    // Register a live "implementer" task under the Work id so the abort
-    // path has a handle to fire (stand-in for a real spawn_implementer).
-    let live = tokio::spawn(async {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-        }
-    });
+    // Register two live "implementer" tasks under the Work id so the abort
+    // path has handles to fire (stand-ins for two orders to start the Work).
+    let live: Vec<_> = (0..2)
+        .map(|_| tokio::spawn(tokio::time::sleep(std::time::Duration::from_secs(3600))))
+        .collect();
     ctx.implementer_abort_handles
         .lock()
         .unwrap()
-        .insert(work_id.clone(), live.abort_handle());
+        .insert(work_id.clone(), live.iter().map(|task| task.abort_handle()).collect());
 
     let mut state = HandshakeState::Complete;
     let req = DaemonRequest {
@@ -1333,13 +1331,13 @@ async fn work_override_abort_inprogress_fires_handle_and_stamps_operator_abort()
     );
     let mut cancelled = false;
     for _ in 0..200 {
-        if live.is_finished() {
+        if live.iter().all(|task| task.is_finished()) {
             cancelled = true;
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert!(cancelled, "aborted implementer task must be cancelled");
+    assert!(cancelled, "both implementer tasks must be cancelled");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
