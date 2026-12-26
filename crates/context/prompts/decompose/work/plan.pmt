@@ -1,0 +1,25 @@
+## Plan
+
+{{goal}}
+
+{{#if prev_error}}
+## Previous Attempt Failed
+
+{{#if prev_reply}}
+Your last reply was this call of submit_decomposition:
+
+```json
+{{prev_reply}}
+```
+
+It was rejected:
+
+{{/if}}
+{{prev_error}}
+
+{{#if prev_reply}}
+Keep what is right in that reply and fix the issues. Then submit the whole decomposition again.
+{{else}}
+Please fix the issues and try again.
+{{/if}}
+{{/if}}

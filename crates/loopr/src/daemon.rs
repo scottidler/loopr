@@ -781,11 +781,11 @@ where
     let prompt_loader = Arc::new(::context::PromptLoader::for_target(&target).map_err(|e| {
         LooprError::DaemonStartup(format!("prompt loader construction failed for target {target:?}: {e}"))
     })?);
-    let retired = ::context::retired_prompts(&target);
-    if !retired.is_empty() {
+    for retired in ::context::retired_prompts(&target) {
         tracing::warn!(
-            files = ?retired,
-            "these prompt files are no longer read; the implementer's prompts are now agents/implementer/rules.pmt and work.pmt"
+            file = %retired.path.display(),
+            replaced_by = retired.replaced_by.unwrap_or("nothing"),
+            "this prompt file is no longer read; a change made in it has no effect"
         );
     }
     let context_builder = Arc::new(::context::InlineContextBuilder::with_loader(prompt_loader));

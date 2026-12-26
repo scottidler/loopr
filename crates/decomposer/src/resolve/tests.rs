@@ -17,6 +17,8 @@ fn child(title: &str, deps: &[&str]) -> DecomposeChild {
         dependencies: deps.iter().map(|s| s.to_string()).collect(),
         acceptance_criteria: Vec::new(),
         files: Vec::new(),
+        plan_requirements: vec![],
+        plan_criteria: vec![],
     }
 }
 

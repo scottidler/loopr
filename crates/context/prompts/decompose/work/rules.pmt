@@ -10,17 +10,33 @@ Use the submit_decomposition tool. For each Work, provide:
 - dependencies: Titles of sibling Works this one depends on
 - acceptance_criteria: Concrete, testable assertions (assert statements)
 - files: List of files (paths relative to the repo root) this Work is expected to create or modify. The implementer agent's commit will be restricted to these paths; out-of-scope edits will be flagged in the iteration result. List every file you expect this Work to touch.
+- plan_requirements: The numbered items of the Plan that this Work must meet, as numbers and ranges (`["21-24", "60"]`), with `part` where needed
+- plan_criteria: The numbered items of the Plan that are acceptance criteria of this Work, as numbers and ranges
+
+And once, for the whole Plan:
+- background: The numbered items that no Work owns, each with a reason
 
 ## Rules
 
-1. Each Work's acceptance_criteria must be concrete, testable assertions (assert statements), NOT prose.
+1. The acceptance_criteria that you write yourself must be concrete, testable assertions (assert statements), NOT prose.
 2. Dependencies are sibling titles only. The ONLY valid reason for a dependency is when a Work literally cannot compile or test without another Work's output being present in the repo.
 3. Produce 1-5 Work items. Prefer fewer, larger items over many small serial items. Two independent items beat five dependent ones.
-4. Each Work must have at least one acceptance criterion.
+4. Each Work must have at least one acceptance criterion, in acceptance_criteria or in plan_criteria.
 5. `content` is the brief: the implementer and the reviewer both read it and are held to it. State requirements as requirements. Mark a suggestion as a suggestion.
 6. Never require a change to a file outside this Work's `files`. When the brief mentions something another Work builds, name that Work.
 7. For each Work, ask what a lazy program could return and still pass every criterion. If it could ignore a dependency, hard-code a value or keep in memory what the Plan says must persist, change a criterion so that it fails. Do not add demands the Plan leaves open. Prefer to sharpen or merge criteria over adding more.
 8. For every title in `dependencies`, write a criterion that fails when this Work does not use that sibling. The Plan's own acceptance criteria are rarely enough: they describe what a caller sees, and a program that fakes the sibling shows the caller the same. Check the effect through the sibling's own interface instead. Example: a settings screen depends on a storage module. "After saving a theme, the screen shows it" passes with a variable. "After saving a theme, `storage.load()` returns it" fails unless the screen uses the module.
+
+## Owners of the Plan's items
+
+The items of the Plan have numbers in front: `[23]`. They are not line numbers. A reply that leaves out an item is rejected. A Plan without such numbers has nothing to assign: leave out plan_requirements, plan_criteria and background.
+
+- Every numbered item goes to each Work that must meet it, or to `background` with a reason. Never both.
+- An item is a criterion only when one command can show it. Everything else is a requirement. A table, a quote or a fenced block is never a criterion.
+- A command over the whole repo goes to every Work whose own files can make it fail.
+- A note on the scope of the whole Plan goes to every Work.
+- Goals, non-goals and decisions are requirements. Background is history, recorded observations, alternatives that were not chosen, and work that the Plan puts elsewhere.
+- When several Works own a requirement, each one says its `part` in one line, or "all of it". When one Work owns it whole, leave `part` out.
 
 ## Parallelism
 

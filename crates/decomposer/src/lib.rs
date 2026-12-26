@@ -4,6 +4,7 @@ mod config;
 mod decompose;
 mod error;
 mod items;
+mod owners;
 mod prompt;
 mod resolve;
 mod tool;

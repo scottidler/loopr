@@ -57,10 +57,10 @@ const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
             "evidence_section": "### Diff\n(empty)\n",
         })
     }),
-    ("decompose/work/system.pmt", || json!({"tree": "(empty)"})),
+    ("decompose/work/rules.pmt", || json!({"tree": "(empty)"})),
     (
-        "decompose/work/user.pmt",
-        || json!({"goal": "test", "prev_error": null}),
+        "decompose/work/plan.pmt",
+        || json!({"goal": "test", "prev_error": null, "prev_reply": null}),
     ),
 ];
 

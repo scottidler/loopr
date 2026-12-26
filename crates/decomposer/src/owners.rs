@@ -1,0 +1,249 @@
+//! Checks that every item of the plan has an owner: a Work, or the background
+//! with a reason. Whether it is the right one is not checked here.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
+
+use crate::error::DecomposerError;
+use crate::items::{ItemKind, PlanItem};
+use crate::prompt::RETRY_ERROR_MAX_BYTES;
+use crate::tool::DecomposeResponse;
+
+/// How much of a missing item the error quotes.
+const QUOTE_MAX_CHARS: usize = 100;
+
+/// Who owns what, by item number.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Owners {
+    /// One per child, in the order of the reply.
+    pub works: Vec<OwnedItems>,
+    /// Item number to the reason why no Work owns it.
+    pub background: BTreeMap<usize, String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct OwnedItems {
+    /// Item number to the part that this Work builds. `None` is the whole item,
+    /// and then no other Work owns it.
+    pub requirements: BTreeMap<usize, Option<String>>,
+    /// Never in `requirements` as well.
+    pub criteria: BTreeSet<usize>,
+}
+
+impl OwnedItems {
+    fn owns(&self, number: usize) -> bool {
+        self.requirements.contains_key(&number) || self.criteria.contains(&number)
+    }
+}
+
+/// Read who owns the items. The error names every fault of the reply at once,
+/// because the model gets only one more try.
+#[tracing::instrument(level = "debug", skip_all, fields(item_count = items.len()))]
+pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> Result<Owners, DecomposerError> {
+    let mut entries = EntryReader::new(items.len());
+    let mut owners = Owners::default();
+    let mut without_reason = BTreeSet::new();
+
+    for child in &response.children {
+        let mut owned = OwnedItems {
+            criteria: entries.read(&child.plan_criteria),
+            ..Default::default()
+        };
+        for entry in &child.plan_requirements {
+            let part = entry.part.as_deref().and_then(not_blank);
+            for number in entries.read(&entry.items) {
+                if owned.criteria.contains(&number) {
+                    continue;
+                }
+                let known = owned.requirements.entry(number).or_default();
+                *known = [known.as_deref(), part]
+                    .into_iter()
+                    .flatten()
+                    .map(str::to_string)
+                    .reduce(join);
+            }
+        }
+        owners.works.push(owned);
+    }
+    for entry in &response.background {
+        let numbers = entries.read(&entry.items);
+        let Some(reason) = not_blank(&entry.reason) else {
+            without_reason.extend(numbers);
+            continue;
+        };
+        for number in numbers {
+            let reason = reason.to_string();
+            let known = owners.background.remove(&number);
+            owners.background.insert(
+                number,
+                known.into_iter().chain([reason]).reduce(join).unwrap_or_default(),
+            );
+        }
+    }
+
+    let is_owned = |number: usize| owners.works.iter().any(|w| w.owns(number));
+    let is_background = |number: usize| owners.background.contains_key(&number) || without_reason.contains(&number);
+    let numbers_of = |is_faulty: &dyn Fn(usize) -> bool| -> BTreeSet<usize> {
+        items.iter().map(|i| i.number).filter(|n| is_faulty(*n)).collect()
+    };
+    let missing = numbers_of(&|n| !is_owned(n) && !is_background(n));
+    let doubled = numbers_of(&|n| is_owned(n) && is_background(n));
+    let blocks: BTreeSet<usize> = items
+        .iter()
+        .filter(|i| matches!(i.kind, ItemKind::Fence | ItemKind::Table | ItemKind::Quote))
+        .map(|i| i.number)
+        .filter(|n| owners.works.iter().any(|w| w.criteria.contains(n)))
+        .collect();
+
+    // The missing numbers come first: the end of a long error is cut off.
+    let mut faults = Vec::new();
+    let mut add = |numbers: &BTreeSet<usize>, text: &str| {
+        if !numbers.is_empty() {
+            faults.push(format!("{text}: {}.", as_ranges(numbers)));
+        }
+    };
+    add(&missing, "Items with neither a Work nor a `background` entry");
+    add(&doubled, "Items that a Work owns and that `background` lists as well");
+    add(&without_reason, "Items in `background` with a blank `reason`");
+    add(
+        &blocks,
+        "Tables, quotes and fenced blocks in `plan_criteria`, which can only be requirements",
+    );
+    for (child, owned) in response.children.iter().zip(&owners.works) {
+        let without_part: BTreeSet<usize> = owned
+            .requirements
+            .iter()
+            .filter(|(number, part)| part.is_none() && owners.works.iter().filter(|w| w.owns(**number)).count() > 1)
+            .map(|(number, _)| *number)
+            .collect();
+        add(
+            &without_part,
+            &format!(
+                "Items with several owners, where {:?} does not say its `part`",
+                child.title
+            ),
+        );
+    }
+    faults.extend(entries.faults());
+    if !items.iter().any(|i| is_owned(i.number)) {
+        faults.push("No Work owns any item.".to_string());
+    }
+
+    if faults.is_empty() {
+        tracing::debug!(
+            item_count = items.len(),
+            background_count = owners.background.len(),
+            "decomposer: assign_items ok"
+        );
+        return Ok(owners);
+    }
+    let mut message = format!(
+        "the reply does not assign the numbered items of the Plan correctly.\n{}",
+        faults.join("\n")
+    );
+    for item in items.iter().filter(|i| missing.contains(&i.number)) {
+        let quote = format!("\n[{}] {}", item.number, shorten(&item.text));
+        if message.len() + quote.len() > RETRY_ERROR_MAX_BYTES {
+            break;
+        }
+        message.push_str(&quote);
+    }
+    Err(DecomposerError::PlanItems(message))
+}
+
+fn not_blank(text: &str) -> Option<&str> {
+    Some(text.trim()).filter(|t| !t.is_empty())
+}
+
+fn join(first: String, second: String) -> String {
+    format!("{first}; {second}")
+}
+
+fn shorten(text: &str) -> String {
+    let line = one_line(text);
+    match line.char_indices().nth(QUOTE_MAX_CHARS) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line,
+    }
+}
+
+pub(crate) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Reads numbers and ranges, and remembers the ones that are wrong.
+struct EntryReader {
+    item_count: usize,
+    unreadable: Vec<String>,
+    outside: Vec<String>,
+}
+
+impl EntryReader {
+    fn new(item_count: usize) -> Self {
+        Self {
+            item_count,
+            unreadable: Vec::new(),
+            outside: Vec::new(),
+        }
+    }
+
+    fn read(&mut self, entries: &[String]) -> BTreeSet<usize> {
+        let mut numbers = BTreeSet::new();
+        for entry in entries {
+            let Some(range) = read_range(entry) else {
+                self.unreadable.push(format!("{entry:?}"));
+                continue;
+            };
+            let (first, last) = range.into_inner();
+            if first == 0 || last > self.item_count {
+                self.outside.push(format!("{entry:?}"));
+            }
+            numbers.extend(first.max(1)..=last.min(self.item_count));
+        }
+        numbers
+    }
+
+    fn faults(&self) -> Vec<String> {
+        let mut faults = Vec::new();
+        if !self.unreadable.is_empty() {
+            let entries = self.unreadable.join(", ");
+            faults.push(format!(
+                "Entries that are neither a number nor a range such as \"21-24\": {entries}."
+            ));
+        }
+        if !self.outside.is_empty() {
+            let entries = self.outside.join(", ");
+            faults.push(format!(
+                "Entries outside the list, which goes from 1 to {}: {entries}.",
+                self.item_count
+            ));
+        }
+        faults
+    }
+}
+
+fn read_range(entry: &str) -> Option<RangeInclusive<usize>> {
+    let (first, last) = entry.split_once('-').unwrap_or((entry, entry));
+    let first: usize = first.trim().parse().ok()?;
+    let last: usize = last.trim().parse().ok()?;
+    (first <= last).then_some(first..=last)
+}
+
+/// "3, 7-9", in the notation of the reply.
+fn as_ranges(numbers: &BTreeSet<usize>) -> String {
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for &number in numbers {
+        match ranges.last_mut() {
+            Some((_, last)) if *last + 1 == number => *last = number,
+            _ => ranges.push((number, number)),
+        }
+    }
+    let texts = ranges.iter().map(|(first, last)| match first == last {
+        true => first.to_string(),
+        false => format!("{first}-{last}"),
+    });
+    texts.collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(test)]
+mod tests;

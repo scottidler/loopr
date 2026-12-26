@@ -148,3 +148,305 @@ None. The saved plan has 117 items with these rules, the same number as in the d
   }
 ]
 ```
+
+## Phase 2: Ask for owners and check them
+
+### Design decisions
+
+- The check is a new module: `crates/decomposer/src/owners.rs:assign_items`. It returns `Owners`: per child the requirements (number to part) and criteria, and the background (number to reason). Phase 3 copies from it in `parse_and_validate`, and Phase 4 returns `background` from there.
+- One error, `DecomposerError::PlanItems`, names every fault of the reply at once. With a variant per reason the first fault would hide the others, and there is only one more try.
+- The numbers in the error are in the notation of the reply (`2-4, 9`), so 300 numbers that all stand alone still fit into the 2,048 bytes.
+- An item quoted in the error is cut at 100 characters, and quoting stops at `RETRY_ERROR_MAX_BYTES`. The same text goes to the log now and to `Plan.stalled_reason` in Phase 4.
+- `items.rs:number_items` puts the number in front of the whole line, behind its indentation: `[23] - Never scan ...`. One rule for bullets, entries, tables, quotes and fences.
+- An item that a Work names twice with different parts keeps both, joined with "; ". The same holds for two reasons.
+- A Work that owns an item as a criterion says no part, because `plan_criteria` has no place for one. Another Work that owns it as a requirement has to.
+- A range that ends outside the list counts for the part inside. The error then names the entry once, and not its valid items as missing too.
+- `RETIRED_PROMPTS` holds pairs, the old file and its replacement, and the daemon warns once per file: `crates/context/src/loader.rs:retired_prompts`.
+- The two copies of the attempt in `decompose` are one loop now. The last reply would have had to go into both.
+
+### Deviations
+
+- A goal with one item gets no number in the prompt. The doc says that every item is numbered, and also that a goal with one item skips the check. A number would ask the model for an answer that nothing reads, and a Work whose only criterion is that item would be rejected for having none.
+- A Work whose only criteria are plan criteria gets their text as criteria, on one line each and without number and headings. Copying is Phase 3, but a Work without any criterion can never start. Phase 3 replaces this fallback in `parse_and_validate`.
+- `rules.pmt` does not tell the model yet that loopr copies the items into the brief, because it does not until Phase 3.
+- Rules 1 and 4 of `rules.pmt` changed as well: rule 1 is now about the criteria that the model writes itself, and rule 4 lets plan criteria count.
+
+### Tradeoffs
+
+- The items are checked after titles, files and dependencies vs together with them: the existing checks stop at the first fault, as before. A reply with a blank file list and a missing item shows the second fault only on the retry.
+- The whole last reply in the retry prompt vs a cut one: a cut reply cannot be repaired. The output limit of the call bounds it.
+
+### Open questions
+
+- A sole owner that names a part ("the unit tests") says that the rest of the item is built by nobody. The doc does not list this as a reason for rejection, so it is accepted. Operator step 1 can show whether it happens.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "numbers with spaces around them cannot be read",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "last.trim().parse()",
+    "new": "last.parse()",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_with_an_owner_each_are_accepted"
+    ]
+  },
+  {
+    "break": "an item can be requirement and criterion of one Work",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "if owned.criteria.contains(&number) {",
+    "new": "if number == 0 {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_listed_twice_by_a_work_are_one_criterion_or_one_requirement"
+    ]
+  },
+  {
+    "break": "no item is ever missing",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "!is_owned(n) && !is_background(n)",
+    "new": "n == 0",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_without_an_owner_are_rejected",
+      "plan_items_left_out_twice_stop_the_decomposition",
+      "plan_items_left_out_are_repaired_from_the_last_reply"
+    ]
+  },
+  {
+    "break": "an item can have a Work and be background",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "numbers_of(&|n| is_owned(n) && is_background(n))",
+    "new": "numbers_of(&|n| n == 0)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_of_a_work_and_the_background_are_rejected"
+    ]
+  },
+  {
+    "break": "a range that begins inside the list may end outside",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "if first == 0 || last > self.item_count {",
+    "new": "if first > self.item_count {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_outside_the_list_are_rejected"
+    ]
+  },
+  {
+    "break": "a range from high to low is read as empty",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "(first <= last).then_some(first..=last)",
+    "new": "Some(first..=last)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_in_an_unreadable_range_are_rejected"
+    ]
+  },
+  {
+    "break": "a blank reason or part counts",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "Some(text.trim()).filter(|t| !t.is_empty())",
+    "new": "Some(text.trim())",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_in_the_background_without_a_reason_are_rejected",
+      "plan_items_with_several_owners_and_no_part_are_rejected"
+    ]
+  },
+  {
+    "break": "a table can be a criterion",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "ItemKind::Fence | ItemKind::Table | ItemKind::Quote",
+    "new": "ItemKind::Fence | ItemKind::Quote",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_blocks_are_rejected_as_criteria"
+    ]
+  },
+  {
+    "break": "everything can be background",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "if !items.iter().any(|i| is_owned(i.number)) {",
+    "new": "if items.is_empty() {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_all_background_are_rejected"
+    ]
+  },
+  {
+    "break": "a quote that does not fit is added",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "message.len() + quote.len() > RETRY_ERROR_MAX_BYTES",
+    "new": "message.len() > RETRY_ERROR_MAX_BYTES",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_with_long_text_are_quoted_as_far_as_they_fit"
+    ]
+  },
+  {
+    "break": "the error in the prompt is cut in the middle of the numbers",
+    "file": "crates/decomposer/src/prompt.rs",
+    "old": "RETRY_ERROR_MAX_BYTES: usize = 2048",
+    "new": "RETRY_ERROR_MAX_BYTES: usize = 1024",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_missing_by_the_hundred_are_all_named_in_the_retry"
+    ]
+  },
+  {
+    "break": "the retry does not show the rejected reply",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "failure.outcome, Some(tool_call.input))",
+    "new": "failure.outcome, None)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_left_out_are_repaired_from_the_last_reply"
+    ]
+  },
+  {
+    "break": "the retry after an API error shows a reply",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "\"llm_failed\", None)",
+    "new": "\"llm_failed\", Some(serde_json::Value::Null))",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_asked_for_again_after_an_api_error"
+    ]
+  },
+  {
+    "break": "the text of another item becomes the criterion",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "items[n - 1].text",
+    "new": "items[n - 2].text",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_can_be_the_only_criteria_of_a_work"
+    ]
+  },
+  {
+    "break": "the model sees the plan without numbers",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "number_items(&plan.goal, &items)",
+    "new": "number_items(&plan.goal, &[])",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_reach_the_model_with_their_numbers"
+    ]
+  },
+  {
+    "break": "a single item gets a number",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "items.len() > 1",
+    "new": "!items.is_empty()",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_not_asked_for_when_there_is_one"
+    ]
+  },
+  {
+    "break": "the old name of the prompt is read",
+    "file": "crates/decomposer/src/prompt.rs",
+    "old": "loader.render(\"decompose/work/rules.pmt\"",
+    "new": "loader.render(\"decompose/work/system.pmt\"",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_asked_for_despite_an_old_copy_of_the_prompts"
+    ]
+  },
+  {
+    "break": "the number is one line too late",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "*i.lines.start() == index + 1",
+    "new": "*i.lines.start() == index",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_get_their_number_in_their_place",
+      "plan_items_of_the_whitespace_plan_are_all_numbered"
+    ]
+  },
+  {
+    "break": "the last reply is cut like the error",
+    "file": "crates/decomposer/src/prompt.rs",
+    "old": ".map(ToString::to_string)",
+    "new": ".map(|r| truncate_retry_error(&r.to_string()))",
+    "run": "cargo test -p decomposer --lib user_message",
+    "tests": [
+      "user_message_shows_the_whole_last_reply_before_its_error"
+    ]
+  },
+  {
+    "break": "the rule about whole-repo commands is gone",
+    "file": "crates/context/prompts/decompose/work/rules.pmt",
+    "old": "- A command over the whole repo goes to every Work whose own files can make it fail.\n",
+    "new": "",
+    "run": "cargo test -p decomposer --lib system_prompt",
+    "tests": [
+      "system_prompt_says_who_owns_an_item"
+    ]
+  },
+  {
+    "break": "the schema does not require a reason",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "\"required\": [\"items\", \"reason\"]",
+    "new": "\"required\": [\"items\"]",
+    "run": "cargo test -p decomposer --lib tool::",
+    "tests": [
+      "schema_asks_for_the_owner_of_every_plan_item"
+    ]
+  },
+  {
+    "break": "a reply has to name plan criteria",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "    #[serde(default)]\n    pub plan_criteria",
+    "new": "    pub plan_criteria",
+    "run": "cargo test -p decomposer --lib tool::",
+    "tests": [
+      "reply_without_the_plan_items_still_parses"
+    ]
+  },
+  {
+    "break": "the workspace tree is not in the prompt",
+    "file": "crates/context/prompts/decompose/work/rules.pmt",
+    "old": "{{tree}}",
+    "new": "(see the repo)",
+    "run": "cargo test -p context --lib loader",
+    "tests": [
+      "baked_only_renders_decompose_work_rules_with_tree"
+    ]
+  },
+  {
+    "break": "a retired prompt points to a file that does not exist",
+    "file": "crates/context/src/loader.rs",
+    "old": "Some(\"decompose/work/plan.pmt\")",
+    "new": "Some(\"decompose/work/goal.pmt\")",
+    "run": "cargo test -p context --lib loader",
+    "tests": [
+      "retired_prompt_is_reported_and_not_read"
+    ]
+  },
+  {
+    "break": "the warning does not name the new file",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "replaced_by = retired.replaced_by.unwrap_or(\"nothing\")",
+    "new": "replaced_by = \"nothing\"",
+    "run": "cargo test -p loopr --test daemon old_prompt_files",
+    "tests": [
+      "old_prompt_files_are_named_in_a_warning_at_daemon_start"
+    ]
+  },
+  {
+    "break": "several owners need no part",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": ".count() > 1)",
+    "new": ".count() > 99)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_with_several_owners_and_no_part_are_rejected"
+    ]
+  }
+]
+```

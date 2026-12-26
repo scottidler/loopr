@@ -1,12 +1,12 @@
 //! Prompt assembly for `decompose`. Renders the on-disk
-//! `decompose/work/{system,user}.pmt` templates via
+//! `decompose/work/{rules,plan}.pmt` templates via
 //! `context::PromptLoader`.
 //!
 //! The loader honors the three-layer override chain
 //! (`<target>/.loopr/prompts/` -> `~/.config/loopr/prompts/` -> baked
 //! into the binary) so a user can edit the decomposer's prompts
 //! without rebuilding loopr. The retry-path branching (whether to
-//! interpolate a previous attempt's error) lives here in Rust; the
+//! interpolate a previous attempt) lives here in Rust; the
 //! template is responsible only for the final layout.
 
 use serde::Serialize;
@@ -25,7 +25,7 @@ use crate::error::DecomposerError;
 /// unbounded error body can overrun Anthropic's context window.
 /// 2 KiB of error text is plenty for the model to understand *what*
 /// went wrong; more is noise.
-const RETRY_ERROR_MAX_BYTES: usize = 2048;
+pub(crate) const RETRY_ERROR_MAX_BYTES: usize = 2048;
 
 #[derive(Serialize)]
 struct DecomposeSystemCtx<'a> {
@@ -36,12 +36,20 @@ struct DecomposeSystemCtx<'a> {
 struct DecomposeUserCtx<'a> {
     goal: &'a str,
     prev_error: Option<String>,
+    prev_reply: Option<String>,
+}
+
+/// What went wrong with the attempt before this one.
+pub(crate) struct FailedAttempt {
+    pub error: String,
+    /// The input of its tool call. `None` when the call itself failed.
+    pub reply: Option<serde_json::Value>,
 }
 
 #[tracing::instrument(level = "debug", skip_all, fields(tree_chars = tree.len()))]
 pub(crate) fn assemble_system(loader: &PromptLoader, tree: &str) -> Result<String, DecomposerError> {
     let ctx = DecomposeSystemCtx { tree };
-    let rendered = loader.render("decompose/work/system.pmt", &ctx)?;
+    let rendered = loader.render("decompose/work/rules.pmt", &ctx)?;
     tracing::debug!(
         tree_chars = tree.len(),
         rendered_chars = rendered.len(),
@@ -50,20 +58,25 @@ pub(crate) fn assemble_system(loader: &PromptLoader, tree: &str) -> Result<Strin
     Ok(rendered)
 }
 
-/// Assemble the user message. On first attempt, `prev_error` is
-/// `None`. On retry, the previous attempt's error is interpolated
-/// under `## Previous Attempt Failed`, capped at `RETRY_ERROR_MAX_BYTES`
-/// with a truncation suffix to prevent prompt-size blowup.
-#[tracing::instrument(level = "debug", skip_all, fields(goal_len = goal.len(), retry = prev_error.is_some()))]
+/// Assemble the user message. On first attempt, `failed` is `None`. On
+/// retry, the last reply and its error are interpolated under
+/// `## Previous Attempt Failed`. The error is capped at
+/// `RETRY_ERROR_MAX_BYTES` with a truncation suffix. The reply is whole, so
+/// that the model can repair it instead of starting over; the output limit
+/// of the call bounds it.
+#[tracing::instrument(level = "debug", skip_all, fields(goal_len = goal.len(), retry = failed.is_some()))]
 pub(crate) fn assemble_user(
     loader: &PromptLoader,
     goal: &str,
-    prev_error: Option<&str>,
+    failed: Option<&FailedAttempt>,
 ) -> Result<String, DecomposerError> {
-    let retry = prev_error.is_some();
-    let prev_error = prev_error.map(truncate_retry_error);
-    let ctx = DecomposeUserCtx { goal, prev_error };
-    let rendered = loader.render("decompose/work/user.pmt", &ctx)?;
+    let retry = failed.is_some();
+    let ctx = DecomposeUserCtx {
+        goal,
+        prev_error: failed.map(|f| truncate_retry_error(&f.error)),
+        prev_reply: failed.and_then(|f| f.reply.as_ref()).map(ToString::to_string),
+    };
+    let rendered = loader.render("decompose/work/plan.pmt", &ctx)?;
     tracing::debug!(
         goal_len = goal.len(),
         retry,

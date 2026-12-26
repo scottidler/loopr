@@ -24,10 +24,10 @@ fn baked_only_renders_implementer_system_prompt() {
 }
 
 #[test]
-fn baked_only_renders_decompose_work_system_with_tree() {
+fn baked_only_renders_decompose_work_rules_with_tree() {
     let loader = PromptLoader::new(None, None).unwrap();
     let ctx = json!({"tree": "src/main.rs\nCargo.toml"});
-    let out = loader.render("decompose/work/system.pmt", &ctx).unwrap();
+    let out = loader.render("decompose/work/rules.pmt", &ctx).unwrap();
     assert!(out.contains("software architect"));
     assert!(out.contains("src/main.rs"));
 }
@@ -123,22 +123,26 @@ fn retired_prompt_is_reported_and_not_read() {
     let target = tempfile::tempdir().unwrap();
     assert!(retired_prompts(target.path()).is_empty());
     let root = target.path().join(".loopr/prompts");
-    for name in RETIRED_PROMPTS {
+    for (name, _) in RETIRED_PROMPTS {
         // Broken, so reading one would fail.
         write_pmt(&root, name, "{{#if unclosed");
     }
     write_pmt(&root, "agents/implementer/rules.pmt", "mine");
 
-    assert_eq!(
-        retired_prompts(target.path()),
-        RETIRED_PROMPTS.map(|name| root.join(name))
-    );
+    let expected = RETIRED_PROMPTS.map(|(name, replaced_by)| RetiredPrompt {
+        path: root.join(name),
+        replaced_by,
+    });
+    assert_eq!(retired_prompts(target.path()), expected);
     let loader = PromptLoader::new(Some(root), None).unwrap();
     assert_eq!(
         loader.render("agents/implementer/rules.pmt", &EmptyCtx {}).unwrap(),
         "mine"
     );
-    for name in RETIRED_PROMPTS {
+    for (name, replaced_by) in RETIRED_PROMPTS {
+        if let Some(new) = replaced_by {
+            assert!(loader.registry.has_template(new), "{new} does not exist");
+        }
         let err = loader.render(name, &EmptyCtx {}).unwrap_err();
         assert!(matches!(err, PromptError::NotFound { .. }), "{name}: {err:?}");
     }

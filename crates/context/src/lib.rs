@@ -18,7 +18,7 @@ mod reviewer;
 pub use history::trim_history;
 
 pub use implementer::InlineContextBuilder;
-pub use loader::{BAKED_PROMPTS, PromptError, PromptLoader, baked_prompts, retired_prompts};
+pub use loader::{BAKED_PROMPTS, PromptError, PromptLoader, RetiredPrompt, baked_prompts, retired_prompts};
 
 use std::path::Path;
 

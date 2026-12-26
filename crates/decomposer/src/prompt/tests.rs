@@ -1,9 +1,16 @@
 use context::PromptLoader;
 
-use super::{assemble_system, assemble_user};
+use super::{FailedAttempt, assemble_system, assemble_user};
 
 fn loader() -> PromptLoader {
     PromptLoader::new(None, None).expect("baked .pmt tree must compile")
+}
+
+fn failed(error: &str, reply: Option<serde_json::Value>) -> FailedAttempt {
+    FailedAttempt {
+        error: error.to_string(),
+        reply,
+    }
 }
 
 #[test]
@@ -69,18 +76,54 @@ fn user_message_without_prev_error_has_plan_only() {
 
 #[test]
 fn user_message_with_prev_error_includes_retry_section() {
-    let u = assemble_user(&loader(), "build a CLI", Some("tool_use block missing")).unwrap();
+    let u = assemble_user(&loader(), "build a CLI", Some(&failed("tool_use block missing", None))).unwrap();
     assert!(u.contains("## Plan"));
     assert!(u.contains("## Previous Attempt Failed"));
     assert!(u.contains("tool_use block missing"));
     assert!(u.contains("fix the issues"));
+    assert!(!u.contains("Your last reply"), "there was none: {u}");
+}
+
+#[test]
+fn user_message_shows_the_whole_last_reply_before_its_error() {
+    let reply = serde_json::json!({"children": [{"title": "A", "content": "x".repeat(10_000)}]});
+    let u = assemble_user(
+        &loader(),
+        "goal",
+        Some(&failed("item 7 is missing", Some(reply.clone()))),
+    )
+    .unwrap();
+    let (before, after) = u
+        .split_once(&format!("```json\n{reply}\n```"))
+        .expect("the reply is cut");
+    assert!(before.contains("Your last reply"), "{before}");
+    assert!(after.contains("item 7 is missing"), "{after}");
+    assert!(
+        after.contains("Keep what is right in that reply and fix the issues."),
+        "{after}"
+    );
+}
+
+#[test]
+fn system_prompt_says_who_owns_an_item() {
+    let s = assemble_system(&loader(), "(empty)").unwrap();
+    for text in [
+        "Every numbered item goes to each Work that must meet it, or to `background` with a reason.",
+        "An item is a criterion only when one command can show it. Everything else is a requirement.",
+        "A command over the whole repo goes to every Work whose own files can make it fail.",
+        "A note on the scope of the whole Plan goes to every Work.",
+        "Goals, non-goals and decisions are requirements. Background is history, recorded observations, \
+         alternatives that were not chosen, and work that the Plan puts elsewhere.",
+    ] {
+        assert!(s.contains(text), "missing: {text}");
+    }
 }
 
 #[test]
 fn user_message_truncates_oversized_retry_error_with_exact_suffix() {
     // Build a 10 KiB error (10240 bytes of ASCII).
     let oversized: String = "a".repeat(10240);
-    let u = assemble_user(&loader(), "goal", Some(&oversized)).unwrap();
+    let u = assemble_user(&loader(), "goal", Some(&failed(&oversized, None))).unwrap();
 
     // The exact suffix wording must match the Phase 6 assertion.
     assert!(
@@ -98,7 +141,7 @@ fn user_message_truncates_oversized_retry_error_with_exact_suffix() {
 #[test]
 fn user_message_does_not_truncate_retry_error_under_cap() {
     let small = "boom";
-    let u = assemble_user(&loader(), "goal", Some(small)).unwrap();
+    let u = assemble_user(&loader(), "goal", Some(&failed(small, None))).unwrap();
     assert!(u.contains("boom"));
     assert!(!u.contains("error truncated"), "under-cap error must not be truncated");
 }

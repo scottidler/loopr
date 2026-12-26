@@ -3,17 +3,19 @@
 //! 1. Workspace file-tree collection (`tree::collect_workspace_tree`).
 //! 2. Prompt assembly (`prompt::assemble_system` / `assemble_user`).
 //! 3. LLM call via `LlmClient::complete_with_tool` with the
-//!    `submit_decomposition` schema, plus one retry with the error
-//!    interpolated into the user message on any `LlmError`.
+//!    `submit_decomposition` schema, plus one retry with the last reply
+//!    and its error in the user message.
 //! 4. Tool-call input deserialization to `DecomposeResponse`.
 //! 5. Validation: non-empty children, no empty titles, no duplicates
 //!    after normalization, non-blank per-child `content`, non-empty
-//!    per-child `files` scope, valid scope paths.
+//!    per-child `files` scope, valid scope paths, and an owner for every
+//!    item of the plan (`owners::assign_items`).
 //! 6. Title-to-`WorkId` mint, dep-graph cycle detection, dep
 //!    resolution.
 //! 7. Build `Vec<Work>` with pre-minted ids, resolved deps, and non-
 //!    empty acceptance criteria (falling back to extraction from
-//!    `content` when the LLM didn't populate the array). Each Work keeps
+//!    `content`, then to its plan criteria, when the LLM didn't
+//!    populate the array). Each Work keeps
 //!    its `content`, unchanged, as `brief`.
 //!
 //! The function is pure with respect to the store: no persistence.
@@ -31,7 +33,9 @@ use llm::{CallContext, LlmClient, ToolCall};
 
 use crate::config::DecomposerConfig;
 use crate::error::DecomposerError;
-use crate::prompt::{assemble_system, assemble_user};
+use crate::items::{PlanItem, number_items, plan_items};
+use crate::owners::{OwnedItems, Owners, assign_items, one_line};
+use crate::prompt::{FailedAttempt, assemble_system, assemble_user};
 use crate::resolve::{normalize, resolve_deps};
 use crate::tool::{DecomposeChild, DecomposeResponse, submit_decomposition_schema};
 use crate::tree::collect_workspace_tree;
@@ -45,13 +49,14 @@ use crate::tree::collect_workspace_tree;
 /// - `status == WorkStatus::Pending`
 /// - `dependencies` resolved to concrete `WorkId`s pointing at
 ///   siblings in the same batch
-/// - `acceptance_criteria` non-empty (LLM-provided or extracted from
-///   content's `## Acceptance Criteria` section)
+/// - `acceptance_criteria` non-empty (LLM-provided, extracted from
+///   content's `## Acceptance Criteria` section, or its plan criteria)
 ///
 /// On any failure, returns without side effects. A single retry covers
 /// BOTH a transient LLM error and a post-parse validation error: the
-/// first failure (LLM or validation) re-prompts with the error text
-/// interpolated into the user message, then a second failure bails.
+/// first failure (LLM or validation) re-prompts with the error text and,
+/// when there is one, the rejected reply in the user message, then a second
+/// failure bails.
 /// `DecomposerError` surfaces the final failure.
 #[instrument(level = "info", skip_all, fields(
     plan_id = %plan.id,
@@ -75,76 +80,42 @@ pub async fn decompose<L: LlmClient>(
         }
     };
 
+    let items = plan_items(&plan.goal);
+    // With one item there is nothing to assign, so the model is not asked.
+    let items = if items.len() > 1 { items } else { Vec::new() };
+    let goal = number_items(&plan.goal, &items);
+
     let loader = PromptLoader::for_target(target)?;
     let system = assemble_system(&loader, &tree)?;
-    let first_user = assemble_user(&loader, &plan.goal, None)?;
+    let mut user = assemble_user(&loader, &goal, None)?;
 
-    // Unified attempt loop. A single retry covers BOTH a transient LLM
-    // error and a post-parse validation error (bullet 12): the first
-    // failure re-prompts with the error text interpolated into the user
-    // message via `assemble_user(goal, Some(err))`, then the second
-    // failure bails. Pre-fix the seven validation errors bailed
-    // immediately, never triggering the retry the error machinery,
-    // comments, and design doc all promised.
-    let mut user: String = first_user;
     let mut attempt: u32 = 1;
-    CallContext::begin_iteration(attempt);
-
-    // Labeled block (not a loop — it runs once and either returns on
-    // success/terminal-bail or yields the error text to re-prompt with).
-    let retry_err: String = 'first_attempt: {
-        match try_llm_once(llm, &system, &user).await {
-            Ok(tool_call) => match parse_and_validate(&tool_call.input, plan, config.max_children) {
+    loop {
+        CallContext::begin_iteration(attempt);
+        let (error, outcome, reply) = match try_llm_once(llm, &system, &user).await {
+            Ok(tool_call) => match parse_and_validate(&tool_call.input, plan, &items, config.max_children) {
                 Ok(works) => {
                     span.record("outcome", "ok");
                     span.record("child_count", works.len());
                     info!(child_count = works.len(), attempt, "decompose: produced works");
                     return Ok(works);
                 }
-                Err(failure) => {
-                    span.record("outcome", failure.outcome);
-                    if attempt >= MAX_DECOMPOSE_ATTEMPTS {
-                        warn!(outcome = failure.outcome, error = %failure.error, "decompose: validation failed after retry; bailing");
-                        return Err(failure.error);
-                    }
-                    warn!(outcome = failure.outcome, error = %failure.error, "decompose: validation failed; retrying with error in prompt");
-                    break 'first_attempt failure.error.to_string();
-                }
+                Err(failure) => (failure.error, failure.outcome, Some(tool_call.input)),
             },
-            Err(llm_err) => {
-                if attempt >= MAX_DECOMPOSE_ATTEMPTS {
-                    span.record("outcome", "llm_failed");
-                    return Err(DecomposerError::LlmFailed(Box::new(llm_err)));
-                }
-                warn!(error = %llm_err, "decompose: LLM call failed, retrying once");
-                break 'first_attempt llm_err.to_string();
-            }
+            Err(e) => (DecomposerError::LlmFailed(Box::new(e)), "llm_failed", None),
+        };
+        span.record("outcome", outcome);
+        if attempt >= MAX_DECOMPOSE_ATTEMPTS {
+            warn!(outcome, error = %error, "decompose: failed after retry; bailing");
+            return Err(error);
         }
-    };
-
-    // Prepare the single retry: re-prompt with the failure interpolated.
-    attempt += 1;
-    CallContext::begin_iteration(attempt);
-    user = assemble_user(&loader, &plan.goal, Some(&retry_err))?;
-
-    match try_llm_once(llm, &system, &user).await {
-        Ok(tool_call) => match parse_and_validate(&tool_call.input, plan, config.max_children) {
-            Ok(works) => {
-                span.record("outcome", "ok");
-                span.record("child_count", works.len());
-                info!(child_count = works.len(), attempt, "decompose: produced works");
-                Ok(works)
-            }
-            Err(failure) => {
-                span.record("outcome", failure.outcome);
-                warn!(outcome = failure.outcome, error = %failure.error, "decompose: validation failed after retry; bailing");
-                Err(failure.error)
-            }
-        },
-        Err(llm_err) => {
-            span.record("outcome", "llm_failed");
-            Err(DecomposerError::LlmFailed(Box::new(llm_err)))
-        }
+        warn!(outcome, error = %error, "decompose: failed; retrying with the reply and the error in the prompt");
+        let failed = FailedAttempt {
+            error: error.to_string(),
+            reply,
+        };
+        user = assemble_user(&loader, &goal, Some(&failed))?;
+        attempt += 1;
     }
 }
 
@@ -185,12 +156,13 @@ fn invalid_scope_path(p: &str) -> Option<&'static str> {
 }
 
 /// Pure parse + validation of one LLM tool-call input. No I/O, no LLM — the
-/// caller owns the retry. Runs the seven post-parse checks (plus the
-/// max-children bound) in the order that yields the clearest operator-facing
-/// error.
+/// caller owns the retry. Runs the post-parse checks in the order that yields
+/// the clearest operator-facing error. `items` is empty when the goal has
+/// nothing to assign.
 fn parse_and_validate(
     input: &serde_json::Value,
     plan: &Plan,
+    items: &[PlanItem],
     max_children: usize,
 ) -> Result<Vec<Work>, Box<ValidationFailure>> {
     let response: DecomposeResponse = match serde_json::from_value::<DecomposeResponse>(input.clone()) {
@@ -335,19 +307,32 @@ fn parse_and_validate(
         ));
     }
 
+    let owners = if items.is_empty() {
+        Owners {
+            works: response.children.iter().map(|_| OwnedItems::default()).collect(),
+            ..Default::default()
+        }
+    } else {
+        assign_items(items, &response).map_err(|e| ValidationFailure::boxed(e, "plan_items"))?
+    };
+
     // Build Works. AC falls back to markdown extraction if the LLM
     // didn't populate `acceptance_criteria`. The empty-AC failing title
     // is captured and the loop broken so the borrow of `response.children`
     // ends before `response` is moved into the error below.
     let mut works: Vec<Work> = Vec::with_capacity(response.children.len());
     let mut empty_ac_title: Option<String> = None;
-    for ((child, norm_title), deps) in response
+    for (((child, norm_title), deps), owned) in response
         .children
         .iter()
         .zip(normalized_titles.iter())
         .zip(resolved_deps)
+        .zip(&owners.works)
     {
-        let ac = non_empty_ac_for(child);
+        let mut ac = non_empty_ac_for(child);
+        if ac.is_empty() {
+            ac = owned.criteria.iter().map(|n| one_line(&items[n - 1].text)).collect();
+        }
         if ac.is_empty() {
             empty_ac_title = Some(child.title.clone());
             break;

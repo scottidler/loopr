@@ -582,3 +582,163 @@ async fn cut_off_reply_is_named_in_the_retry_without_its_text() {
         .expect("ok after retry");
     assert_eq!(works.len(), 1);
 }
+
+/// Five items: two goals, a command, a table and history.
+const PLAN: &str = "\
+## Goals
+
+- Skip what git ignores
+- Never rewrite a file that is skipped today
+- `otto ci` exits 0
+
+| Setting | Value |
+|---|---|
+| hidden | false |
+
+## Background
+
+It was slow in the past.
+";
+
+/// Assigns every item of `PLAN` correctly.
+fn walker_reply() -> serde_json::Value {
+    json!({
+        "children": [{
+            "title": "Walker",
+            "content": "Build the walker.",
+            "acceptance_criteria": ["assert the walker walks"],
+            "files": ["src/walker.rs"],
+            "plan_requirements": [{"items": ["1-2", "4"]}],
+            "plan_criteria": ["3"]
+        }],
+        "background": [{"items": ["5"], "reason": "history"}]
+    })
+}
+
+async fn run_plan(goal: &str, llm: &ScriptedLlm) -> Result<Vec<domain::Work>, DecomposerError> {
+    let dir = TempDir::new().expect("tempdir");
+    super::decompose(&fresh_plan(goal), dir.path(), llm, &DecomposerConfig::default()).await
+}
+
+#[tokio::test]
+async fn plan_items_reach_the_model_with_their_numbers() {
+    let llm = ScriptedLlm::new();
+    llm.queue_tool_keyed(
+        "[1] - Skip what git ignores\n[2] - Never rewrite",
+        ok(tool_call(walker_reply())),
+    );
+    assert_eq!(run_plan(PLAN, &llm).await.expect("ok").len(), 1);
+}
+
+#[tokio::test]
+async fn plan_items_left_out_twice_stop_the_decomposition() {
+    let mut reply = walker_reply();
+    reply["children"][0]["plan_requirements"] = json!([{"items": ["1", "4"]}]);
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(ok(tool_call(reply.clone())));
+    llm.queue_tool(ok(tool_call(reply)));
+    let err = run_plan(PLAN, &llm).await.expect_err("item 2 has no owner");
+    let DecomposerError::PlanItems(text) = &err else {
+        panic!("expected PlanItems, got {err:?}");
+    };
+    assert!(text.contains("neither a Work nor a `background` entry: 2."), "{text}");
+    assert!(
+        text.ends_with("\n[2] Never rewrite a file that is skipped today"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn plan_items_left_out_are_repaired_from_the_last_reply() {
+    let mut reply = walker_reply();
+    reply["background"] = json!([]);
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(ok(tool_call(reply.clone())));
+    // Taken only by a prompt that has the reply, and the error behind it.
+    let needle = format!(
+        "{reply}\n```\n\nIt was rejected:\n\nthe reply does not assign the numbered items of the Plan correctly.\n\
+         Items with neither a Work nor a `background` entry: 5."
+    );
+    llm.queue_tool_keyed(&needle, ok(tool_call(walker_reply())));
+    let works = run_plan(PLAN, &llm).await.expect("ok after retry");
+    assert_eq!(works[0].title, "Walker");
+    assert!(llm.is_empty());
+}
+
+#[tokio::test]
+async fn plan_items_are_asked_for_again_after_an_api_error() {
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(retryable_err("connection reset"));
+    llm.queue_tool_keyed("Your last reply", retryable_err("there was no last reply"));
+    llm.queue_tool_keyed(
+        "## Previous Attempt Failed\n\nLLM call failed: ",
+        ok(tool_call(walker_reply())),
+    );
+    let works = run_plan(PLAN, &llm).await.expect("ok after retry");
+    assert_eq!(works.len(), 1);
+}
+
+#[tokio::test]
+async fn plan_items_can_be_the_only_criteria_of_a_work() {
+    let mut reply = walker_reply();
+    reply["children"][0]["acceptance_criteria"] = json!([]);
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(ok(tool_call(reply)));
+    let works = run_plan(PLAN, &llm).await.expect("ok");
+    let criteria: Vec<&str> = works[0].acceptance_criteria.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(criteria, ["`otto ci` exits 0"]);
+}
+
+#[tokio::test]
+async fn plan_items_missing_by_the_hundred_are_all_named_in_the_retry() {
+    // Every second one of 600 is missing, so no two of them make a range.
+    let goal: String = (1..=600).map(|n| format!("- demand number {n}\n")).collect();
+    let owned: Vec<String> = (1..=600).step_by(2).map(|n| n.to_string()).collect();
+    let missing: Vec<String> = (2..=600).step_by(2).map(|n| n.to_string()).collect();
+    assert_eq!(missing.len(), 300);
+    let mut reply = walker_reply();
+    reply["children"][0]["plan_criteria"] = json!([]);
+    reply["children"][0]["plan_requirements"] = json!([{"items": owned}]);
+    reply["background"] = json!([]);
+    let mut repaired = reply.clone();
+    repaired["children"][0]["plan_requirements"] = json!([{"items": ["1-600"]}]);
+
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(ok(tool_call(reply)));
+    // The list, and the quotes of the first ones behind it.
+    let needle = format!(
+        "entry: {}.\n[2] demand number 2\n[4] demand number 4\n",
+        missing.join(", ")
+    );
+    llm.queue_tool_keyed(&needle, ok(tool_call(repaired)));
+    assert_eq!(run_plan(&goal, &llm).await.expect("ok after retry").len(), 1);
+}
+
+#[tokio::test]
+async fn plan_items_are_not_asked_for_when_there_is_one() {
+    let llm = ScriptedLlm::new();
+    llm.queue_tool_keyed("[1]", retryable_err("the only item has a number"));
+    llm.queue_tool(ok(child_with_content("aaa")));
+    assert_eq!(run_plan("- build a CLI", &llm).await.expect("ok").len(), 1);
+    assert_eq!(llm.remaining(), (1, 0), "the first try must pass");
+}
+
+#[tokio::test]
+async fn plan_items_are_asked_for_despite_an_old_copy_of_the_prompts() {
+    let dir = TempDir::new().expect("tempdir");
+    let copies = dir.path().join(".loopr/prompts/decompose/work");
+    std::fs::create_dir_all(&copies).expect("dirs");
+    std::fs::write(copies.join("system.pmt"), "OLD RULES {{tree}}").expect("write");
+    std::fs::write(copies.join("user.pmt"), "OLD PLAN {{goal}}").expect("write");
+    let llm = ScriptedLlm::new();
+    llm.queue_tool_keyed("OLD RULES", retryable_err("the old copy was read"));
+    llm.queue_tool_keyed("OLD PLAN", retryable_err("the old copy was read"));
+    llm.queue_tool_keyed(
+        "Every numbered item goes to each Work that must meet it",
+        ok(tool_call(walker_reply())),
+    );
+    let works = super::decompose(&fresh_plan(PLAN), dir.path(), &llm, &DecomposerConfig::default())
+        .await
+        .expect("ok");
+    assert_eq!(works.len(), 1);
+}

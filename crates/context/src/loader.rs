@@ -35,24 +35,40 @@ pub fn baked_prompts() -> &'static Dir<'static> {
     &BAKED_PROMPTS
 }
 
-/// Prompt files of earlier versions, which described another protocol. `loopr
-/// init` copies prompts into the target and that copy wins, so the new ones got
-/// new names. A copy of an old one is not read.
-const RETIRED_PROMPTS: [&str; 3] = [
-    "agents/implementer/system.pmt",
-    "agents/implementer/user.pmt",
-    "partials/tools-list.pmt",
+/// Prompt files of earlier versions, which described another protocol, each
+/// with the file that took its place. `loopr init` copies prompts into the
+/// target and that copy wins, so the new ones got new names. A copy of an old
+/// one is not read.
+const RETIRED_PROMPTS: [(&str, Option<&str>); 5] = [
+    ("agents/implementer/system.pmt", Some("agents/implementer/rules.pmt")),
+    ("agents/implementer/user.pmt", Some("agents/implementer/work.pmt")),
+    ("partials/tools-list.pmt", None),
+    ("decompose/work/system.pmt", Some("decompose/work/rules.pmt")),
+    ("decompose/work/user.pmt", Some("decompose/work/plan.pmt")),
 ];
+
+/// A file in an override layer that is no longer read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetiredPrompt {
+    pub path: PathBuf,
+    /// The prompt that is read now. `None` when nothing took its place.
+    pub replaced_by: Option<&'static str>,
+}
 
 /// The files in the override layers of `target` that are no longer read, for a
 /// warning: a change that someone made there has no effect.
-pub fn retired_prompts(target: &Path) -> Vec<PathBuf> {
+pub fn retired_prompts(target: &Path) -> Vec<RetiredPrompt> {
     let (target_root, user_root) = override_roots(target);
     [Some(target_root), user_root]
         .into_iter()
         .flatten()
-        .flat_map(|root| RETIRED_PROMPTS.map(|name| root.join(name)))
-        .filter(|path| path.is_file())
+        .flat_map(|root| {
+            RETIRED_PROMPTS.map(|(name, replaced_by)| RetiredPrompt {
+                path: root.join(name),
+                replaced_by,
+            })
+        })
+        .filter(|prompt| prompt.path.is_file())
         .collect()
 }
 
@@ -218,7 +234,8 @@ fn template_name_from_path(path: &Path) -> Option<String> {
         return None;
     }
     let name = path.to_string_lossy().replace('\\', "/");
-    (!RETIRED_PROMPTS.contains(&name.as_str())).then_some(name)
+    let is_retired = RETIRED_PROMPTS.iter().any(|(retired, _)| *retired == name);
+    (!is_retired).then_some(name)
 }
 
 fn register_one(registry: &mut Handlebars<'static>, name: &str, source: &str) -> Result<(), PromptError> {

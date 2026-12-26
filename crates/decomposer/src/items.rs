@@ -122,6 +122,20 @@ pub fn plan_items(plan: &str) -> Vec<PlanItem> {
     items
 }
 
+/// The plan with `[N]` in front of each item, in its place.
+pub(crate) fn number_items(plan: &str, items: &[PlanItem]) -> String {
+    let mut starts = items.iter().peekable();
+    let lines = plan.lines().enumerate().map(|(index, line)| {
+        let Some(item) = starts.next_if(|i| *i.lines.start() == index + 1) else {
+            return line.to_string();
+        };
+        let content = line.trim_start();
+        let indent = &line[..line.len() - content.len()];
+        format!("{indent}[{}] {content}", item.number)
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 fn push_item(items: &mut Vec<PlanItem>, kind: ItemKind, block: &Block, headings: &[Heading], context: Vec<String>) {
     items.push(PlanItem {
         number: items.len() + 1,

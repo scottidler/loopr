@@ -1,4 +1,4 @@
-use super::{ItemKind, PlanItem, plan_items};
+use super::{ItemKind, PlanItem, number_items, plan_items};
 
 const FIXTURE: &str = include_str!("../../tests/fixtures/whitespace-goal.md");
 
@@ -236,4 +236,24 @@ fn plan_items_take_a_one_sentence_goal_as_one_item() {
 fn plan_items_drop_only_lines_without_words() {
     assert_eq!(texts("- a\n---\n* * *\n-\n1.\n- [ ]\n##\n\n- b"), ["a", "b"]);
     assert_eq!(texts("\n  \n"), [""; 0]);
+}
+
+#[test]
+fn plan_items_get_their_number_in_their_place() {
+    let plan = "# Head\n\nText that\nwraps.\n\n- one\n  - two\n1. three\n\nLead-in:\n\n```sh\n- no item\n```\n";
+    let numbered = "# Head\n\n[1] Text that\nwraps.\n\n[2] - one\n  [3] - two\n[4] 1. three\n\nLead-in:\n\n[5] ```sh\n- no item\n```";
+    assert_eq!(number_items(plan, &plan_items(plan)), numbered);
+}
+
+#[test]
+fn plan_items_of_the_whitespace_plan_are_all_numbered() {
+    let items = plan_items(FIXTURE);
+    let numbered = number_items(FIXTURE, &items);
+    for item in &items {
+        let first_line = item.text.lines().next().unwrap();
+        let mark = format!("[{}] ", item.number);
+        let line = numbered.lines().nth(item.lines.start() - 1).unwrap().trim_start();
+        assert!(line.starts_with(&mark) && line.contains(first_line), "{line}");
+    }
+    assert!(numbered.contains("] - Never scan or rewrite a file that today's walk skips (subset)\n"));
 }

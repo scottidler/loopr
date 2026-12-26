@@ -111,6 +111,11 @@ pub enum DecomposerError {
         why: &'static str,
     },
 
+    /// The reply left out an item of the plan, or assigned one wrongly. The
+    /// text names every fault, the missing item numbers first.
+    #[error("{0}")]
+    PlanItems(String),
+
     /// Failure constructing or rendering a `.pmt` template via the
     /// `context::PromptLoader`. Surfaces e.g. a malformed override
     /// `.pmt` file in `<target>/.loopr/prompts/`, or a missing

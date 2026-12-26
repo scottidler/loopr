@@ -8,7 +8,10 @@ Goal into validated Plan into Spec/Phase/Work DAG. The middle-end of the pipelin
 - `fn decompose(plan: &Plan, ctx: &mut Context) -> Result<WorkDag>`: Plan to typed Work DAG
 - `DecomposeStrategy` trait and impls (e.g. `BriefDecompose`, `FullDecompose`), selected by config name
 - Dependency resolution and cycle detection on the produced DAG
-- Decomposition-specific prompts under `src/prompts/`
+- The plan's items (`items.rs`): the goal is split into numbered items, and the model sees each number in its place in the plan.
+- Their owners (`owners.rs`): the model assigns every item to a Work, as `plan_requirements` or `plan_criteria`, or to `background` with a reason. `assign_items` rejects a reply that leaves one out. Whether an item went to the right Work is not checked. A goal with one item has nothing to assign, so its item gets no number and the check is skipped.
+- The one retry shows the model its rejected reply and every fault at once. The error names the missing numbers first, because it is cut at `RETRY_ERROR_MAX_BYTES`.
+- The decomposer's prompts, `decompose/work/rules.pmt` and `plan.pmt`. The files live in `context`; `prompt.rs` renders them.
 - This crate's own `Config` struct
 
 ## Out of scope
@@ -31,13 +34,15 @@ Output of this crate is a `WorkDag` that downstream stages can consume without r
 - `collect_workspace_tree` — `target`, post-record `tree_chars`.
 - `assemble_system` — `tree_chars`.
 - `assemble_user` — `goal_len`, `retry`.
+- `plan_items` — `plan_len`.
+- `assign_items` — `item_count`.
 - `resolve_deps` — `child_count`, `title_count`.
 
 Cycle detection moved out of this crate to `domain::WorkGraph::from_edges` (re-keyed from titles to `WorkId`); the former `cycles.rs` is now `resolve.rs`, holding only `resolve_deps` + `normalize`. The `node_count`/`err` span lives on `WorkGraph::detect_cycle` in `domain`. See `docs/design/2026-05-31-workgraph-consolidation.md`.
 
 Acceptance test: `tests/instrumentation.rs::decomposer_smoke_spans_decompose` drives one happy-path decomposition and asserts the outer span carries plan_id/goal_len/child_count/outcome and the helpers all fired.
 
-**Visibility (2026-05-09 sweep).** Inner helpers (`collect_workspace_tree`, `resolve_deps`, `assemble_system`, `assemble_user`, `try_llm_once`) each emit a `debug!` on their success path so the span ancestry lands on a real `events.log` line (Phase 4 of `docs/design/2026-05-09-comprehensive-telemetry.md`). Operator grep patterns: [`docs/telemetry-grep-cookbook.md`](../../docs/telemetry-grep-cookbook.md).
+**Visibility (2026-05-09 sweep).** Inner helpers (`collect_workspace_tree`, `resolve_deps`, `plan_items`, `assign_items`, `assemble_system`, `assemble_user`, `try_llm_once`) each emit a `debug!` on their success path so the span ancestry lands on a real `events.log` line (Phase 4 of `docs/design/2026-05-09-comprehensive-telemetry.md`). Operator grep patterns: [`docs/telemetry-grep-cookbook.md`](../../docs/telemetry-grep-cookbook.md).
 
 ## See also
 

@@ -2,10 +2,8 @@
 //! `DecomposeResponse` shapes the LLM's tool-use input deserializes
 //! into.
 //!
-//! The schema shape matches v3's `decomposition_tool_schema` verbatim
-//! (v3 `decomposer.rs:197-236`): `children` array with per-item
-//! `{title, content, dependencies, acceptance_criteria}`; only `title`
-//! and `content` are required per-item.
+//! The plan's items are named by number and range, because one entry per item
+//! would cost several times the output tokens. `owners` checks them.
 
 use serde::Deserialize;
 use serde_json::json;
@@ -33,16 +31,48 @@ pub(crate) struct DecomposeChild {
     /// than a generic deserialize failure.
     #[serde(default)]
     pub files: Vec<String>,
+    #[serde(default)]
+    pub plan_requirements: Vec<RequirementEntry>,
+    /// Numbers and ranges, such as "21-24".
+    #[serde(default)]
+    pub plan_criteria: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RequirementEntry {
+    /// Numbers and ranges, such as "21-24".
+    #[serde(default)]
+    pub items: Vec<String>,
+    /// Which part of the items this Work builds.
+    #[serde(default)]
+    pub part: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct BackgroundEntry {
+    /// Numbers and ranges, such as "21-24".
+    #[serde(default)]
+    pub items: Vec<String>,
+    #[serde(default)]
+    pub reason: String,
 }
 
 /// The top-level shape of the tool call's `input` JSON.
 #[derive(Debug, Deserialize)]
 pub(crate) struct DecomposeResponse {
     pub children: Vec<DecomposeChild>,
+    /// The items that no Work owns.
+    #[serde(default)]
+    pub background: Vec<BackgroundEntry>,
 }
 
 /// Build the `submit_decomposition` tool schema.
 pub(crate) fn submit_decomposition_schema() -> ToolSchema {
+    let item_numbers = json!({
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Item numbers of the Plan and ranges of them, such as [\"21-24\", \"60\"]"
+    });
     ToolSchema {
         name: "submit_decomposition".to_string(),
         description: "Submit the decomposed child Works. Call this exactly once with all children.".to_string(),
@@ -77,9 +107,44 @@ pub(crate) fn submit_decomposition_schema() -> ToolSchema {
                                 "type": "array",
                                 "items": {"type": "string"},
                                 "description": "Files this Work will create or modify (paths relative to repo root). REQUIRED and non-empty: the implementer's commit is restricted to these paths and a bundle touching any path outside them is rejected at propose time. A directory prefix (trailing slash, e.g. `src/foo/`) scopes everything under it."
+                            },
+                            "plan_requirements": {
+                                "type": "array",
+                                "description": "The items of the Plan that this Work must meet, except those in plan_criteria",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "items": item_numbers,
+                                        "part": {
+                                            "type": "string",
+                                            "description": "One line: which part of these items this Work builds. Required when another Work owns one of them too; \"all of it\" is a valid part."
+                                        }
+                                    },
+                                    "required": ["items"]
+                                }
+                            },
+                            "plan_criteria": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "The items of the Plan that are acceptance criteria of this Work: numbers and ranges, such as [\"21-24\", \"60\"]. Never a table, a quote or a fenced block."
                             }
                         },
                         "required": ["title", "content", "files"]
+                    }
+                },
+                "background": {
+                    "type": "array",
+                    "description": "The items of the Plan that no Work owns, each with the reason",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "items": item_numbers,
+                            "reason": {
+                                "type": "string",
+                                "description": "One line: why nothing has to be built or checked for these items"
+                            }
+                        },
+                        "required": ["items", "reason"]
                     }
                 }
             },
@@ -87,3 +152,6 @@ pub(crate) fn submit_decomposition_schema() -> ToolSchema {
         }),
     }
 }
+
+#[cfg(test)]
+mod tests;

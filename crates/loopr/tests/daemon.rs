@@ -642,23 +642,28 @@ fn daemon_logged_debug(target: &Path) -> bool {
 /// `loopr init` of an earlier version put its prompts there.
 #[test]
 fn old_prompt_files_are_named_in_a_warning_at_daemon_start() {
-    for (name, warns) in [("system.pmt", true), ("rules.pmt", false)] {
+    for (name, replaced_by) in [
+        ("agents/implementer/system.pmt", Some("agents/implementer/rules.pmt")),
+        ("agents/implementer/rules.pmt", None),
+        ("decompose/work/system.pmt", Some("decompose/work/rules.pmt")),
+        ("decompose/work/user.pmt", Some("decompose/work/plan.pmt")),
+    ] {
         let td = TempDir::new().unwrap();
         let _stop = DaemonAutoStop::for_target(td.path());
-        let prompt = td.path().join(".loopr/prompts/agents/implementer").join(name);
+        let prompt = td.path().join(".loopr/prompts").join(name);
         fs::create_dir_all(prompt.parent().unwrap()).unwrap();
-        fs::write(&prompt, "You are an Implementer agent. Answer with JSON.").unwrap();
+        fs::write(&prompt, "An old prompt.").unwrap();
         start_daemon(td.path());
         let log = daemon_log(td.path());
         stop_daemon(td.path());
 
         let warning = log
             .lines()
-            .find(|line| line.contains("these prompt files are no longer read"));
-        assert_eq!(warning.is_some(), warns, "{name}: {log}");
-        if let Some(warning) = warning {
+            .find(|line| line.contains("this prompt file is no longer read"));
+        assert_eq!(warning.is_some(), replaced_by.is_some(), "{name}: {log}");
+        if let (Some(warning), Some(replaced_by)) = (warning, replaced_by) {
             assert!(
-                warning.contains(r#""level":"WARN""#) && warning.contains("agents/implementer/system.pmt"),
+                warning.contains(r#""level":"WARN""#) && warning.contains(name) && warning.contains(replaced_by),
                 "{warning}"
             );
         }
