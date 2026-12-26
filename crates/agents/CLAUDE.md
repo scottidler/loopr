@@ -97,6 +97,18 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 - `decide_accept` (`domain`) does not repeat this check. Never add a bypass for a test: give the fixture a recorded run or a configured check.
 - **Limit:** this proves that a cited run exists and passed, not that it is relevant to the criterion. A fake test suite is a green run too. Relevance is the reviewer's judgment.
 
+## Can a test fail
+
+`reviewer/breaks.rs` applies one edit that removes a test's behaviour to the checkout, runs the checks and puts the file back. `run_reviewer` does not call it yet.
+
+- **Order of a review:** `restore_leftover` before the checks, the checks, then `Breaks::begin`, which refuses a checkout with a leftover, then `run` once per break. A `BreaksError` says that the checkout cannot be trusted: no break counts and the Work is blocked.
+- **`Weak` is the one outcome that blocks,** so `judge` gives it for exit codes alone: every configured check ran and exited 0. Anything unknown is `Unclear`.
+- **The original bytes** are in the checkout's own git directory (`loopr-break.json`) before the edit is written. `Applied` restores them on drop too, after the run was dropped with its processes. Never add an await point between the two writes, and never apply a break in another way.
+- Each write moves the file's time by a full second. Without it cargo and Python test the old build.
+- `source.rs` refuses an edit that changes only comments or white space. In doubt it refuses: the other way a changed comment brands a good test as weak.
+- `naming.rs` reads the output for `Caught` only. A new test runner needs its failure line there and in its test.
+- `tests/recorded_breaks.rs` replays the measurement: the code, the breaks and the output of cargo are recorded.
+
 ## The paid tests of the Reviewer
 
 `tests/live_reviewer_brief.rs` and `tests/live_reviewer_plan_text.rs` replay a saved Bundle through `run_reviewer`, both with `tests/common/replay.rs`. A judge reads the word order of a refusal, because the reviewer's text is free: `judge/words.rs` is shared, `judge/symlink.rs` belongs to the second test. `judge/` is not part of the library. It lies outside `tests/`, so that `plan-bite` can break it.

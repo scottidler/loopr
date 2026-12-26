@@ -1,0 +1,301 @@
+//! Can a test fail? One edit that removes the behaviour a test is about is
+//! applied to the Bundle's checkout, the configured checks run, and the file
+//! gets its bytes back.
+//!
+//! The checkout is the one where the checks just passed, not a copy: a copied
+//! Python environment with an editable install still tests the original.
+//!
+//! - `edit.rs` decides whether an edit may be applied, `source.rs` reads the
+//!   source for it.
+//! - `applied.rs` writes the edit and undoes it, also after a kill.
+//! - `naming.rs` finds a failed test in the output of a check.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::fmt;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use tokio::time::Instant;
+use tracing::{debug, info, instrument};
+
+use crate::changes::git::{git, output};
+use crate::check::{CheckOutcome, CheckRunner};
+use crate::evidence::{OnDisk, on_disk};
+use crate::scope;
+
+use applied::Applied;
+
+mod applied;
+mod edit;
+mod naming;
+mod source;
+
+pub use applied::restore_leftover;
+
+/// An edit that should make one test fail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Break {
+    /// As the reviewer named it: a bare name, or with its module, file or suite.
+    pub test: String,
+    /// Relative to the repo.
+    pub file: String,
+    pub old: String,
+    pub new: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// A check failed and named the test.
+    Caught,
+    /// Every check passed with the behaviour removed. The one outcome that
+    /// blocks, so it reads exit codes and nothing else.
+    Weak,
+    Unclear(Unclear),
+}
+
+/// Why a break says nothing about its test. `Display` is written for the
+/// reviewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unclear {
+    /// Not applied. The text says what is wrong with the edit.
+    Refused(String),
+    /// A check failed, but not visibly in the named test: only other tests
+    /// failed, or nothing compiled.
+    NotNamed,
+    /// A check could not run, or was stopped at the time limit of its lane.
+    NoVerdict { command: String, detail: String },
+    /// The time for all breaks of a review was used up, before or during this
+    /// one.
+    OutOfTime,
+    /// More breaks than one review may run.
+    TooMany,
+}
+
+impl Unclear {
+    /// Whether a better break could have given an answer. A limit is not the
+    /// fault of the break.
+    pub fn is_about_the_break(&self) -> bool {
+        !matches!(self, Self::OutOfTime | Self::TooMany)
+    }
+}
+
+impl fmt::Display for Unclear {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(why) => write!(f, "the edit was not applied: {why}"),
+            Self::NotNamed => f.write_str("a check failed, but its output does not show the named test as failed"),
+            Self::NoVerdict { command, detail } => write!(f, "`{command}` gave no verdict: {detail}"),
+            Self::OutOfTime => f.write_str("the time limit for the breaks of one review was reached"),
+            Self::TooMany => f.write_str("the limit on breaks of one review was reached"),
+        }
+    }
+}
+
+/// What came of one break.
+#[derive(Debug, Clone)]
+pub struct Trial {
+    pub outcome: Outcome,
+    /// Empty when nothing ran, or when the run was stopped by the time limit.
+    pub checks: Vec<CheckOutcome>,
+}
+
+impl Trial {
+    fn unclear(why: Unclear) -> Self {
+        Self {
+            outcome: Outcome::Unclear(why),
+            checks: Vec::new(),
+        }
+    }
+}
+
+/// For all breaks of one review together.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Only breaks that run count, not refused ones.
+    pub max: usize,
+    /// Only the runs count, not the model's time between them.
+    pub timeout: Duration,
+}
+
+/// The checkout can no longer be trusted: no break of this review counts, and
+/// the Work is blocked, as for a check that could not run.
+#[derive(Debug, thiserror::Error)]
+pub enum BreaksError {
+    #[error("the checkout is at {found}, and the Bundle is {expected}")]
+    WrongHead { expected: String, found: String },
+    #[error("running the checks changed tracked files: {}", .0.join(", "))]
+    FilesChanged(Vec<String>),
+    #[error("{file} still has the edit of a break: {source}")]
+    NotRestored { file: String, source: io::Error },
+    /// The checks ran on the leftover of a killed review.
+    #[error("{0} is left of an earlier review: restore_leftover has to run before the checks")]
+    Leftover(PathBuf),
+    #[error("io error: {0}")]
+    Io(#[from] io::Error),
+}
+
+/// Runs the breaks of one review, one at a time.
+pub struct Breaks<'a> {
+    checkout: &'a Path,
+    commit: String,
+    runner: &'a dyn CheckRunner,
+    commands: &'a [String],
+    /// Where the original bytes wait while a break is in place.
+    store: PathBuf,
+    tracked: Tracked,
+    left: usize,
+    time_left: Duration,
+}
+
+type Tracked = BTreeMap<PathBuf, Option<OnDisk>>;
+
+impl<'a> Breaks<'a> {
+    /// Call it right after `commands` passed in `checkout`: that run is the
+    /// baseline.
+    #[instrument(level = "debug", skip_all, fields(checkout = %checkout.display(), commit), err)]
+    pub async fn begin(
+        checkout: &'a Path,
+        commit: &str,
+        runner: &'a dyn CheckRunner,
+        commands: &'a [String],
+        limits: Limits,
+    ) -> Result<Self, BreaksError> {
+        let store = applied::store(checkout).await?;
+        if store.exists() {
+            return Err(BreaksError::Leftover(store));
+        }
+        same_head(checkout, commit).await?;
+        Ok(Self {
+            checkout,
+            commit: commit.to_string(),
+            runner,
+            commands,
+            store,
+            tracked: tracked(checkout).await?,
+            left: limits.max,
+            time_left: limits.timeout,
+        })
+    }
+
+    /// Apply `brk`, run the checks, put the file back. Dropping the future
+    /// puts it back too, after the checks were killed.
+    #[instrument(level = "debug", skip_all, fields(test = %brk.test, file = %brk.file), err)]
+    pub async fn run(&mut self, brk: &Break) -> Result<Trial, BreaksError> {
+        let edit = match edit::check(self.checkout, &self.commit, brk).await? {
+            Ok(edit) => edit,
+            Err(why) => return Ok(Trial::unclear(Unclear::Refused(why))),
+        };
+        if self.left == 0 {
+            return Ok(Trial::unclear(Unclear::TooMany));
+        }
+        if self.time_left.is_zero() {
+            return Ok(Trial::unclear(Unclear::OutOfTime));
+        }
+        self.left -= 1;
+
+        let started = Instant::now();
+        let applied = Applied::write(&self.store, &self.commit, &brk.file, edit)?;
+        let checks = tokio::time::timeout(self.time_left, self.runner.run(self.checkout, self.commands)).await;
+        applied.restore().map_err(|source| BreaksError::NotRestored {
+            file: brk.file.clone(),
+            source,
+        })?;
+        self.time_left = self.time_left.saturating_sub(started.elapsed());
+        self.unchanged().await?;
+
+        let trial = match checks {
+            Ok(checks) => Trial {
+                outcome: judge(&brk.test, &checks, self.commands.len()),
+                checks,
+            },
+            Err(_) => Trial::unclear(Unclear::OutOfTime),
+        };
+        info!(outcome = ?trial.outcome, "reviewer: break done");
+        Ok(trial)
+    }
+
+    /// After every break and not only the last one, so that no later break
+    /// runs on what an earlier one changed.
+    async fn unchanged(&self) -> Result<(), BreaksError> {
+        same_head(self.checkout, &self.commit).await?;
+        let now = tracked(self.checkout).await?;
+        let paths: BTreeSet<&PathBuf> = self.tracked.keys().chain(now.keys()).collect();
+        let changed: Vec<String> = paths
+            .into_iter()
+            .filter(|path| self.tracked.get(*path) != now.get(*path))
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        debug!(
+            files = now.len(),
+            changed = changed.len(),
+            "breaks: tracked files compared"
+        );
+        if changed.is_empty() {
+            Ok(())
+        } else {
+            Err(BreaksError::FilesChanged(changed))
+        }
+    }
+}
+
+fn judge(test: &str, checks: &[CheckOutcome], expected: usize) -> Outcome {
+    if checks.iter().any(|c| c.is_red() && naming::shows_failure(c, test)) {
+        return Outcome::Caught;
+    }
+    if let Some((command, detail)) = checks
+        .iter()
+        .find_map(|c| c.environment_error.as_ref().map(|e| (&c.command, e)))
+    {
+        return Outcome::Unclear(Unclear::NoVerdict {
+            command: command.clone(),
+            detail: detail.clone(),
+        });
+    }
+    if checks.iter().any(CheckOutcome::is_red) {
+        return Outcome::Unclear(Unclear::NotNamed);
+    }
+    // Zero green checks out of zero prove nothing.
+    if checks.is_empty() || checks.len() != expected {
+        return Outcome::Unclear(Unclear::NoVerdict {
+            command: "the check runner".to_string(),
+            detail: format!("{} of {expected} checks ran", checks.len()),
+        });
+    }
+    Outcome::Weak
+}
+
+async fn same_head(checkout: &Path, commit: &str) -> Result<(), BreaksError> {
+    let raw = output(git(checkout).args(["rev-parse", "--verify", "HEAD"]), Vec::new()).await?;
+    let found = String::from_utf8_lossy(&raw).trim().to_string();
+    if found == commit {
+        return Ok(());
+    }
+    Err(BreaksError::WrongHead {
+        expected: commit.to_string(),
+        found,
+    })
+}
+
+/// Every file in the index, as it is on disk. Untracked ones are not in it.
+async fn tracked(checkout: &Path) -> io::Result<Tracked> {
+    let raw = output(git(checkout).args(["ls-files", "-c", "-z"]), Vec::new()).await?;
+    let root = checkout.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        raw.split(|b| *b == 0)
+            .filter(|p| !p.is_empty() && !scope::is_harness_store(&String::from_utf8_lossy(p)))
+            .map(|p| {
+                let path = PathBuf::from(OsStr::from_bytes(p));
+                let found = on_disk(&root.join(&path))?;
+                Ok((path, found))
+            })
+            .collect()
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+#[cfg(test)]
+mod tests;

@@ -631,3 +631,470 @@ None of the bugs had been reproduced before. Each break takes one fix out again.
   }
 ]
 ```
+
+## Phase 3: Apply a break and read the result
+### Design decisions
+- One type holds the breaks of one review: `Breaks::begin`, then `run` per break (`crates/agents/src/reviewer/breaks.rs`). The limits on number and time live in it, so they also hold when the reviewer is asked a second time.
+- Only runs count against both limits. A refused edit costs nothing, and the model's time between two runs is not the checks'.
+- Three outcomes, and `Unclear` carries its reason: `Refused`, `NotNamed`, `NoVerdict`, `OutOfTime`, `TooMany`. `is_about_the_break` tells which of them are worth asking again.
+- `Weak` needs every configured check to have run and exited 0. A runner that returns fewer results than commands gives `NoVerdict`, because zero green checks out of zero would be weak.
+- A compile error and "only other tests failed" are one reason, `NotNamed`: exit codes do not tell them apart, and the output goes back to the reviewer.
+- The bytes come back in an `Applied` guard (`breaks/applied.rs`). It has no await point between storing the original and writing the edit, and the run is dropped before it. The write goes to a temporary file that is renamed, so a kill leaves the old or the new file, never half of one.
+- `restore_leftover` is a call of its own, because it has to run before the checks of the next review. `begin` refuses a checkout that still has a leftover: its checks ran on broken code.
+- `restore_leftover` restores also when a check rewrote the edit. It drops the leftover when the checkout is at another commit and the file does not hold the edit.
+- "Comment or white space only" compares the whole file before and after without its comments (`breaks/source.rs`), so an edit inside a comment block or a string is judged right. Python's indentation is code, a docstring is not. In files of other languages only whole-line `#` and `//` comments are known.
+- `caught` reads the whole output when the inline one was cut (`breaks/naming.rs`). It knows the lines of cargo, nextest, pytest, unittest, go, jest, vitest, mocha, node and bun.
+- `conftest.py` counts as a test file, in addition to the patterns of `plan-bite`.
+### Deviations
+- The original bytes are in the checkout's own git directory, not in a file beside the checkout: `worktree` has no sibling layout, no check sees them there, `git clean` does not reach them, and git removes them with the worktree.
+- `HEAD` and the tracked files are compared after every break, not only after the last: the step stops earlier, and no break runs on what an earlier one changed.
+- `old` is also refused in an item under `#[test]` or `#[cfg(test)]` that is not a module, and in a file with `#![cfg(test)]`.
+### Tradeoffs
+- A small lexer for five languages vs a parser per language: no new crate, and an edit that it judges wrong is refused in the usual case. Known gap: a comment behind an unclosed apostrophe in JSX text on the same line counts as code.
+- Two tests with the same name in different modules are not told apart. Such a break can be `caught` by the other one. It never makes a test weak.
+### The recorded replies
+- Code: the first Work of the fourth `whitespace` run, commit `da11bdb`. Its files are the fixtures in `tests/fixtures/reviewer-plan-text/recorded/`.
+- Made by hand on 2026-12-26 with a throwaway test, which is not committed: `Breaks` and the `ProductionCheckRunner` ran all 90 recorded breaks in clones of the recorded target, with the script of the measurement (`cargo test --lib --bins --tests --no-fail-fast`, no network). `tests/fixtures/reviewer-breaks/` has the 18 of `reviewer-3` and `author-4`, each with exit code and uncut output. These two were chosen because together they have every outcome of the measurement.
+- 89 of 90 agree with `scored.json`: 55 caught, 27 weak, 7 not named (5 other tests, 2 no compile).
+- 1 differs: `author-4`, `non_git_dir_scans_everything`. Its edit changes only comments. The measurement ran it and saw green, and this step refuses it, as the plan asks.
+### Open questions
+- A break in `Cargo.toml` can make cargo rewrite the tracked `Cargo.lock`. By the plan's rule that blocks the Work, although the reviewer's edit caused it. Should manifests be refused as `file`?
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a named failure is not looked for",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "if checks.iter().any(|c| c.is_red() && naming::shows_failure(c, test)) {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_failed_check_that_names_the_test_is_caught",
+      "one_red_check_among_green_ones_is_not_weak"
+    ]
+  },
+  {
+    "break": "the recorded failures are not read",
+    "file": "crates/agents/src/reviewer/breaks/naming.rs",
+    "old": "&[\"FAILED\", \"FAIL\", \"ERROR\"]",
+    "new": "&[\"FAIL\", \"ERROR\"]",
+    "run": "cargo test -p agents --test recorded_breaks",
+    "tests": [
+      "the_breaks_of_a_reviewer_get_the_measured_outcomes",
+      "the_breaks_of_an_author_get_the_measured_outcomes"
+    ]
+  },
+  {
+    "break": "green checks are not weak",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "    Outcome::Weak\n}",
+    "new": "    Outcome::Caught\n}",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "green_checks_are_weak_whatever_they_print",
+      "only_breaks_that_run_count_against_the_limit",
+      "a_test_file"
+    ]
+  },
+  {
+    "break": "any other failure is weak",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "return Outcome::Unclear(Unclear::NotNamed);",
+    "new": "return Outcome::Weak;",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_build_that_fails_is_unclear",
+      "a_failure_of_other_tests_only_is_unclear"
+    ]
+  },
+  {
+    "break": "missing checks count as green",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "if checks.is_empty() || checks.len() != expected {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "checks_that_did_not_all_run_are_unclear"
+    ]
+  },
+  {
+    "break": "a check without a verdict counts as green",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": ".find_map(|c| c.environment_error.as_ref().map(",
+    "new": "\n        .find_map(|c| c.environment_error.as_ref().filter(|_| false).map(",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_check_without_a_verdict_is_unclear"
+    ]
+  },
+  {
+    "break": "the time of a run is not subtracted",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "self.time_left = self.time_left.saturating_sub(started.elapsed());",
+    "new": "let _ = started;",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "the_time_limit_stops_the_run_and_every_later_one"
+    ]
+  },
+  {
+    "break": "a limit counts as a fault of the break",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "Self::OutOfTime | Self::TooMany)",
+    "new": "Self::TooMany)",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_limit_is_not_about_the_break"
+    ]
+  },
+  {
+    "break": "the original is not written back",
+    "file": "crates/agents/src/reviewer/breaks/applied.rs",
+    "old": "replace(&self.path, &self.original, &self.permissions, self.broken_at)?;",
+    "new": "",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "every_file_has_its_old_bytes_and_mode_after_every_outcome",
+      "the_old_bytes_come_back_when_a_check_rewrote_or_deleted_the_file",
+      "a_dropped_task_leaves_the_old_bytes"
+    ]
+  },
+  {
+    "break": "a dropped break stays in place",
+    "file": "crates/agents/src/reviewer/breaks/applied.rs",
+    "old": "if let Err(e) = self.put_back() {",
+    "new": "if let Err(e) = io::Result::Ok(()) {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_dropped_task_leaves_the_old_bytes"
+    ]
+  },
+  {
+    "break": "the restore writes through a symlinked folder",
+    "file": "crates/agents/src/reviewer/breaks/applied.rs",
+    "old": "if folder.canonicalize()? != folder {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_folder_swapped_for_a_symlink_is_not_written_through"
+    ]
+  },
+  {
+    "break": "the time stamp is the clock's",
+    "file": "crates/agents/src/reviewer/breaks/applied.rs",
+    "old": "SystemTime::now().max(had.max(floor) + STEP)",
+    "new": "SystemTime::now()",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "the_time_stamp_moves_by_a_second_each_way"
+    ]
+  },
+  {
+    "break": "the original is stored in the checkout",
+    "file": "crates/agents/src/reviewer/breaks/applied.rs",
+    "old": "Ok(Path::new(dir.trim_end_matches('\\n')).join(STORE))",
+    "new": "let _ = dir;\n    Ok(checkout.join(STORE))",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_check_sees_one_changed_file_and_nothing_else"
+    ]
+  },
+  {
+    "break": "all worktrees share one stored original",
+    "file": "crates/agents/src/reviewer/breaks/applied.rs",
+    "old": "\"--absolute-git-dir\"",
+    "new": "\"--path-format=absolute\", \"--git-common-dir\"",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "each_worktree_has_its_own_leftover"
+    ]
+  },
+  {
+    "break": "breaks start on a leftover",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "if store.exists() {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "the_leftover_of_a_killed_run_is_restored"
+    ]
+  },
+  {
+    "break": "only the untouched edit is restored",
+    "file": "crates/agents/src/reviewer/breaks/applied.rs",
+    "old": "if now.as_deref() != Some(stored.original.as_bytes()) {",
+    "new": "if is_broken {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_leftover_that_a_check_rewrote_is_restored"
+    ]
+  },
+  {
+    "break": "a leftover overwrites another commit",
+    "file": "crates/agents/src/reviewer/breaks/applied.rs",
+    "old": "if !is_broken {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_leftover_of_another_commit_is_dropped"
+    ]
+  },
+  {
+    "break": "the commit of the checkout is not compared",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "if found == commit {",
+    "new": "if true {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_checkout_at_another_commit_stops_the_step",
+      "a_head_that_moved_during_a_run_stops_the_step"
+    ]
+  },
+  {
+    "break": "changed tracked files are ignored",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "if changed.is_empty() {",
+    "new": "if true {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_changed_tracked_file_stops_the_step_and_is_named"
+    ]
+  },
+  {
+    "break": "any path is taken",
+    "file": "crates/agents/src/reviewer/breaks/edit.rs",
+    "old": "if !is_plain(file) {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_path_that_leaves_the_repo"
+    ]
+  },
+  {
+    "break": "files of loopr are taken",
+    "file": "crates/agents/src/reviewer/breaks/edit.rs",
+    "old": "if file.starts_with(\".loopr/\") {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_file_of_loopr"
+    ]
+  },
+  {
+    "break": "test files are taken",
+    "file": "crates/agents/src/reviewer/breaks/edit.rs",
+    "old": "if is_test_file(file) {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_test_file"
+    ]
+  },
+  {
+    "break": "a file without an entry in the commit goes on",
+    "file": "crates/agents/src/reviewer/breaks/edit.rs",
+    "old": "if entry.is_empty() {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "an_untracked_file",
+      "a_file_outside_through_a_symlink"
+    ]
+  },
+  {
+    "break": "the kind of the entry is not read",
+    "file": "crates/agents/src/reviewer/breaks/edit.rs",
+    "old": "if !(entry.starts_with(\"100644 \") || entry.starts_with(\"100755 \")) {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_tracked_symlink_or_folder"
+    ]
+  },
+  {
+    "break": "a folder on disk may be a symlink",
+    "file": "crates/agents/src/reviewer/breaks/edit.rs",
+    "old": "path.canonicalize().is_ok_and(|real| real == path)",
+    "new": "true",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_file_outside_through_a_symlink"
+    ]
+  },
+  {
+    "break": "bytes that are no text are taken",
+    "file": "crates/agents/src/reviewer/breaks/edit.rs",
+    "old": "let Ok(original) = String::from_utf8(std::fs::read(&path)?) else {",
+    "new": "let Ok::<_, ()>(original) = Ok(String::from_utf8_lossy(&std::fs::read(&path)?).into_owned()) else {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_file_that_is_not_text"
+    ]
+  },
+  {
+    "break": "an empty old text is taken",
+    "file": "crates/agents/src/reviewer/breaks/edit.rs",
+    "old": "if old.is_empty() {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "an_old_text_that_is_not_there_or_empty"
+    ]
+  },
+  {
+    "break": "the first of two places is taken",
+    "file": "crates/agents/src/reviewer/breaks/edit.rs",
+    "old": "if original[next..].contains(old.as_str()) {",
+    "new": "if next == 0 {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "an_old_text_that_stands_there_twice"
+    ]
+  },
+  {
+    "break": "test code in a source file is taken",
+    "file": "crates/agents/src/reviewer/breaks/edit.rs",
+    "old": "&& in_rust_test_code(original, at..end)",
+    "new": "&& in_rust_test_code(original, at..end) && false",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "an_edit_of_the_tests_in_a_source_file"
+    ]
+  },
+  {
+    "break": "an edit of comments is taken",
+    "file": "crates/agents/src/reviewer/breaks/edit.rs",
+    "old": "if same_code(language, original, &broken) {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "an_edit_of_comments_or_white_space"
+    ]
+  },
+  {
+    "break": "the edit of comments in the recorded reply runs",
+    "file": "crates/agents/src/reviewer/breaks/edit.rs",
+    "old": "if same_code(language, original, &broken) {",
+    "new": "if false {",
+    "run": "cargo test -p agents --test recorded_breaks",
+    "tests": [
+      "the_breaks_of_an_author_get_the_measured_outcomes"
+    ]
+  },
+  {
+    "break": "block comments do not nest in Rust",
+    "file": "crates/agents/src/reviewer/breaks/source.rs",
+    "old": "block_comment_end(bytes, at, language == Language::Rust)",
+    "new": "block_comment_end(bytes, at, false)",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "rust_comments_and_white_space_are_no_code"
+    ]
+  },
+  {
+    "break": "a docstring is code",
+    "file": "crates/agents/src/reviewer/breaks/source.rs",
+    "old": "let is_docstring = self.has_literal",
+    "new": "let is_docstring = false",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "python_comments_and_docstrings_are_no_code_but_indentation_is"
+    ]
+  },
+  {
+    "break": "Go's raw strings are not known",
+    "file": "crates/agents/src/reviewer/breaks/source.rs",
+    "old": "(Language::Go, b'`') => find(bytes, at + 1, b\"`\", false),",
+    "new": "",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "go_comments_and_white_space_are_no_code"
+    ]
+  },
+  {
+    "break": "a regex is not known",
+    "file": "crates/agents/src/reviewer/breaks/source.rs",
+    "old": "if regex_can_start(bytes, at) =>",
+    "new": "if false && regex_can_start(bytes, at) =>",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "javascript_and_typescript_comments_and_white_space_are_no_code"
+    ]
+  },
+  {
+    "break": "a # comment of another language is code",
+    "file": "crates/agents/src/reviewer/breaks/source.rs",
+    "old": "l.is_empty() || l.starts_with('#')",
+    "new": "l.is_empty()",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "other_files_know_whole_line_comments_only"
+    ]
+  },
+  {
+    "break": "an attribute without its end panics",
+    "file": "crates/agents/src/reviewer/breaks/source.rs",
+    "old": "code.get(open + 1..end - 1)?",
+    "new": "&code[open + 1..end - 1]",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "broken_source_is_read_to_its_end"
+    ]
+  },
+  {
+    "break": "cfg(test) is not known",
+    "file": "crates/agents/src/reviewer/breaks/source.rs",
+    "old": ".any(|word| word == \"test\")",
+    "new": ".any(|word| word == \"tests\")",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "code_under_a_test_attribute_is_test_code"
+    ]
+  },
+  {
+    "break": "everything after a test attribute is test code",
+    "file": "crates/agents/src/reviewer/breaks/source.rs",
+    "old": "(inner || edit.start < item_end(&code, end))",
+    "new": "(inner || edit.start < item_end(&code, end).max(code.len()))",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "code_beside_a_test_attribute_is_not_test_code"
+    ]
+  },
+  {
+    "break": "lines with FAILED are not read",
+    "file": "crates/agents/src/reviewer/breaks/naming.rs",
+    "old": "&[\"FAILED\", \"FAIL\", \"ERROR\"]",
+    "new": "&[\"FAIL\", \"ERROR\"]",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "the_failure_line_of_each_runner_is_read"
+    ]
+  },
+  {
+    "break": "the end of a longer name counts",
+    "file": "crates/agents/src/reviewer/breaks/naming.rs",
+    "old": "!before.ends_with(is_word) && ends_a_name(after)",
+    "new": "ends_a_name(after)",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_line_about_something_else_is_no_failure_of_the_test"
+    ]
+  },
+  {
+    "break": "only the short output is read",
+    "file": "crates/agents/src/reviewer/breaks/naming.rs",
+    "old": ".and_then(|path| std::fs::read(path).ok())",
+    "new": ".and_then(|_| None::<Vec<u8>>)",
+    "run": "cargo test -p agents --lib reviewer::breaks",
+    "tests": [
+      "a_cut_output_is_read_in_full"
+    ]
+  },
+  {
+    "unproven": "hidden_is_skipped",
+    "reason": "not a test: it is sample source in a string constant of breaks/tests.rs, which the tests write to a file"
+  }
+]
+```

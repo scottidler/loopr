@@ -49,6 +49,7 @@ use crate::check::{CheckOutcome, CheckRunner};
 use crate::config::ReviewerConfig;
 use crate::reply::{self, Reply, ask_again, cut_off};
 
+pub mod breaks;
 mod citation;
 mod redact;
 
