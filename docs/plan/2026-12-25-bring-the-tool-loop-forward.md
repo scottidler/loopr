@@ -2,7 +2,7 @@
 
 **Author:** Scott A. Idler (drafted with Claude)
 **Date:** 2026-12-25
-**Status:** In Review
+**Status:** Implemented
 **Review Passes Completed:** 5/5 (+ two panel rounds, all findings dispositioned)
 **Crates touched:** llm, tools, agents, context, telemetry, loopr
 
@@ -294,11 +294,11 @@ Steps without code, after the implementation audit. `plan-gate` checks only head
 
 ## Acceptance Criteria
 
-- [ ] `rg -l 'parse_actions|TurnLog|HistoryLimits' crates --type rust` prints nothing.
+- [x] `rg -l 'parse_actions|TurnLog|HistoryLimits' crates --type rust` prints nothing.
   - Observed on main: `rg -l 'parse_actions|TurnLog|HistoryLimits' crates --type rust` prints 17 files, 2026-12-25. Phases 5 and 6 remove them.
-- [ ] `cargo test -p agents tool_loop` passes with at least 16 tests.
+- [x] `cargo test -p agents tool_loop` passes with at least 16 tests.
   - Observed on main: `cargo test -p agents tool_loop` runs 0 tests, 2026-12-25. Phase 6 adds them.
-- [ ] `rg -l 'NotImplemented' crates --type rust` prints nothing.
+- [x] `rg -l 'NotImplemented' crates --type rust` prints nothing.
   - Observed on main: `rg -l 'NotImplemented' crates --type rust` prints 4 files, all in `crates/llm/src`, 2026-12-25. Phase 3 removes them.
 - [ ] In the trace of the next run, every implementer request has tools, apart from the summaries: `jq -r 'select(.kind=="call" and .role=="implementer" and .data.event=="request") | .data.body | select(.system | tostring | contains("context compactor") | not) | has("tools")' trace.jsonl | sort | uniq -c` prints only `true`.
   - Observed on main: `jq -r 'select(.kind=="call" and .role=="implementer" and .data.event=="request") | .data.body | select(.system | tostring | contains("context compactor") | not) | has("tools")' trace.jsonl | sort | uniq -c` prints `24 false` on run 3. Needs Phase 6 and Step B.
