@@ -3,7 +3,7 @@
 **Author:** Scott A. Idler (drafted with Claude)
 **Date:** 2026-12-25
 **Status:** In Review
-**Review Passes Completed:** 5/5 (+ one panel round, all findings dispositioned)
+**Review Passes Completed:** 5/5 (+ two panel rounds, all findings dispositioned)
 **Crates touched:** llm, tools, agents, context, telemetry, loopr
 
 ## Summary
@@ -94,7 +94,7 @@ A retry starts a new conversation with the last attempt's edits in place, as tod
 **Reply size**
 
 - `MAX_REPLY_TOKENS` was 21,333 because replies were not streamed. It rises to 64,000, the lowest maximum of the models in the tiers (Haiku 4.5; Sonnet 4.6 and Opus 4.7 allow 128,000).
-- The default of `llm.max-tokens` rises from 20,000 to 32,000.
+- The default of `llm.max-tokens` stays at 20,000, see "Starting values".
 
 **Prompt cache**
 
@@ -113,6 +113,7 @@ A retry starts a new conversation with the last attempt's edits in place, as tod
   - All three read `git ls-files -co --exclude-standard -z` through the Local lane, so ignored files and `.git` never show up. They drop `.loopr` and files that are gone from the disk. Paths go through `resolve`.
   - The Local lane cuts output at 32,000 bytes. When it did, the tool reads the whole list from the file that the lane saved. A `git` that failed is an error, never a short list.
   - At most 1,000 entries, with a count of the rest.
+- **Long output keeps its end.** `truncate_inline` in `tools/src/spawn.rs` keeps the first 32,000 bytes of a command's output, so a long `cargo test` loses the failures at its end. It will keep the first and the last half, with the marker between them. The run evidence for the reviewer gets the true end that way too.
 - **Ending tools:** `propose_bundle`, `done`, `need_help`. `commit_changes` is a tool too, but does not end the attempt. Today all four are typed actions. `dispatch.rs` keeps the code behind them, and `AgentAction` stays the type between the loop and it.
 - **Not ported:**
   - `fetch`, `search`: a builder could read a published solution, and web text is untrusted.
@@ -138,7 +139,7 @@ A retry starts a new conversation with the last attempt's edits in place, as tod
 - **Failure:** a tool that fails, an unknown tool, and input that is not valid JSON or does not fit all come back as a result with `is_error`. The separate correction request goes away. So a refused `propose_bundle` or `done` tells the model why, and the attempt goes on.
 - **Cut-off reply:** finished requests run. If the last block is a tool request, it is dropped, because its input can be incomplete and still parse. The next user message names the dropped tool and the limit, and asks for smaller steps. The fourth cut-off reply in a row ends the attempt, and the reason names the limit.
 - **Nothing left of a reply** (it was empty, or only the dropped request): no assistant message is added. The text goes to the end of the last user message.
-- **Rounds where every tool failed:** after three in a row, the model is told to change its approach. The fifth in a row ends the attempt, and the reason names the last error. Five is today's `max-parse-failures`.
+- **Rounds where every tool failed:** after three in a row, the model is told to change its approach. The fifth in a row ends the attempt, and the reason names the last error. Five is today's `max-parse-failures`. A command that ran and exited with an error, such as a red test, is not a failed tool, and a round without tools does not count. The Lifeguard still ends the attempt at the third identical action in a row.
 - **Stop without an ending tool:** one reminder. After a second stop in a row, force-propose as today.
 - **Refusal:** ends the attempt with that reason.
 - **Result size:** at most `max-result-chars` for one result, default 50,000, and `max-round-chars` for all results of a round, default 100,000 (today's `latest-turn-chars`). `fair_shares` in `context` splits the second one, as today. The start and the end stay, with a marker that says what is missing and how to read it. That code exists in `context/src/implementer/history.rs`.
@@ -150,7 +151,7 @@ A retry starts a new conversation with the last attempt's edits in place, as tod
 
 **Long conversations**
 
-- Trigger: the last reply reports more than `compact-at-tokens` of input, cached ones included. Default 150,000 (v4's value). A reply that ended with `ContextFull` triggers it too.
+- Trigger: the last reply reports more than `compact-at-tokens` of input. That is the sum of uncached tokens, cache writes and cache reads. `Spend.input_tokens` holds only the first. Default 150,000 (v4's value). A reply that ended with `ContextFull` triggers it too.
 - The implementer's model summarizes the older messages, in one `complete_free` call: v4's summary prompt as the system prompt, the messages as text, no tools. The newest 6 or more stay, cut so that they start with an assistant message. A request is never separated from its result.
 - The first user message always stays whole, and the summary becomes a block of its own in it. The conversation remembers which one. The next summary gets the old one to read, and replaces it.
 - If the summary fails, old results over 200 characters are replaced by "removed, read it again if needed". A summary that was cut off is used as it is. Reaching the cost cap is not a failed summary: it ends the attempt.
@@ -159,13 +160,15 @@ A retry starts a new conversation with the last attempt's edits in place, as tod
 
 **Starting values**
 
-All are config keys. Measured on 2026-12-25 on 9 of the author's repos (3,607 reads of up to 500 lines) and on run 3 (41 tool results, 23 turns):
+All are config keys. Measured on 2026-12-25 on 8 of the author's repos (loopr, eratosthenes, manifest, whitespace, bump, clyde, marquee, second-brain; 3,607 reads of up to 500 lines) and on run 3 (41 tool results, 23 turns):
 
 - `max-result-chars` 50,000. A default `read` is 500 lines. In Rust the largest is 33,833 characters. In docs, YAML and scripts, 16.8% are over v4's 32,768, and 4.1% over 50,000. Planning docs have long lines, and the agent has to read them whole.
+- For `bash` and `grep` the lanes' 32,000 bytes apply first, start and end. `read` does not go through a lane.
 - `max-round-chars` 100,000. The largest turn of run 3 returned 46,356, the average one 8,195.
-- `compact-at-tokens` 150,000. Computed at Sonnet's list price for 100 rounds that each add 3,000 tokens: $3.27 at 100,000, $3.66 at 150,000, $4.26 at 200,000, $5.62 at 300,000. So a summary at 100,000 saves little and comes after 23 rounds. At 150,000 it comes after 40.
+- `compact-at-tokens` 150,000. Computed for 100 rounds at Sonnet's list price: $5.89 at 100,000, $6.28 at 150,000, $6.88 at 200,000, $8.25 at 300,000. Assumed: 3,000 new tokens and 1,000 output tokens per round, 30,000 left after a summary, no cache miss. A summary at 100,000 saves little and comes after 23 rounds, at 150,000 after 40. How much a summary hurts the work is not measured. The run of Step B is the first data.
 - `max-iterations` 100. Run 3 used 20 without finishing the first Work. The March design names about 100 for Claude Code.
-- `llm.max-tokens` 32,000. The longest reply of run 3 that was not cut had 16,303. The cut ones were typed-out commands without results, which the new loop ends.
+- `llm.max-tokens` 20,000, as today. The longest reply of run 3 that was not cut had 16,303 tokens, and it was typed-out commands without results, which the new loop ends. A higher value means longer waits: with 5 tries, one call can take 93 minutes at 20,000 and 143 at 32,000.
+- Sizes count characters of output. The markers come on top.
 
 **Old file text**
 
@@ -213,7 +216,7 @@ Added by Claude, not asked for. Run 3 stopped on cost, and these two are why. Th
   - no Bundle is `Reviewed`, and no Work is `Blocked` or `Ready`
   - no operator note is unread
   - the rendered state, mode included, is the same as at the last call
-  - fewer than 20 calls in a row were skipped
+  - fewer than 18 calls in a row were skipped. With 15 seconds between passes that is 285 seconds, inside the 5 minutes that the prompt cache lives
 - A skipped call counts as the answer `done`. So reconcile, the stall counters, the status snapshot and the limits on passes and time run as before. The conversation history gets no entry.
 - What must not be hidden: an order that has no effect is never followed by a skip, so the pattern tracker still sees it repeated. A Plan with only `Pending` Works is asked on every pass, as today.
 - Replayed on run 3's trace, that rule makes 12 calls instead of 145.
@@ -236,7 +239,7 @@ Added by Claude, not asked for. Run 3 stopped on cost, and these two are why. Th
 - As in "Two fixes that run 3 needs". `director.rs` has 1,445 lines and CI refuses 1,500, so the check gets its own file.
 - **Success criteria:**
   - Tests price 1M input plus 1M output tokens at $30 on `claude-opus-4-7` and $6 on Haiku 4.5.
-  - 100 passes with one Work `InProgress` make 5 calls.
+  - 100 passes with one Work `InProgress` make 6 calls.
   - An `override_work` without effect, repeated, still ends in `Conservative` mode. A Plan with only `Pending` Works makes a call on every pass. `restart.rs` passes unchanged.
   - A Blocked Work that the Director answers with `done` still ends in a stalled Plan.
 
@@ -251,9 +254,9 @@ Added by Claude, not asked for. Run 3 stopped on cost, and these two are why. Th
 
 #### Phase 4: The three tools
 **Model:** sonnet
-- As in "The tools". `lane::classify`, `dispatch` and `all_schemas` know them, and `AttemptFiles` records what `find` returns.
+- As in "The tools", the change to `truncate_inline` included. `lane::classify`, `dispatch` and `all_schemas` know them, and `AttemptFiles` records what `find` returns.
 - They also show up in today's prompt, which is harmless.
-- **Success criteria:** each has a test for normal use, for a path outside the worktree, and for an ignored folder. `all_schemas` returns 9 (`tools/tests/dispatch.rs` says 6 today). A folder with more than 32,000 bytes of paths gives the right count of the rest.
+- **Success criteria:** each has a test for normal use, for a path outside the worktree, and for an ignored folder. `all_schemas` returns 9 (`tools/tests/dispatch.rs` says 6 today). A folder with more than 32,000 bytes of paths gives the right count of the rest. A `bash` call that prints 100,000 bytes returns its first and its last line, and `RunLog` records the last one.
 
 #### Phase 5: The conversation
 **Model:** opus
@@ -274,7 +277,8 @@ Added by Claude, not asked for. Run 3 stopped on cost, and these two are why. Th
   - `tool_loop_refuses_to_end_after_a_failure_in_the_same_reply`, `tool_loop_ends_after_five_failed_rounds`
   - `tool_loop_limits_the_results_of_one_round`, `tool_loop_says_when_a_read_is_not_the_whole_file`
   - `tool_loop_does_not_repeat_a_failed_summary`, `tool_loop_force_propose_refuses_out_of_scope_commits`
-  - `tool_loop_offers_thirteen_tools`
+  - `tool_loop_offers_thirteen_tools`, `tool_loop_red_test_run_is_not_a_failed_tool`
+  - Each new config key is loaded from YAML with a value that is not its default, and each size limit is tested at the limit and one over it.
 
 ### After the build
 
@@ -294,7 +298,7 @@ Approved by author: one paid `whitespace` run, driver stop at $18 (2026-12-25)
 
 - [ ] `rg -l 'parse_actions|TurnLog|HistoryLimits' crates --type rust` prints nothing.
   - Observed on main: `rg -l 'parse_actions|TurnLog|HistoryLimits' crates --type rust` prints 17 files, 2026-12-25. Phases 5 and 6 remove them.
-- [ ] `cargo test -p agents tool_loop` passes with at least 15 tests.
+- [ ] `cargo test -p agents tool_loop` passes with at least 16 tests.
   - Observed on main: `cargo test -p agents tool_loop` runs 0 tests, 2026-12-25. Phase 6 adds them.
 - [ ] `rg -l 'NotImplemented' crates --type rust` prints nothing.
   - Observed on main: `rg -l 'NotImplemented' crates --type rust` prints 4 files, all in `crates/llm/src`, 2026-12-25. Phase 3 removes them.
@@ -314,6 +318,9 @@ Approved by author: one paid `whitespace` run, driver stop at $18 (2026-12-25)
 - 2026-12-25 (Claude, panel): all 11 must-fix findings of Gemini and Codex are in the text. The largest: when a Director call may be skipped, an end after five failed rounds, a limit per round, and no ending tool after a failure in the same reply.
 - 2026-12-25 (Claude, panel): `vision.md` and `roadmap.md` are cleaned up together with `intent.md`. Else they would still state the rule that Scott took out.
 - 2026-12-25 (Claude, panel): the comparison doc's decision rules alone decide what follows Step B. An earlier draft also promised a recommendation to stop the project, which contradicted row 3.
+- 2026-12-25 (Scott): asked for good starting values and the panel's opinion on them.
+- 2026-12-25 (Claude, panel): both seats kept 50,000, 100,000, 150,000 and 100 rounds. Both wanted `llm.max-tokens` at 20,000, which is done. Codex wanted 18 skipped Director calls and Gemini 20. It is 18, because of the prompt cache.
+- 2026-12-25 (Claude, panel): `truncate_inline` is fixed at its source. The panel proposed to read the saved file for `bash` and `grep`, which would have left the reviewer's evidence without its end.
 - 2026-12-25 (Claude, panel pushback): the Architect said that the trace test in `llm/tests/trace.rs` breaks. It does not: it uses `complete_free`.
 
 ## Alternatives Considered
@@ -380,7 +387,7 @@ None before Step B is scored.
 | The swap is one large commit | High | Med | Phases 3, 4 and 5 take out what can go first |
 | Streaming changes every role's calls | Med | Med | The reply is assembled into the same JSON, so the existing tests of those roles still apply |
 | 100 rounds mean 100 chances for an API outage to end an attempt | Med | Med | 5 tries per call. The edits are kept, and the next attempt starts from them |
-| An attempt of 100 rounds runs up cost. The cap per Work is off by default, and the cap per run only stops new agents | Med | Med | The driver of Step B stops at $18. `per-work-cost-usd` is checked after every call when set |
+| An attempt of 100 rounds runs up cost. The cap per Work is off by default, and the cap per run only stops new agents | Med | Med | A full attempt costs about $6, and the Director allows 3 per Work. The driver of Step B stops at $18. `per-work-cost-usd` is checked after every call when set |
 | The tokens of a stream that breaks off are billed but not counted | Low | Low | The trace line holds them. Same as for a broken reply today |
 | A summary loses something that the model needs | Med | Low | The files are on disk, and the first message stays whole |
 
