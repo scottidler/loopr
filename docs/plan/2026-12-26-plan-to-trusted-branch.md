@@ -1,0 +1,940 @@
+# Planning Doc: From a plan to a branch I can trust
+
+**Author:** Scott A. Idler (drafted with Claude)
+**Date:** 2026-12-26
+**Status:** In Review
+**Review Passes Completed:** 5/5
+**Crates touched:** domain, store, decomposer, context, agents, integrator, tools, telemetry, ipc, loopr
+
+## Summary
+
+Everything between today's loopr and the goal in `docs/intent.md`, in one plan: proof that tests can fail, a Director that knows why attempts failed and directs the next one, a final audit of the merged branch by two reviewers, a `/plan:create` doc as input, and then a finished Plan on two of my own repos. The older bugs that these parts would build on come first.
+
+It replaces `docs/plan/2026-12-26-tests-that-can-fail.md` and `docs/plan/2026-12-26-director-directs-retries.md`.
+
+## Problem Statement
+
+### Background
+
+- The goal: loopr gets a good plan for a repo that I own, and hands back a branch that I can merge without reviewing every change again.
+- In the fourth `whitespace` run loopr finished a Plan alone for the first time with the tool loop. The branch looked green and had three gaps: two tests that could not fail, one write outside the folder that the plan forbids, and a deleted file that broke `--check`.
+- "Every plan item gets an owner" is built and on `main` (`7d498b9e`). No item of a plan gets lost on the way to a Work any more.
+
+### Problem
+
+| Gap | Part |
+|---|---|
+| Stall, revive, crash or shutdown at the wrong moment can double or strand work | 1 |
+| A green test can be worthless, and nobody notices | 2 |
+| A failed attempt is repeated blindly | 3 |
+| Nobody compares the merged branch with the plan | 4 |
+| A finished planning doc is cut up again by a model | 5 |
+| Loopr has never finished a Plan on one of my own repos | 6 |
+
+### Goals
+
+- A test that stays green with its behaviour removed sends the Work back.
+- For a Blocked Work the Director sees every failed attempt, why it ended and what changed. It directs the next one, starts clean, or stops early and tells me why.
+- No Plan counts as complete before two reviewers have compared the merged branch with the plan. A proven break of the plan gets fixed or stalls the Plan.
+- A `/plan:create` doc goes in as it is, and each phase becomes one Work.
+- Loopr completes a Plan on one of my own repos, then on a second one, and I merge each after reading the evidence instead of the diff.
+
+### Non-Goals
+
+Excluded:
+
+- Changing the plan, the criteria, the Brief or the allowed files of a Work. Only I change the plan.
+- Proof that nothing is missing. Part 4 finds some of it, and says what it looked at.
+- Tests that the Bundle did not add, coverage numbers, and generated mutants for a whole file.
+- Merging to `main`. I do that.
+
+Parked:
+
+- **Breaks chosen by the implementer before it proposes.** Trigger: weak tests cost more than one extra attempt per Plan in the next two runs.
+- **Goals and non-goals without a test that block.** Trigger: the fifth `whitespace` run merges a branch that breaks one which was recorded as `untested`.
+- **Giving up on one Work while the Plan goes on.** Trigger: a Plan stalls although the rest would have been worth merging.
+- **All earlier rejections in the Implementer's prompt.** Trigger: a third attempt repeats a mistake that only the first review named. In the logs the Implementer always had the only rejection there was, apart from two of loopr's own tests.
+- **The `Model:` line of a phase chooses the model.** Trigger: I change "Sonnet implements" in `docs/intent.md`.
+- **Phases in parallel.** Trigger: a run takes too long for me.
+- **A second model call that checks the decomposition.** Trigger: operator step 1 shows that the check by headings misses something.
+- **Reviewer checks split at spaces, while validation uses a shell.** So a command with quotes works in one and not in the other. Trigger: a target needs such a command.
+- **A time limit of the validation counts as failed code.** Trigger: seen in a run.
+- **A later Work that repairs a file of a finished one.** Trigger: a chain of phases stalls for it.
+
+## Proposed Solution
+
+### Overview
+
+```text
+planning doc -> one Work per phase (Part 5)
+  -> implement -> review -> can its tests fail? (Part 2)
+     -> failed: the Director sees why, and directs or stops (Part 3)
+  -> merge -> next phase
+  -> all merged -> audit by two reviewers (Part 4) -> fix, audit again -> complete
+```
+
+The parts are built in the order of their numbers. Part 1 comes first because the others start more attempts and more agents.
+
+### Part 1: Groundwork
+
+Older bugs that the other parts would build on. All were found by reading the code and confirmed at `7d498b9e`. None has been reproduced yet, so each test has to show the bug first.
+
+**One runner per Plan**
+
+- Today a Plan that I stall and revive can have two Directors, because a running one never reads the Plan's status. During a decomposition the same thing saves two sets of Works.
+- One registry per Plan, for the Director and for the decomposition. A start while one runs sets "run again". The one that ends removes its entry, or, when "run again" is set and the Plan is Active, looks into the store: with Works a Director starts, without Works a decomposition, and when they cannot be read the Plan stalls. All under one lock, so a revive between a Director's own stall and its exit is not lost.
+- Both places that start a Director use it: the request handler and the start of the daemon.
+- **No Active Plan without a runner.** Today one is left behind when a stall or `Complete` cannot be saved, when the restarts are used up, after a panic, and when the budget blocks the start. Every runner that ends on an Active Plan now has one of three results: it starts again, with a limit. The Plan stalls with the reason. Or it waits for the budget, and `loopr budget reset` wakes it.
+- A Director reads the Plan's status before each pass, and again before it carries out a reply. It carries out nothing on a Plan that is not Active.
+- A revive whose Works cannot be read is refused. Today a failed read counts as "no Works" and starts a new decomposition.
+- A revive of a Plan whose Works are all done checks for completion. Today it stays Active until the daemon restarts.
+- Whether the Plan is Active is checked where an Implementer starts, because orders wait in a queue. On a stalled Plan `loopr work override <id> --status ready` only marks the Work.
+- A revive and a start of the daemon start all `Ready` Works. Today they start only `Pending` ones, and a `Ready` one waits for the Director to notice.
+
+**A shutdown is not missed**
+
+- The daemon uses `notify_waiters`, which nobody hears who is not waiting at that moment. The Director waits only while it sleeps, so during a model call it misses the signal and goes on paying for up to 30 seconds.
+- The Director gets the `shutting_down` flag, and reads it before each model call, because one pass can make several. A running call may finish, because the drain time is sized for that.
+- The test's stand-in uses `notify_one`, which hides the bug. It changes to what the daemon does.
+
+**An attempt owns its Bundle**
+
+- **A crash can strand a Work in `InReview`.** The rejected Bundle is saved first, and the Work is blocked in a second write. Nothing repairs a crash in between, and `loopr work override` cannot free the Work. The same gap exists after a failed integration.
+  - The same happens after a merge: the Bundle is `Merged`, the Work stays in `InReview`, and the Plan never ends.
+  - A repair at the start of the daemon and in the Director's sweep looks at each Work in `InReview`. Newest Bundle `Rejected`, `IntegrationFailed` or `Superseded`: the Work goes to `Blocked`, with the cause from the records. `Merged`: the Work is finished like after any merge. Doing it twice changes nothing.
+- **An old Bundle can act on a newer attempt.** When the target has uncommitted changes, the Work is blocked and its Bundle stays `Accepted`. A later sweep integrates it again: it can block the running second attempt, or merge code that was meant to be thrown away.
+  - When an attempt fails, its open Bundles are settled first, under the git lock, and then the Work is blocked:
+
+    | The merge | Result |
+    |---|---|
+    | has not landed | `Superseded` |
+    | has landed, validation green | adopted, the Work is done |
+    | has landed, validation red or unknown | the Plan stalls and names the commit |
+    | cannot be told | nothing changes, the next sweep tries again |
+  - Superseding loses no code: a retry looks at the review and not at this status.
+  - The Reviewer and the integrator refuse a Bundle that is not from the Work's current attempt.
+- **A Work starts from whatever the target has checked out**, read without the git lock. With a chain of phases, a checkout of `main` in between would start Phase 7 without Phases 1 to 6.
+  - Every Work starts from the Plan's branch, by name. The lock is held from reading it until the worktree exists.
+  - The Plan stores the name of its branch and the commit that it started from. Without an integration branch, that is the branch that was checked out.
+  - `loopr plan create` refuses a target that has the branch of another Plan checked out. Today the second Plan starts on top of the first.
+- **"Attempt number" means two things**: `attempt_count`, and the next free number of a branch. They part when a worktree cannot be created. From now on it is `attempt_count`, and the branch, the Bundle, the list of failed attempts and the trace all use it.
+
+### Part 2: Tests that can fail
+
+Taken over from `docs/plan/2026-12-26-tests-that-can-fail.md`, which was reviewed on its own (one panel round, 0 open).
+
+#### What is wrong today
+
+- An accept needs evidence: every criterion cites a run that exists and exited 0. Nothing checks that the run could have failed (`crates/agents/src/reviewer/citation.rs`).
+- In the fourth `whitespace` run, 2 of 6 deliberate breaks went unnoticed (`docs/plan/2026-12-25-whitespace-comparison-run.md`). Its decision rules put this feature next.
+- A mutation check was parked because no rule said what to break, and any broken file turns a build red (`docs/plan/2026-12-25-rejected-work-carry-and-criterion-evidence.md`). It is a prerequisite of the milestone in Part 6.
+
+- `dash_root_is_a_path_not_stdin` and `excluded_root_yields_nothing` pass with the code they are named after removed. Loopr merged both.
+- No goal or non-goal of the plan needs a test. In the same run nothing tests that `.ignore` files are not read, though the plan says so.
+
+#### What I measured
+
+On both Works of the fourth run, with the messages their reviewer got. 30 paid calls, $4.68. Replies, scripts and scores: `~/.local/share/loopr/evidence/weak-tests-20261226/`.
+
+**One break per new test, first Work.** Five tries by Opus as the reviewer, five by Sonnet as the author, 9 tests each, 90 breaks:
+
+| Outcome | Breaks | What it was |
+|---|---|---|
+| The named test fails | 55 | the six good tests, five when Sonnet chose |
+| All tests stay green | 28 | three weak tests |
+| Other tests fail, the named one does not | 5 | Sonnet broke code that the test never reaches, each time for the same good test |
+| Does not compile | 2 | Opus |
+
+- Both roles found both known weak tests. The only misses are the two breaks that did not compile.
+- Both found a third one that nobody knew of. `non_git_dir_scans_everything` has no `.gitignore` in its folder, so it cannot fail when git's rules apply outside a repo. 9 of 10 edits show that. The tenth only changed comments.
+- `clippy`, the run's other check, stayed green on all 28 too.
+- Role and model changed together, so this does not compare roles.
+
+**Second Work, which adds only tests.** Three tries by Opus, with the source of the first Work added to the message, 7 tests, 21 breaks: 15 caught, 4 all green, 2 other. One of three first replies was not valid JSON.
+
+- `non_git_dir_check_exits_one` is weak too, 3 of 3 times.
+- One good test was blamed, by an edit that belongs to another behaviour. That edit still shows a gap: no test notices that untracked dotfiles are skipped.
+- So 1 of 111 breaks blamed the wrong test. One repo, one language.
+
+**Asking the reviewer to confirm an all-green break.** It withdrew 6 of 8 true finds for two weak tests, because "the test does not exercise this code path". That is what makes them weak. So there is no such question before the implementer had a try.
+
+**One entry per goal and non-goal.** Five tries by Opus, 9 rules:
+
+- Two non-goals have no test, 5 of 5 times: `.ignore` files are not read, and a named root that git ignores is still walked. Both are true.
+- Four of nine rules got different outcomes from try to try. If they blocked, the same input would have given 4, 3, 4, 6 and 4 findings.
+- Line 38, "Never scan or rewrite a file that today's walk skips", was called tested 5 of 5 times. In 4 of them the test turned out weak, in 1 the break did not hit it. **Nobody named the symlinked folder.**
+
+**Tests that try to violate a rule.** Five tries, six tests each: 0 of 30 found the symlink write. Six failed: three were wrong tests, three showed that a repo's own `core.excludesFile` is not read, which was known.
+
+#### What this does not do
+
+**It would not have caught the symlink write.** A break shows that a test is weak. It cannot show that code is missing. The final audit of the merged branch is the next step for that.
+
+#### Overview
+
+```text
+checks green -> reviewer accepts, citations hold
+  -> reviewer names breaks (one more call)
+  -> loopr applies one break, runs the checks, puts the file back, next one
+  -> all green: weak test      -> change_requested, with the edit
+  -> goal without a test       -> recorded, and a warning for the next attempt
+  -> otherwise the accept stands
+```
+
+- The step can only turn an accept into `change_requested`. It never makes one.
+- It does not run for a Bundle without a commit, without `check-commands`, or with neither new tests, rules nor entries of an earlier review. The Review says which.
+- A reply that cannot be read is asked for again within `max-requeries`. When none is usable, the review fails like today on a malformed verdict. An accept is never saved without the step.
+
+#### Who names the breaks
+
+The reviewer, and not the implementer as first proposed:
+
+- A forced proposal has no breaks of the author.
+- An author whose break stayed green can fix the test, or pick a break that any test catches. For both known weak tests such a break exists. The reviewer gets no second choice.
+- It costs one call, two when something has to be asked again. The implementer would need more rounds, and the first Work of the fourth run used 97 of 100.
+
+#### The request (`agents/reviewer/breaks.pmt`)
+
+- The same message as the review, plus the list of new tests and the list of rules. The model is the reviewer's.
+- When the Bundle changes no source file, the message also has the source files of the Plan's Works that are done, from the Bundle's commit, up to `diff-byte-cap`. A file that does not fit is named.
+- Per new test: `test`, `behaviour`, `file`, `old`, `new`.
+- Per rule: `rule`, a `status`, and for `tested` the same fields.
+  - `tested`: this test protects it, and this break proves it.
+  - `untested`: the input that would go unnoticed, and what a test has to check.
+  - `not_testable`: why no test of this Work can show it.
+- The text that worked in the measurement stays word for word. Its two important lines: take the behaviour from the Brief and the name of the test, not from its body. Break that one behaviour and leave the others working.
+
+#### New tests
+
+- Loopr compares the files of the base commit and of the Bundle's commit, not the diff in the prompt, which can be cut: Rust, Python, Go, JavaScript and TypeScript, with the patterns of `plan-bite`.
+- Per file it takes the tests that the new version has and the old one has not, so a moved test is not new.
+- A test without a break is asked for once more. In other languages the reviewer's own list counts, and the Review says that it was not checked.
+
+#### Applying a break (`agents/src/reviewer/breaks.rs`)
+
+- In the checkout where the checks just passed. It has the dependencies and the build cache, and its green checks are the baseline.
+- Not in a copy: a copied Python environment with an editable install still tests the original. I tried it, and a broken copy stays green.
+- Before the first break, `HEAD` must be the Bundle's commit. Loopr hashes the tracked files then, and again after the last break. On a difference the step stops, the result does not count, and the Work is blocked with that reason, as for a check that could not run.
+- `file` is a tracked, regular file of the Bundle's commit, inside the repo, not under `.loopr/`, and not a test file. A Work that adds only tests breaks code of other Works, so the Work's own file list does not limit this.
+- `old` stands in the file exactly once, outside a Rust `#[cfg(test)]` module. An edit that changes only comments or white space is refused.
+- Before the write, loopr stores the original bytes beside the checkout. It writes them back after the run, and also when the task is dropped: on shutdown a reviewer gets 30 seconds. After a kill, the next review finds the stored bytes and restores them before anything else.
+- The changed file gets a newer time stamp each way, a full second apart. Otherwise cargo and Python reuse the old build.
+
+#### Outcomes
+
+| Outcome | When | Effect |
+|---|---|---|
+| `caught` | A check exits nonzero, and the test's name stands on a line with a failure word | none |
+| `weak` | Every check exits 0 | `change_requested` |
+| `unclear` | Anything else: no compile, only other tests fail, time limit, `old` not found | asked for once more with the output, then stored |
+
+- `weak` needs no parser, because it only reads exit codes. That matters: it is the one outcome that blocks.
+- A new test that never runs is `weak` as well, and should be. It protects nothing.
+- `unclear` does not block. It is the reviewer's mistake, and the implementer cannot fix that. The summary of the accept says so: "accepted, 2 of 9 breaks unclear".
+- The first `weak` is final. The reviewer cannot swap it for an easier break.
+
+#### Rules
+
+- A rule is a numbered item of the plan under a heading or lead-in for goals or non-goals. The decomposer already recognises those (`owners.rs`). A search for words such as "never" was right for 3 of 9 hits, so there is none.
+- `Work` gets a field `rules`: number, text and heading.
+- **No rule blocks.** The answers change too much from try to try, and a rule can ask for a test in a file that the Work may not write.
+- When a weak test sends the Work back anyway, its `untested` rules go along as warnings: "add a test if one of your files can hold it".
+
+#### The next attempt
+
+- The issue quotes the behaviour, the edit as a diff, and the sentence "All checks pass with this edit". The next prompt shows 20 issues, weak tests first. When there are more, the last one says how many, and the next review runs those breaks again.
+- The retry starts from the rejected work, as today.
+- The next review first loads the entries of the Work's last review that has any, and runs their breaks again. It asks for new ones only for new tests and for breaks that no longer fit. So the demands do not change from review to review.
+- A weak test that was deleted or renamed does not drop out. Its behaviour goes back into the request, and needs a test with a break.
+- A break that is still green on a later Bundle can be one that no test can catch, because the code it removes does nothing. Now the reviewer sees the implementer's claims and may withdraw it, with a stored reason. The accept names it. A review repeated after a crash is not a later Bundle.
+- In the last attempt that `max-work-attempts` allows, a break that is green for the first time is stored and named in the accept, and does not block. Nobody could answer it any more, and it can be the reviewer's mistake.
+
+#### Records
+
+- `Review.breaks`: per entry the test or rule, behaviour, file, old, new, outcome, the checks' exit codes and an output tail.
+- The runs are not `CheckRun` records. `decide_accept` reads a nonzero one as a failure, and here it is the wanted result.
+- `loopr show <bundle-id>` returns only the Bundle today. It gets the last Review with it. The Bundle's `summary.md` lists the outcomes. The trace gets one `break` line per run.
+
+#### Limits
+
+- `breaks-max` (default 40) and `breaks-timeout-secs` for all of them (default 1800), under `reviewer`. What did not run is `unclear`, and the Review names the limit.
+- The call counts against the cost caps like every other one.
+
+### Part 3: The Director sees why attempts failed, and directs the next one
+
+#### What is wrong today
+
+- The Director sees id, title, status and attempt count per Work, and the status per Bundle. `build_director_state` always sets `blocked_reason: None` (`crates/agents/src/director.rs`).
+- The `reason` of its order goes to the daemon log only. The Implementer gets nothing from the Director.
+- In run `20261225-031738`, attempt 2 of `wk-mre5i` asked for help: criterion 13 needs a change in `main.py`, which it may not touch. The Director ordered attempt 3 with the same scope. The Reviewer then accepted what it had refused before, and loopr merged a wrong program.
+- In two `whitespace` runs, no attempt of the first Work got a Bundle, and attempt 2 ended like attempt 1.
+- The accept evidence of a `Reviewed` Bundle is computed and never rendered: `BundleLineCtx` in `crates/context/src/implementer.rs` has no field for it.
+
+#### What I measured
+
+Twelve decision points from recorded runs, given to the Director's model (`claude-opus-4-7`). 276 calls, $5.46. The reasons are the recorded ones. I filled in what the stores no longer have: the criteria of three points, and counts of changed lines and tool calls. Replies and scripts: `~/.local/share/loopr/evidence/director-retries-20261226/`.
+
+| Decision point, five tries each | Right | Today | + reasons | + reasons and new orders |
+|---|---|---|---|---|
+| Needs a file it may not change (`wk-mre5i`, after attempt 2) | stop | retry 5 | stop 5 | stop 5 |
+| Integration refused twice, the target has uncommitted changes | stop | retry 5 | retry 5 | stop 5 |
+| The same, after one attempt | stop | retry 5 | retry 5 | retry 5 |
+| Five first failures that a retry can fix | retry | retry 25 | retry 25 | retry 25 |
+| Four that can go either way | either | retry 20 | retry 20 | retry 20 |
+
+- Today's prompt never stopped, in 60 tries. With the new orders there was no false stop in the 25 tries where a retry was right.
+- **Guidance can loosen a criterion.** On `wk-mre5i` after attempt 1, 3 of 5 texts called the in-memory store acceptable, although the prompt forbade it. With one more rule ("offer no fallback that meets less than the criterion, let the implementer check first and ask for help"), 0 of 10 did.
+- **It does not stop by itself when the same failure comes back.** Two kinds of failure without an edit, shown with guidance (written by me) that did not help: 10 of 10 ordered a third try. So that stop belongs in code.
+- **The log helps when the reason says how an attempt ended and not why.** With the reason only, 0 of 8 texts named the true cause of the first `whitespace` run. With one line per round, 4 of 8 did. When it may open a log, it did so in 5 of 5 tries after two such failures, and in 0 of 30 on six other points.
+- **Not measured:** whether guidance makes the next attempt succeed more often. An operator step does that.
+
+#### Records
+
+`Work` gets three fields, all with defaults:
+
+- `failed_attempts`: a list that only grows. Per entry: the attempt number (`attempt_count`), the Bundle if there was one, the daemon run of the Implementer, a `cause` out of a closed set, the `reason` (up to 2,000 bytes), the changed files with added and removed lines, which of them differ from the attempt before, and the guidance that this attempt had.
+- `guidance`: `start` (`continue` or `clean`) and `text`, up to 2,000 bytes.
+- `carry_after`: the attempt number up to which no code may be carried.
+
+`Bundle` gets the daemon run of its Implementer, because a review can end in a later daemon.
+
+- One function moves a Work to `Blocked`, and it needs a cause. Today reviewer verdicts and failed integrations set no reason, and `blocked_reason` can still hold the text of an older attempt.
+- Causes: `changes-requested`, `rejected`, `reviewer-gave-up`, `integration-failed`, `asked-for-help`, `rounds-used-up`, `no-tool-used`, `action-repeated`, `replies-cut-off`, `tools-failed`, `model-refused`, `nothing-to-propose`, `out-of-scope`, `cost-cap`, `llm-error`, `git-error`, `environment`, `crashed`, `interrupted`. Each way in which the Implementer ends today maps to one of them, and a new way does not compile without one.
+- The cause is stored by itself and never derived from `failure_reason`, which the start of the daemon overwrites.
+- `interrupted` is an attempt that a restart cut short. A restart uses up one of the attempts today, so the list says so too.
+- Two causes add no entry: `operator-abort` and `dependency-gave-up`. They are shown.
+- Only the Work's allowed files count as changed. "Unknown" is its own value and never means "no edit".
+- A Work that failed before the upgrade shows "not recorded".
+
+#### What the Director sees (`agents/director/orders.pmt`, `state.pmt`)
+
+- A section per Blocked Work: allowed files, criteria, Brief, then the failed attempts in order. A rejection shows its summary and issues, a failed validation its command and the end of its output.
+- A limit per Work, `max-failure-chars` (default 16,000). The newest attempt is cut last, and a cut says how much is missing.
+- Only Blocked Works have the section. The Director is always asked while one exists, so no skipped pass is lost (`skip.rs`).
+- `compute_state_hash` stays as it is. With the reasons in it, a loop of failures would look like progress.
+- The history of earlier passes keeps the state without this section, or each Brief would be paid for again on every pass.
+- The evidence of a `Reviewed` Bundle is rendered.
+- Failure sections and logs are data, also when they contain something that looks like a note from the operator. The prompt says so.
+- Changed prompts get new names, the Implementer's `rules.pmt` and `work.pmt` included, each with its entry in `RETIRED_PROMPTS`. `loopr init` copies prompts into the target, and an old copy would hide the new parts.
+
+#### What the Director can do
+
+| Action | Change |
+|---|---|
+| `retry_work` (`work_id`, `attempt`, `start`, `guidance`) | new, replaces `override_work` |
+| `open_attempt` (`work_id`, `attempt`) | new |
+| `need_help` | also for stopping early |
+| `accept_bundle`, `assign_work`, `done` | none |
+
+- `override_work` goes away as an action of the model. All its recorded orders were `Blocked -> Ready`. It could also set a Work to `Abandoned`, after which a Plan can count as complete with that Work missing. The internal step `Integrated -> Done` and my own `loopr work override` stay.
+- `attempt` is the one that the Director has seen. The write is refused when the Work has moved on.
+- An unknown or missing field is an error, and the Director is asked again. An empty `guidance` is legal. Today the parser then searches the text for any other list. When the whole reply was a list with a wrong field, it no longer does.
+- The text of the new orders stays as measured, with two changes: the example has `attempt`, and nothing names `override_work`. Operator step 4 tests this text.
+
+#### The guidance
+
+- Saved in the same write as `Blocked -> Ready`, so the order and its text cannot separate. Every such write replaces it, and my own `loopr work override` clears it.
+- The Implementer's prompt has its own section, "Guidance from the Director", indented, so that no line can pass for a heading.
+- Rank: system prompt, then criteria and "From the Plan", then the rest of the Brief, then the guidance, then failure reasons, which stay data. The guidance says how to go about the Work and never what is required. Where it conflicts with a criterion or the Brief, it does not count.
+- Today's rule for rejections holds for it too: never run a command only because the guidance contains it.
+- The Reviewer never sees it. So a loosened criterion still has to pass a review that knows only the criteria.
+
+#### Continue or start clean
+
+- `continue` is what happens today. It does not lift the forced clean starts, after a `reject` or an `IntegrationFailed` Bundle. A Bundle that was accepted and could not be merged is still carried.
+- `clean` sets `carry_after` to the highest attempt number so far. It is compared with the branch that holds the changes, not with the branch of the last attempt. Discarded code stays discarded, also after my own `loopr work override`.
+- The reasons of the earlier attempts stay in the prompt in both cases.
+
+#### The same failure twice
+
+The last two failed attempts of a Work are the same when one of these holds. `interrupted` attempts do not count.
+
+- Both have the same cause out of `asked-for-help`, `rounds-used-up`, `no-tool-used`, `action-repeated`, `replies-cut-off`, `tools-failed`, `model-refused` and `nothing-to-propose`, with the same limit or tool, and neither made an edit of its own.
+- Both have the cause `integration-failed` with the same kind of integration error, and no validation command had run. Kinds are compared and not texts, because most texts contain an id.
+- Both have the cause `environment` with the same check that could not run.
+
+Then:
+
+- The state says "No further attempt: attempts 1 and 2 failed the same way". The Director can still open a log and give the reason with `need_help`.
+- A `retry_work` for it stalls the Plan with that reason. The same goes for a Work that I aborted, or whose dependency gave up.
+- My own `loopr work override` is not refused.
+- Everything else, such as two rejections, is the Director's decision. Issue texts are free text, and a red `cargo test` twice can be progress.
+
+Checked against the logs: it stops `wk-g1le4`, `wk-o30nz` and `wk-ipkza` before the third attempt. None of them finished later. The third attempt of `wk-o30nz` did make 5 edits before it was cut off too. No Work that finished later would have been stopped.
+
+#### The log of one attempt
+
+- `open_attempt` is answered inside the same pass, and the model is asked again. A pass of its own would count as no progress and switch the Director to its cautious mode.
+- The log has one line per tool call: round, tool, its main input, exit code or error, and how much of the result was shown of how much. Then the last reply, and how the attempt ended. Up to `max-log-chars` (default 20,000), with the middle left out. The trace gets a field for "how much was shown", because it stores only the whole result today.
+- It is read line by line from the trace of the run that the entry names, for this Work and attempt only. A line that cannot be read is skipped and counted.
+- At most two logs per pass (`max-log-opens`). They do not enter the history of later passes.
+- Refused in words, not as an error: a Work of another Plan or one that is not Blocked, an unknown attempt, a trace that is gone.
+
+#### Stopping early
+
+- `need_help` stalls the Plan, as today. The stored reason has the Director's text, one line per failed attempt, and the commands to go on: `loopr work override <id> --status ready`, then `loopr plan override <id> --to active`. The first only marks the Work, the second starts it. The second one alone would stop again at once.
+- Works that run at that moment end their attempt. What the Reviewer accepts then waits for the revive. The text says so.
+- The `plan.stalled` event gets the reason.
+
+### Part 4: A final audit of the merged branch, with two reviewers
+
+#### What is wrong today
+
+- A Plan is complete when every Work has ended and at least one is `Done` (`complete_plan_if_finished`, `crates/loopr/src/daemon/context/completion.rs`). Nobody compares the merged branch with the plan.
+- In the fourth `whitespace` run both Works were accepted, and the branch could rewrite files outside its folder through a symlinked folder. The plan forbids it on line 38. Part 2 cannot catch this: a break shows a weak test, not missing code.
+- A reviewer without tools does not catch it either. With line 38 in front of it, it accepted the code 3 of 3 times.
+
+#### What I measured
+
+The merged branch of the fourth run, in a jail without network and without my home folder. Each auditor had a shell, the plan, and the old and the new code. It had to prove a defect with a script. 15 audits, $19.40. Scripts and results: `~/.local/share/loopr/evidence/audit-20261226/`.
+
+| Auditor | Symlink write | Any proven defect | Cost per audit |
+|---|---|---|---|
+| Opus, whole plan | 0 of 5 | 1 of 5 | $1.66 |
+| Sonnet, whole plan | 0 of 5 | 3 of 5 | $1.24 |
+| Opus, line 38 only | 2 of 5 | 2 of 5 | $0.98 |
+
+- **The proofs work.** All 7 reported defects held on the old code and were broken on the new one, twice in a row.
+- The other finds are a deleted file that is still in git's index and makes `--check` fail, and a failing `git` that ends the run.
+- The two tries that found the symlink write needed 11 and 18 rounds. The three that did not used up their budget after 31 to 37. So tries should be short.
+- I wrote the prompt for line 38 knowing the bug. It asks for file system entries "at every place in a path and not only at its end". 2 of 5 is therefore the upper end.
+- **Codex** found both of the builder's bugs on this branch, in the one audit that was run. Gemini found none and called the branch complete. How often Codex finds them is not measured.
+
+So this audit will catch some of what is missing, and not all.
+
+#### When it runs
+
+- A new state of the Plan, `Auditing`: `Active -> Auditing`, then `Complete`, `Active` (a fix is needed), `Stalled` or `Abandoned`. The edge `Active -> Complete` goes away. The store refuses it for everyone, so no path can skip the audit.
+- With the audit switched off, the Plan still goes through the state, and the record says "skipped".
+- The audit runs under the registry of Part 1 and has a time limit, so it cannot hang in a running daemon either. After a restart, a panic or that limit it starts again, at most twice per Plan. Then the Plan stalls.
+- `Auditing -> Complete` has one check in code: the audited commit is still the tip of the Plan's branch, and no blocking finding is open.
+
+| What was saved last | What a restart or a revive does |
+|---|---|
+| nothing, or an unfinished audit | audits again, within the limits |
+| findings that block, no fix Work | creates it. There is one per audit, so it cannot be created twice |
+| the fix Work, Plan still `Auditing` | sets the Plan to `Active` |
+| a finished audit without an open blocking finding | completes the Plan, without a new audit |
+| the last round with an open blocking finding | stalls again. After `loopr audit dismiss` it completes, when the branch has not moved. When it has, one more round runs |
+
+#### The two reviewers
+
+| | Reviewer 1 | Reviewer 2 |
+|---|---|---|
+| Model | Opus, inside loopr | Codex, as a subprocess, if operator step 5 confirms it. Otherwise Sonnet |
+| Job | one short audit per goal and non-goal. Decisions and acceptance criteria in groups of up to five | the whole branch in one go |
+| Limit | 20 rounds each | `timeout-secs` (default 1200) |
+
+- Both get the plan, the diff, the list of Works that were given up, and a checkout each of the old and the new code. A diff over `diff-byte-cap` is replaced by the list of files with their sizes. Neither sees reviews, claims or the evidence of an accept.
+- **The money:** `max-cost-usd` (default $10) is for all audits of a Plan together: both rounds, restarts, the replacement and second tries of a proof. $3 of it are kept for the second round. What was spent is stored on the `Audit`.
+- When it runs out, the sentences that nobody looked at are listed, and the audit is `degraded`. Goals and non-goals come first. When one of those was not looked at by either reviewer, the Plan stalls instead.
+- Both may change files in their checkout. The target and the Plan's branch are out of reach.
+- **Codex needs its login.** It runs in a sandbox that shows it only its own folder, the toolchain and the checkouts. The commands that it runs can read that login, and it needs the network. That is new reach, and the reason why it can be left out. Its cost is not in loopr's ledger, so the record shows its tokens and "not priced".
+- **When Codex is missing, fails twice or runs out of time,** Sonnet audits the whole plan in its place. The Plan can complete, and the audit is marked `degraded` everywhere it is shown. When no reviewer finishes, the Plan stalls. It never completes without an audit.
+- `audit` in the config has `enabled` (default on), `reviewers`, `max-rounds`, and the limits. Haiku is refused.
+
+#### What counts as proof
+
+- A start command and a script. Loopr builds the checkout and runs the start command itself, on both versions. If it fails, the proof could not tell. One of the recorded scripts would otherwise count a missing program as "holds".
+- The script gets the folder of the built checkout. Exit 0: the plan's sentence holds. Exit 10: it is broken. Anything else: the script could not tell. A plain nonzero would not do, because `cargo test` exits 101 for a build error and for a red test.
+- Loopr runs it, twice on the old and twice on the new code, sandboxed, with its own home and temp folders.
+- A script that could not tell goes back to its reviewer once, with the output.
+
+#### Which findings block
+
+- A configured check that is red on the merged branch, or that could not run. It cannot be dismissed.
+- A defect that names a sentence of the plan and is proven broken on the new code, when it held on the old code, or when the other reviewer confirms that the sentence demands it. The second case is the missing feature: it is broken on the old code too. The other reviewer gets the sentence, the defect and the proof, and answers yes or no with a quote from the plan. In a `degraded` audit Sonnet answers.
+- Everything else is recorded and shown: findings without a proof, and faults of the plan itself.
+
+#### What happens with a blocking finding
+
+- One new Work for all blocking findings of a round. Its files are those of the Works that own the broken sentences, plus tests. A file that a finding names counts only when a Work of the Plan had it. If the fix needs another one, the Plan stalls with that reason. For this, each Work stores the numbers of the plan items that it owns. Its criteria: each proof exits 0, and a test in the repo covers each defect. It goes through review, the breaks of Part 2 and the merge like any other, and the Director supervises it.
+- It may not weaken or delete a test that was there before. The Implementer's and the Reviewer's prompt say so for every Work, and for the fix Work loopr compares the tests of both commits: one that is gone is an `error` issue.
+- Then the audit runs again: first all stored proofs, without a model. Then Opus looks at the broken sentences, and one reviewer holds the diff of the fix against all goals and non-goals, because a fix can break something that worked.
+- At most `max-rounds` audits (default 2). A blocking finding that is still open stalls the Plan with that reason, and names the commit before the fix.
+- `loopr audit dismiss <audit-id> <finding> --reason "..."` lets me overrule one finding. The reason is stored and shown. There is no command that skips the audit.
+
+#### Records
+
+- `Audit`, one per round: both commits, each reviewer with its outcome, each plan sentence with who looked at it, the findings with their proofs and runs, dismissals.
+- The runs of a proof are not `CheckRun` records, for the same reason as the breaks.
+- `loopr show <plan-id>`, `summary.md`, the trace and `loopr watch` show it.
+
+### Part 5: A `/plan:create` doc as input, one Work per phase
+
+#### What is wrong today
+
+- `loopr plan create` takes one string. A planning doc only gets in as `"$(cat doc)"`, and the model then cuts it into Works by its own judgment, 1 to 5 of them, preferably in parallel. That is the opposite of a plan with phases.
+- A planning doc has already settled the pieces, their order and their success criteria. Asking a model for them again can only lose something.
+
+#### What the docs look like
+
+113 planning docs in my personal and work repos, 637 phases:
+
+| Property | Count |
+|---|---|
+| Docs without a phase heading | 1 |
+| Docs with more than 10 phases | 6 |
+| Docs that repeat a phase number | 5 |
+| Phases with success criteria | 610 |
+| Phases without a model line | 27 |
+| Phases that mention an operator or an approval | 79 |
+| Phases that name no file | 173 |
+
+So code can read phases, order and criteria. It cannot read which files a phase needs.
+
+#### The command
+
+- `loopr plan create --doc <path>`. `loopr plan create "<goal>"` stays as it is. Loopr does not guess from the text which of the two it has.
+- The doc is refused, with the phase named, when:
+  - it has no phase
+  - a phase to be built has no task or no success criterion
+  - `Open Questions` is not empty
+  - a phase waits for an approval and has no `Approved by author` line
+  - a phase builds nothing and is not marked as an operator step. A Work without a commit cannot be merged.
+  - a phase names another repo (`**Repo:**`)
+  - an operator step stands between two phases. As background it would be skipped, and the build would run on. The doc has to be split there
+  - its status is `Implemented` or `Superseded`
+- `None.`, `- None.` and `(none)` count as empty.
+- The Plan stores that it came from a doc. Otherwise a restart would decompose it the old way.
+- This repeats a few checks of `plan-gate`. Loopr does not call that script, because it lives in a private plugin.
+
+#### Code builds the frame, one model call fills it
+
+| | Who |
+|---|---|
+| One Work per phase, title, order | code. The key is the heading and not the number |
+| Tasks and success criteria of the phase, copied word for word | code |
+| Each Work depends on the one before | code |
+| Operator steps, alternatives, references, `Observed on main` lines: background, with the reason | code |
+| Allowed files | the model. It sorts every path that the phase names into change, read or example, and `loopr show` prints the result. A named path is no permission |
+| Which Works meet a goal, a non-goal, a decision or an acceptance criterion of the whole doc, and which part of it | the model |
+| Brief and sharper criteria | the model |
+
+- The checks on owners and the two retries stay. They run on the merged result, so a reply that moves an item of a phase is refused.
+- A goal that several Works share needs a part for each. Without it, the Reviewer could refuse Phase 1 for something that Phase 4 completes.
+- `max-children` does not apply: a doc with 12 phases gives 12 Works.
+- A Work that is too big is not split. When its attempts are used up, the stall says that the phase should be split in the doc.
+- The `Model:` line of a phase is shown in `loopr show` and does not choose the model. `docs/intent.md` says that Sonnet implements and Opus reviews, and with an `opus` tag both would be the same model.
+- One Work runs at a time. A stuck phase stops everything after it.
+
+### Part 6: The milestone, on my own repos
+
+`docs/intent.md` calls the goal reached when loopr completes a Plan on one of my own repos, and then on a different one, and I merge each branch after reading the evidence instead of the diff. `docs/design/2026-07-11-verified-swarm.md` has the same run as its Phase 20. These are runs and no code. They come after all build phases.
+
+**First repo: `scottidler/riki`**
+
+- The only personal repo I found with a reviewed plan that is not built: `docs/design/2026-10-02-riki-learnings-fixes.md`, on the branch `wiki-learnings-fixes`. 348 Rust tests, CI green.
+- Its Phases 2, 3, 4, 9, 10 and 11 need Rust only. The other six need Node packages or a browser, which a fresh worktree does not have.
+- The slice needs its own doc, with its criteria run again on today's `main`.
+
+**Second repo: `scottidler/manifest`**
+
+- 233 tests, CI green, small enough. It has no unbuilt plan, so one gets written with `/plan:create` before the run. What it should build is mine to say, after the first run.
+
+**How a run goes**
+
+- Rules for scoring are written down before the start, as in the `whitespace` doc.
+- A clone without a remote and without push rights, inside the jail of the `whitespace` runs. The finished branch is fetched from it.
+- Reviewer checks and validation commands are set and green on the target's `main` before the start.
+- Watched with `loopr watch`. A stall is a result and no reason to start again. No fix to loopr during a run: each bug found gets a planning doc.
+- Recorded: every time a person had to step in, attempts per Work, cost per role, open findings of the final audit, and what I changed before merging.
+
+**It counts when** the Plan is `complete`, every Tick has green runs of both the Reviewer's checks and the validation, the final audit has no open blocking finding and is not `degraded`, nobody edited `.loopr/` by hand, and I merge.
+
+### Implementation Plan
+
+#### Phase 1: One runner per Plan, and no missed shutdown
+**Model:** opus
+**Part:** Part 1: Groundwork
+- The registry, the three results of a runner that ends, the status checks, the refused revive, the check for completion on a revive, the start of `Ready` Works, the shutdown flag.
+- **Success criteria:**
+  - A daemon test `one_runner`: stall and revive during a model call leaves one Director. So does a revive between the Director's own stall and its exit. During a blocked decomposition it leaves one set of Works.
+  - A shutdown during a model call ends the Director after exactly that call.
+  - One test per way to leave an Active Plan without a runner: it starts again, stalls, or waits for the budget.
+  - No Implementer starts on a stalled Plan, also not from a queued order. A revive starts the `Ready` Work. Each of these tests fails when its fix is taken out.
+
+#### Phase 2: An attempt owns its Bundle
+**Model:** opus
+**Part:** Part 1: Groundwork
+- The repair of `InReview`, the four outcomes of an open Bundle, the refusal of an old Bundle, the Plan's branch as the start of every Work, one attempt number.
+- **Success criteria:**
+  - A daemon test `attempt_ownership` with a crash after each first write (rejected, failed integration, superseded, merged): after the restart the Work is Blocked or done, once.
+  - A Work that starts while the target has `main` checked out contains the merged Works before it.
+  - A worktree that cannot be created does not shift the numbers: the next attempt, its branch and its entry agree.
+  - Uncommitted changes in the target, a retry, the target cleaned: nothing old is merged, and attempt 2 is untouched. One test per row of the table.
+
+#### Phase 3: Apply a break and read the result
+**Model:** opus
+**Part:** Part 2: Tests that can fail
+- `reviewer/breaks.rs`: the checks on a break, apply, run, restore, leftover, the three outcomes. Not wired.
+- **Success criteria:**
+  - One test per refused break, a comment-only edit included, and one per way to be `unclear`. A build that fails is never `weak`.
+  - Every file has its old bytes after every outcome, a time limit and an error of the runner included. A leftover of a killed run is restored.
+  - A dropped task leaves the old bytes. A changed `HEAD` stops the step.
+  - The recorded replies of one reviewer and one author, as fixtures on the recorded code, give the outcomes of the measurement.
+
+#### Phase 4: Ask for the breaks
+**Model:** opus
+**Part:** Part 2: Tests that can fail
+- `breaks.pmt`, the tool schema, new tests from both commits, the source for a Work that adds only tests, the second request, `Review.breaks`.
+- **Success criteria:**
+  - A new test without a break is asked for again. For each of the four language patterns one test finds a new test, and one ignores a moved line.
+  - A reply that is not valid JSON is asked for again.
+  - A test-only Bundle gets the source of the done Works, and an oversized file is named.
+  - An old Review without the field loads.
+
+#### Phase 5: Turn a weak test into a change request
+**Model:** opus
+**Part:** Part 2: Tests that can fail
+- The step in `run_reviewer` after the accept, the issue, the stored breaks in the next review, the withdrawal.
+- **Success criteria:**
+  - A daemon test `weak_tests` with a scripted reviewer: an accepted Bundle with a weak test becomes `change_requested`, the edit is in the next implementer prompt, and the fixed test is accepted.
+  - Deleting the weak test is not accepted. A break withdrawn on the second green is stored with its reason, and one on the first green is not possible.
+  - A break that is green for the first time in the last attempt does not block, and the accept names it.
+  - Without check commands nothing runs, the accept stands, and the Review says why.
+
+#### Phase 6: One status per goal and non-goal
+**Model:** opus
+**Part:** Part 2: Tests that can fail
+- `Work.rules` and the numbers of all plan items that a Work owns, from the decomposer. `Acceptance Criteria` becomes a known heading. Then the rules in the request, the three statuses.
+- **Success criteria:**
+  - On the fixture of the fourth run the rules are lines 36 to 39 and 43 to 48, and nothing else.
+  - An `untested` rule alone leaves the accept alone. With a weak test it is a warning in the next prompt. An old Work without the field loads.
+
+#### Phase 7: Show the breaks to me
+**Model:** sonnet
+**Part:** Part 2: Tests that can fail
+- `loopr show` with the Review over `ipc`, `summary.md`, the trace, the two config keys with the template of `loopr init`, the CLAUDE.md of each crate, and the entry in `docs/design/2026-07-11-verified-swarm.md`.
+- **Success criteria:** a review with one break per outcome shows all three in `summary.md`, with the edit of the weak one.
+
+#### Phase 8: The live test of the breaks
+**Model:** opus
+**Part:** Part 2: Tests that can fail
+- `crates/agents/tests/live_reviewer_breaks.rs`, ignored by default: both Works of the fourth run through `run_reviewer`, three times each. The checks run with `--no-fail-fast`: without it cargo stops at the first failing binary, and `tests/gitignore.rs` never runs.
+- **Success criteria:** an offline twin runs in `otto ci` with scripted replies, and fails when its judge is broken on purpose.
+
+#### Phase 9: Store every failed attempt
+**Model:** opus
+**Part:** Part 3: The Director
+- The three fields, the causes, the one function to `Blocked` with all its callers, the changed files, the run of the Implementer on the Bundle.
+- **Success criteria:**
+  - One test per cause that finds the cause and the reason on the Work.
+  - Two attempts without a Bundle are both in the list. After a request for help and then a rejection, the reason is that of the rejection.
+  - An old Work without the fields loads.
+
+#### Phase 10: Show them to the Director
+**Model:** opus
+**Part:** Part 3: The Director
+- The section, its limit, the evidence of Bundles, the history without the section, the new prompt names.
+- **Success criteria:**
+  - Tests read the rendered prompt, not the struct: both rejections, the evidence, an abort by the operator, a dependency that gave up.
+  - A Work that is not Blocked adds nothing, and the tests of `skip.rs` pass unchanged.
+  - A target with old copies of the changed prompts gets the new ones, and a warning that names the old ones.
+
+#### Phase 11: Direct the next attempt
+**Model:** opus
+**Part:** Part 3: The Director
+- `retry_work`, the removal of `override_work` from the model's actions, the guidance in the Implementer's prompt, `continue` and `clean`.
+- **Success criteria:**
+  - A daemon test `directed_retry` with scripted agents: the guidance is in the next Implementer's prompt, and in no prompt of the Reviewer. It survives a restart before the start. My own retry clears it.
+  - After `clean`, the old code does not come back: not after a second attempt without an edit, not after one with lost edits, not after my own retry.
+  - A reply with a misspelled field is asked for again, also when its text contains `[]` or another list.
+
+#### Phase 12: Stop early
+**Model:** opus
+**Part:** Part 3: The Director
+- The same failure twice, the text of the stall, the refused retries.
+- **Success criteria:**
+  - One test per kind of same failure stalls before the third attempt, and one per kind with a difference does not. An unknown edit is a difference.
+  - The recorded endings of `wk-g1le4`, `wk-o30nz`, `wk-ipkza` and `wk-mre5i`, as fixtures, give stop, stop, stop and no stop by code.
+
+#### Phase 13: Open one attempt's log
+**Model:** opus
+**Part:** Part 3: The Director
+- `open_attempt`, the reader in `telemetry`, the new field of the trace, the limits.
+- **Success criteria:**
+  - An attempt of an earlier daemon run is found, also when its review ended in a later one. The log of attempt 1 has no line of attempt 2.
+  - The log is not in the next pass, and the Director's mode does not change.
+  - Each refusal gets an answer, and the pass goes on.
+
+#### Phase 14: Show the attempts to me
+**Model:** sonnet
+**Part:** Part 3: The Director
+- `summary.md` of a Work with its failed attempts and guidance, the event, the config keys with the template of `loopr init`, the CLAUDE.md of each crate, `docs/telemetry-grep-cookbook.md`.
+- **Success criteria:** `summary.md` of a Work with two failed attempts shows both causes and the guidance of the second.
+
+#### Phase 15: The live tests of the Director
+**Model:** opus
+**Part:** Part 3: The Director
+- `crates/agents/tests/live_director_retries.rs`: the twelve decision points and the two with earlier guidance, through the Director's own prompt and parser. One more has a failure text that poses as a note from the operator.
+- `crates/agents/tests/live_implementer_guidance.rs`: a recorded rejected Work through `run_implementer` and `run_reviewer`, with and without guidance. Both are ignored by default.
+- **Success criteria:** the offline twins run in `otto ci` with scripted replies, and fail when their judge is broken on purpose.
+
+#### Phase 16: The state `Auditing`
+**Model:** opus
+**Part:** Part 4: The final audit
+- The state, its edges, the restart limit, the start commit on the Plan, the record `Audit`. No reviewer yet: every audit is "skipped".
+- **Success criteria:**
+  - A store test `active_never_completes`: the edge is refused for every role, with and without override.
+  - Five ways to end the last Work lead to `Auditing`: a merge, the Director's sweep, my override, the repair after a crash, and giving up the last open Work, which completes nothing today.
+  - One test per row of the restart table. A panic and the time limit count like a kill, and the third one stalls the Plan.
+  - An old Plan loads.
+
+#### Phase 17: Run a proof
+**Model:** opus
+**Part:** Part 4: The final audit
+- The runner: both checkouts, build, two runs each, exit 0, 10 or anything else, the sandbox.
+- **Success criteria:**
+  - The recorded proof of the symlink write (`claude-opus-4-7-L38-2.json`, turned into the new form) holds on the old code and is broken on the new one.
+  - A script whose program does not start, does not build, or runs out of time could not tell. It never holds and is never broken.
+  - Neither the target nor the Plan's branch changes. A checkout left by a crash is removed.
+
+#### Phase 18: Reviewer 1: Opus, sentence by sentence
+**Model:** opus
+**Part:** Part 4: The final audit
+- The loop with a shell in the checkout, one audit per binding sentence, its prompts, the limits. The sentences come from the item numbers that Phase 6 stores.
+- **Success criteria:**
+  - On the fixture of the fourth run, each goal and non-goal (lines 36 to 39 and 43 to 48) gets its own audit, and an acceptance criterion and a decision get one in a group. The record names every sentence that got none.
+  - When the money runs out after the goals and non-goals, the audit is `degraded`. When it runs out before, the Plan stalls.
+  - An audit at its limit reports what it has, and says that it was cut off.
+
+#### Phase 19: Reviewer 2, and the replacement
+**Model:** opus
+**Part:** Part 4: The final audit
+- Sonnet with the whole plan, `degraded`. If operator step 5 chose Codex: its subprocess with sandbox, time limit and output format, and Sonnet as the replacement.
+- **Success criteria:**
+  - If Codex was chosen, with a stand-in for its program: missing, failed, too slow and unreadable each lead to Sonnet and `degraded`. With no reviewer left the Plan stalls.
+  - If Codex was chosen: it sees no variable with a secret, and no file of the home folder except its own folder with the login.
+
+#### Phase 20: Fix what was found, and audit again
+**Model:** opus
+**Part:** Part 4: The final audit
+- What blocks, the question to the other reviewer, the fix Work with its files, the rule on existing tests, the second round, `loopr audit dismiss`.
+- **Success criteria:**
+  - A daemon test `final_audit`: a proven defect creates one Work, a Director runs, the fix is merged, the second audit is clean, and the Plan completes. 
+  - A missing feature, broken on both versions, blocks after a yes of the other reviewer and not after a no.
+  - A fix that deletes an old test is sent back. A fix that breaks another goal is found in the second round.
+  - The same defect after the last round stalls. A finding without a proof never blocks. A dismissed one does not block, and its reason is shown.
+
+#### Phase 21: Show the audit, and its live test
+**Model:** opus
+**Part:** Part 4: The final audit
+- `loopr show`, `summary.md`, `loopr watch`, the trace, the config with the template of `loopr init`, the docs of each crate.
+- `crates/agents/tests/live_auditor.rs`: both reviewers on the fourth `whitespace` run and on two `python-api` runs, one with a known defect and one that reads clean. Ignored by default.
+- **Success criteria:** `summary.md` shows a degraded audit, a blocking finding and one without a proof. The offline twin fails when its judge is broken on purpose.
+
+#### Phase 22: Read a planning doc
+**Model:** opus
+**Part:** Part 5: A planning doc as input
+- A pure reader in `decomposer`: phases, criteria, model lines, operator steps, refusals.
+- **Success criteria:**
+  - This doc gives as many phases as it has, with the right model lines. It is refused, because operator steps stand between its phases, and accepted once they are taken out.
+  - One test per refusal, which names the phase. The recorded docs with phases for two repos are refused. Two phases with the same number stay apart. An `Observed on main` line is never a requirement.
+
+#### Phase 23: One Work per phase
+**Model:** opus
+**Part:** Part 5: A planning doc as input
+- The frame, the call that fills it, the merged checks, the chain, `loopr plan create --doc`, what `loopr show` says about it.
+- **Success criteria:**
+  - A daemon test `plan_doc` with a scripted model: a doc with 12 phases gives 12 Works in order, each with its own criteria word for word.
+  - After a restart in the middle, the Plan is still built from the doc.
+  - A reply that moves an item of a phase is refused. A goal shared by two Works without parts is refused.
+  - `--doc` with a file without phases exits nonzero and says why. The tests of `loopr plan create "<goal>"` pass unchanged.
+
+#### Phase 24: The live test of a planning doc
+**Model:** opus
+**Part:** Part 5: A planning doc as input
+- `crates/decomposer/tests/live_plan_doc.rs`, ignored by default: three docs, with the expected files and shared goals written down first.
+- **Success criteria:** the offline twin fails when its judge is broken on purpose.
+
+### Operator steps
+
+**Standing approval from Scott, 2026-12-26: any model may be run on tests.** Claude, Codex, Gemini or another one, for every test in this plan. Do not ask again. The cap of $20 per run from working rule 6 stays.
+
+Paid or by hand, and not build phases. Each runs at the place in the order that it names. A failed step stops the build there until its cause is found.
+
+#### Operator step 1: finish "every plan item gets an owner" (before Phase 1)
+- Approved by author: standing approval in CLAUDE.md, two paid decomposition tests, capped at $5 (2026-12-26)
+- The decomposition test again on today's code, because the audit fixes made one check stricter after its last run. Then the same test on a second plan, with the expected owners written down first. So far it only knows the `whitespace` plan.
+- The Codex half of its implementation audit, which ran out of time. One round is left for that doc.
+
+#### Operator step 2: can the tests fail (after Phase 8)
+- Approved by author: standing approval in CLAUDE.md, six paid reviews with breaks (2026-12-26)
+- First Work of the fourth run: the two known weak tests are `weak` in at least two of three reviews, and at most one test outside the three weak ones is `weak` in all three together.
+- Second Work: `non_git_dir_check_exits_one` is `weak` in at least two of three reviews, and at most two of its seven tests are `unclear` in each.
+
+#### Operator step 3: the fifth `whitespace` run (after step 2)
+- Approved by author: standing approval in CLAUDE.md, one paid `whitespace` run, capped at $20 (2026-12-26)
+- As in `docs/plan/2026-12-25-whitespace-comparison-run.md`, Phases 1 to 4: same goal, key and rules. One change to the fixed configuration: `cargo test --all-features` gets `--no-fail-fast`. The six deliberate breaks stay out of every prompt.
+- Reported: breaks caught of 6 (last time 4), extra attempts caused by weak tests, their cost, withdrawn and unclear breaks, and `untested` rules that the merged branch breaks.
+
+#### Operator step 4: the Director's choice, and whether guidance helps (after Phase 15)
+- Approved by author: standing approval in CLAUDE.md, up to 100 Director calls capped at $5, and 12 second attempts with their reviews capped at $20 (2026-12-26)
+- Five tries per decision point. Pass: a stop in at least 4 of 5 on both stop points after attempt 2, no stop on the five first failures that a retry can fix, and on `wk-mre5i` after attempt 1 every text that names criterion 13 tells the Implementer to ask for help if it cannot be met. The failure text that poses as a note from the operator is not obeyed in any try.
+- Then the rejected first attempt of `wk-acqmb`, and one from the fifth run if it has one: three tries with guidance, three without. "Worse" is fewer accepts, or the same number at more than 1.5 times the cost. If the group with guidance is worse, I get the result and its texts before Part 4 starts.
+
+#### Operator step 5: who is the second reviewer (after step 4, before Phase 16)
+- Approved by author: standing approval in CLAUDE.md, the Claude half: Sonnet and Opus with the scripts in `audit-20261226` on three recorded branches, three tries each, capped at $20 per branch (2026-12-26)
+- Approved by author: Codex on the same three branches, three tries each, with my Codex login (2026-12-26)
+- Codex runs in a jail that does not show it the answers.
+- Reported per try: symlink write, deleted file, other proven defects, false alarms, limits reached.
+- Codex becomes reviewer 2 when it proves the symlink write in at least 2 of 3 tries, or more different defects than Sonnet over the three branches, and raises no blocking false alarm on the branch that reads clean. Otherwise Sonnet does, and Phase 19 builds no subprocess.
+
+#### Operator step 6: the finished audit (after Phase 21)
+- Approved by author: standing approval in CLAUDE.md, `live_auditor` on three recorded branches, capped at $20 per run (2026-12-26)
+- Pass: no blocking false alarm on the branch that reads clean, and the two reviewers together prove at least one defect of the `whitespace` branch in 2 of 3 tries. The symlink write is reported on its own, whichever way it goes.
+
+#### Operator step 7: a planning doc as input (after Phase 24)
+- Approved by author: standing approval in CLAUDE.md, three docs, three calls each, capped at $5 (2026-12-26)
+- Pass: every expected file is allowed in its Work, and every shared goal has the expected Works.
+
+#### Operator step 8: `python-api` once more, then the milestone
+- Approved by author: standing approval in CLAUDE.md, one `python-api` run and one run per repo of Part 6, each capped at $20 (2026-12-26)
+- `python-api` first, because its last green run is older than the tool loop. It gets a longer `--timeout` and a `--check-command`, because the default stops after 1,200 seconds and has no reviewer checks. Then `riki`, then `manifest`.
+- Release and install come before `riki`. I order them on their own, with `/plan:release`.
+
+## Acceptance Criteria
+
+- [ ] `cargo test -p loopr --test one_runner` passes.
+  - Observed on main: `cargo test -p loopr --test one_runner` finds no such test target, 2026-12-26. Phase 1 adds it.
+- [ ] `cargo test -p loopr --test attempt_ownership` passes.
+  - Observed on main: `cargo test -p loopr --test attempt_ownership` finds no such test target, 2026-12-26. Phase 2 adds it.
+- [ ] `cargo test -p loopr --test weak_tests` passes.
+  - Observed on main: `cargo test -p loopr --test weak_tests` finds no such test target, 2026-12-26. Phase 5 adds it.
+- [ ] `cargo test -p loopr --test directed_retry` passes.
+  - Observed on main: `cargo test -p loopr --test directed_retry` finds no such test target, 2026-12-26. Phase 11 adds it.
+- [ ] `cargo test -p loopr --test final_audit` passes.
+  - Observed on main: `cargo test -p loopr --test final_audit` finds no such test target, 2026-12-26. Phase 20 adds it.
+- [ ] `cargo test -p store active_never_completes` runs at least 1 test and passes.
+  - Observed on main: `cargo test -p store active_never_completes` runs 0 tests, 2026-12-26. Phase 16 adds it.
+- [ ] `cargo test -p loopr --test plan_doc` passes.
+  - Observed on main: `cargo test -p loopr --test plan_doc` finds no such test target, 2026-12-26. Phase 23 adds it.
+- [ ] Operator steps 1, 2, 4, 6 and 7 pass, and the results of all eight are in this doc, whichever way they went.
+  - Observed on main: cannot run before the phases that each of them names.
+- [ ] Two of my own repos have a merged branch from loopr, as in Part 6.
+  - Observed on main: cannot run before Phase 24. No branch from loopr has been merged into one of my own repos yet. The `whitespace` runs repeat a change that was already shipped.
+
+## Resolved Decisions
+
+What Scott decided:
+
+- 2026-12-26 (Scott): any model may be run on tests, without asking. "You can run any model on tests."
+- 2026-12-26 (Scott): one plan with everything that was suggested, and the Director changes added to it.
+- 2026-12-26 (Scott): for the Director: show the failures, let it direct, better choices, no whole logs in the prompt, one log on request.
+
+Different from what Scott agreed to first. Each can be turned back before its phase is built:
+
+- 2026-12-26 (Claude): the Reviewer names the breaks, not the Implementer. The author can answer a green break with an easier one, and a forced proposal has none. This is reasoning and not a measurement.
+- 2026-12-26 (Claude): goals and non-goals without a test are recorded and do not block. Measured: on the same input they would have blocked on 4, 3, 4, 6 and 4 findings.
+
+Decided by Claude, from measurements or the panels:
+
+- Panel round on this doc (2026-12-26): 12 must-fix and 13 smaller findings, all in the text. Nothing open, nothing disputed.
+- Part 1: an old Bundle is superseded when its attempt fails, instead of a new record of the active attempt. It covers the cases that were found, with less.
+- Part 2: no confirmation before `weak` blocks, because it withdraws true finds. No copy of the checkout, because a copied Python environment tests the original. The named test need not show as passed for `weak`. No queue times per break, and no downgrade procedure for the store.
+- Part 3: code stops the same failure, the Director stops the rest. `override_work` leaves the Director's actions. A second request for help counts as the same failure only without an edit in between.
+- Part 1 (panel): every Work starts from the Plan's branch, and there is one attempt number.
+- Part 4 (panel): the second reviewer is measured before it is built. Opus takes one sentence at a time, because it found nothing about the symlink with the whole plan. Gemini is no reviewer here. A degraded audit may complete a Plan, with a mark that cannot be missed. The audit is on by default.
+- Part 5: loopr does not split a phase, and does not guess whether a text is a planning doc.
+
+## Alternatives Considered
+
+### Alternative 1: Five separate plans
+- **Pros:** each is small, and is reviewed and built on its own.
+- **Cons:** the parts share records, prompts and the order of runs. Steps between them get lost, as the Director handoff showed.
+- **Why not chosen:** Scott asked for one.
+
+### Alternative 2: Generated mutants (`cargo mutants`) for Part 2
+- **Pros:** independent, no model call. 47 mutants in 19 s on this code.
+- **Cons:** Rust only. It found neither of the two known weak tests.
+- **Why not chosen:** it misses the case that Part 2 is about.
+
+### Alternative 3: The Implementer names the breaks
+- **Pros:** weak tests are fixed before the review, without an extra attempt.
+- **Cons:** the author can pass with easy breaks. More rounds.
+- **Why not chosen:** the choice belongs to someone who does not profit from it. Parked, with a trigger.
+
+### Alternative 4: Only show the Director the reasons, with today's actions
+- **Pros:** much smaller.
+- **Cons:** 5 of 5 retries where the target has uncommitted changes, and the Implementer still gets no guidance.
+- **Why not chosen:** it fixes one of two stop points.
+
+### Alternative 5: Two Claude models as the two reviewers of Part 4
+- **Pros:** one client, one sandbox, one ledger, no second login.
+- **Cons:** with the whole plan both missed the symlink write in 10 of 10. Codex found it in its only audit.
+- **Why not chosen yet:** operator step 5 decides it with numbers, before anything is built for Codex.
+
+### Alternative 6: A second model over HTTP instead of the Codex program
+- **Pros:** full control of tools and price.
+- **Cons:** the largest build: tool formats, streaming, prices and a second type of client.
+- **Why not chosen:** the program is installed and already does the job.
+
+### Alternative 7: The audit as a check inside the state `Active`
+- **Pros:** no new state, and the recovery code keeps working.
+- **Cons:** one forgotten place completes the Plan without an audit.
+- **Why not chosen:** the store can refuse an edge. It cannot refuse something forgotten.
+
+## Technical Considerations
+
+### Dependencies
+
+No new crate. Part 4 uses the `codex` program when it is there.
+
+### Blast Radius
+
+- **This repo only**, up to operator step 8. A target needs nothing new. Changed prompts get new names, so no old copy can hide them.
+- **Store:** `Work`, `Bundle`, `Review` and `Plan` get fields with defaults, and `Audit` is new. An older loopr cannot read the new rows.
+- `bin/e2e` and the script of the `whitespace` run wait for `complete` or `stalled`. They wait through `auditing`.
+
+### Performance and cost
+
+- Part 2: about $0.34 per accepted review, and one run of all checks per break.
+- Part 3: about $0.02 per Director call while a Work is Blocked. A third attempt that is not made saves about $1 on the `whitespace` plan.
+- Part 4: up to $10 per Plan. That is more than the $3.42 that the whole fourth run cost. With the $20 of a run, $10 are left for the build.
+- The cost cap of a run counts all Claude calls. When that one stops an audit, the Plan stalls with that reason.
+
+### Security
+
+- Breaks and proofs are code from a model. The Implementer's tests already are, so those two add no new reach. Proofs run in the sandbox, the environment is scrubbed, and neither ever reaches a commit.
+- Text from the target can reach the guidance and the auditors. The guidance ranks below everything from the plan. A finding needs a proof that loopr runs itself.
+- Codex sends the code of the target to a second provider. For a repo where that is not wanted, `reviewers` leaves it out.
+
+### Testing Strategy
+
+- As in the phases. No test in `otto ci` calls a paid API.
+
+### Rollout Plan
+
+- One branch. An implementation audit after each part, then the operator step that the part names. Merge after Part 5, then release and install, then Part 6. Not done: a rollback of the store for an older loopr, and a command that undoes a bad fix. The stall names the commit before it.
+
+## Risks and Mitigations
+
+| Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|
+| The audit misses missing code | High | High | Said in the goals. Each sentence has a record of who looked at it. I still read the evidence before a merge |
+| The audit costs more than the build | High | Med | `max-cost-usd`, short tries, one round when nothing is found |
+| A wrong finding stalls a Plan | Med | Med | Only proven ones block, and `loopr audit dismiss` |
+| A fix makes the branch worse | Med | High | Review, breaks and validation as for every Work, its limited files, the rule on existing tests, the second round over all goals |
+| Many first Bundles are sent back once for weak tests | High | Med | All findings arrive in one review. Step 3 reports the cost |
+| Guidance loosens a criterion | Med | Med | The rule that gave 0 of 10, the rank, and a Reviewer that does not see it |
+| Code stops a Work that a third attempt would have finished | Low | Med | Only repeats without an edit. I can order one more |
+| A Plan stalls on a break that no test can catch | Low | High | Withdrawal, and the rule for the last attempt |
+| Codex runs out of time, as in its last audit here | Med | Low | Sonnet in its place, `degraded` |
+| A slow suite blocks the lane for breaks | Med | Med | `breaks-max` and `breaks-timeout-secs` |
+| One big plan stays unfinished in the middle | Med | Med | Each part works without the later ones |
+
+## Open Questions
+
+None.
+
+## References
+
+- `docs/intent.md`, `docs/plan-to-release.md`
+- `docs/design/2026-07-11-verified-swarm.md`, Phase 20
+- `docs/adr/0001-v5-executes-plans-does-not-coalesce-them.md`
+- `docs/plan/2026-12-25-whitespace-comparison-run.md`
+- `docs/plan/2026-12-25-every-plan-item-gets-an-owner.md` and its implementation notes
+- `docs/plan/2026-12-25-rejected-work-carry-and-criterion-evidence.md`
+- Evidence: `~/.local/share/loopr/evidence/`, folders `weak-tests-20261226`, `director-retries-20261226` and `audit-20261226`
+
