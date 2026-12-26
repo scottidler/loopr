@@ -2,7 +2,7 @@
 
 **Author:** Scott A. Idler (drafted with Claude)
 **Date:** 2026-12-25
-**Status:** In Review
+**Status:** Implemented
 **Review Passes Completed:** 5/5 (+ one panel round, all findings dispositioned)
 **Crates touched:** decomposer, context, domain, loopr, agents (tests only)
 
@@ -228,6 +228,11 @@ Paid steps, not build phases.
   - The first reply was rejected in all three runs again: line 48 had no owner, and decisions were called background.
   - Changed after it: the check on the success criteria of a phase, and a second retry.
 
+- **Result, third try (2026-12-26, `6581cb17`, $0.73): PASS in all three runs.** Lines 38 and 138 are where they belong, and no requirement is background.
+  - The first reply was rejected in all three runs, as before. Run 1 needed one retry, runs 2 and 3 needed both.
+  - Run 2 did not give line 173, the pinned CI version, to the Work that owns `ci.yml`. That is reported and does not fail a run.
+  - The three tries used the same plan that the fixes were made on. Another plan has not been tried.
+
 #### Operator step 2: nine reviews
 - Approved by author: standing approval in CLAUDE.md, nine paid reviews (2026-12-25)
 - The review of this Work cost $0.16.
@@ -239,16 +244,16 @@ Paid steps, not build phases.
 
 ## Acceptance Criteria
 
-- [ ] `cargo test -p decomposer plan_items` passes with at least 8 tests.
+- [x] `cargo test -p decomposer plan_items` passes with at least 8 tests.
   - Observed on main: `cargo test -p decomposer plan_items` runs 0 tests, 2026-12-25. Phases 1 and 2 add them.
-- [ ] `cargo test -p loopr --test plan_text` passes.
+- [x] `cargo test -p loopr --test plan_text` passes.
   - Observed on main: `cargo test -p loopr --test plan_text` finds no such test target, 2026-12-25. Phase 3 adds it.
-- [ ] `rg -l 'From the Plan' crates/context/prompts` prints the implementer's and the reviewer's rules.
+- [x] `rg -l 'From the Plan' crates/context/prompts` prints the implementer's and the reviewer's rules.
   - Observed on main: `rg -l 'From the Plan' crates/context/prompts` prints nothing and exits 1, 2026-12-25. Phase 3 adds them.
-- [ ] Operator step 1 passes.
+- [x] Operator step 1 passes.
   - Observed on main: cannot run, `no test target named live_plan_items`, 2026-12-25. Phase 5 adds it, and the paid run is approved under operator step 1. In the one decomposition on record, the fourth run's, neither line appears.
 
-- [ ] The result of operator step 2 is in this doc, whichever way it went.
+- [x] The result of operator step 2 is in this doc, whichever way it went.
   - Observed on main: cannot run, `cargo test -p agents --test live_reviewer_plan_text` finds no such test target, 2026-12-25. Phase 5 adds it.
 
 ## Resolved Decisions
