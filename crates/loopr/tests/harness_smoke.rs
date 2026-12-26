@@ -23,6 +23,12 @@ async fn harness_starts_and_shuts_down_cleanly() {
 
     daemon.shutdown().await.expect("shutdown");
 
+    // The digest of the daemon goes to the temp dir. In the operator's data dir
+    // it made tests wait for a busy disk, and left a session there per run.
+    let data = telemetry::xdg_root().expect("data dir");
+    assert!(data.starts_with(std::env::temp_dir()), "{}", data.display());
+    assert!(data.join("sessions").is_dir());
+
     assert!(
         stub.is_empty(),
         "no LLM calls should have been made; queue remaining: {:?}",

@@ -83,7 +83,10 @@ pub fn test_trace_path(target: &Path) -> PathBuf {
     target.join(".loopr").join("daemon.trace.jsonl")
 }
 
+/// Every daemon of a test needs a trace, so this is also where the test process
+/// stops writing to the operator's data dir.
 pub fn test_trace(target: &Path) -> Arc<telemetry::Trace> {
+    telemetry::use_data_dir(std::env::temp_dir().join("loopr-test-data"));
     Arc::new(telemetry::Trace::new(test_trace_path(target)))
 }
 

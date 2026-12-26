@@ -1,5 +1,6 @@
 use std::io;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use thiserror::Error;
 
@@ -17,10 +18,23 @@ pub fn xdg_config_dir() -> Option<PathBuf> {
     dirs::home_dir().map(|h| h.join(".config"))
 }
 
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Make this process keep its data under `dir`, before anything else. For tests:
+/// a daemon writes its digest when it ends, and with the operator's data dir on
+/// a busy disk that write held up the end of every daemon in the test process.
+/// The first call wins, and the environment is not touched.
+pub fn use_data_dir(dir: PathBuf) {
+    let _ = DATA_DIR.set(dir);
+}
+
 /// XDG data dir, honoring `$XDG_DATA_HOME` and falling back to `$HOME/.local/share`.
 /// `dirs::data_local_dir()` returns `~/Library/...` on macOS ignoring `$XDG_DATA_HOME`;
 /// this resolves to the XDG layout on every platform.
 pub fn xdg_data_dir() -> Option<PathBuf> {
+    if let Some(dir) = DATA_DIR.get() {
+        return Some(dir.clone());
+    }
     if let Ok(dir) = std::env::var("XDG_DATA_HOME") {
         let path = PathBuf::from(dir);
         if path.is_absolute() {
