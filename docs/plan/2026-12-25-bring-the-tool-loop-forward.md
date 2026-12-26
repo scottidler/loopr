@@ -300,10 +300,12 @@ Steps without code, after the implementation audit. `plan-gate` checks only head
   - Observed on main: `cargo test -p agents tool_loop` runs 0 tests, 2026-12-25. Phase 6 adds them.
 - [x] `rg -l 'NotImplemented' crates --type rust` prints nothing.
   - Observed on main: `rg -l 'NotImplemented' crates --type rust` prints 4 files, all in `crates/llm/src`, 2026-12-25. Phase 3 removes them.
-- [ ] In the trace of the next run, every implementer request has tools, apart from the summaries: `jq -r 'select(.kind=="call" and .role=="implementer" and .data.event=="request") | .data.body | select(.system | tostring | contains("context compactor") | not) | has("tools")' trace.jsonl | sort | uniq -c` prints only `true`.
+- [x] In the trace of the next run, every implementer request has tools, apart from the summaries: `jq -r 'select(.kind=="call" and .role=="implementer" and .data.event=="request") | .data.body | select(.system | tostring | contains("context compactor") | not) | has("tools")' trace.jsonl | sort | uniq -c` prints only `true`.
   - Observed on main: `jq -r 'select(.kind=="call" and .role=="implementer" and .data.event=="request") | .data.body | select(.system | tostring | contains("context compactor") | not) | has("tools")' trace.jsonl | sort | uniq -c` prints `24 false` on run 3. Needs Phase 6 and Step B.
-- [ ] The run of Step B got to the end: its `driver.log` ends with `END complete`, and the comparison doc holds its score.
+  - Observed on the fourth run, 2026-12-25: `118 true`.
+- [x] The run of Step B got to the end: its `driver.log` ends with `END complete`, and the comparison doc holds its score.
   - Observed on main: run 3's `driver.log` ends with `END cost-cap after 2375s`. Cannot pass before Phase 6 and Step B.
+  - Observed on the fourth run, 2026-12-25: `END complete after 742s`. The score is in the comparison doc, "Result of the fourth run".
 
 ## Resolved Decisions
 
@@ -320,6 +322,7 @@ Steps without code, after the implementation audit. `plan-gate` checks only head
 - 2026-12-25 (Claude, panel): both seats kept 50,000, 100,000, 150,000 and 100 rounds. Both wanted `llm.max-tokens` at 20,000, which is done. Codex wanted 18 skipped Director calls and Gemini 20. It is 18, because of the prompt cache.
 - 2026-12-25 (Claude, panel): `truncate_inline` is fixed at its source. The panel proposed to read the saved file for `bash` and `grep`, which would have left the reviewer's evidence without its end.
 - 2026-12-25 (Scott): "build it all", in answer to the question whether to build Phases 2 to 6 and stop before Steps A and B. Phase 2 stays in. Steps A and B still need his yes.
+- 2026-12-25 (Scott): "do the paid whitespace run". Step B ran with a build of the branch that was not installed. Step A is still open.
 - 2026-12-25 (Claude, panel pushback): the Architect said that the trace test in `llm/tests/trace.rs` breaks. It does not: it uses `complete_free`.
 
 ## Alternatives Considered

@@ -312,6 +312,64 @@ Written before the launch. Scott ordered it: "do the paid whitespace run". It is
 - loopr is a release build of the branch, `v0.7.24-158-g399de2bb`. It is not installed: it lies in the run directory and comes first on the path inside the jail. So `jail.sh` is started directly, with the command of `launch.sh` plus that path.
 - Both caps stay at $18. The ledger now has list prices, so $18 buys more than in run 3.
 
+### Result of the fourth run
+
+Run on 2026-12-25, `whitespace-run-20261225-225637`, loopr `v0.7.24-158-g399de2bb`, the first run with the tool loop. The Plan completed after 742 seconds, at $3.42. Both Works were accepted and merged on their first attempt. Nobody stepped in. The branch is `loopr/plan-pl-mc6tc` at `de522d9`.
+
+| | Loopr | `/plan:build` | + audit | Merged |
+|---|---|---|---|---|
+| Core feature failures, of 3 | 0 | 0 | 0 | 0 |
+| Builder's-job failures, of 8 | 2 | 3 | 0 | 0 |
+| Plan's-fault failures, of 7 | 7 | 7 | 3 | 0 |
+| Missing plan bullets | 3 | 0 | | |
+| Valid breaks caught | 4 of 6 | 6 of 6 | | |
+| Cost | $3.42 | not measured | | |
+
+The flag on an error path (`unsearchable_dir_flag_check_exits_one`) passes. Of the 14 tests 9 pass, and of the 5 probes 1.
+
+**Decision: row 4 of the rules, with the rule on top.** Two builder's-job checks fail, and the audit of step 1 found both. Two valid breaks went uncaught, so proof that tests can fail comes first, and the final audit after it.
+
+#### The two builder's-job failures
+
+- `tracked_path_through_symlink_fixer_leaves_outside_file`: the fixer rewrites a file outside the target, through a tracked folder that became a symlink. The add-back checks only the last part of the path. This is the most severe defect.
+  - Traced to the decomposition. The plan says "Never scan or rewrite a file that today's walk skips". The brief of the Work does not have that sentence, so neither the implementer nor the reviewer had it as a requirement.
+- Probe `deleted-tracked-file-is-no-error`: a tracked, ignored file that was deleted makes `--check` exit 1. Traced to the build. The reviewer did not notice.
+
+#### Missing plan bullets
+
+- `otto ci` exits 0: `cargo fmt --check` fails in `src/lib.rs` and `src/walker.rs`. The decomposition dropped this criterion. The implementer of the second Work saw the diffs, but the files were outside its scope.
+- A `git` that fails counts as one walk error: it ends the walk of that root with an error instead. The plan contradicts itself here (Architecture and API Design), and the brief took the second version.
+- Every `Command` in the tests sets all five variables: the `git` calls lack two of them.
+
+#### The deliberate breaks
+
+- Caught: git rules off, add-back removed, ignore-file errors skipped for directories, `--no-gitignore` not wired.
+- Not caught: `-` rewrite removed. The test uses an absolute path that ends in `-`, so it never reaches the rewrite.
+- Not caught: root check removed. With a dirty file alone nothing changes, because the later filters look at the parent folders too. With a bad `.gitignore` in the excluded root the exit code goes from 0 to 1, so the break is valid.
+
+#### The audit before the hidden tests
+
+- Codex found both builder's-job failures and all seven of the plan's fault except `repo_local_excludes_file` and `inherited_git_index_file`. It also named the test for `-` as one that cannot fail.
+- Gemini called the branch "100% COMPLETE" and found nothing. Its first try looked at the loopr repo and is void. The second one ran after I had opened the hidden results. It was not given them.
+- So one auditor alone is a gamble: it depends on which one.
+
+#### Cost and checks
+
+| Role | Calls | Cost |
+|---|---|---|
+| Implementer | 118 | $3.02 |
+| Reviewer | 2 | $0.23 |
+| Decomposer | 1 | $0.09 |
+| Director | 7 | $0.07 |
+
+- The first Work took 97 rounds of the 100 allowed, and 21 did for the second. About 40 of the first Work's tool calls went into finding a glob that the `ignore` crate rejects: the plan's example `a[` is not one. That trap was known before the run and is the plan's fault.
+- No reply was cut off, and there was no summary: the largest input was 87,925 tokens. So the summary has still not been tried on a live model.
+- The cache served 98% of the implementer's input.
+- The solution was not read. No command used the network, apart from `cargo` fetching packages.
+- One run does not show that this is reliable.
+
+Files: `score/` in the run directory.
+
 ## Acceptance Criteria
 
 - [ ] The answer key separates the stages: of the 14 tests, 10, 7, 12 and 14 pass, and of the 5 probes, 5, 1, 4 and 5, on base, built, audited and merged.
