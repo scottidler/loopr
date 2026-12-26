@@ -11,7 +11,7 @@ use llm::LlmError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DecomposerError {
-    /// The LLM call failed after the single retry. Carries the last
+    /// The LLM call failed after the last retry. Carries the last
     /// error so callers can inspect whether it was `Retryable` (the
     /// caller may choose to loop again) or `Fatal` (bail to user).
     /// Boxed: `LlmError` is large (its `Fatal` body can be several KiB),
@@ -28,7 +28,7 @@ pub enum DecomposerError {
     /// The model returned more children than `decomposer.max_children`
     /// allows. The handler spawns an Implementer per unblocked Work with
     /// no pool cap, so an oversized decomposition would fan out too many
-    /// concurrent agents; bail (after one retry) and ask for fewer,
+    /// concurrent agents; bail (after the retries) and ask for fewer,
     /// coarser Works.
     #[error("LLM produced {count} child Works; max-children is {max}. Decompose into at most {max} coarser Works.")]
     TooManyChildren { count: usize, max: usize },

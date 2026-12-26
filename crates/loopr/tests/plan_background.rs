@@ -1,5 +1,5 @@
 //! What the operator reads about a Plan, through the real daemon: why it
-//! stalled, after two rejected replies and after the Director gave up, and what
+//! stalled, after three rejected replies and after the Director gave up, and what
 //! no Work owns.
 
 #![allow(clippy::unwrap_used)]
@@ -33,7 +33,7 @@ const PLAN: &str = "\
 - Call git
 ";
 
-/// Leaves out item 2 twice, then assigns every item. The Director gives up when
+/// Leaves out item 2 three times, then assigns every item. The Director gives up when
 /// the Work is blocked.
 #[derive(Default)]
 struct Agents {
@@ -49,7 +49,7 @@ impl LlmClient for Agents {
         _model: Option<&str>,
     ) -> Result<(ToolCall, Usage), LlmError> {
         let owned = match self.decompositions.fetch_add(1, Ordering::Relaxed) {
-            0 | 1 => "1",
+            0..=2 => "1",
             _ => "1-2",
         };
         let call = ToolCall {

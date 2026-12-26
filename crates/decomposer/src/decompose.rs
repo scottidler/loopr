@@ -3,7 +3,7 @@
 //! 1. Workspace file-tree collection (`tree::collect_workspace_tree`).
 //! 2. Prompt assembly (`prompt::assemble_system` / `assemble_user`).
 //! 3. LLM call via `LlmClient::complete_with_tool` with the
-//!    `submit_decomposition` schema, plus one retry with the last reply
+//!    `submit_decomposition` schema, plus two retries with the last reply
 //!    and its error in the user message.
 //! 4. Tool-call input deserialization to `DecomposeResponse`.
 //! 5. Validation: non-empty children, no empty titles, no duplicates
@@ -65,11 +65,11 @@ pub struct Decomposition {
 ///
 /// The caller saves the Works and the background.
 ///
-/// On any failure, returns without side effects. A single retry covers
-/// BOTH a transient LLM error and a post-parse validation error: the
-/// first failure (LLM or validation) re-prompts with the error text and,
-/// when there is one, the rejected reply in the user message, then a second
-/// failure bails.
+/// On any failure, returns without side effects. Two retries cover
+/// BOTH a transient LLM error and a post-parse validation error: each of the
+/// first two failures (LLM or validation) re-prompts with its error text and,
+/// when there is one, the rejected reply in the user message, then a third
+/// failure bails. A retry shows only the last reply, never an earlier one.
 /// `DecomposerError` surfaces the final failure.
 #[instrument(level = "info", skip_all, fields(
     plan_id = %plan.id,
@@ -125,7 +125,7 @@ pub async fn decompose<L: LlmClient>(
         };
         span.record("outcome", outcome);
         if attempt >= MAX_DECOMPOSE_ATTEMPTS {
-            warn!(outcome, error = %error, "decompose: failed after retry; bailing");
+            warn!(outcome, error = %error, "decompose: failed after the last retry; bailing");
             return Err(error);
         }
         warn!(outcome, error = %error, "decompose: failed; retrying with the reply and the error in the prompt");
@@ -138,9 +138,9 @@ pub async fn decompose<L: LlmClient>(
     }
 }
 
-/// Maximum total `decompose` attempts (initial + one retry). The retry
+/// Maximum total `decompose` attempts (initial + two retries). The retry
 /// budget is shared across LLM errors and validation errors.
-const MAX_DECOMPOSE_ATTEMPTS: u32 = 2;
+const MAX_DECOMPOSE_ATTEMPTS: u32 = 3;
 
 /// A validation failure: its typed error and the stable outcome label.
 struct ValidationFailure {

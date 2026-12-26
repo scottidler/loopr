@@ -263,3 +263,112 @@ fn plan_items_are_requirements_only_under_a_heading_that_says_so() {
         assert!(!names_requirements(heading), "{heading}");
     }
 }
+
+/// 1 is the goal and 2-4 the design. 5-6 are the tasks of phase 1 and 7-8 its
+/// criteria, 9 and 10 those of phase 2. 11-12 stand outside of any phase.
+const PHASES: &str = "\
+# Planning Doc: Step 1 of the walk
+
+## Goals
+- walk
+
+## Design
+- the walker
+- its flag
+- its config
+
+### Phase 1: Walk
+- swap the walker
+- add the flag
+- **Success criteria:**
+  - unit tests pass
+  - `otto ci` exits 0
+
+### Phase 2: Test
+- write the tests
+
+#### Success criteria
+- they pass
+
+## Acceptance Criteria
+- the flag is in the help
+- all tests pass
+";
+
+/// The faults when the Works A and B own these requirements and criteria.
+fn phase_faults(a: (Value, Value), b: (Value, Value)) -> Vec<String> {
+    let works = [("A", a), ("B", b)].map(|(title, (requirements, criteria))| {
+        child(title, json!([{"items": requirements, "part": "all of it"}]), criteria)
+    });
+    let response = serde_json::from_value(json!({"children": works})).expect("reply");
+    match assign_items(&plan_items(PHASES), &response) {
+        Ok(_) => Vec::new(),
+        Err(e) => e.to_string().lines().skip(1).map(str::to_string).collect(),
+    }
+}
+
+#[test]
+fn plan_items_that_are_criteria_of_a_phase_are_rejected_at_other_works_alone() {
+    let expected = |numbers: &str| {
+        [format!(
+            "Success criteria that no Work building their phase owns: {numbers}. \
+             \"Phase 1: Walk\" is built by \"A\"."
+        )]
+    };
+    let found = phase_faults((json!(["1-6"]), json!(["7"])), (json!(["9"]), json!(["8", "10-12"])));
+    assert_eq!(found, expected("8"));
+    // The same as a requirement, and two that could excuse each other.
+    let found = phase_faults((json!(["1-6"]), json!(["7"])), (json!(["8-9"]), json!(["10-12"])));
+    assert_eq!(found, expected("8"));
+    let found = phase_faults((json!(["1-6"]), json!([])), (json!(["9"]), json!(["7-8", "10-12"])));
+    assert_eq!(found, expected("7-8"));
+    // Under a heading of its own, in the other phase.
+    let found = phase_faults((json!(["1-6"]), json!(["7-8", "10"])), (json!(["9"]), json!(["11-12"])));
+    assert_eq!(
+        found,
+        ["Success criteria that no Work building their phase owns: 10. \"Phase 2: Test\" is built by \"B\"."]
+    );
+}
+
+#[test]
+fn plan_items_that_are_criteria_of_a_phase_can_go_to_any_work_that_builds_it() {
+    // At its builder, and at another Work in addition.
+    let found = phase_faults((json!(["1-6"]), json!(["7-8"])), (json!(["9"]), json!(["8", "10-12"])));
+    assert_eq!(found, [""; 0]);
+    // Each Work builds a part of phase 1 and has one of its criteria.
+    let found = phase_faults(
+        (json!(["1-5"]), json!(["7"])),
+        (json!(["6", "9"]), json!(["8", "10-12"])),
+    );
+    assert_eq!(found, [""; 0]);
+}
+
+#[test]
+fn plan_items_that_are_criteria_outside_a_phase_can_go_to_any_work() {
+    // B builds nothing, and gets the flat criteria 11 and 12.
+    let found = phase_faults(
+        (json!(["1-6", "9"]), json!(["7-8", "10"])),
+        (json!([]), json!(["11-12"])),
+    );
+    assert_eq!(found, [""; 0]);
+
+    // The title of a plan is not a phase of it.
+    let plan = "# Step 1: walk\n\n- swap the walker\n\n## Success criteria\n\n- it walks";
+    let response = serde_json::from_value(json!({"children": [
+        child("A", json!([{"items": ["1"]}]), json!([])),
+        child("B", json!([]), json!(["2"])),
+    ]}))
+    .expect("reply");
+    assert!(assign_items(&plan_items(plan), &response).is_ok());
+}
+
+#[test]
+fn plan_items_of_a_phase_that_has_only_criteria_can_be_split() {
+    let plan = "Intro.\n\n## Phase 1\n\n- **Success criteria:** `a` passes\n- Success criterion: `b` passes";
+    let response = serde_json::from_value(json!({"children": [
+        child("A", json!([{"items": ["1"]}]), json!(["2"])),
+        child("B", json!([]), json!(["3"])),
+    ]}))
+    .expect("reply");
+    assert!(assign_items(&plan_items(plan), &response).is_ok());
+}

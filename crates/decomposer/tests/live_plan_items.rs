@@ -2,7 +2,7 @@
 //! decompositions of `fixtures/whitespace-goal.md`, the plan of the fourth
 //! `whitespace` run, scored against `judge/owners.rs`.
 //!
-//! The live test calls a paid API (three decompositions, up to six calls) and is
+//! The live test calls a paid API (three decompositions, up to nine calls) and is
 //! ignored by default:
 //!
 //! ```text
@@ -419,6 +419,9 @@ fn changed(changes: &[(&str, Value)]) -> Value {
 }
 
 const WALKER_ITEMS: &str = "/children/0/plan_requirements/1/items";
+/// Item 42 is a task of phase 1. With it, the end-to-end Work builds a part of
+/// that phase, and loopr lets it have line 138 alone.
+const WITHOUT_42: [&str; 6] = ["13-34", "36-40", "43-56", "77-84", "86", "111"];
 const WALKER_CRITERIA: &str = "/children/0/plan_criteria";
 const END_TO_END_ITEMS: &str = "/children/1/plan_requirements/2/items";
 const NOTES: &str = "/background/2/items";
@@ -540,6 +543,8 @@ async fn a_misplaced_line_38_or_138_fails() {
             changed(&[
                 (WALKER_CRITERIA, json!(["57", "73"])),
                 ("/children/1/plan_criteria", json!(["58", "71", "72", "75"])),
+                (WALKER_ITEMS, json!(WITHOUT_42)),
+                (END_TO_END_ITEMS, json!(["42", "60-70", "85"])),
             ]),
             otto_ci,
         ),
@@ -623,7 +628,7 @@ async fn a_first_try_that_was_rejected_is_reported() {
     assert!(!error.contains("Keep what is right"), "{error}");
     assert!(verdict(&[decomposed.judge()]).is_ok());
 
-    let decomposed = decompose_the_plan(scripted(&[incomplete.clone(), incomplete])).await;
+    let decomposed = decompose_the_plan(scripted(&[incomplete.clone(), incomplete.clone(), incomplete])).await;
     let result = verdict(&[decomposed.judge()]).unwrap_err();
     assert!(result.starts_with("FAIL\nrun 1: the Plan would stall"), "{result}");
 }
@@ -631,7 +636,7 @@ async fn a_first_try_that_was_rejected_is_reported() {
 #[tokio::test]
 async fn an_api_error_is_no_result_and_a_failed_run_outweighs_it() {
     let refusing_api = ScriptedLlm::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         refusing_api.queue_tool(Err(LlmError::Fatal {
             reason: FatalReason::Auth("bad key".to_string()),
         }));
@@ -640,7 +645,8 @@ async fn an_api_error_is_no_result_and_a_failed_run_outweighs_it() {
     let good = decompose_the_plan(scripted(&[expected_reply()])).await.judge();
     let bad = changed(&[
         (WALKER_CRITERIA, json!(["57", "73"])),
-        (END_TO_END_ITEMS, json!(["58", "60-70", "85"])),
+        (WALKER_ITEMS, json!(WITHOUT_42)),
+        (END_TO_END_ITEMS, json!(["42", "58", "60-70", "85"])),
     ]);
     let bad = decompose_the_plan(scripted(&[bad])).await.judge();
 

@@ -112,6 +112,8 @@ fn system_prompt_says_who_owns_an_item() {
         "An item is a criterion only when one command can show it. Everything else is a requirement.",
         "A command over the whole repo goes to every Work whose own files can make it fail. \
          The Work that builds the phase in which the command is listed is always one of them.",
+        "A success criterion under a heading \"Phase N\" or \"Step N\" goes to a Work that builds that phase, \
+         and to others only in addition: a reply that gives it to other Works alone is rejected.",
         "A note on the scope of the whole Plan goes to every Work.",
         "Goals, non-goals and decisions are requirements: \
          a reply that puts an item under such a heading in `background` is rejected.",

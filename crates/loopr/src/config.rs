@@ -564,7 +564,7 @@ fn apply_env_overrides(value: &mut serde_yaml::Value) -> bool {
 /// var is unset, returns a placeholder string that makes
 /// `AnthropicClient::new` succeed but any actual LLM call will fail
 /// with 401. The daemon still starts; `plan.create` records the
-/// `Plan`, and the decomposer's single retry-and-bail path logs the
+/// `Plan`, and the decomposer's retry-and-bail path logs the
 /// failure without tearing down the process. This is the Stage 6
 /// "graceful degradation" compromise — real users set the env var
 /// and get real decomposition; CI without a key keeps booting.

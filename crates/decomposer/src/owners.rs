@@ -1,14 +1,15 @@
 //! Checks that every item of the plan has an owner: a Work, or the background
 //! with a reason. Whether it is the right one is not checked here, with one
 //! exception: goals, non-goals and decisions are named by their headings, and
-//! they are never background.
+//! they are never background. Phases are named by their headings as well, so the
+//! success criteria of one have to go to a Work that builds it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use crate::copy::headings_below_title;
 use crate::error::DecomposerError;
-use crate::items::{ItemKind, PlanItem};
+use crate::items::{Heading, ItemKind, PlanItem};
 use crate::prompt::RETRY_ERROR_MAX_BYTES;
 use crate::tool::DecomposeResponse;
 
@@ -80,7 +81,7 @@ impl OwnedItems {
 }
 
 /// Read who owns the items. The error names every fault of the reply at once,
-/// because the model gets only one more try.
+/// because the model gets only a few tries.
 #[tracing::instrument(level = "debug", skip_all, fields(item_count = items.len()))]
 pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> Result<Owners, DecomposerError> {
     let mut entries = EntryReader::new(items.len());
@@ -176,6 +177,7 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
             ),
         );
     }
+    faults.extend(misplaced_criteria(items, response, &owners));
     faults.extend(entries.faults());
     if !items.iter().any(|i| is_owned(i.number)) {
         faults.push("No Work owns any item.".to_string());
@@ -201,6 +203,78 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
         message.push_str(&quote);
     }
     Err(DecomposerError::PlanItems(message))
+}
+
+/// One fault per phase that has a success criterion at the wrong Works.
+///
+/// The builders of a phase are the Works that own an item of it other than a
+/// success criterion. A success criterion with owners is misplaced when its
+/// phase has builders and none of them owns it, as criterion or requirement. A
+/// Work that owns only criteria of a phase is no builder: two criteria at the
+/// wrong Work must not excuse each other.
+fn misplaced_criteria(items: &[PlanItem], response: &DecomposeResponse, owners: &Owners) -> Vec<String> {
+    let mut phases: Vec<(&[Heading], Vec<&PlanItem>)> = Vec::new();
+    for item in items {
+        let Some(phase) = phase_of(item, items) else { continue };
+        match phases.iter_mut().find(|(known, _)| *known == phase) {
+            Some((_, members)) => members.push(item),
+            None => phases.push((phase, vec![item])),
+        }
+    }
+
+    let mut faults = Vec::new();
+    for (phase, members) in phases {
+        let (criteria, rest): (Vec<&PlanItem>, Vec<&PlanItem>) =
+            members.into_iter().partition(|i| is_success_criterion(i, phase.len()));
+        let builds = |work: &OwnedItems| rest.iter().any(|i| work.owns(i.number));
+        let misplaced: BTreeSet<usize> = criteria
+            .iter()
+            .map(|i| i.number)
+            .filter(|n| owners.works.iter().any(|w| w.owns(*n)))
+            .filter(|n| !owners.works.iter().any(|w| w.owns(*n) && builds(w)))
+            .collect();
+        let builders: Vec<String> = response
+            .children
+            .iter()
+            .zip(&owners.works)
+            .filter(|(_, work)| builds(work))
+            .map(|(child, _)| format!("{:?}", child.title))
+            .collect();
+        if let (false, false, Some(heading)) = (misplaced.is_empty(), builders.is_empty(), phase.last()) {
+            faults.push(format!(
+                "Success criteria that no Work building their phase owns: {}. {:?} is built by {}.",
+                as_ranges(&misplaced),
+                heading.text,
+                builders.join(", ")
+            ));
+        }
+    }
+    faults
+}
+
+/// The headings of `item` down to the innermost "Phase N" or "Step N". The
+/// title of the plan does not count.
+fn phase_of<'a>(item: &'a PlanItem, items: &[PlanItem]) -> Option<&'a [Heading]> {
+    let title_count = item.headings.len() - headings_below_title(item, items).len();
+    let last = item.headings.iter().rposition(|h| {
+        let text = h.text.to_lowercase();
+        let mut words = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+        matches!(words.next(), Some("phase" | "step"))
+            && words
+                .next()
+                .is_some_and(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+    })?;
+    (last >= title_count).then(|| &item.headings[..=last])
+}
+
+/// Whether "Success criteria" begins a heading below the phase, a lead-in, or
+/// the item itself, as in "**Success criteria:** `otto ci` exits 0".
+fn is_success_criterion(item: &PlanItem, phase_depth: usize) -> bool {
+    let headings = item.headings[phase_depth..].iter().map(|h| &h.text);
+    headings.chain(&item.context).chain([&item.text]).any(|text| {
+        let text = text.trim_start_matches(|c: char| !c.is_alphabetic()).to_lowercase();
+        text.starts_with("success criteria") || text.starts_with("success criterion")
+    })
 }
 
 /// Whether a heading or lead-in above `item` is for goals, non-goals or

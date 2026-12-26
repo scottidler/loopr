@@ -12,7 +12,7 @@ pub struct DecomposerConfig {
     /// handler spawns an Implementer per unblocked Work with no pool cap,
     /// so an unbounded decomposition (e.g. 50 children) would fan out 50
     /// concurrent agents. A decomposition exceeding this bound is a
-    /// validation error that triggers one retry-with-error before bailing
+    /// validation error that triggers a retry-with-error, twice at most, before bailing
     /// (same path as the other post-parse validation errors). Default 10.
     pub max_children: usize,
 }

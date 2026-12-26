@@ -37,6 +37,11 @@ fn retryable_err(msg: &str) -> Result<ToolCall, LlmError> {
     })
 }
 
+/// The same reply to every attempt.
+fn every_time(call: &ToolCall) -> Vec<Result<ToolCall, LlmError>> {
+    (0..super::MAX_DECOMPOSE_ATTEMPTS).map(|_| ok(call.clone())).collect()
+}
+
 fn fresh_plan(goal: &str) -> Plan {
     Plan::new(goal.to_string())
 }
@@ -68,9 +73,7 @@ async fn happy_path_single_child_no_deps() {
             }
         ]
     }));
-    let works = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
-        .await
-        .expect("ok");
+    let works = run_decompose(every_time(&response), dir.path()).await.expect("ok");
     assert_eq!(works.len(), 1);
     assert_eq!(works[0].title, "Add --version flag");
     assert_eq!(works[0].acceptance_criteria.len(), 1);
@@ -98,9 +101,7 @@ async fn happy_path_two_children_with_one_dep() {
             }
         ]
     }));
-    let works = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
-        .await
-        .expect("ok");
+    let works = run_decompose(every_time(&response), dir.path()).await.expect("ok");
     assert_eq!(works.len(), 2);
     let titles: Vec<&str> = works.iter().map(|w| w.title.as_str()).collect();
     assert!(titles.contains(&"Build CLI"));
@@ -154,7 +155,7 @@ async fn validation_error_retries_then_succeeds() {
 #[tokio::test]
 async fn too_many_children_errors_after_retry() {
     // Bullet 14: a decomposition exceeding max_children is a validation
-    // error (with one retry). Use a config with max_children = 1.
+    // error (after the retries). Use a config with max_children = 1.
     let dir = TempDir::new().expect("tempdir");
     let response = tool_call(json!({
         "children": [
@@ -164,8 +165,9 @@ async fn too_many_children_errors_after_retry() {
     }));
     let plan = fresh_plan("too many");
     let llm = ScriptedLlm::new();
-    llm.queue_tool(ok(response.clone()));
-    llm.queue_tool(ok(response));
+    for reply in every_time(&response) {
+        llm.queue_tool(reply);
+    }
     let config = DecomposerConfig { max_children: 1 };
     let err = super::decompose(&plan, dir.path(), &llm, &config)
         .await
@@ -182,15 +184,16 @@ async fn too_many_children_errors_after_retry() {
 #[tokio::test]
 async fn retry_failure_propagates_final_error() {
     let dir = TempDir::new().expect("tempdir");
-    let err = run_decompose(vec![retryable_err("first"), retryable_err("second")], dir.path())
+    let errors = ["first", "second", "third"].map(retryable_err);
+    let err = run_decompose(errors.into(), dir.path())
         .await
-        .expect_err("should fail after retry");
+        .expect_err("should fail after the retries");
     match err {
         DecomposerError::LlmFailed(boxed) => match *boxed {
             LlmError::Retryable {
                 reason: llm::RetryableReason::Network { detail },
             } => {
-                assert_eq!(detail, "second", "retry's error propagates, not first");
+                assert_eq!(detail, "third", "the last error propagates");
             }
             other => panic!("expected Retryable::Network, got {other:?}"),
         },
@@ -202,7 +205,7 @@ async fn retry_failure_propagates_final_error() {
 async fn zero_children_errors_zero_children() {
     let dir = TempDir::new().expect("tempdir");
     let response = tool_call(json!({"children": []}));
-    let err = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
+    let err = run_decompose(every_time(&response), dir.path())
         .await
         .expect_err("zero children");
     assert!(matches!(err, DecomposerError::ZeroChildren(_)));
@@ -213,7 +216,7 @@ async fn malformed_tool_input_errors_malformed_children() {
     let dir = TempDir::new().expect("tempdir");
     // Valid JSON object but missing `children` field.
     let response = tool_call(json!({"not_children": []}));
-    let err = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
+    let err = run_decompose(every_time(&response), dir.path())
         .await
         .expect_err("malformed");
     assert!(matches!(err, DecomposerError::MalformedChildren(_)), "got: {err:?}");
@@ -240,7 +243,7 @@ async fn cycle_detected_between_two_children() {
             }
         ]
     }));
-    let err = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
+    let err = run_decompose(every_time(&response), dir.path())
         .await
         .expect_err("cycle");
     assert!(matches!(err, DecomposerError::CycleDetected(_)), "got: {err:?}");
@@ -260,7 +263,7 @@ async fn self_loop_is_cycle() {
             }
         ]
     }));
-    let err = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
+    let err = run_decompose(every_time(&response), dir.path())
         .await
         .expect_err("self-loop");
     assert!(matches!(err, DecomposerError::CycleDetected(_)), "got: {err:?}");
@@ -283,7 +286,7 @@ async fn duplicate_titles_after_normalization_errors() {
             }
         ]
     }));
-    let err = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
+    let err = run_decompose(every_time(&response), dir.path())
         .await
         .expect_err("dupes");
     match err {
@@ -308,7 +311,7 @@ async fn unresolved_dep_errors() {
             }
         ]
     }));
-    let err = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
+    let err = run_decompose(every_time(&response), dir.path())
         .await
         .expect_err("unresolved");
     assert!(matches!(err, DecomposerError::UnresolvedDeps(_)), "got: {err:?}");
@@ -316,7 +319,7 @@ async fn unresolved_dep_errors() {
 
 #[tokio::test]
 async fn absolute_files_path_errors_invalid_files() {
-    // Finding 10: an absolute scope path is rejected (after the retry).
+    // Finding 10: an absolute scope path is rejected (after the retries).
     let dir = TempDir::new().expect("tempdir");
     let response = tool_call(json!({
         "children": [
@@ -328,7 +331,7 @@ async fn absolute_files_path_errors_invalid_files() {
             }
         ]
     }));
-    let err = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
+    let err = run_decompose(every_time(&response), dir.path())
         .await
         .expect_err("invalid files");
     match err {
@@ -350,7 +353,7 @@ async fn parent_traversal_files_path_errors_invalid_files() {
             }
         ]
     }));
-    let err = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
+    let err = run_decompose(every_time(&response), dir.path())
         .await
         .expect_err("invalid files");
     assert!(matches!(err, DecomposerError::InvalidFiles { .. }), "got: {err:?}");
@@ -369,9 +372,7 @@ async fn relative_files_path_is_accepted() {
             }
         ]
     }));
-    let works = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
-        .await
-        .expect("ok");
+    let works = run_decompose(every_time(&response), dir.path()).await.expect("ok");
     assert_eq!(
         works[0].files,
         vec!["src/main.rs".to_string(), "src/cli.rs".to_string()]
@@ -395,7 +396,7 @@ async fn omitted_files_errors_empty_files_after_retry() {
             }
         ]
     }));
-    let err = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
+    let err = run_decompose(every_time(&response), dir.path())
         .await
         .expect_err("empty files");
     match err {
@@ -419,7 +420,7 @@ async fn explicitly_empty_files_array_errors_empty_files() {
             }
         ]
     }));
-    let err = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
+    let err = run_decompose(every_time(&response), dir.path())
         .await
         .expect_err("empty files");
     match err {
@@ -440,12 +441,13 @@ fn child_with_content(content: &str) -> ToolCall {
 }
 
 #[tokio::test]
-async fn blank_content_twice_errors_empty_brief() {
+async fn blank_content_every_time_errors_empty_brief() {
     let dir = TempDir::new().expect("tempdir");
     let plan = fresh_plan("blank brief");
     let llm = ScriptedLlm::new();
     llm.queue_tool(ok(child_with_content(" \n\t ")));
     llm.queue_tool(ok(child_with_content("")));
+    llm.queue_tool(ok(child_with_content("\n")));
     let err = super::decompose(&plan, dir.path(), &llm, &DecomposerConfig::default())
         .await
         .expect_err("blank content");
@@ -485,7 +487,7 @@ async fn empty_title_errors_empty_title_with_index() {
             }
         ]
     }));
-    let err = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
+    let err = run_decompose(every_time(&response), dir.path())
         .await
         .expect_err("empty title");
     match err {
@@ -507,7 +509,7 @@ async fn empty_ac_in_both_array_and_content_errors_empty_acceptance_criteria() {
             }
         ]
     }));
-    let err = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
+    let err = run_decompose(every_time(&response), dir.path())
         .await
         .expect_err("empty AC");
     match err {
@@ -530,9 +532,7 @@ async fn ac_fallback_extracts_from_markdown_when_array_empty() {
             }
         ]
     }));
-    let works = run_decompose(vec![ok(response.clone()), ok(response)], dir.path())
-        .await
-        .expect("ok");
+    let works = run_decompose(every_time(&response), dir.path()).await.expect("ok");
     assert_eq!(works.len(), 1);
     assert_eq!(
         works[0].acceptance_criteria.len(),
@@ -552,8 +552,9 @@ async fn every_work_has_parent_id_equal_to_plan_id() {
     }));
     let plan = fresh_plan("roots");
     let llm = ScriptedLlm::new();
-    llm.queue_tool(ok(response.clone()));
-    llm.queue_tool(ok(response));
+    for reply in every_time(&response) {
+        llm.queue_tool(reply);
+    }
     let works = super::decompose(&plan, dir.path(), &llm, &DecomposerConfig::default())
         .await
         .expect("ok")
@@ -635,12 +636,19 @@ async fn plan_items_reach_the_model_with_their_numbers() {
 }
 
 #[tokio::test]
-async fn plan_items_left_out_twice_stop_the_decomposition() {
-    let mut reply = walker_reply();
-    reply["children"][0]["plan_requirements"] = json!([{"items": ["1", "4"]}]);
+async fn plan_items_left_out_three_times_stop_with_the_last_reason() {
     let llm = ScriptedLlm::new();
-    llm.queue_tool(ok(tool_call(reply.clone())));
-    llm.queue_tool(ok(tool_call(reply)));
+    // Items 1, 5 and 2 are left out, one per try.
+    for (requirements, background) in [
+        (json!(["2", "4"]), json!(["5"])),
+        (json!(["1-2", "4"]), json!([])),
+        (json!(["1", "4"]), json!(["5"])),
+    ] {
+        let mut reply = walker_reply();
+        reply["children"][0]["plan_requirements"] = json!([{"items": requirements}]);
+        reply["background"] = json!([{"items": background, "reason": "history"}]);
+        llm.queue_tool(ok(tool_call(reply)));
+    }
     let err = run_plan(PLAN, &llm).await.expect_err("item 2 has no owner");
     let DecomposerError::PlanItems(text) = &err else {
         panic!("expected PlanItems, got {err:?}");
@@ -650,6 +658,26 @@ async fn plan_items_left_out_twice_stop_the_decomposition() {
         text.ends_with("\n[2] Never rewrite a file that is skipped today"),
         "{text}"
     );
+    assert!(llm.is_empty());
+}
+
+#[tokio::test]
+async fn plan_items_repaired_at_the_third_call_are_accepted() {
+    let mut first = walker_reply();
+    first["children"][0]["content"] = json!("FIRST REPLY");
+    first["children"][0]["plan_requirements"] = json!([{"items": ["2", "4"]}]);
+    let mut second = walker_reply();
+    second["background"] = json!([]);
+
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(ok(tool_call(first)));
+    llm.queue_tool_keyed("FIRST REPLY", ok(tool_call(second)));
+    // The third prompt has the second reply and its error, and not the first.
+    llm.queue_tool_keyed("FIRST REPLY", retryable_err("the first reply was shown again"));
+    llm.queue_tool_keyed("nor a `background` entry: 5.", ok(tool_call(walker_reply())));
+    let works = run_plan(PLAN, &llm).await.expect("ok at the third call");
+    assert_eq!(works[0].title, "Walker");
+    assert_eq!(llm.remaining(), (1, 0), "only the reply that nobody should take");
 }
 
 #[tokio::test]

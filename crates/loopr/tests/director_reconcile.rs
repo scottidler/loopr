@@ -90,19 +90,16 @@ async fn cold_boot_redecomposes_active_plan_with_zero_works() {
     }
 
     // If the re-decompose task is scheduled before teardown, let decompose
-    // fail gracefully (two retryable tool errors → DecomposerError, then
+    // fail gracefully (three retryable tool errors → DecomposerError, then
     // Plan->Stalled) rather than panic on an empty tool queue.
     let llm = ScriptedLlm::new();
-    llm.queue_tool(Err(llm::LlmError::Retryable {
-        reason: llm::RetryableReason::Network {
-            detail: "test: no decompose".to_string(),
-        },
-    }));
-    llm.queue_tool(Err(llm::LlmError::Retryable {
-        reason: llm::RetryableReason::Network {
-            detail: "test: no decompose".to_string(),
-        },
-    }));
+    for _ in 0..3 {
+        llm.queue_tool(Err(llm::LlmError::Retryable {
+            reason: llm::RetryableReason::Network {
+                detail: "test: no decompose".to_string(),
+            },
+        }));
+    }
     let ctx = build_test_context_with_llm(&target, llm).await;
     {
         let dtasks = ctx.director_tasks.lock().await;
