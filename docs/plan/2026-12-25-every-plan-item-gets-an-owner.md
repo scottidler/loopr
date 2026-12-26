@@ -42,7 +42,7 @@ About ten more items were lost or weakened. None of them showed in the score.
 Excluded:
 
 - Mistakes in the plan itself. They caused 7 of the 9 failed checks of that run.
-- A check of whether an item was assigned to the right Work, or rightly called background. That is judgment. Operator step 1 measures it.
+- A check of whether an item was assigned to the right Work, or rightly called background. That is judgment, except for goals, non-goals and decisions, which their headings name. Operator step 1 measures it.
 - Changing the check commands of the `whitespace` run. `otto ci` there would have caught the format failure, but the comparison needs the same configuration each time.
 
 Parked:
@@ -69,6 +69,7 @@ goal text
 - A table is one item, because its rows can depend on each other ("The first row that matches wins").
 - A wrapped line belongs to the open item. A fence is one item, whatever is in it. A fence that never closes runs to the end.
 - A paragraph that ends in a colon right before a list, table, quote or fence is a lead-in. It is context for the items under it and not an item: "When it is not valid:" means nothing alone, and the list means something else without it.
+- A bullet or numbered entry that ends in a colon and has bullets under it is a lead-in too, bold or not: "**Success criteria:**" means nothing alone.
 - Headings and blank lines are not items. A heading with nothing under it is one, because then the heading is all there is.
 - Each item keeps its context: the headings above it, the lead-in, any other paragraph right before its list, and the text of its parent bullets. Without that, the Non-Goal "Reading `.ignore` files" reads like a task.
 - The text is copied without its bullet mark, checkbox and outer indentation. The number of a numbered entry stays, and so does the indentation inside a fence.
@@ -91,6 +92,7 @@ A reply is rejected when:
 - an item has both
 - a number is outside the list, or a range cannot be read
 - a background entry has a blank reason
+- a background entry names an item under a heading or lead-in for goals, non-goals or decisions. The plan itself says what these are, so this needs no judgment
 - a fenced block, a table or a quote is a criterion
 - an item has several owners, and one of them does not say its part
 - no item at all is owned by a Work
@@ -153,7 +155,7 @@ Technical Considerations > Testing Strategy
 - New rules for the decomposer:
   - Every numbered item goes to each Work that must meet it, or to background with a reason.
   - An item is a criterion only when one command can show it. Everything else is a requirement.
-  - A command over the whole repo goes to every Work whose own files can make it fail.
+  - A command over the whole repo goes to every Work whose own files can make it fail. The Work that builds the phase in which the command is listed is always one of them.
   - A note on the scope of the whole plan goes to every Work.
   - Goals, non-goals and decisions are requirements. Background is history, recorded observations, alternatives that were not chosen, and work that the plan puts elsewhere.
 
@@ -213,6 +215,13 @@ Paid steps, not build phases.
 - Reported per run: requirements called background, missing owners, owners too many, and whether the first try passed.
 - Pass: in all three, lines 38 and 138 are where they belong, no item that the list expects at a Work is background, and not every item went to every Work.
 
+- **Result, first try (2026-12-26, `60c01d15`, $0.62): FAIL.** The first reply was rejected in all three runs.
+  - Items 57 and 72 had no owner in any run. Both are the bare label "**Success criteria:**", which should not be an item. That spent the only retry.
+  - Run 1: line 138 went only to the second Work. Line 8, the scope note, was called background.
+  - Run 2: the retry sent `children` as a string with JSON in it, so nothing could be read, and the Plan would have stalled.
+  - Run 3: 15 requirements were called background: five non-goals, eight decisions, and lines 220 and 223. Lines 38 and 138 were where they belong.
+  - Fixed after it: the lead-in rule for bullets, the check on goals, non-goals and decisions, a sentence on commands, and reading `children` when it arrives as a string.
+
 #### Operator step 2: nine reviews
 - Approved by author: standing approval in CLAUDE.md, nine paid reviews (2026-12-25)
 - The review of this Work cost $0.16.
@@ -220,6 +229,7 @@ Paid steps, not build phases.
 - If A is accepted, the line does not help the reviewer. The doc then claims complete Works and nothing more.
 - If C is refused over the symlink, the reviewer can find it without the line. If B is refused over something else, that is reported apart. Both are inconclusive, not a failure of the feature.
 - It does not show how a whole "From the Plan" section does. The next `whitespace` run does.
+- **Result (2026-12-26, `60c01d15`, $1.12): FAIL.** All nine reviews accepted. A was accepted three times, so line 38 does not make the reviewer see the symlink write. B and C passed. This doc therefore claims complete Works and nothing more.
 
 ## Acceptance Criteria
 
@@ -239,6 +249,7 @@ Paid steps, not build phases.
 
 - 2026-12-25 (Scott): write this plan now. The decision rules of the fourth run name "proof that tests can fail" as next. That stays next after this.
 - 2026-12-25 (Claude): numbered items over the whole goal for both agents, see Alternative 1.
+- 2026-12-26 (Claude, after operator step 1): the trigger of the parked second model call was met. A check by heading comes first, because it is code and catches 13 of the 15 items. The second call stays parked until a rerun shows that this is not enough.
 - 2026-12-25 (Claude, panel): both seats keep the numbered items. All six must-fix findings are in the text: one rule instead of an added paragraph, the reviewer's prompt renamed too, a fair step 2, a named part per owner, a stored reason for a stall, and rules for quotes, lead-ins and tables.
 - 2026-12-25 (Claude, panel): in doubt a sentence stays advice, as today. Goals, non-goals, decisions and success criteria are binding by name, and that covers line 38.
 - 2026-12-25 (Claude, panel): of the cheap wins, all ten are in the text.
