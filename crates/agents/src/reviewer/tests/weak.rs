@@ -10,6 +10,7 @@ use domain::{BreakOutcome, BreakResult, WorkStatus, decide_accept};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
+use super::super::breaks;
 use super::*;
 
 mod rules;
@@ -391,6 +392,24 @@ async fn what_the_bundle_leaves_out_is_put_back_before_the_checks() {
         "?? staged.txt",
         "a new file is no part of the commit, and it stays"
     );
+}
+
+/// Its checks would say nothing about the Bundle.
+#[tokio::test]
+async fn a_checkout_at_another_commit_is_not_judged() {
+    let case = Case::new();
+    let bundle = case.attempt(&[]);
+    case.commit();
+    let reviewed = case.review(&bundle, []).await;
+    assert!(
+        matches!(
+            &reviewed.result,
+            Err(ReviewerError::Breaks(breaks::BreaksError::WrongHead { .. }))
+        ),
+        "{:?}",
+        reviewed.result
+    );
+    assert_eq!(reviewed.runs, 0);
 }
 
 #[tokio::test]

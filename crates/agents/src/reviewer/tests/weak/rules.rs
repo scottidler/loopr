@@ -195,6 +195,7 @@ async fn an_edit_for_a_rule_that_spoils_the_checkout_blocks_nothing() {
     let reply = both([], [tested(20, "a_holds"), tested(21, "a_holds")]);
     let reviewed = case.review(&bundle, [reply]).await;
     assert_eq!(reviewed.accepted(), "fine");
+    assert_eq!(reviewed.runs, 2, "nothing runs on what the first edit left");
     let review = case.last_review();
     assert_eq!(statuses(&review), [(20, None), (21, None)]);
     for rule in &review.rules {

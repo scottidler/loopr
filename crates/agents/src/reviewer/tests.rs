@@ -265,6 +265,13 @@ fn init_repo_with_commit() -> (TempDir, PathBuf, String) {
     (dir, path, sha)
 }
 
+/// A checkout beside the target, at the same commit.
+fn clone_of(repo: &Path) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    git(dir.path(), &["clone", "-q", repo.to_str().unwrap(), "."]);
+    dir
+}
+
 fn git(path: &Path, args: &[&str]) {
     let out = StdCommand::new("git").arg("-C").arg(path).args(args).output().unwrap();
     assert!(
@@ -756,7 +763,7 @@ fn parse_verdict_rejects_empty_reasons_change_requested_as_schema() {
 #[tokio::test]
 async fn accept_over_red_check_is_overridden_to_change_requested() {
     let (_dir, repo, sha) = init_repo_with_commit();
-    let (checkout, _, _) = init_repo_with_commit();
+    let checkout = clone_of(&repo);
     let work = sample_work();
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
 
@@ -806,7 +813,7 @@ async fn accept_over_red_check_is_overridden_to_change_requested() {
 #[tokio::test]
 async fn accept_over_green_check_stays_reviewed() {
     let (_dir, repo, sha) = init_repo_with_commit();
-    let (checkout, _, _) = init_repo_with_commit();
+    let checkout = clone_of(&repo);
     let work = sample_work();
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
 
@@ -846,7 +853,7 @@ async fn accept_over_green_check_stays_reviewed() {
 #[tokio::test]
 async fn spawn_level_check_failure_blocks_without_llm_call() {
     let (_dir, repo, sha) = init_repo_with_commit();
-    let (checkout, _, _) = init_repo_with_commit();
+    let checkout = clone_of(&repo);
     let work = sample_work();
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
 
@@ -989,7 +996,7 @@ async fn change_requested_review_persists_structured_reasons() {
 #[tokio::test]
 async fn code_gated_accept_persists_change_requested_review_linking_check_runs() {
     let (_dir, repo, sha) = init_repo_with_commit();
-    let (checkout, _, _) = init_repo_with_commit();
+    let checkout = clone_of(&repo);
     let work = sample_work();
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
 

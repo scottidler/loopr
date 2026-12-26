@@ -563,6 +563,16 @@ async fn a_rule_that_cannot_be_read_is_asked_for_once_more() {
     assert_eq!(asked.rules[0].why, "it is about a doc");
 }
 
+#[tokio::test]
+async fn the_correction_of_an_unusable_reply_names_the_rules_too() {
+    let right = both(&[entry("a_holds")], &[tested("13", "a_holds")]);
+    let model = Model::new([Ok(json!({ "rules": [] })), right]);
+    let asked = ask_with_rules(model, &new_tests(&["a_holds"]), &plan_rules(&[13]), &config(3), LIMITS).await;
+    let again = asked.asked[1].strip_prefix(&asked.asked[0]).unwrap();
+    assert!(again.contains("Submit `rules` in the same way"), "{again}");
+    assert_eq!(found(&asked.rules), [(13, TESTED, Some(CAUGHT))]);
+}
+
 #[test]
 fn without_rules_the_schema_is_the_measured_one() {
     let measured = json!({
