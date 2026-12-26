@@ -56,6 +56,15 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 - A note stays in every later prompt and no limit cuts it. A path list in one goes through `list_paths`.
 - The uncut actions and their results are in the `tool` lines of the trace.
 
+## The conversation with tools
+
+`conversation.rs` holds the messages of one attempt and the API's rules for them. It makes no model call and runs no tool. The Implementer does not use it yet: that is Phase 6 of `docs/plan/2026-12-25-bring-the-tool-loop-forward.md`.
+
+- `Reply::new` drops a request that was cut off, and blank text. `add_round` adds the reply and its results together, so a request without a result cannot exist. After a reply without requests, call `add_text`.
+- `ResultText::of_tool` turns the JSON of a tool into text. It reads the fields of the tools' `Output` types, so a new or changed tool needs a case there. Its notes, such as the exit code or the next `offset`, are never cut and do not count against the limits, so whoever writes one bounds it.
+- `older()` offers what a summary may replace, and borrows the conversation until it is used up by `replace` or `summary_failed`. The first message and the newest ones stay as they are.
+- A changed older message costs a cache write for everything after it. Nothing but these two calls changes one.
+
 ## A reply that was cut off
 
 `reply::call` is how all three loops call the model. A reply that hit `llm.max-tokens` comes back as `Reply::CutOff`, not as an error, so `?` cannot end an attempt with it.

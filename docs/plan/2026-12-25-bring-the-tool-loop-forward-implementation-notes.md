@@ -770,3 +770,318 @@
   }
 ]
 ```
+
+## Phase 5: The conversation
+
+### Design decisions
+- `crates/agents/src/conversation.rs` has four types. `Reply` is a model reply without what must not go back. `Conversation` holds the messages. `Older` is what a summary may replace. `ResultText` (`conversation/result.rs`) is a tool result as text.
+- `Conversation::add_round` takes the reply and its results together, so a request never stands without its result. When the caller passes too few results, the rest get "This tool did not run." as an error.
+- `Older` borrows the conversation until `replace` or `summary_failed` uses it up. Nothing can be added between the choice and the replacement, and an old choice cannot be used twice.
+- Exit code, next offset, the count of left-out entries and the path of the saved output are notes. They stand after the text and are never cut.
+- Limits: `max_result_chars` first, then `fair_shares` with `max_round_chars` over what is left.
+- "Fewer than 6 older messages" does not count the first message, because it stays. So the first summary needs 13 messages.
+- A command that was stopped at its time limit is an error result, as in today's loop. A `grep` that failed and found nothing is one too. A red test is not.
+- A blank summary counts as a failed one.
+- The marker in a cut `bash` result does not suggest a pipe such as `| tail`: the exit code would be the one of `tail`, and a red test would be recorded as green.
+
+### Deviations
+- The summary prompt has two sentences more than v4's: do not repeat the task, and carry over the earlier summary. In v4 the summary replaced the task too.
+- The model that summarizes also reads the first message, as in v4. The plan names only the older messages, but without the task the model cannot judge what matters.
+- Also changed, not in the plan: a section in `crates/agents/CLAUDE.md` and a line in `crates/context/CLAUDE.md`.
+
+### Tradeoffs
+- In the text for the summary, each tool input and result is cut to 4,000 characters, start and end, vs sending all of it. v4 used that number for results. After a reply that ended with `ContextFull`, the whole text might not fit into the model.
+- The random test has its own few lines of generator vs a new dev-dependency: the plan adds none, and a seed repeats a failure.
+- `edit`, `write` and `grep` show absolute paths, as the tools return them, vs shortening them to the worktree. The tools accept both.
+
+### Open questions
+- For Phase 6: the API may refuse an assistant message that ends in a `thinking` block, which a cut-off reply can leave. Not checked and not handled, because loopr does not turn thinking on.
+- For Phase 6: `add_text` puts "10 rounds are left" into its own block after the last result. The plan says "at the end of the last result". Is that close enough?
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "an unfinished request stays in the reply",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "            content.pop();\n",
+    "new": "",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_drops_only_the_unfinished_request_of_a_cut_off_reply",
+      "conversation_gets_no_message_from_a_reply_with_nothing_left"
+    ]
+  },
+  {
+    "break": "blank text goes back to the API",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "if text.trim().is_empty()));",
+    "new": "if text == \"never\"));",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_gets_no_message_from_a_reply_with_nothing_left",
+      "conversation_is_always_valid_in_1000_random_ones"
+    ]
+  },
+  {
+    "break": "an unknown block is dropped",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "        content.retain(|block| !matches!(block,",
+    "new": "        content.retain(|block| !matches!(block, MessageContent::Other(_)) && !matches!(block,",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_keeps_blocks_that_it_does_not_know"
+    ]
+  },
+  {
+    "break": "a missing result counts as a good and empty one",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "shown.next().unwrap_or_else(|| (NOT_RUN.to_string(), true));",
+    "new": "shown.next().unwrap_or_default();",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_request_without_a_result_gets_one_that_says_so"
+    ]
+  },
+  {
+    "break": "text goes before the results",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "last.content.push(MessageContent::Text { text })",
+    "new": "last.content.insert(0, MessageContent::Text { text })",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_is_always_valid_in_1000_random_ones"
+    ]
+  },
+  {
+    "break": "text always starts a message",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "Some(last) if matches!(last.role, MessageRole::User) =>",
+    "new": "Some(last) if last.content.is_empty() =>",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_text_follows_the_results_or_starts_a_message_after_a_reply",
+      "conversation_is_always_valid_in_1000_random_ones"
+    ]
+  },
+  {
+    "break": "no limit for one result",
+    "file": "crates/agents/src/conversation.rs",
+    "old": ".min(limits.max_result_chars)",
+    "new": "",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_limits_one_result_and_all_of_a_round"
+    ]
+  },
+  {
+    "break": "no limit for a round",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "fair_shares(&sizes, limits.max_round_chars)",
+    "new": "fair_shares(&sizes, limits.max_round_chars * 100)",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_limits_one_result_and_all_of_a_round"
+    ]
+  },
+  {
+    "break": "a request is separated from its result",
+    "file": "crates/agents/src/conversation.rs",
+    "old": ".find(|&at| matches!(self.messages[at].role, MessageRole::Assistant))",
+    "new": ".next()",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_that_ends_in_a_reply_keeps_seven_messages",
+      "conversation_is_always_valid_in_1000_random_ones"
+    ]
+  },
+  {
+    "break": "four older messages are summarized",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "MIN_OLDER_MESSAGES: usize = 6",
+    "new": "MIN_OLDER_MESSAGES: usize = 3",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_is_summarized_from_six_older_messages_on",
+      "conversation_failed_summary_removes_long_old_results_and_waits"
+    ]
+  },
+  {
+    "break": "the summary before stays",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "Some(at) => first[at] = block,",
+    "new": "Some(_) => first.push(block),",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_summary_reads_the_task_the_older_messages_and_the_summary_before",
+      "conversation_is_always_valid_in_1000_random_ones"
+    ]
+  },
+  {
+    "break": "a tool error reads like a good result",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "if *is_error { \"tool error\" }",
+    "new": "if *is_error { \"tool result\" }",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_summary_reads_the_task_the_older_messages_and_the_summary_before"
+    ]
+  },
+  {
+    "break": "the next summary is asked for at once",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "conversation.wait_until = conversation.messages.len() + MIN_OLDER_MESSAGES;",
+    "new": "conversation.wait_until = 0;",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_failed_summary_removes_long_old_results_and_waits"
+    ]
+  },
+  {
+    "break": "a result of 200 characters is removed",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "content.chars().count() > SMALL_RESULT_CHARS",
+    "new": "content.chars().count() >= SMALL_RESULT_CHARS",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_failed_summary_removes_long_old_results_and_waits"
+    ]
+  },
+  {
+    "break": "the prompt has other words",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "You are a context compactor.",
+    "new": "You summarize.",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_summary_prompt_can_be_told_apart_in_the_trace"
+    ]
+  },
+  {
+    "break": "the model sees JSON",
+    "file": "crates/agents/src/conversation/result.rs",
+    "old": "let text = match tool {",
+    "new": "let text = match tool.strip_suffix('!').unwrap_or_default() {",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_shows_each_real_tool_as_plain_text",
+      "conversation_shows_both_ends_of_a_long_command_and_where_the_rest_is",
+      "conversation_grep_error_is_not_an_empty_search"
+    ]
+  },
+  {
+    "break": "the next offset is one too high",
+    "file": "crates/agents/src/conversation/result.rs",
+    "old": "let next = offset + shown;",
+    "new": "let next = offset + shown + 1;",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_read_says_which_lines_it_shows",
+      "conversation_cut_keeps_the_notes_and_says_how_to_see_the_rest"
+    ]
+  },
+  {
+    "break": "a stopped command counts as good",
+    "file": "crates/agents/src/conversation/result.rs",
+    "old": "is_error: bash.timed_out,",
+    "new": "is_error: false,",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_red_command_is_no_failure_and_a_stopped_one_is"
+    ]
+  },
+  {
+    "break": "a grep error reads like no matches",
+    "file": "crates/agents/src/conversation/result.rs",
+    "old": "let is_error = grep.exit_code < 0 || (grep.exit_code > 1 && grep.matches.is_empty());",
+    "new": "let is_error = false;",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_grep_error_is_not_an_empty_search"
+    ]
+  },
+  {
+    "break": "the count of the rest is not shown",
+    "file": "crates/agents/src/conversation/result.rs",
+    "old": "format!(\"{omitted} more are not shown\")",
+    "new": "\"more are not shown\".to_string()",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_lists_say_how_much_is_left_out"
+    ]
+  },
+  {
+    "break": "the notes are lost",
+    "file": "crates/agents/src/conversation/result.rs",
+    "old": "            text.push_str(note);\n",
+    "new": "",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_cut_keeps_the_notes_and_says_how_to_see_the_rest",
+      "conversation_red_command_is_no_failure_and_a_stopped_one_is"
+    ]
+  },
+  {
+    "break": "unknown output is hidden",
+    "file": "crates/agents/src/conversation/result.rs",
+    "old": "            Self::plain(output)\n",
+    "new": "            Self::plain(\"\")\n",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_unknown_output_is_shown_as_it_is"
+    ]
+  },
+  {
+    "break": "a text at the limit is cut",
+    "file": "crates/context/src/cut.rs",
+    "old": "if chars <= keep {",
+    "new": "if chars < keep {",
+    "run": "cargo test -p context --lib cut::",
+    "tests": [
+      "text_at_the_limit_is_whole_and_one_over_it_is_cut"
+    ]
+  },
+  {
+    "break": "the end is one character short",
+    "file": "crates/context/src/cut.rs",
+    "old": "let tail = keep - head;",
+    "new": "let tail = (keep - head).saturating_sub(1);",
+    "run": "cargo test -p context --lib cut::",
+    "tests": [
+      "text_at_the_limit_is_whole_and_one_over_it_is_cut",
+      "text_is_cut_between_characters_not_bytes"
+    ]
+  },
+  {
+    "break": "the hint is left out",
+    "file": "crates/context/src/cut.rs",
+    "old": "format!(\". {how}\")",
+    "new": "String::new()",
+    "run": "cargo test -p context --lib cut::",
+    "tests": [
+      "marker_says_how_to_see_the_rest"
+    ]
+  },
+  {
+    "break": "one line gets the hint for many",
+    "file": "crates/context/src/cut.rs",
+    "old": "if lines > 1 {",
+    "new": "if lines > 0 {",
+    "run": "cargo test -p context --lib cut::",
+    "tests": [
+      "how_to_read_depends_on_the_number_of_lines"
+    ]
+  },
+  {
+    "break": "what a small one leaves over is lost",
+    "file": "crates/context/src/cut.rs",
+    "old": "        waiting -= 1;",
+    "new": "        waiting = waiting.max(1);",
+    "run": "cargo test -p context --lib cut::",
+    "tests": [
+      "small_sizes_leave_their_room_to_the_big_ones"
+    ]
+  }
+]
+```

@@ -10,6 +10,7 @@
 //! not `llm::ToolSchema`, so the assembly layer stays independent of
 //! whichever LLM backend is in use.
 
+pub mod cut;
 mod history;
 mod implementer;
 mod loader;

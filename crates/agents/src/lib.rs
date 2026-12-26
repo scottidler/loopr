@@ -7,6 +7,7 @@ mod attempt;
 mod changes;
 mod check;
 mod config;
+pub mod conversation;
 mod director;
 mod dispatch;
 mod evidence;

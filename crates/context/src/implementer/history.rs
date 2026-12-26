@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use serde::Serialize;
 
+use crate::cut::{fair_shares, how_to_read, join, keep_ends};
 use crate::dynamic_fence;
 
 /// Maximum left-out results listed by label; the rest are counted.
@@ -97,17 +98,8 @@ impl ToolResult {
             return self.output.clone();
         }
         let missing = self.original_chars - kept;
-        let how = match &self.read {
-            Some(read) if read.lines > 1 => {
-                ". The line numbers before and after this marker show which lines: read them with `offset` and `limit`"
-            }
-            Some(_) => ". `read` cannot show part of a line: use a command such as `cut -c`",
-            None => "",
-        };
-        format!(
-            "{head}\n[... {missing} of {} characters are missing here{how} ...]\n{tail}",
-            self.original_chars
-        )
+        let how = self.read.as_ref().map_or("", |read| how_to_read(read.lines));
+        join(head, tail, missing, self.original_chars, how)
     }
 }
 
@@ -266,33 +258,6 @@ impl ShownHistory {
             why,
         });
     }
-}
-
-/// Split `limit` over `sizes`. One that is smaller than an equal share keeps
-/// its size, and what it leaves over goes to the bigger ones. `None` takes no
-/// share.
-fn fair_shares(sizes: &[Option<usize>], limit: usize) -> Vec<usize> {
-    let mut by_size: Vec<(usize, usize)> = sizes.iter().enumerate().filter_map(|(i, s)| Some((i, (*s)?))).collect();
-    by_size.sort_by_key(|(_, size)| *size);
-    let mut shares = vec![0; sizes.len()];
-    let mut left = limit;
-    let mut waiting = by_size.len();
-    for (i, size) in by_size {
-        shares[i] = size.min(left / waiting);
-        left -= shares[i];
-        waiting -= 1;
-    }
-    shares
-}
-
-/// The first and last half of `keep` characters of `text`, which has `chars`
-/// of them. The two halves are the whole text when it fits.
-fn keep_ends(text: &str, chars: usize, keep: usize) -> (&str, &str) {
-    let keep = keep.min(chars);
-    let head = keep / 2;
-    let tail = keep - head;
-    let at = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
-    (&text[..at(head)], &text[at(chars - tail)..])
 }
 
 /// One line of at most `LABEL_CAP` characters. A line break in a command or a
