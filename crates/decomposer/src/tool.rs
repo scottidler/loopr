@@ -6,7 +6,7 @@
 //! would cost several times the output tokens. `owners` checks them.
 
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use llm::ToolSchema;
 
@@ -64,6 +64,40 @@ pub(crate) struct DecomposeResponse {
     /// The items that no Work owns.
     #[serde(default)]
     pub background: Vec<BackgroundEntry>,
+}
+
+/// Read the input of the tool call. A model can send `children` as a string
+/// with JSON in it, and that string can go on to the end of the call, with
+/// `background` inside. Such a string is read when it is whole as it stands.
+/// Nothing is repaired.
+pub(crate) fn read_reply(input: &Value) -> Result<DecomposeResponse, String> {
+    let Some(text) = input["children"].as_str() else {
+        return serde_json::from_value(input.clone()).map_err(|e| e.to_string());
+    };
+    let response = read_children_text(input, text)
+        .map_err(|e| format!("`children` has to be an array. It is a string, and its text cannot be read: {e}"))?;
+    tracing::warn!(
+        text_chars = text.len(),
+        child_count = response.children.len(),
+        "decomposer: `children` came as a string with JSON in it, and was read"
+    );
+    Ok(response)
+}
+
+fn read_children_text(input: &Value, text: &str) -> serde_json::Result<DecomposeResponse> {
+    match serde_json::from_str(text) {
+        Ok(children) => {
+            let mut rest = input.clone();
+            rest["children"] = json!([]);
+            let rest: DecomposeResponse = serde_json::from_value(rest)?;
+            Ok(DecomposeResponse { children, ..rest })
+        }
+        // With a `background` beside it, a second one inside would be a guess.
+        Err(e) if !input["background"].is_null() => Err(e),
+        // `[...],"background":[...]}` is the rest of an object. A field that
+        // is there twice is an error.
+        Err(_) => serde_json::from_str(&format!("{{\"children\":{text}")),
+    }
 }
 
 /// Build the `submit_decomposition` tool schema.

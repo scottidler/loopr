@@ -39,7 +39,7 @@ use crate::items::{PlanItem, number_items, plan_items};
 use crate::owners::{OwnedItems, Owners, assign_items};
 use crate::prompt::{FailedAttempt, assemble_system, assemble_user};
 use crate::resolve::{normalize, resolve_deps};
-use crate::tool::{DecomposeChild, DecomposeResponse, submit_decomposition_schema};
+use crate::tool::{DecomposeChild, read_reply, submit_decomposition_schema};
 use crate::tree::collect_workspace_tree;
 
 /// What became of the plan's items.
@@ -184,15 +184,8 @@ fn parse_and_validate(
     items: &[PlanItem],
     max_children: usize,
 ) -> Result<Decomposition, Box<ValidationFailure>> {
-    let response: DecomposeResponse = match serde_json::from_value::<DecomposeResponse>(input.clone()) {
-        Ok(r) => r,
-        Err(e) => {
-            return Err(ValidationFailure::boxed(
-                DecomposerError::MalformedChildren(e.to_string()),
-                "malformed_children",
-            ));
-        }
-    };
+    let response = read_reply(input)
+        .map_err(|e| ValidationFailure::boxed(DecomposerError::MalformedChildren(e), "malformed_children"))?;
 
     if response.children.is_empty() {
         return Err(ValidationFailure::boxed(

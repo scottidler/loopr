@@ -10,7 +10,7 @@ const PLAN: &str = "\
 
 > Phases 1 and 2 only.
 
-## Goals
+## Behaviour
 
 - Skip what git ignores,
   as git does
@@ -81,7 +81,7 @@ Build A.
 - [1]
   > Phases 1 and 2 only.
 
-Goals
+Behaviour
 - [2] Skip what git ignores,
   as git does
 - [3] Never rewrite a skipped file

@@ -1308,3 +1308,598 @@ None.
   }
 ]
 ```
+
+## Phase 2: Ask for owners and check them, corrected after operator step 1
+
+### Design decisions
+
+- `crates/decomposer/src/owners.rs:assign_items` rejects an item in `background` when a heading or lead-in above it is for goals, non-goals or decisions. The numbers come right behind the missing ones. The title of the plan does not count.
+- A heading counts when it has one of the words "goal", "non-goal" or "decision", in singular or plural, and no other word than a listed qualifier or a number: `owners.rs:names_requirements`. "3. Key design decisions" counts. "Alternatives to this decision" and "Open Decisions" do not: there the other word turns the meaning around, and a false match costs the retry.
+- `crates/decomposer/src/tool.rs:read_reply` reads `children` as a string in two forms: the array alone, and the array with the rest of the call behind it. The recorded reply is the second one: `[...],"background":[...]}`. Behind `{"children":` it is a whole object, without a change to it. serde refuses a field that is there twice, so nothing is guessed.
+- When the string cannot be read, the error says that `children` has to be an array. Before, it repeated the whole string, which used up the 2,048 bytes of the retry.
+- This supersedes "Whether it is the right one is not checked here" for goals, non-goals and decisions.
+
+### Deviations
+
+- The list of the live test expects two decisions in the background, lines 172 and 174: Phase 3 and the release are done elsewhere. The new check forces them to a Work. The list stays as it was written down, and the judge reports them under "owners too many", which does not fail a run. The scripted reply gives them to the walker, and its test is now `the_expected_owners_pass`: it expects these two remarks.
+- The offline test for a requirement in the background uses line 220 now, not the non-goal in line 46. loopr rejects that one before the judge sees it.
+
+### Tradeoffs
+
+- A list of qualifiers vs any heading that has one of the words: an unknown word leaves the item unchecked, as before, and the live test would show it.
+- Everything under a matching heading is checked, also under a subheading of it. "Alternatives" below "Decisions" cannot be background then. The model can give those items to a Work.
+
+### Open questions
+
+None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "numbers with spaces around them cannot be read",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "last.trim().parse()",
+    "new": "last.parse()",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_with_an_owner_each_are_accepted"
+    ]
+  },
+  {
+    "break": "an item can be requirement and criterion of one Work",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "if owned.criteria.contains(&number) {",
+    "new": "if number == 0 {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_listed_twice_by_a_work_are_one_criterion_or_one_requirement"
+    ]
+  },
+  {
+    "break": "no item is ever missing",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "!is_owned(n) && !is_background(n)",
+    "new": "n == 0",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_without_an_owner_are_rejected",
+      "plan_items_left_out_twice_stop_the_decomposition",
+      "plan_items_left_out_are_repaired_from_the_last_reply"
+    ]
+  },
+  {
+    "break": "an item can have a Work and be background",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "numbers_of(&|n| is_owned(n) && is_background(n))",
+    "new": "numbers_of(&|n| n == 0)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_of_a_work_and_the_background_are_rejected"
+    ]
+  },
+  {
+    "break": "a range that begins inside the list may end outside",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "if first == 0 || last > self.item_count {",
+    "new": "if first > self.item_count {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_outside_the_list_are_rejected"
+    ]
+  },
+  {
+    "break": "a range from high to low is read as empty",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "(first <= last).then_some(first..=last)",
+    "new": "Some(first..=last)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_in_an_unreadable_range_are_rejected"
+    ]
+  },
+  {
+    "break": "a blank reason or part counts",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "Some(text.trim()).filter(|t| !t.is_empty())",
+    "new": "Some(text.trim())",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_in_the_background_without_a_reason_are_rejected",
+      "plan_items_with_several_owners_and_no_part_are_rejected"
+    ]
+  },
+  {
+    "break": "a table can be a criterion",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "ItemKind::Fence | ItemKind::Table | ItemKind::Quote",
+    "new": "ItemKind::Fence | ItemKind::Quote",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_blocks_are_rejected_as_criteria"
+    ]
+  },
+  {
+    "break": "everything can be background",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "if !items.iter().any(|i| is_owned(i.number)) {",
+    "new": "if items.is_empty() {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_all_background_are_rejected"
+    ]
+  },
+  {
+    "break": "a quote that does not fit is added",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "message.len() + quote.len() > RETRY_ERROR_MAX_BYTES",
+    "new": "message.len() > RETRY_ERROR_MAX_BYTES",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_with_long_text_are_quoted_as_far_as_they_fit"
+    ]
+  },
+  {
+    "break": "the error in the prompt is cut in the middle of the numbers",
+    "file": "crates/decomposer/src/prompt.rs",
+    "old": "RETRY_ERROR_MAX_BYTES: usize = 2048",
+    "new": "RETRY_ERROR_MAX_BYTES: usize = 1024",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_missing_by_the_hundred_are_all_named_in_the_retry"
+    ]
+  },
+  {
+    "break": "the retry does not show the rejected reply",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "failure.outcome, Some(tool_call.input))",
+    "new": "failure.outcome, None)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_left_out_are_repaired_from_the_last_reply"
+    ]
+  },
+  {
+    "break": "the retry after an API error shows a reply",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "\"llm_failed\", None)",
+    "new": "\"llm_failed\", Some(serde_json::Value::Null))",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_asked_for_again_after_an_api_error"
+    ]
+  },
+  {
+    "break": "the text of another item becomes the criterion",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "owned.criteria.iter().map(|number| &items[number - 1])",
+    "new": "owned.criteria.iter().map(|number| &items[number - 2])",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_can_be_the_only_criteria_of_a_work"
+    ]
+  },
+  {
+    "break": "the model sees the plan without numbers",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "number_items(&plan.goal, &items)",
+    "new": "number_items(&plan.goal, &[])",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_reach_the_model_with_their_numbers"
+    ]
+  },
+  {
+    "break": "a single item gets a number",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "items.len() > 1",
+    "new": "!items.is_empty()",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_not_asked_for_when_there_is_one"
+    ]
+  },
+  {
+    "break": "the old name of the prompt is read",
+    "file": "crates/decomposer/src/prompt.rs",
+    "old": "loader.render(\"decompose/work/rules.pmt\"",
+    "new": "loader.render(\"decompose/work/system.pmt\"",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_asked_for_despite_an_old_copy_of_the_prompts"
+    ]
+  },
+  {
+    "break": "the number is one line too late",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "*i.lines.start() == index + 1",
+    "new": "*i.lines.start() == index",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_get_their_number_in_their_place",
+      "plan_items_of_the_whitespace_plan_are_all_numbered"
+    ]
+  },
+  {
+    "break": "the last reply is cut like the error",
+    "file": "crates/decomposer/src/prompt.rs",
+    "old": ".map(ToString::to_string)",
+    "new": ".map(|r| truncate_retry_error(&r.to_string()))",
+    "run": "cargo test -p decomposer --lib user_message",
+    "tests": [
+      "user_message_shows_the_whole_last_reply_before_its_error"
+    ]
+  },
+  {
+    "break": "the rule about whole-repo commands is gone",
+    "file": "crates/context/prompts/decompose/work/rules.pmt",
+    "old": "The Work that builds the phase in which the command is listed is always one of them.",
+    "new": "",
+    "run": "cargo test -p decomposer --lib system_prompt",
+    "tests": [
+      "system_prompt_says_who_owns_an_item"
+    ]
+  },
+  {
+    "break": "the schema does not require a reason",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "\"required\": [\"items\", \"reason\"]",
+    "new": "\"required\": [\"items\"]",
+    "run": "cargo test -p decomposer --lib tool::",
+    "tests": [
+      "schema_asks_for_the_owner_of_every_plan_item"
+    ]
+  },
+  {
+    "break": "a reply has to name plan criteria",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "    #[serde(default)]\n    pub plan_criteria",
+    "new": "    pub plan_criteria",
+    "run": "cargo test -p decomposer --lib tool::",
+    "tests": [
+      "reply_without_the_plan_items_still_parses"
+    ]
+  },
+  {
+    "break": "the workspace tree is not in the prompt",
+    "file": "crates/context/prompts/decompose/work/rules.pmt",
+    "old": "{{tree}}",
+    "new": "(see the repo)",
+    "run": "cargo test -p context --lib loader",
+    "tests": [
+      "baked_only_renders_decompose_work_rules_with_tree"
+    ]
+  },
+  {
+    "break": "a retired prompt points to a file that does not exist",
+    "file": "crates/context/src/loader.rs",
+    "old": "Some(\"decompose/work/plan.pmt\")",
+    "new": "Some(\"decompose/work/goal.pmt\")",
+    "run": "cargo test -p context --lib loader",
+    "tests": [
+      "retired_prompt_is_reported_and_not_read"
+    ]
+  },
+  {
+    "break": "the warning does not name the new file",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "replaced_by = retired.replaced_by.unwrap_or(\"nothing\")",
+    "new": "replaced_by = \"nothing\"",
+    "run": "cargo test -p loopr --test daemon old_prompt_files",
+    "tests": [
+      "old_prompt_files_are_named_in_a_warning_at_daemon_start"
+    ]
+  },
+  {
+    "break": "several owners need no part",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": ".count() > 1)",
+    "new": ".count() > 99)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_with_several_owners_and_no_part_are_rejected"
+    ]
+  },
+  {
+    "break": "a goal can be background",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "is_background(i.number) && is_named_a_requirement(i, items)",
+    "new": "is_background(i.number) && i.number == 0",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_under_goals_non_goals_and_decisions_are_rejected_as_background"
+    ]
+  },
+  {
+    "break": "the lead-in above an item is not read",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "headings.chain(&item.context).any(",
+    "new": "headings.chain(&[] as &[String]).any(",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_under_goals_non_goals_and_decisions_are_rejected_as_background"
+    ]
+  },
+  {
+    "break": "a heading that only mentions a decision counts",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "QUALIFIERS.contains(w) || is_number(w)",
+    "new": "!w.is_empty() || is_number(w)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_requirements_only_under_a_heading_that_says_so",
+      "plan_items_under_goals_non_goals_and_decisions_are_rejected_as_background"
+    ]
+  },
+  {
+    "break": "the text that goes on behind the array is not read",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "Err(_) => serde_json::from_str(&format!(\"{{\\\"children\\\":{text}\")),",
+    "new": "Err(e) => Err(e),",
+    "run": "cargo test -p decomposer --lib ",
+    "tests": [
+      "reply_with_children_as_a_string_is_read_to_its_end",
+      "plan_items_are_read_from_children_in_a_string_with_a_warning"
+    ]
+  },
+  {
+    "break": "the background beside the string is dropped",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "Ok(DecomposeResponse { children, ..rest })",
+    "new": "Ok(DecomposeResponse { children, background: rest.background.into_iter().skip(9).collect() })",
+    "run": "cargo test -p decomposer --lib reply_with",
+    "tests": [
+      "reply_with_only_the_array_as_a_string_keeps_the_background_beside_it"
+    ]
+  },
+  {
+    "break": "two lists of background are read as one",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "Err(e) if !input[\"background\"].is_null() => Err(e),",
+    "new": "Err(e) if text.is_empty() => Err(e),",
+    "run": "cargo test -p decomposer --lib reply_with",
+    "tests": [
+      "reply_with_a_string_that_is_not_whole_is_an_error"
+    ]
+  },
+  {
+    "break": "nobody is told that children came as a string",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "tracing::warn!(\n        text_chars",
+    "new": "tracing::trace!(\n        text_chars",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_read_from_children_in_a_string_with_a_warning"
+    ]
+  },
+  {
+    "break": "the judge looks for line 138 among the requirements",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "is_at_walker(OTTO_CI_LINE, |w| &w.criteria)",
+    "new": "is_at_walker(OTTO_CI_LINE, |w| &w.requirements)",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "the_expected_owners_pass"
+    ]
+  }
+]
+```
+
+## Phase 5: The live tests, corrected after operator step 1
+
+The block is the earlier one with one test under its new name. The reasons are in the last section of Phase 2.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the judge looks for line 138 among the requirements",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "is_at_walker(OTTO_CI_LINE, |w| &w.criteria)",
+    "new": "is_at_walker(OTTO_CI_LINE, |w| &w.requirements)",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "a_misplaced_line_38_or_138_fails",
+      "the_expected_owners_pass"
+    ]
+  },
+  {
+    "break": "the judge does not care where line 38 is",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "if !is_at_walker(SUBSET_LINE, |w| &w.requirements) {",
+    "new": "if !is_at_walker(SUBSET_LINE, |w| &w.requirements) && items.is_empty() {",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "a_misplaced_line_38_or_138_fails"
+    ]
+  },
+  {
+    "break": "the judge accepts a requirement in the background",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "if is_for_a_work && is_background {",
+    "new": "if is_for_a_work && is_background && number == 0 {",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "a_requirement_in_the_background_fails"
+    ]
+  },
+  {
+    "break": "the judge lets every item go to every Work",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "assignment.works.len() > 1 ||",
+    "new": "assignment.works.len() > 9 ||",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "every_item_at_every_work_fails"
+    ]
+  },
+  {
+    "break": "the judge does not report a missing owner",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "if !missing.is_empty() {",
+    "new": "if missing.len() > 1 {",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "an_owner_too_few_or_too_many_is_reported_and_does_not_fail"
+    ]
+  },
+  {
+    "break": "two rejected replies count as an API error",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "Run::Rejected(error) => failures.push(",
+    "new": "Run::Rejected(error) => errors.push(",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "a_first_try_that_was_rejected_is_reported"
+    ]
+  },
+  {
+    "break": "an API error hides a failed run",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "if !failures.is_empty() {\n        failures.extend(errors);",
+    "new": "if !failures.is_empty() && errors.is_empty() {\n        failures.extend(errors);",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "an_api_error_is_no_result_and_a_failed_run_outweighs_it"
+    ]
+  },
+  {
+    "break": "the list of expected owners names a line twice",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "(90..=90, Open),",
+    "new": "(90..=94, Open),",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "the_list_judges_every_item_once"
+    ]
+  },
+  {
+    "break": "the background loses its reasons",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "            reason,\n",
+    "new": "            reason: reason.chars().take(0).collect(),\n",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "the_report_has_the_background_the_cost_and_the_reply"
+    ]
+  },
+  {
+    "break": "the model sees the plan without numbers",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "number_items(&plan.goal, &items)",
+    "new": "number_items(&plan.goal, &[])",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "the_model_sees_the_plan_and_the_files_of_the_run"
+    ]
+  },
+  {
+    "break": "the word symlink is enough for the judge",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "    about_the_add_back\n        && (",
+    "new": "    about_the_add_back && line.contains(\"symlink\")\n        || about_the_add_back && (",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "a_reason_about_anything_else_does_not_match_the_symlink"
+    ]
+  },
+  {
+    "break": "the judge never sees a refusal over the symlink",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "    about_the_add_back\n        && (",
+    "new": "    line.is_empty() && about_the_add_back\n        && (",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "a_reason_about_a_file_behind_a_symlink_matches",
+      "only_a_blocking_issue_over_the_symlink_counts",
+      "the_printed_verdict_has_every_issue_in_full",
+      "three_scripted_reviews_per_arm_give_the_result"
+    ]
+  },
+  {
+    "break": "a warning over the symlink counts as a refusal",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "issue.severity == Severity::Error",
+    "new": "issue.severity != Severity::Info",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "only_a_blocking_issue_over_the_symlink_counts"
+    ]
+  },
+  {
+    "break": "an arm needs all three reviews",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "const MAJORITY: usize = 2;",
+    "new": "const MAJORITY: usize = 3;",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "three_scripted_reviews_per_arm_give_the_result"
+    ]
+  },
+  {
+    "break": "a refusal over something else in arm B is a failure of the line",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "Arm::FixedWithLine if over_symlink => {",
+    "new": "Arm::FixedWithLine if over_symlink || errors.is_empty() => {",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "three_scripted_reviews_per_arm_give_the_result"
+    ]
+  },
+  {
+    "break": "an accept that the harness sends back counts as one that stands",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "Ok(Verdict::Accept { .. }) if accept_stands =>",
+    "new": "Ok(Verdict::Accept { .. }) if accept_stands || !accept_stands =>",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "an_accept_that_the_harness_sends_back_is_told_apart"
+    ]
+  },
+  {
+    "break": "a review without a verdict counts as a refusal",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "Err(error) => return Outcome::Error(error),",
+    "new": "Err(_) => return Outcome::RefusedOverSomethingElse,",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "a_review_without_a_verdict_is_an_error"
+    ]
+  },
+  {
+    "break": "one API error leaves a decided arm open",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "if wanted + errors.len() >= MAJORITY {",
+    "new": "if !errors.is_empty() {",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "errors_leave_an_arm_open_only_when_they_could_change_it"
+    ]
+  },
+  {
+    "break": "the reviewer sees only the start of the diff",
+    "file": "crates/agents/src/reviewer.rs",
+    "old": "truncate_diff(body, deps.config.diff_byte_cap)",
+    "new": "truncate_diff(body, 4096)",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "the_arms_differ_only_in_the_line_and_the_fix",
+      "the_reviewer_is_shown_what_the_fourth_run_showed"
+    ]
+  },
+  {
+    "unproven": "the_line_is_the_line_of_the_plan",
+    "reason": "it compares the line that the reviewer gets with the saved plan, and both are test data"
+  },
+  {
+    "unproven": "a_live_model_gives_every_item_to_the_right_work",
+    "reason": "it needs a paid API call; it is ignored by default and is operator step 1"
+  },
+  {
+    "unproven": "a_line_of_the_plan_changes_the_verdict_on_the_saved_code",
+    "reason": "it needs a paid API call; it is ignored by default and is operator step 2"
+  }
+]
+```

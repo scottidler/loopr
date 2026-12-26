@@ -110,9 +110,12 @@ fn system_prompt_says_who_owns_an_item() {
     for text in [
         "Every numbered item goes to each Work that must meet it, or to `background` with a reason.",
         "An item is a criterion only when one command can show it. Everything else is a requirement.",
-        "A command over the whole repo goes to every Work whose own files can make it fail.",
+        "A command over the whole repo goes to every Work whose own files can make it fail. \
+         The Work that builds the phase in which the command is listed is always one of them.",
         "A note on the scope of the whole Plan goes to every Work.",
-        "Goals, non-goals and decisions are requirements. Background is history, recorded observations, \
+        "Goals, non-goals and decisions are requirements: \
+         a reply that puts an item under such a heading in `background` is rejected.",
+        "Background is history, recorded observations, \
          alternatives that were not chosen, and work that the Plan puts elsewhere.",
     ] {
         assert!(s.contains(text), "missing: {text}");

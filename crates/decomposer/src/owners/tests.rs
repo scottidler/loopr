@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::{Owners, assign_items};
+use super::{Owners, assign_items, names_requirements};
 use crate::items::plan_items;
 
 /// 1 to 4 are bullets, 5 is a table, 6 a quote and 7 a fence.
@@ -187,4 +187,79 @@ fn plan_items_with_long_text_are_quoted_as_far_as_they_fit() {
     assert!(error.contains(&format!("\n[1] 1 {}...\n", "ä".repeat(98))), "{error}");
     assert!(error.ends_with("..."), "the last quote is cut: {error}");
     assert!(error.len() <= crate::prompt::RETRY_ERROR_MAX_BYTES, "{}", error.len());
+}
+
+#[test]
+fn plan_items_under_goals_non_goals_and_decisions_are_rejected_as_background() {
+    let plan = "\
+# Planning Doc: Goals
+
+## Problem
+- history
+
+**Non-goals:**
+- fly
+
+Decisions: we wrote them down.
+- in March
+
+## Goals
+
+### Speed
+- walk
+
+## Alternatives to this decision
+- run
+
+- Resolved decisions:
+  - by foot
+";
+    let items = plan_items(plan);
+    let reply = json!({
+        "children": [child("A", json!([]), json!([]))],
+        "background": [{"items": [format!("1-{}", items.len())], "reason": "recorded"}],
+    });
+    let response = serde_json::from_value(reply).expect("reply");
+    let error = assign_items(&items, &response).expect_err("rejected").to_string();
+    let number = |text| items.iter().find(|i| i.text == text).expect("item").number;
+    let expected = format!(
+        "Goals, non-goals and decisions in `background`, which belong to a Work: {}, {}, {}.",
+        number("fly"),
+        number("walk"),
+        number("by foot")
+    );
+    assert_eq!(error.lines().nth(1), Some(expected.as_str()), "{error}");
+}
+
+#[test]
+fn plan_items_are_requirements_only_under_a_heading_that_says_so() {
+    for heading in [
+        "Goals",
+        "Goal",
+        "**Non-Goals:**",
+        "NON GOALS",
+        "Nongoals",
+        "Goals & Non-Goals",
+        "Goals and scope",
+        "Resolved Decisions",
+        "3. Key design decisions",
+        "Decision Log",
+        "Phase 2 goals",
+    ] {
+        assert!(names_requirements(heading), "{heading}");
+    }
+    for heading in [
+        "Alternatives Considered",
+        "Alternatives to this decision",
+        "Alternative 1: store goals as JSON",
+        "Open Decisions",
+        "Rejected goals",
+        "Goalkeeper",
+        "Undecided",
+        "Background",
+        "The plan",
+        "",
+    ] {
+        assert!(!names_requirements(heading), "{heading}");
+    }
 }

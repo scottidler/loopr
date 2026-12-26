@@ -790,3 +790,40 @@ async fn plan_items_leave_no_background_when_there_is_one() {
         .expect("ok");
     assert_eq!(decomposition.background, []);
 }
+
+/// Collects what the subscriber of a test writes.
+#[derive(Clone, Default)]
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn plan_items_are_read_from_children_in_a_string_with_a_warning() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    telemetry::ensure_global_interested_default();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let reply = walker_reply();
+    let text = format!("{},\"background\":{}}}", reply["children"], reply["background"]);
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(ok(tool_call(json!({"children": text}))));
+    let works = run_plan(PLAN, &llm).await.expect("the first try passes");
+    assert_eq!(works[0].title, "Walker");
+    let log = String::from_utf8(log.0.lock().expect("log").clone()).expect("text");
+    let warning = "`children` came as a string with JSON in it";
+    assert!(log.lines().any(|l| l.contains("WARN") && l.contains(warning)), "{log}");
+}

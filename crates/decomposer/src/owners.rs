@@ -1,9 +1,12 @@
 //! Checks that every item of the plan has an owner: a Work, or the background
-//! with a reason. Whether it is the right one is not checked here.
+//! with a reason. Whether it is the right one is not checked here, with one
+//! exception: goals, non-goals and decisions are named by their headings, and
+//! they are never background.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
+use crate::copy::headings_below_title;
 use crate::error::DecomposerError;
 use crate::items::{ItemKind, PlanItem};
 use crate::prompt::RETRY_ERROR_MAX_BYTES;
@@ -11,6 +14,45 @@ use crate::tool::DecomposeResponse;
 
 /// How much of a missing item the error quotes.
 const QUOTE_MAX_CHARS: usize = 100;
+
+/// A heading that has one of these words is about requirements, when it has no
+/// words besides them and `QUALIFIERS`.
+const REQUIREMENT_WORDS: &[&str] = &["goal", "goals", "nongoal", "nongoals", "decision", "decisions"];
+
+/// Any other word can turn the meaning around: "Alternatives to this decision",
+/// "Open decisions". Such a heading does not count.
+const QUALIFIERS: &[&str] = &[
+    "and",
+    "architectural",
+    "architecture",
+    "design",
+    "explicit",
+    "final",
+    "important",
+    "key",
+    "log",
+    "made",
+    "main",
+    "non",
+    "of",
+    "or",
+    "our",
+    "out",
+    "phase",
+    "plan",
+    "primary",
+    "product",
+    "project",
+    "record",
+    "records",
+    "resolved",
+    "scope",
+    "secondary",
+    "taken",
+    "technical",
+    "the",
+    "this",
+];
 
 /// Who owns what, by item number.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -89,6 +131,11 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
     };
     let missing = numbers_of(&|n| !is_owned(n) && !is_background(n));
     let doubled = numbers_of(&|n| is_owned(n) && is_background(n));
+    let wrongly_background: BTreeSet<usize> = items
+        .iter()
+        .filter(|i| is_background(i.number) && is_named_a_requirement(i, items))
+        .map(|i| i.number)
+        .collect();
     let blocks: BTreeSet<usize> = items
         .iter()
         .filter(|i| matches!(i.kind, ItemKind::Fence | ItemKind::Table | ItemKind::Quote))
@@ -104,6 +151,10 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
         }
     };
     add(&missing, "Items with neither a Work nor a `background` entry");
+    add(
+        &wrongly_background,
+        "Goals, non-goals and decisions in `background`, which belong to a Work",
+    );
     add(&doubled, "Items that a Work owns and that `background` lists as well");
     add(&without_reason, "Items in `background` with a blank `reason`");
     add(
@@ -150,6 +201,26 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
         message.push_str(&quote);
     }
     Err(DecomposerError::PlanItems(message))
+}
+
+/// Whether a heading or lead-in above `item` is for goals, non-goals or
+/// decisions. The title of the plan does not count.
+fn is_named_a_requirement(item: &PlanItem, items: &[PlanItem]) -> bool {
+    let headings = headings_below_title(item, items).iter().map(|h| &h.text);
+    headings.chain(&item.context).any(|text| names_requirements(text))
+}
+
+fn names_requirements(heading: &str) -> bool {
+    let text = heading.to_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let is_number = |word: &str| word.chars().all(|c| c.is_ascii_digit());
+    words.iter().any(|w| REQUIREMENT_WORDS.contains(w))
+        && words
+            .iter()
+            .all(|w| REQUIREMENT_WORDS.contains(w) || QUALIFIERS.contains(w) || is_number(w))
 }
 
 fn not_blank(text: &str) -> Option<&str> {

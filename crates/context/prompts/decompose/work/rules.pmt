@@ -35,9 +35,9 @@ The items of the Plan have numbers in front: `[23]`. They are not line numbers. 
 - Where your text contradicts an item, the item wins.
 - Every numbered item goes to each Work that must meet it, or to `background` with a reason. Never both.
 - An item is a criterion only when one command can show it. Everything else is a requirement. A table, a quote or a fenced block is never a criterion.
-- A command over the whole repo goes to every Work whose own files can make it fail.
+- A command over the whole repo goes to every Work whose own files can make it fail. The Work that builds the phase in which the command is listed is always one of them.
 - A note on the scope of the whole Plan goes to every Work.
-- Goals, non-goals and decisions are requirements. Background is history, recorded observations, alternatives that were not chosen, and work that the Plan puts elsewhere.
+- Goals, non-goals and decisions are requirements: a reply that puts an item under such a heading in `background` is rejected. Background is history, recorded observations, alternatives that were not chosen, and work that the Plan puts elsewhere.
 - When several Works own a requirement, each one says its `part` in one line, or "all of it". When one Work owns it whole, leave `part` out: a Work that is the only owner has to build all of it, whatever its `part` says.
 
 ## Parallelism
