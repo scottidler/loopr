@@ -2,7 +2,7 @@
 
 **Author:** Scott A. Idler (drafted with Claude)
 **Date:** 2026-12-25
-**Status:** Approved
+**Status:** Implemented
 **Review Passes Completed:** 5/5 (+ one panel round, all findings dispositioned)
 **Crates touched:** telemetry, llm, context, agents, decomposer, domain, integrator, tools, loopr
 
@@ -324,18 +324,24 @@ Approved by author: one paid `whitespace` run, driver stop at $18 of recorded co
 
 ## Acceptance Criteria
 
-- [ ] `cargo test -p llm --test trace` passes with at least 6 tests, among them a cut-off reply whose text is in the trace.
+- [x] `cargo test -p llm --test trace` passes with at least 6 tests, among them a cut-off reply whose text is in the trace.
   - Observed on main: `cargo test -p llm --test trace` fails with "no test target named `trace`". Phase 1 adds the file.
-- [ ] In a scratch repo, `loopr -l debug daemon start` leaves more than 0 lines with `"level":"DEBUG"` in the daemon's `events.log`.
+  - Observed after Phase 6: 10 tests pass.
+- [x] In a scratch repo, `loopr -l debug daemon start` leaves more than 0 lines with `"level":"DEBUG"` in the daemon's `events.log`.
   - Observed on main: 0 with the flag, 7 with `LOOPR_LOG_LEVEL=debug`.
-- [ ] `loopr logs trace` lists calls, stages, tools and files of a run, and `rg -l 'append_iteration|TranscriptIteration' crates` prints nothing.
+  - Observed after Phase 6: 7 lines with the flag.
+- [x] `loopr logs trace` lists calls, stages, tools and files of a run, and `rg -l 'append_iteration|TranscriptIteration' crates` prints nothing.
   - Observed on main: `error: unrecognized subcommand 'trace'`, exit 2. The `rg` prints 8 files.
-- [ ] `cargo test -p agents cut_off_reply` passes with at least 6 tests.
+  - Observed after Phase 6: the command works, `crates/loopr/tests/logs_trace.rs` compares its output with the script, and the `rg` prints nothing.
+- [x] `cargo test -p agents cut_off_reply` passes with at least 6 tests.
   - Observed on main: runs 0 tests. `cargo test -p llm --test free free_max_tokens_maps_to_context_exhausted` passes, which pins the fatal behaviour. Phase 5 replaces it.
-- [ ] `cargo test -p loopr unfinished_attempt` passes with at least 7 tests.
+  - Observed after Phase 6: 16 tests pass.
+- [x] `cargo test -p loopr unfinished_attempt` passes with at least 7 tests.
   - Observed on main: runs 0 tests. In run 2, `git diff --stat main loopr/wk-wk-o30nz-3` prints 0 lines, although attempt 3 made 5 edits.
+  - Observed after Phase 6: 15 tests pass.
 - [ ] In the rerun, the trace holds a reply line for every line of `costs.jsonl`, per role, and no attempt ends because of one cut-off reply.
   - Observed on main: in run 2, 9 implementer lines in `costs.jsonl` against 6 transcript blocks, and 25 Director lines against none. All three attempts ended that way. Cannot be checked before Step B.
+  - Needs the run of Step B.
 
 ## Resolved Decisions
 
