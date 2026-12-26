@@ -152,6 +152,7 @@ Technical Considerations > Testing Strategy
 
 - `decompose/work/system.pmt` and `user.pmt` become `rules.pmt` and `plan.pmt`. `loopr init` copies prompts into a target and the copy wins, so an old copy would never mention the numbers and every Plan would stall. The old names go to `RETIRED_PROMPTS`.
 - `agents/reviewer/system.pmt` becomes `rules.pmt`, for the same reason: an old copy would judge by the old rule without a word. The implementer's `rules.pmt` keeps its name, because no release has had it yet.
+- `agents/reviewer/user.pmt` becomes `bundle.pmt`: an old copy would hide the whole Brief from the reviewer.
 - The daemon's warning names the new file for each old one. Today its text is about the implementer only.
 - New rules for the decomposer:
   - Every numbered item goes to each Work that must meet it, or to background with a reason.
@@ -269,6 +270,15 @@ Paid steps, not build phases.
 - 2026-12-25 (Claude, panel pushback): Codex wanted a goal with one item checked as well. With one item there is nothing to assign, and the limit is written down.
 - 2026-12-25 (Claude, panel pushback): Gemini said that the harness runs each criterion and overrides the reviewer. It does not. It runs the configured checks and looks at the evidence that the reviewer cites.
 - 2026-12-25 (Claude): `plan create` does not wait for the decomposition to show the background. That would bring back the request timeouts.
+
+## Implementation Audit
+
+2026-12-26, panel round 2, on `6d5fb6bc`. One review, not two: Codex reached its time limit and gave no answer. Gemini read the code, and the panel agent tested the leads in Codex's trace.
+
+- Fixed in `75aba14e`, `ac71795d` and `08a646b8`: a criterion lost repeated spaces, an old background could survive a restart, an old copy of the reviewer's `user.pmt` hid the Brief, a "**Model:**" line counted as building a phase, background items lost their lead-in, an owned parent bullet was marked `(context)`, and a Plan abandoned between two writes started its Works.
+- Not changed, D1: a decision that is no work on the code, such as "write this plan now", must go to a Work. Code cannot tell it from a decision that binds the code, and losing one of those is the worse mistake.
+- Not changed, D2: a success criterion of a phase cannot go only to a separate test Work while another Work builds that phase. The error names the Work that needs it as well, and the item can have both as owners.
+- The paid steps ran before these fixes. The judges, the binding rule and the decomposer's rules did not change after them. The check on phases became stricter (`75aba14e`).
 
 ## Alternatives Considered
 
