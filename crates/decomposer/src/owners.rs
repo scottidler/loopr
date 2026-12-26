@@ -1,8 +1,9 @@
 //! Checks that every item of the plan has an owner: a Work, or the background
-//! with a reason. Whether it is the right one is not checked here, with one
-//! exception: goals, non-goals and decisions are named by their headings, and
-//! they are never background. Phases are named by their headings as well, so the
-//! success criteria of one have to go to a Work that builds it.
+//! with a reason. Whether it is the right one is not checked here, except where a
+//! heading says it. Goals, non-goals and decisions are never background, and
+//! neither is a fenced block of the proposed solution. The success criteria of a
+//! phase have to go to a Work that builds it, and nothing in a phase that some
+//! Work builds is background.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
@@ -200,7 +201,12 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
             ),
         );
     }
-    faults.extend(misplaced_criteria(items, response, &owners));
+    add(
+        &mut faults,
+        &numbers_of(&|n| is_background(n) && is_drawn_design(&items[n - 1], items)),
+        "Fenced blocks of the proposed solution in `background`, which belong to the Work that builds what they show",
+    );
+    faults.extend(faults_of_phases(items, response, &owners));
     faults.extend(entries.faults());
     if !items.iter().any(|i| is_owned(i.number)) {
         faults.push("No Work owns any item.".to_string());
@@ -228,14 +234,17 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
     Err(DecomposerError::PlanItems(message))
 }
 
-/// One fault per phase that has a success criterion at the wrong Works.
+/// Per phase, one fault for success criteria at the wrong Works, and one for
+/// items in the background although a Work builds the phase. The model likes to
+/// call a task "covered" by another item. A phase that no Work builds can be
+/// background as a whole, because the Plan can put it elsewhere.
 ///
 /// The builders of a phase are the Works that own an item of it other than a
 /// success criterion or its metadata. A success criterion with owners is misplaced when its
 /// phase has builders and none of them owns it, as criterion or requirement. A
 /// Work that owns only criteria of a phase is no builder: two criteria at the
 /// wrong Work must not excuse each other.
-fn misplaced_criteria(items: &[PlanItem], response: &DecomposeResponse, owners: &Owners) -> Vec<String> {
+fn faults_of_phases(items: &[PlanItem], response: &DecomposeResponse, owners: &Owners) -> Vec<String> {
     let mut phases: Vec<(&[Heading], Vec<&PlanItem>)> = Vec::new();
     for item in items {
         let Some(phase) = phase_of(item, items) else { continue };
@@ -250,6 +259,12 @@ fn misplaced_criteria(items: &[PlanItem], response: &DecomposeResponse, owners: 
         let (criteria, rest): (Vec<&PlanItem>, Vec<&PlanItem>) =
             members.into_iter().partition(|i| is_success_criterion(i, phase.len()));
         let tasks: Vec<&PlanItem> = rest.into_iter().filter(|i| !is_metadata(i)).collect();
+        let dropped: BTreeSet<usize> = tasks
+            .iter()
+            .chain(&criteria)
+            .map(|i| i.number)
+            .filter(|n| owners.background.contains_key(n))
+            .collect();
         let builds = |work: &OwnedItems| tasks.iter().any(|i| work.owns(i.number));
         let misplaced: BTreeSet<usize> = criteria
             .iter()
@@ -264,7 +279,19 @@ fn misplaced_criteria(items: &[PlanItem], response: &DecomposeResponse, owners: 
             .filter(|(_, work)| builds(work))
             .map(|(child, _)| format!("{:?}", child.title))
             .collect();
-        if let (false, false, Some(heading)) = (misplaced.is_empty(), builders.is_empty(), phase.last()) {
+        let Some(heading) = phase.last().filter(|_| !builders.is_empty()) else {
+            continue;
+        };
+        if !dropped.is_empty() {
+            faults.push(format!(
+                "Items in `background` of a phase that Works build, also when another item says the same: {}. \
+                 {:?} is built by {}.",
+                as_ranges(&dropped),
+                heading.text,
+                builders.join(", ")
+            ));
+        }
+        if !misplaced.is_empty() {
             faults.push(format!(
                 "Success criteria that no Work building their phase owns: {}. {:?} is built by {}.",
                 as_ranges(&misplaced),
@@ -274,6 +301,16 @@ fn misplaced_criteria(items: &[PlanItem], response: &DecomposeResponse, owners: 
         }
     }
     faults
+}
+
+/// Whether `item` is a diagram or code of the proposed solution. A fence outside
+/// of it can be the output of a command.
+fn is_drawn_design(item: &PlanItem, items: &[PlanItem]) -> bool {
+    let headings = headings_below_title(item, items);
+    item.kind == ItemKind::Fence
+        && headings
+            .iter()
+            .any(|h| h.text.trim().eq_ignore_ascii_case("proposed solution"))
 }
 
 /// The headings of `item` down to the innermost "Phase N" or "Step N". The

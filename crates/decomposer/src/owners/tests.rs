@@ -375,6 +375,63 @@ fn plan_items_that_are_criteria_outside_a_phase_can_go_to_any_work() {
     assert!(assign_items(&plan_items(plan), &response).is_ok());
 }
 
+/// "Already covered by item 2" lost tasks in two paid runs.
+#[test]
+fn plan_items_of_a_phase_that_a_work_builds_are_rejected_as_background() {
+    let faults_with = |a: Value, background: Value| {
+        let response = serde_json::from_value(json!({
+            "children": [child("A", json!([{"items": a}]), json!([]))],
+            "background": [{"items": background, "reason": "covered"}],
+        }))
+        .expect("reply");
+        match assign_items(&plan_items(PHASES), &response) {
+            Ok(_) => Vec::new(),
+            Err(e) => e.to_string().lines().skip(1).map(str::to_string).collect(),
+        }
+    };
+    // Item 6 is a task of phase 1, and item 8 one of its criteria.
+    assert_eq!(
+        faults_with(json!(["1-5", "7", "9-12"]), json!(["6", "8"])),
+        [
+            "Items in `background` of a phase that Works build, also when another item says the same: 6, 8. \
+          \"Phase 1: Walk\" is built by \"A\"."
+        ]
+    );
+    // Nobody builds phase 2: the plan can put it elsewhere.
+    assert_eq!(
+        faults_with(json!(["1-8", "11-12"]), json!(["9-10"])),
+        Vec::<String>::new()
+    );
+    // The design outside of a phase can be history.
+    assert_eq!(
+        faults_with(json!(["1-2", "5-12"]), json!(["3-4"])),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn plan_items_that_draw_the_solution_are_rejected_as_background() {
+    let faults_with = |heading: &str| {
+        let plan =
+            format!("# Plan\n\n## Tasks\n\n- walk\n\n## {heading}\n\n### Overview\n\n```\na -> b\n```\n\nIt was so.");
+        let response = serde_json::from_value(json!({
+            "children": [child("A", json!([{"items": ["1"]}]), json!([]))],
+            "background": [{"items": ["2-3"], "reason": "covered"}],
+        }))
+        .expect("reply");
+        match assign_items(&plan_items(&plan), &response) {
+            Ok(_) => String::new(),
+            Err(e) => e.to_string().lines().skip(1).collect(),
+        }
+    };
+    assert_eq!(
+        faults_with("Proposed Solution"),
+        "Fenced blocks of the proposed solution in `background`, \
+         which belong to the Work that builds what they show: 2."
+    );
+    assert_eq!(faults_with("Background"), "");
+}
+
 #[test]
 fn plan_items_of_a_phase_that_has_only_criteria_can_be_split() {
     let plan = "Intro.\n\n## Phase 1\n\n- **Success criteria:** `a` passes\n- Success criterion: `b` passes";
