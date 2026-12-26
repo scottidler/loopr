@@ -6,6 +6,7 @@
 // the crate as `domain` for its own macro expansions. Do not remove.
 extern crate self as domain;
 
+mod attempt;
 mod bundle;
 mod check;
 mod criteria;
@@ -21,6 +22,7 @@ mod tick;
 mod verdict;
 mod work;
 
+pub use attempt::{UnfinishedAttempt, UnfinishedChanges};
 pub use bundle::{Bundle, BundleStatus, RecordedRun, RecordedRuns};
 pub use check::CheckRun;
 pub use criteria::{AcceptanceCriteria, Criterion};

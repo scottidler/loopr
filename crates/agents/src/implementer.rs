@@ -94,7 +94,8 @@ If you need to edit those files, emit `need_help` with the reason.",
 /// stay in every later prompt and no limit cuts them.
 const LISTED_PATHS_CAP: usize = 20;
 
-fn list_paths(paths: &[String]) -> String {
+/// `paths` as one line, escaped.
+pub fn list_paths(paths: &[String]) -> String {
     let listed = &paths[..paths.len().min(LISTED_PATHS_CAP)];
     match paths.len() - listed.len() {
         0 => format!("{listed:?}"),

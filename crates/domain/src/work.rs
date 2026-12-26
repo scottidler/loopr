@@ -157,6 +157,10 @@ pub struct Work {
     /// implementer/reviewer failure arms.
     #[serde(default)]
     pub failure_reason: Option<crate::FailureReason>,
+    /// The last attempt that ended without a Bundle, and what is left of it.
+    /// Written with the transition to `Blocked`, read by the next attempt.
+    #[serde(default)]
+    pub unfinished_attempt: Option<crate::UnfinishedAttempt>,
 }
 
 impl Work {
@@ -185,6 +189,7 @@ impl Work {
             session_failure_count: 0,
             blocked_reason: None,
             failure_reason: None,
+            unfinished_attempt: None,
         }
     }
 

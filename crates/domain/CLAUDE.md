@@ -7,6 +7,7 @@ Records + FSM transition tables. The pure symbol layer of v5. No I/O, no persist
 - Record types: `Plan`, `Spec`, `Phase`, `Work`, `Bundle`, `Tick`, and their FSMs
 - Const transition tables with role guards via `#[derive(Fsm)]` from `crates/derive/`
 - `Record` trait impls (the trait itself lives in `taskstore-traits`)
+- `UnfinishedAttempt` on `Work`: why the last attempt without a Bundle ended, and where its changes are
 - Shared enums: `Status`, `Role`, `Tier`
 - Typed IDs: `PlanId`, `WorkId`, `SessionId`, `BundleId`, etc.
 - Serde types with `deny_unknown_fields`

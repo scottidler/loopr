@@ -331,7 +331,7 @@ async fn trace_stage_shows_what_went_into_and_out_of_a_plan_with_a_retry() {
     );
     assert_eq!(
         second["prior_work"],
-        json!({ "bundle_id": first_bundle["id"], "state": { "carried": { "paths": ["VERSION.md"] } } })
+        json!({ "source": { "bundle": first_bundle["id"] }, "state": { "carried": { "paths": ["VERSION.md"] } } })
     );
 
     // The first attempt wrote the file. The second one got it carried in.

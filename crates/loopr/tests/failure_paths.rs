@@ -458,7 +458,7 @@ async fn change_requested_retry_carries_the_rejected_work() {
 
     let first = probe.attempt(1);
     assert_eq!(first.git_status, "");
-    assert!(!first.prompt.contains("Prior Attempt's Work") && !first.prompt.contains("Prior Bundle"));
+    assert!(!first.prompt.contains("Prior Attempt's Work") && !first.prompt.contains("Why The Last Attempt"));
 
     let second = probe.attempt(2);
     assert_ne!(second.base, first.base, "attempt 2 starts from the advanced base");

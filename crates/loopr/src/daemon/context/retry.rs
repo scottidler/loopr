@@ -1,16 +1,23 @@
-//! What a retry starts from. The Work's newest Bundle decides both the
-//! feedback the implementer reads and whether that Bundle's changes are
-//! carried into the new worktree, so the two can never describe different
-//! attempts.
+//! What a retry starts from. The changes come from the Work's newest Bundle or
+//! from a later attempt that ended without one, whichever has the higher
+//! attempt number. The feedback is chosen on its own: what became of the newest
+//! Bundle, then why a later attempt ended without one.
 
-use context::{PriorWork, PriorWorkState};
-use domain::{Bundle, BundleId, BundleStatus, CheckRun, FailureReason, Review, Role, TargetKind, Verdict, WorkId};
+use agents::list_paths;
+use context::{PriorWork, PriorWorkSource, PriorWorkState};
+use domain::{
+    Bundle, BundleId, BundleStatus, CheckRun, FailureReason, Review, Role, TargetKind, UnfinishedAttempt,
+    UnfinishedChanges, Verdict, Work,
+};
 use llm::LlmClient;
 use store::{BundleUpdateSink, StoreError};
 use tracing::{debug, info, instrument, warn};
 use worktree::{CarryOutcome, Worktree, WorktreeError};
 
 use super::DaemonContext;
+
+mod unfinished;
+pub(super) use unfinished::unfinished_attempt;
 
 /// Bytes of a failed validation's output shown to the retry. The tail is kept:
 /// test runners print the failure last.
@@ -22,23 +29,87 @@ const INTEGRATION_REASON_BYTES: usize = 2000;
 const NEVER_JUDGED: &str = "This work was never judged: the reviewer reached no verdict on it. \
      Nothing is known to be wrong with it, and nothing is confirmed either.";
 
-/// What the newest Bundle means for the next attempt.
+const UNDONE: &str = "That attempt put everything back to the base, so this attempt starts clean.";
+
+/// What the earlier attempts mean for the next one.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct RetryPlan {
-    bundle_id: BundleId,
+    /// Whose changes `carry` is about.
+    source: PriorWorkSource,
     pub(super) feedback: Option<String>,
     carry: CarryPlan,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum CarryPlan {
-    Carry { base: String, head: String },
-    StartClean { reason: &'static str },
+    Carry {
+        base: String,
+        head: String,
+    },
+    StartClean {
+        reason: &'static str,
+    },
+    /// No attempt left any changes.
+    Nothing,
 }
 
-/// Decide the retry from the newest Bundle and its evidence. `reviews` is
-/// `None` when the reviews could not be read.
-fn plan_retry(bundle: &Bundle, reviews: Option<&[Review]>, check_runs: &[CheckRun]) -> RetryPlan {
+/// The number in the name of an attempt's branch.
+fn attempt_number(branch: &str) -> Option<u32> {
+    worktree::parse_branch(branch).map(|(_, seq)| seq)
+}
+
+/// Decide the retry. `judged` is what the newest Bundle alone would mean, with
+/// the number of its attempt. `None` when no earlier attempt left anything.
+fn plan_retry(judged: Option<(Option<u32>, RetryPlan)>, unfinished: Option<&UnfinishedAttempt>) -> Option<RetryPlan> {
+    let Some(unfinished) = unfinished else {
+        return judged.map(|(_, plan)| plan);
+    };
+    let Some((bundle_attempt, mut plan)) = judged else {
+        let (source, carry) = match &unfinished.changes {
+            Some(changes) => plan_of_changes(unfinished, changes),
+            None => (
+                PriorWorkSource::LastAttempt(unfinished.branch_name.clone()),
+                CarryPlan::Nothing,
+            ),
+        };
+        return Some(RetryPlan {
+            source,
+            feedback: Some(unfinished.reason.clone()),
+            carry,
+        });
+    };
+    if let Some(changes) = &unfinished.changes
+        && attempt_number(&changes.branch_name) > bundle_attempt
+    {
+        (plan.source, plan.carry) = plan_of_changes(unfinished, changes);
+    }
+    if attempt_number(&unfinished.branch_name) > bundle_attempt {
+        let feedback = plan.feedback.into_iter().chain([unfinished.reason.clone()]);
+        plan.feedback = Some(feedback.collect::<Vec<_>>().join("\n\n"));
+    }
+    Some(plan)
+}
+
+fn plan_of_changes(unfinished: &UnfinishedAttempt, changes: &UnfinishedChanges) -> (PriorWorkSource, CarryPlan) {
+    let branch = changes.branch_name.clone();
+    let source = if branch == unfinished.branch_name {
+        PriorWorkSource::LastAttempt(branch)
+    } else {
+        PriorWorkSource::EarlierAttempt(branch)
+    };
+    let carry = match &changes.head_commit {
+        Some(head) => CarryPlan::Carry {
+            base: changes.base_commit.clone(),
+            head: head.clone(),
+        },
+        None => CarryPlan::StartClean { reason: UNDONE },
+    };
+    (source, carry)
+}
+
+/// What the newest Bundle alone means for the next attempt. `reviews` is `None`
+/// when the reviews could not be read.
+fn plan_from_bundle(bundle: &Bundle, reviews: Option<&[Review]>, check_runs: &[CheckRun]) -> RetryPlan {
     let review = reviews.and_then(|r| r.iter().max_by_key(|r| (r.round, r.created_at)));
     let (feedback, start_clean) = if bundle.status == BundleStatus::IntegrationFailed {
         (
@@ -85,7 +156,7 @@ fn plan_retry(bundle: &Bundle, reviews: Option<&[Review]>, check_runs: &[CheckRu
         },
     };
     RetryPlan {
-        bundle_id: bundle.id.clone(),
+        source: PriorWorkSource::Bundle(bundle.id.to_string()),
         feedback,
         carry,
     }
@@ -142,10 +213,9 @@ fn head(text: &str, cap: usize) -> &str {
 /// The Bundle of the highest attempt. The attempt number is in the branch name;
 /// `updated_at` would not do, because a late write moves an older Bundle up.
 fn newest(bundles: Vec<Bundle>) -> Option<Bundle> {
-    bundles.into_iter().max_by_key(|b| {
-        let attempt = worktree::parse_branch(&b.branch_name).map(|(_, seq)| seq);
-        (attempt, b.created_at)
-    })
+    bundles
+        .into_iter()
+        .max_by_key(|b| (attempt_number(&b.branch_name), b.created_at))
 }
 
 /// What the implementer is told about a carry. `Err` is the reason the Work
@@ -155,7 +225,10 @@ fn prior_work_state(result: Result<CarryOutcome, WorktreeError>) -> Result<Prior
         Ok(CarryOutcome::Carried { paths }) => return Ok(PriorWorkState::Carried { paths }),
         Ok(CarryOutcome::AlreadyOnBase) => return Ok(PriorWorkState::AlreadyOnBase),
         Ok(CarryOutcome::Conflict { paths }) => {
-            format!("They conflict with changes merged since, in {paths:?}, so this attempt starts clean.")
+            format!(
+                "They conflict with changes merged since, in {}, so this attempt starts clean.",
+                list_paths(&paths)
+            )
         }
         Ok(CarryOutcome::BaseRolledBack) => {
             "They were built on a merge that has been undone since, so this attempt starts clean.".to_string()
@@ -167,21 +240,31 @@ fn prior_work_state(result: Result<CarryOutcome, WorktreeError>) -> Result<Prior
 }
 
 impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
-    /// The plan for the next attempt of `work_id`, or `None` when the Work has
-    /// no Bundle yet. `Err` is the reason the Work must go `Blocked`: when the
+    /// The plan for the next attempt of `work`, or `None` when no attempt of it
+    /// has ended yet. `Err` is the reason the Work must go `Blocked`: when the
     /// Bundles cannot be read, a retry would pass for a first attempt and lose
     /// the prior work without a word.
-    #[instrument(name = "daemon.retry_plan", level = "debug", skip_all, fields(work_id = %work_id))]
-    pub(super) async fn retry_plan(&self, work_id: &WorkId) -> Result<Option<RetryPlan>, String> {
-        let bundles = match self.store.bundles().list_by_work_id(work_id).await {
+    #[instrument(name = "daemon.retry_plan", level = "debug", skip_all, fields(work_id = %work.id))]
+    pub(super) async fn retry_plan(&self, work: &Work) -> Result<Option<RetryPlan>, String> {
+        let bundles = match self.store.bundles().list_by_work_id(&work.id).await {
             Ok(bundles) => bundles,
             Err(e) => {
                 return Err(format!("cannot read this Work's prior Bundles: {e}"));
             }
         };
-        let Some(bundle) = newest(bundles) else {
-            return Ok(None);
+        let judged = match newest(bundles) {
+            Some(bundle) => Some((attempt_number(&bundle.branch_name), self.judge(&bundle).await)),
+            None => None,
         };
+        let plan = plan_retry(judged, work.unfinished_attempt.as_ref());
+        if let Some(plan) = &plan {
+            info!(source = ?plan.source, carry = ?plan.carry, "retry: planned");
+        }
+        Ok(plan)
+    }
+
+    /// What the newest Bundle and its evidence mean for the next attempt.
+    async fn judge(&self, bundle: &Bundle) -> RetryPlan {
         let reviews = self
             .store
             .reviews()
@@ -198,34 +281,37 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 warn!(error = %e, bundle_id = %bundle.id, "check-run lookup failed; feedback omits the validation run");
                 Vec::new()
             });
-        let plan = plan_retry(&bundle, reviews.as_deref(), &check_runs);
+        let plan = plan_from_bundle(bundle, reviews.as_deref(), &check_runs);
         info!(
             bundle_id = %bundle.id,
             branch = %bundle.branch_name,
             bundle_status = ?bundle.status,
-            carry = ?plan.carry,
-            "retry: newest Bundle selected"
+            "retry: newest Bundle read"
         );
-        Ok(Some(plan))
+        plan
     }
 
-    /// Bring the planned work into the fresh worktree. `Err` holds the reason
+    /// Bring the planned work into the fresh worktree. No `PriorWork` when there
+    /// is none to speak of. `Err` holds the reason
     /// the Work must go `Blocked`; the worktree is removed in that case.
-    #[instrument(name = "daemon.carry_prior_work", level = "debug", skip_all, fields(bundle_id = %plan.bundle_id))]
+    #[instrument(name = "daemon.carry_prior_work", level = "debug", skip_all, fields(source = ?plan.source))]
     pub(super) async fn carry_prior_work(
         &self,
         mut worktree: Worktree,
         plan: &RetryPlan,
-    ) -> Result<(Worktree, PriorWork), String> {
-        let prior_work = |state| PriorWork {
-            bundle_id: plan.bundle_id.to_string(),
-            state,
+    ) -> Result<(Worktree, Option<PriorWork>), String> {
+        let prior_work = |state| {
+            Some(PriorWork {
+                source: plan.source.clone(),
+                state,
+            })
         };
         let (base, head) = match &plan.carry {
             CarryPlan::StartClean { reason } => {
                 let reason = reason.to_string();
                 return Ok((worktree, prior_work(PriorWorkState::NotCarried { reason })));
             }
+            CarryPlan::Nothing => return Ok((worktree, None)),
             CarryPlan::Carry { base, head } => (base.clone(), head.clone()),
         };
         let carried = tokio::task::spawn_blocking(move || {

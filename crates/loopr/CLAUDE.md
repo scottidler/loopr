@@ -78,7 +78,17 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 
 ## What a retry starts from
 
-`daemon/context/retry.rs`. The Work's newest Bundle (highest attempt number in `branch_name`) is selected once, and decides both the feedback and the carry:
+`daemon/context/retry.rs`. The changes come from the Work's newest Bundle or from `Work.unfinished_attempt.changes`, whichever has the higher attempt number in its own `branch_name`:
+
+| Higher number | Carry |
+|---|---|
+| the Bundle, with or without a commit | the table of the newest Bundle below |
+| `changes` with a `head_commit` | yes |
+| `changes` without a `head_commit` | no: that attempt put everything back to the base, and the prompt says so |
+
+The number of `unfinished_attempt.branch_name` never decides the carry. It only says whether the reason of the last attempt without a Bundle is newer than the Bundle. If so, it follows the Bundle's feedback in the prompt. A Work without a Bundle gets that reason alone, also when there are no changes.
+
+The newest Bundle (highest attempt number in `branch_name`):
 
 | Newest Bundle | Carry | Feedback |
 |---|---|---|
@@ -91,9 +101,11 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 | no `head_commit` | no | whatever the rows above say |
 
 - `Worktree::carry` runs in `spawn_blocking`, right after `Worktree::create`. `NotClean` blocks the Work with the reason; any other error starts clean, and the prompt says so.
+- `retry/unfinished.rs:unfinished_attempt` builds the field from `agents::KeptAttempt`, before the match on the result in `spawn_implementer_for_work`, so the transition to `Blocked` saves it. An attempt that changed nothing, or whose edits could not be committed, leaves the older `changes` in place. The reason names lost edits and files out of scope. It is capped and indented there, once.
+- Nothing clears the field: a Bundle of a later attempt wins by its number.
 - `record_integration_failure` writes the integration error on an `IntegrationFailed` Bundle before the Work goes `Blocked`, so the retry can read it.
 - Bundles that cannot be read block the Work: a retry must not pass for a first attempt.
-- Log line: `info!("retry: newest Bundle selected", bundle_id, branch, bundle_status, carry)`.
+- Log lines: `info!("retry: newest Bundle read", bundle_id, branch, bundle_status)`, then `info!("retry: planned", source, carry)`.
 
 ## What follows a Work reaching `Done`
 

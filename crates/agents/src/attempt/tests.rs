@@ -277,6 +277,7 @@ async fn trace_files_keeps_an_action_that_ends_in_a_dispatch_error() {
     assert!(of_kind(&lines, "attempt")[0]["data"]["patch_error"].is_string());
     let kept = kept.unwrap();
     assert!(kept.changed && !kept.equals_base);
+    assert!(kept.reason.contains("not a git repository"), "{}", kept.reason);
     assert!(kept.not_kept.is_some());
     assert_eq!(kept.head_commit, None);
     std::fs::rename(rig.file("gone"), rig.file(".git")).unwrap();

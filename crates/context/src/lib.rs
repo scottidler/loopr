@@ -94,22 +94,34 @@ impl AssembledContext {
     }
 }
 
-/// Cross-iteration state the Implementer carries. Populated by the
-/// reactor on a retry from the Work's newest Bundle; both fields are
-/// `None` on a first attempt.
+/// What an attempt knows of the ones before it. Populated by the reactor on
+/// a retry; both fields are `None` on a first attempt.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct StateSummary {
-    /// Why the newest Bundle did not become a Tick.
+    /// Why the last attempts did not lead to a Tick.
     pub rejected_bundle_reason: Option<String>,
-    /// What happened to that Bundle's changes.
+    /// What happened to the changes that the attempt could start from. `None`
+    /// when there are none.
     pub prior_work: Option<PriorWork>,
 }
 
-/// The newest Bundle's changes, as the retry's worktree holds them.
+/// The changes of an earlier attempt, as the retry's worktree holds them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PriorWork {
-    pub bundle_id: String,
+    pub source: PriorWorkSource,
     pub state: PriorWorkState,
+}
+
+/// Where the changes come from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PriorWorkSource {
+    /// The id of a Bundle.
+    Bundle(String),
+    /// The branch of the last attempt, which ended without a Bundle.
+    LastAttempt(String),
+    /// The branch of an attempt before the last one. It ended without a Bundle.
+    EarlierAttempt(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

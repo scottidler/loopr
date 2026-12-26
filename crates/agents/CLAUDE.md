@@ -67,7 +67,7 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 
 ## Files and the edits of a failed attempt
 
-`attempt.rs` writes the `tool`, `turn` and `attempt` lines of the trace. `AttemptFiles` compares snapshots of the worktree (`changes.rs`), so what `bash` changed is listed too. The daemon owns the end of an attempt: `finish_attempt` runs on every way out, and without a Bundle it commits the edits in the Work's scope to the attempt's branch (`attempt/keep.rs`). `need_help` commits nothing by itself.
+`attempt.rs` writes the `tool`, `turn` and `attempt` lines of the trace. `AttemptFiles` compares snapshots of the worktree (`changes.rs`), so what `bash` changed is listed too. The daemon owns the end of an attempt: `finish_attempt` runs on every way out, and without a Bundle it commits the edits in the Work's scope to the attempt's branch (`attempt/keep.rs`). `need_help` commits nothing by itself. The `KeptAttempt` that it returns says what the next attempt can start from; `loopr` decides and saves that (`Work.unfinished_attempt`).
 
 ## Evidence on accept
 

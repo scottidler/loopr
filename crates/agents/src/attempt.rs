@@ -276,6 +276,8 @@ impl AttemptEnd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptAttempt {
     pub branch: String,
+    /// The error or the panic that ended it.
+    pub reason: String,
     pub base_commit: String,
     /// The worktree's HEAD at the end. It includes commits that the agent made
     /// itself. `None` when git could not tell.
@@ -329,8 +331,7 @@ where
         AttemptEnd::Error(e) => ("error", Some(e)),
         AttemptEnd::Panic(message) => ("panic", Some(message)),
     };
-    let failed = reason.is_some();
-    let commit = if failed {
+    let commit = if reason.is_some() {
         keep::commit_edits(worktree.path(), &work.files, &deps.config, &commit_context(work, deps)).await
     } else {
         keep::present(worktree.path(), &work.files).await
@@ -352,14 +353,13 @@ where
     data["patch_error"] = json!(patch.as_ref().err());
     files.context.record(ATTEMPT_KIND, data);
 
-    if !failed {
-        return None;
-    }
+    let reason = reason?;
     let counts = |path: &String| !commit.left_out.contains(path);
     let changed = lists.as_ref().map_or(true, |l| l.all().any(counts));
     let equals_base = now.is_ok_and(|now| !now.paths().any(|p| counts(&p)));
     Some(KeptAttempt {
         branch: worktree.branch().to_string(),
+        reason,
         base_commit: files.base,
         head_commit: commit.head,
         left_out: commit.left_out,

@@ -6,8 +6,8 @@ use domain::{AcceptanceCriteria, PlanId, Work};
 use tools::ToolSchema;
 
 use crate::{
-    BundleLine, CARRIED_PATHS_CAP, ContextBuilder, DirectorState, HistoryLimits, PriorWork, PriorWorkState,
-    StateSummary, ToolResult, TurnRecord, WorkLine,
+    BundleLine, CARRIED_PATHS_CAP, ContextBuilder, DirectorState, HistoryLimits, PriorWork, PriorWorkSource,
+    PriorWorkState, StateSummary, ToolResult, TurnRecord, WorkLine,
 };
 
 use super::InlineContextBuilder;
@@ -479,7 +479,11 @@ fn user_message_threads_rejected_bundle_reason() {
     let out = builder
         .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], LIMITS, &state, 2)
         .unwrap();
-    assert!(out.first_user_text().unwrap().contains("Prior Bundle Did Not Pass"));
+    assert!(
+        out.first_user_text()
+            .unwrap()
+            .contains("## Why The Last Attempt Did Not Pass\n")
+    );
     assert!(out.first_user_text().unwrap().contains("tests failed: test_foo"));
 }
 
@@ -487,7 +491,7 @@ fn user_message_for_prior_work(state: PriorWorkState) -> String {
     let state = StateSummary {
         rejected_bundle_reason: Some("why it failed".into()),
         prior_work: Some(PriorWork {
-            bundle_id: "bd-prior".into(),
+            source: PriorWorkSource::Bundle("bd-prior".into()),
             state,
         }),
     };
@@ -533,6 +537,38 @@ fn user_message_says_why_nothing_was_carried() {
 }
 
 #[test]
+fn user_message_names_an_unfinished_attempt_as_the_source() {
+    let say = |source| {
+        let state = StateSummary {
+            rejected_bundle_reason: None,
+            prior_work: Some(PriorWork {
+                source,
+                state: PriorWorkState::Carried {
+                    paths: vec!["a.py".into()],
+                },
+            }),
+        };
+        InlineContextBuilder::new()
+            .build_for_implementer(&sample_work(), Path::new("/tmp/wt"), &[], &[], LIMITS, &state, 1)
+            .unwrap()
+            .first_user_text()
+            .unwrap()
+            .to_string()
+    };
+    for (source, which) in [
+        (PriorWorkSource::LastAttempt("loopr/wk-1".into()), "the last"),
+        (PriorWorkSource::EarlierAttempt("loopr/wk-1".into()), "an earlier"),
+    ] {
+        let user = say(source);
+        let sentence = format!(
+            "The changes of {which} attempt, which ended before it proposed anything, are in this worktree, \
+             not committed yet:\n- a.py\n"
+        );
+        assert!(user.contains(&sentence), "{user}");
+    }
+}
+
+#[test]
 fn user_message_says_that_the_base_already_holds_the_work() {
     let user = user_message_for_prior_work(PriorWorkState::AlreadyOnBase);
     assert!(
@@ -562,7 +598,7 @@ fn user_message_without_a_prior_bundle_has_no_retry_sections() {
         )
         .unwrap();
     let user = out.first_user_text().unwrap();
-    assert!(!user.contains("Prior Attempt's Work") && !user.contains("Prior Bundle"));
+    assert!(!user.contains("Prior Attempt's Work") && !user.contains("Why The Last Attempt"));
 }
 
 /// A target seeded by an older `loopr init` keeps its own template, which
@@ -581,7 +617,7 @@ fn overridden_user_prompt_without_the_new_fields_still_renders() {
     let state = StateSummary {
         rejected_bundle_reason: Some("why it failed".into()),
         prior_work: Some(PriorWork {
-            bundle_id: "bd-prior".into(),
+            source: PriorWorkSource::Bundle("bd-prior".into()),
             state: PriorWorkState::Carried {
                 paths: vec!["a.py".into()],
             },
@@ -627,6 +663,7 @@ fn system_prompt_states_the_carried_work_rule() {
         &[
             "They are your starting point and are not committed yet",
             "leave the rest alone, except an unmet criterion or an unbuilt binding part of the Brief",
+            "the carried work can be half done: check it the same way and build what is missing",
             "Run the evidence for every criterion again",
             "submits the carried changes together with yours",
             "nothing is left to change, emit `need_help`",

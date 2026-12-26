@@ -4,7 +4,9 @@
 //! the crate's public API as an external consumer (integration tests
 //! compile as a separate crate).
 
-use domain::{AcceptanceCriteria, FsmErrorKind, PlanId, Role, Transition, Work, WorkStatus};
+use domain::{
+    AcceptanceCriteria, FsmErrorKind, PlanId, Role, Transition, UnfinishedAttempt, UnfinishedChanges, Work, WorkStatus,
+};
 use taskstore_traits::{IndexValue, Record};
 
 // ---------------------------------------------------------------------------
@@ -181,6 +183,27 @@ fn work_serde_accepts_minimal_json() {
     assert_eq!(w.acceptance_criteria.len(), 0);
     assert_eq!(w.attempt_count, 0);
     assert_eq!(w.session_failure_count, 0);
+}
+
+#[test]
+fn work_row_without_unfinished_attempt_loads_as_none() {
+    let mut work = Work::new(PlanId::new(), "t".to_string());
+    let record = UnfinishedAttempt {
+        branch_name: "loopr/wk-wk-abc12-2".to_string(),
+        reason: "cut off".to_string(),
+        changes: Some(UnfinishedChanges {
+            branch_name: "loopr/wk-wk-abc12-1".to_string(),
+            base_commit: "b".to_string(),
+            head_commit: None,
+        }),
+    };
+    work.unfinished_attempt = Some(record.clone());
+    let mut row = serde_json::to_value(&work).unwrap();
+    let back: Work = serde_json::from_value(row.clone()).unwrap();
+    assert_eq!(back.unfinished_attempt, Some(record));
+    assert!(row.as_object_mut().unwrap().remove("unfinished_attempt").is_some());
+    let old: Work = serde_json::from_value(row).unwrap();
+    assert_eq!(old.unfinished_attempt, None);
 }
 
 #[test]

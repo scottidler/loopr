@@ -28,7 +28,7 @@ use crate::loader::PromptLoader;
 use crate::reviewer::build_reviewer_user_ctx;
 use crate::{
     AssembledContext, BundleLine, CARRIED_PATHS_CAP, ContextBuilder, ContextError, DirectorState, HistoryLimits,
-    PriorWork, PriorWorkState, ResearchQuery, StateSummary, TurnRecord, WorkLine,
+    PriorWork, PriorWorkSource, PriorWorkState, ResearchQuery, StateSummary, TurnRecord, WorkLine,
 };
 
 /// Rough tokens-per-char estimate (English text averages ~4 chars
@@ -90,7 +90,8 @@ struct AcCtx<'a> {
 
 #[derive(Serialize)]
 struct PriorWorkCtx<'a> {
-    bundle_id: &'a str,
+    /// Reads after "The changes of".
+    source: String,
     /// Empty when nothing was carried.
     carried_paths: Vec<String>,
     omitted_paths: usize,
@@ -106,7 +107,15 @@ impl<'a> From<&'a PriorWork> for PriorWorkCtx<'a> {
             PriorWorkState::NotCarried { reason } => (&[], Some(reason.as_str())),
         };
         Self {
-            bundle_id: &prior.bundle_id,
+            source: match &prior.source {
+                PriorWorkSource::Bundle(id) => format!("Bundle {id}"),
+                PriorWorkSource::LastAttempt(_) => {
+                    "the last attempt, which ended before it proposed anything,".to_string()
+                }
+                PriorWorkSource::EarlierAttempt(_) => {
+                    "an earlier attempt, which ended before it proposed anything,".to_string()
+                }
+            },
             // Escaped: a line break in a file name must not start a prompt line.
             carried_paths: paths
                 .iter()

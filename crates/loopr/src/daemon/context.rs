@@ -697,9 +697,9 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         stage.context = self.implementer_call(&work, &worktree);
         stage.input("branch", worktree.branch());
 
-        // A retry learns from the Work's newest Bundle: why it did not pass,
-        // and its changes. A first attempt has neither.
-        let retry_plan = self.retry_plan(&work.id).await;
+        // A retry learns why the last attempts did not pass, and gets the newest
+        // changes. A first attempt has neither.
+        let retry_plan = self.retry_plan(&work).await;
         if let Ok(plan) = &retry_plan {
             stage.input("feedback", &plan.as_ref().and_then(|p| p.feedback.as_ref()));
         }
@@ -711,7 +711,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 .map(|(worktree, prior_work)| {
                     let state = StateSummary {
                         rejected_bundle_reason: plan.feedback,
-                        prior_work: Some(prior_work),
+                        prior_work,
                     };
                     (worktree, state)
                 }),
@@ -800,14 +800,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         // Before the Work goes `Blocked`, because the Director may retry at
         // once, and before the cleanup below, which deletes the edits.
         if let Some(kept) = finish_attempt(&work, &worktree, &deps, files, AttemptEnd::of(&result)).await {
-            info!(
-                branch = %kept.branch,
-                head_commit = ?kept.head_commit,
-                changed = kept.changed,
-                left_out = kept.left_out.len(),
-                not_kept = ?kept.not_kept,
-                "attempt ended without a Bundle"
-            );
+            // Saved with the transition to `Blocked` below.
+            work.unfinished_attempt = Some(unfinished_attempt(work.unfinished_attempt.take(), kept));
         }
 
         match result {
@@ -1346,6 +1340,7 @@ mod reap;
 pub(crate) use reap::reap_terminal_work_worktree;
 
 mod retry;
+use retry::unfinished_attempt;
 
 mod checkout;
 

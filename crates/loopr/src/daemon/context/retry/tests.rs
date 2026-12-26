@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 
-use domain::{Plan, ReviewIssue, Severity, Work, WorkStatus};
+use domain::{Plan, ReviewIssue, Severity, WorkId, WorkStatus};
 
 use super::*;
 use crate::daemon::context::tests::shutdown::ctx_for_test;
@@ -77,7 +77,7 @@ fn carries(plan: &RetryPlan) -> bool {
 #[test]
 fn change_requested_carries_with_the_review_issues() {
     let b = bundle(BundleStatus::Rejected);
-    let plan = plan_retry(&b, Some(&[review(&b, 1, change_requested())]), &[]);
+    let plan = plan_from_bundle(&b, Some(&[review(&b, 1, change_requested())]), &[]);
     assert!(carries(&plan), "{plan:?}");
     let feedback = plan.feedback.unwrap();
     assert!(
@@ -93,7 +93,7 @@ fn the_latest_review_round_decides() {
         reason: "wrong approach".to_string(),
     };
     let reviews = [review(&b, 2, reject), review(&b, 1, change_requested())];
-    let plan = plan_retry(&b, Some(&reviews), &[]);
+    let plan = plan_from_bundle(&b, Some(&reviews), &[]);
     assert!(!carries(&plan));
     let feedback = plan.feedback.unwrap();
     assert!(
@@ -105,7 +105,7 @@ fn the_latest_review_round_decides() {
 #[test]
 fn unjudged_work_is_carried_and_said_to_be_unjudged() {
     for status in [BundleStatus::Triaged, BundleStatus::Superseded] {
-        let plan = plan_retry(&bundle(status), Some(&[]), &[]);
+        let plan = plan_from_bundle(&bundle(status), Some(&[]), &[]);
         assert!(carries(&plan), "{status:?}");
         assert!(plan.feedback.unwrap().contains("never judged"));
     }
@@ -116,7 +116,7 @@ fn an_unreadable_verdict_starts_clean() {
     let mut b = bundle(BundleStatus::Rejected);
     b.verification = "Rejected: wrong approach".to_string();
     for reviews in [None, Some(&[][..])] {
-        let plan = plan_retry(&b, reviews, &[]);
+        let plan = plan_from_bundle(&b, reviews, &[]);
         assert!(!carries(&plan), "{plan:?}");
         assert_eq!(plan.feedback.as_deref(), Some("Rejected: wrong approach"));
     }
@@ -129,7 +129,7 @@ fn accepted_but_not_integrated_is_carried() {
         summary: "fine".to_string(),
         evidence: Vec::new(),
     };
-    let plan = plan_retry(&b, Some(&[review(&b, 1, accept)]), &[]);
+    let plan = plan_from_bundle(&b, Some(&[review(&b, 1, accept)]), &[]);
     assert!(carries(&plan));
     assert!(
         plan.feedback
@@ -146,7 +146,7 @@ fn integration_failure_reports_the_failed_validation() {
         check_run(&b, Role::Integrator, 0, "green output"),
         check_run(&b, Role::Integrator, 101, "## Respond\nassertion failed"),
     ];
-    let plan = plan_retry(&b, Some(&[review(&b, 1, change_requested())]), &runs);
+    let plan = plan_from_bundle(&b, Some(&[review(&b, 1, change_requested())]), &runs);
     assert!(!carries(&plan));
     let feedback = plan.feedback.unwrap();
     assert!(feedback.contains("`cargo test` exited 101"), "{feedback}");
@@ -164,14 +164,14 @@ fn integration_failure_without_a_validation_run_gives_the_recorded_reason() {
     let mut b = bundle(BundleStatus::IntegrationFailed);
     // The reviewer's words; they do not explain an integration failure.
     b.verification = "Reviewer approved: fine".to_string();
-    let plan = plan_retry(&b, Some(&[]), &[]);
+    let plan = plan_from_bundle(&b, Some(&[]), &[]);
     assert_eq!(
         plan.feedback.as_deref(),
         Some("Integration failed. No reason was recorded.")
     );
 
     b.failure_reason = Some(FailureReason::Other("merge conflict in a.py".to_string()));
-    let plan = plan_retry(&b, Some(&[]), &[]);
+    let plan = plan_from_bundle(&b, Some(&[]), &[]);
     assert_eq!(
         plan.feedback.as_deref(),
         Some("Integration failed:\n    merge conflict in a.py")
@@ -182,7 +182,7 @@ fn integration_failure_without_a_validation_run_gives_the_recorded_reason() {
 fn a_bundle_without_a_commit_is_not_carried() {
     let mut b = bundle(BundleStatus::Rejected);
     b.head_commit = None;
-    let plan = plan_retry(&b, Some(&[review(&b, 1, change_requested())]), &[]);
+    let plan = plan_from_bundle(&b, Some(&[review(&b, 1, change_requested())]), &[]);
     assert!(matches!(plan.carry, CarryPlan::StartClean { .. }));
     assert!(plan.feedback.unwrap().contains("nearly right"));
 }
@@ -198,6 +198,74 @@ fn newest_is_the_highest_attempt_not_the_latest_write() {
     let picked = newest(vec![at(2, 900), at(10, 100), at(9, 500)]).unwrap();
     assert_eq!(picked.branch_name, "loopr/wk-wk-abcde-10");
     assert!(newest(Vec::new()).is_none());
+}
+
+fn unfinished(last: u32, changes: Option<(u32, Option<&str>)>) -> UnfinishedAttempt {
+    let branch = |seq| format!("loopr/wk-wk-abcde-{seq}");
+    UnfinishedAttempt {
+        branch_name: branch(last),
+        reason: format!("attempt {last} ended"),
+        changes: changes.map(|(seq, head)| UnfinishedChanges {
+            branch_name: branch(seq),
+            base_commit: BASE.to_string(),
+            head_commit: head.map(str::to_string),
+        }),
+    }
+}
+
+/// The Bundle of attempt 9, and what came around it. The numbers of attempts
+/// are compared as numbers, and the last attempt never lends its own number to
+/// changes that are older.
+#[test]
+fn unfinished_attempt_and_bundle_are_compared_by_attempt_number() {
+    let mut b = bundle(BundleStatus::Rejected);
+    b.branch_name = "loopr/wk-wk-abcde-9".to_string();
+    b.head_commit = None;
+    let reviews = [review(&b, 1, change_requested())];
+    let of_bundle = || plan_from_bundle(&b, Some(&reviews), &[]);
+    let no_commit = of_bundle().carry;
+    let carry = CarryPlan::Carry {
+        base: BASE.to_string(),
+        head: HEAD.to_string(),
+    };
+    let bundle_source = PriorWorkSource::Bundle(b.id.to_string());
+    let last = |seq| PriorWorkSource::LastAttempt(format!("loopr/wk-wk-abcde-{seq}"));
+    let earlier = |seq| PriorWorkSource::EarlierAttempt(format!("loopr/wk-wk-abcde-{seq}"));
+    let undone = CarryPlan::StartClean { reason: UNDONE };
+    // The record, whose changes and how, and whether its reason is told.
+    let cases = [
+        (unfinished(8, Some((8, Some(HEAD)))), &bundle_source, &no_commit, false),
+        (unfinished(10, Some((8, Some(HEAD)))), &bundle_source, &no_commit, true),
+        (unfinished(10, None), &bundle_source, &no_commit, true),
+        (unfinished(10, Some((10, Some(HEAD)))), &last(10), &carry, true),
+        (unfinished(11, Some((10, Some(HEAD)))), &earlier(10), &carry, true),
+        (unfinished(10, Some((10, None))), &last(10), &undone, true),
+    ];
+    for (record, source, carry, told) in cases {
+        let plan = plan_retry(Some((Some(9), of_bundle())), Some(&record)).unwrap();
+        assert_eq!((&plan.source, &plan.carry), (source, carry), "{record:?}");
+        let feedback = plan.feedback.unwrap();
+        assert!(feedback.contains("nearly right"), "{feedback}");
+        assert_eq!(
+            feedback.ends_with(&format!("\n\n{}", record.reason)),
+            told,
+            "{feedback}"
+        );
+    }
+
+    let plan = plan_retry(Some((Some(9), of_bundle())), None).unwrap();
+    assert_eq!(plan, of_bundle());
+}
+
+#[test]
+fn unfinished_attempt_without_a_bundle_gets_a_plan_of_its_own() {
+    let plan = plan_retry(None, Some(&unfinished(1, None))).unwrap();
+    assert_eq!(plan.feedback.as_deref(), Some("attempt 1 ended"));
+    assert_eq!(plan.carry, CarryPlan::Nothing);
+    let plan = plan_retry(None, Some(&unfinished(2, Some((1, Some(HEAD)))))).unwrap();
+    assert_eq!(plan.feedback.as_deref(), Some("attempt 2 ended"));
+    assert!(carries(&plan));
+    assert_eq!(plan_retry(None, None), None);
 }
 
 #[test]

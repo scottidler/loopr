@@ -249,7 +249,7 @@ async fn a_rejection_that_quotes_the_brief_reaches_the_retry() {
     );
     let feedback = attempts[1]
         .split("\n## ")
-        .find(|section| section.starts_with("Prior Bundle Did Not Pass\n"));
+        .find(|section| section.starts_with("Why The Last Attempt Did Not Pass\n"));
     assert!(feedback.is_some_and(|f| f.contains(MARKER)), "{}", attempts[1]);
 
     daemon.shutdown().await.expect("shutdown");

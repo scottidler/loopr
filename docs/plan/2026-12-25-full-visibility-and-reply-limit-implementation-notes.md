@@ -1100,3 +1100,129 @@ Planning doc: `docs/plan/2026-12-25-full-visibility-and-reply-limit.md`
   }
 ]
 ```
+
+## Phase 6: The next attempt starts from the failed one
+
+### Design decisions
+- `Work.unfinished_attempt` is set once, before the match on the attempt's result: `crates/loopr/src/daemon/context.rs:spawn_implementer_for_work`. The panic, escalation and error arms all save it with their transition to `Blocked`, so no arm can forget it.
+- The record is built in `crates/loopr/src/daemon/context/retry/unfinished.rs:unfinished_attempt`. The reason is stored as the prompt shows it: capped at 2,000 bytes per foreign text, indented, and with the paths that were left out.
+- `plan_retry` is now the comparison of the newest Bundle with the unfinished attempt. What the Bundle alone means is in `plan_from_bundle`, unchanged.
+- Nothing clears the field. A later Bundle wins by its attempt number.
+- "Its last edits could not be kept" is said only when the attempt changed something. When only the carried edits could not be committed, the older `changes` still hold them.
+- The implementer's system prompt says that work of an attempt that ended before it proposed can be half done.
+
+### Deviations
+- `PriorWork.source` is an enum (`Bundle`, `LastAttempt`, `EarlierAttempt`), not a text: the trace names the Bundle id or the branch, and the prompt says "an earlier attempt" when the last one changed nothing. The doc has only "the last attempt".
+- `KeptAttempt` gained `reason`, because `AttemptEnd` is consumed by `finish_attempt`.
+- The log line "retry: newest Bundle selected" became two: "retry: newest Bundle read" and "retry: planned".
+- The list of conflicting paths goes through `agents::list_paths`, which became public, and is capped now.
+
+### Tradeoffs
+- The stored reason is prompt text vs. raw text that is formatted on every retry: stored once, it is capped in the store too.
+- The tests start every attempt through `DaemonSpawner::override_work` vs. a whole daemon with a scripted Director: the same writer between two attempts, without polling.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the failed attempt is not recorded on the Work",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "work.unfinished_attempt = Some(unfinished_attempt(work.unfinished_attempt.take(), kept));",
+    "new": "let _ = unfinished_attempt(work.unfinished_attempt.take(), kept);",
+    "run": "cargo test -p loopr --test unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_hands_its_edits_to_the_next_one",
+      "unfinished_attempt_after_a_review_adds_its_reason_and_its_edits",
+      "unfinished_attempt_without_edits_does_not_hide_earlier_ones",
+      "unfinished_attempt_that_undid_the_carried_edits_leaves_a_clean_start",
+      "unfinished_attempt_without_any_changes_still_gives_its_reason",
+      "unfinished_attempt_tells_what_it_could_not_hand_over",
+      "unfinished_attempt_in_conflict_with_the_base_is_not_carried"
+    ]
+  },
+  {
+    "break": "the number of the last failure decides, not the one of the changes",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "&& attempt_number(&changes.branch_name) > bundle_attempt",
+    "new": "&& attempt_number(&unfinished.branch_name) > bundle_attempt",
+    "run": "cargo test -p loopr unfinished_attempt_older",
+    "tests": ["unfinished_attempt_older_than_a_rejected_bundle_is_not_carried"]
+  },
+  {
+    "break": "the changes win over any Bundle",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "&& attempt_number(&changes.branch_name) > bundle_attempt",
+    "new": "&& attempt_number(&changes.branch_name) != bundle_attempt",
+    "run": "cargo test -p loopr --test unfinished_attempt",
+    "tests": ["unfinished_attempt_before_a_done_does_not_come_back"]
+  },
+  {
+    "break": "a Bundle always wins",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "&& attempt_number(&changes.branch_name) > bundle_attempt",
+    "new": "&& attempt_number(&changes.branch_name) < bundle_attempt",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": ["unfinished_attempt_and_bundle_are_compared_by_attempt_number"]
+  },
+  {
+    "break": "a Work without a Bundle gets no reason",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "feedback: Some(unfinished.reason.clone()),",
+    "new": "feedback: None,",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": ["unfinished_attempt_without_a_bundle_gets_a_plan_of_its_own"]
+  },
+  {
+    "break": "an old row does not load",
+    "file": "crates/domain/src/work.rs",
+    "old": "    #[serde(default)]\n    pub unfinished_attempt",
+    "new": "    #[serde(deserialize_with = \"Option::deserialize\")]\n    pub unfinished_attempt",
+    "run": "cargo test -p loopr --test unfinished_attempt old_row",
+    "tests": ["unfinished_attempt_is_missing_in_an_old_row_that_still_loads"]
+  },
+  {
+    "break": "an old row does not load",
+    "file": "crates/domain/src/work.rs",
+    "old": "    #[serde(default)]\n    pub unfinished_attempt",
+    "new": "    #[serde(deserialize_with = \"Option::deserialize\")]\n    pub unfinished_attempt",
+    "run": "cargo test -p domain --test work unfinished_attempt",
+    "tests": ["work_row_without_unfinished_attempt_loads_as_none"]
+  },
+  {
+    "break": "an undone carry is not told from new changes",
+    "file": "crates/loopr/src/daemon/context/retry/unfinished.rs",
+    "old": "kept.head_commit.filter(|_| !kept.equals_base)",
+    "new": "kept.head_commit",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": ["unfinished_attempt_replaces_the_changes_only_with_changes_of_its_own"]
+  },
+  {
+    "break": "lost edits are not told",
+    "file": "crates/loopr/src/daemon/context/retry/unfinished.rs",
+    "old": "reason.push_str(&quote(why));",
+    "new": "let _ = why;",
+    "run": "cargo test -p loopr unfinished_attempt",
+    "tests": ["unfinished_attempt_says_when_its_edits_could_not_be_kept"]
+  },
+  {
+    "break": "foreign text is not indented",
+    "file": "crates/loopr/src/daemon/context/retry/unfinished.rs",
+    "old": "indent(head(text, CAUSE_BYTES).trim_end())",
+    "new": "text.to_string()",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": ["unfinished_attempt_reason_is_capped_and_no_heading_of_the_prompt"]
+  },
+  {
+    "break": "every source reads as the last attempt",
+    "file": "crates/context/src/implementer.rs",
+    "old": "\"an earlier attempt, which",
+    "new": "\"the last attempt, which",
+    "run": "cargo test -p context --lib unfinished_attempt",
+    "tests": ["user_message_names_an_unfinished_attempt_as_the_source"]
+  }
+]
+```

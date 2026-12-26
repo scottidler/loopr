@@ -19,7 +19,7 @@ Prompt assembly — the single source of truth for rendering `domain` records, p
   - An older result gives way to a later one with the same `call` only when that one succeeded and is shown whole. A command that timed out did not succeed.
   - What is left out is listed by label under "Prior Results Not Shown", up to `LEFT_OUT_CAP`, then counted. Nothing disappears without a word.
   - Notes, labels and markers do not count against the limits, so whoever writes a note bounds it (`list_paths` in `agents`). Sizes are characters, not bytes.
-- `StateSummary`: what a retry is told. `rejected_bundle_reason` renders as "Prior Bundle Did Not Pass", `prior_work` as "Prior Attempt's Work" (the carried paths, capped at `CARRIED_PATHS_CAP`, or the reason nothing was carried). The user message holds these facts; the rule for carried work is in the implementer's system prompt.
+- `StateSummary`: what a retry is told. `rejected_bundle_reason` renders as "Why The Last Attempt Did Not Pass", `prior_work` as "Prior Attempt's Work" (`PriorWorkSource` says whether the changes come from a Bundle or from an attempt that ended without one; then the carried paths, capped at `CARRIED_PATHS_CAP`, or the reason nothing was carried). The user message holds these facts; the rule for carried work is in the implementer's system prompt.
 
 ## Out of scope
 
