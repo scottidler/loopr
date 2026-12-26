@@ -109,7 +109,11 @@ pub(crate) async fn working_tree_dirty(target: &Path, git_timeout: Duration) -> 
     Ok(!String::from_utf8_lossy(&out.stdout).trim().is_empty())
 }
 
-/// Check that `bundle_branch` has commits beyond the merge base with
+/// The commit to merge for a Bundle: the reviewed one, `head_commit`, in full.
+/// `Err(BranchMoved)` when `branch` is at another commit, because then somebody
+/// committed something that nobody reviewed.
+///
+/// Also checks that it has commits beyond the merge base with
 /// `HEAD`. Returns `Err(EmptyBranch)` when `merge-base HEAD <branch>`
 /// equals `rev-parse <branch>` - in that case `git merge --no-ff`
 /// would exit 0 ("Already up to date") with no merge commit.
@@ -119,12 +123,13 @@ pub(crate) async fn working_tree_dirty(target: &Path, git_timeout: Duration) -> 
 /// <branch>'s head, which would falsely trip EmptyBranch. Use the
 /// `is_ancestor` check first on crash-recovery (`Integrating`)
 /// bundles to rule out the already-merged case before calling this.
-pub(crate) async fn assert_nontrivial_branch(
+pub(crate) async fn reviewed_commit(
     target: &Path,
     bundle_id: &str,
     branch: &str,
+    head_commit: &str,
     git_timeout: Duration,
-) -> Result<(), IntegrationError> {
+) -> Result<String, IntegrationError> {
     let base = run_git(target, &["merge-base", "HEAD", branch], git_timeout).await?;
     let head = run_git(target, &["rev-parse", branch], git_timeout).await?;
     if !base.status.success() {
@@ -141,13 +146,22 @@ pub(crate) async fn assert_nontrivial_branch(
     }
     let base_resolved = String::from_utf8_lossy(&base.stdout).trim().to_string();
     let head_resolved = String::from_utf8_lossy(&head.stdout).trim().to_string();
+    let reviewed = rev_parse_opt(target, head_commit, git_timeout).await?;
+    if reviewed.as_deref() != Some(head_resolved.as_str()) {
+        return Err(IntegrationError::BranchMoved {
+            bundle_id: bundle_id.to_string(),
+            branch: branch.to_string(),
+            reviewed: head_commit.to_string(),
+            found: head_resolved,
+        });
+    }
     if base_resolved == head_resolved {
         return Err(IntegrationError::EmptyBranch {
             bundle_id: bundle_id.to_string(),
             branch: branch.to_string(),
         });
     }
-    Ok(())
+    Ok(head_resolved)
 }
 
 /// Ancestry check via `git merge-base --is-ancestor <commit> <ref>`.
@@ -283,7 +297,8 @@ async fn commit_date(target: &Path, rev: &str, git_timeout: Duration) -> Result<
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Attempt `git merge --no-ff <branch> -m "Merge bundle branch <branch>"`.
+/// Attempt `git merge --no-ff <commit> -m "Merge bundle branch <branch>"`. By
+/// commit, so that the branch cannot move between its check and the merge.
 /// On success returns the new `HEAD` SHA (via a follow-up `rev-parse HEAD`).
 /// On non-zero exit returns the COMBINED stdout+stderr for the caller to
 /// classify (git prints `CONFLICT` / `Automatic merge failed` to stdout,
@@ -300,14 +315,15 @@ async fn commit_date(target: &Path, rev: &str, git_timeout: Duration) -> Result<
 pub(crate) async fn merge_no_ff(
     target: &Path,
     branch: &str,
+    commit: &str,
     git_timeout: Duration,
 ) -> Result<Result<String, String>, IntegrationError> {
-    let date = commit_date(target, branch, git_timeout).await?;
+    let date = commit_date(target, commit, git_timeout).await?;
     let message = format!("Merge bundle branch {branch}");
     let name_cfg = format!("user.name={MERGE_IDENTITY_NAME}");
     let email_cfg = format!("user.email={MERGE_IDENTITY_EMAIL}");
     let args = [
-        "-c", &name_cfg, "-c", &email_cfg, "merge", "--no-ff", branch, "-m", &message,
+        "-c", &name_cfg, "-c", &email_cfg, "merge", "--no-ff", commit, "-m", &message,
     ];
     let envs = [
         ("GIT_AUTHOR_DATE", date.as_str()),

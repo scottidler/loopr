@@ -245,6 +245,42 @@ async fn double_integration_is_idempotent_returns_existing_tick() {
     store.close().await.unwrap();
 }
 
+/// The Reviewer read `head_commit`. What was committed to the branch after that
+/// was never reviewed.
+#[tokio::test]
+async fn a_branch_that_is_not_at_the_reviewed_commit_is_refused() {
+    let plan = Plan::new("ship".to_string());
+    let (_dir, store, repo, base) = setup(&plan).await;
+    store.plans().create(plan.clone()).await.unwrap();
+    let work = sample_work(&plan);
+    store.works().create(work.clone()).await.unwrap();
+
+    let branch = format!("loopr/wk-{}-1", work.id);
+    let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
+    let bundle = persist_accepted_bundle(&store, &work, &branch, &head, vec!["feat.rs".to_string()]).await;
+    git(&repo, &["checkout", "-q", &branch]);
+    std::fs::write(repo.join("later.rs"), "fn nobody_read_this() {}\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "later", "--no-gpg-sign"]);
+    let later = git_capture(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["checkout", "-q", "main"]);
+
+    let deps = deps_for(&store, &repo);
+    let error = integrate(std::slice::from_ref(&bundle), &plan, &deps)
+        .await
+        .unwrap_err();
+    let error = error.to_string();
+    assert!(error.contains(&head) && error.contains(&later), "{error}");
+    assert_eq!(
+        git_capture(&repo, &["rev-parse", &format!("loopr/plan-{}", plan.id)]),
+        base,
+        "nothing was merged"
+    );
+    let after = store.bundles().get(&bundle.id).await.unwrap();
+    assert_eq!(after.status, BundleStatus::IntegrationFailed);
+    store.close().await.unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // Precondition failures (reached after pre-flight shape + status)
 // ---------------------------------------------------------------------------

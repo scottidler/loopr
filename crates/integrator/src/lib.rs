@@ -348,21 +348,16 @@ where
             }
         };
 
-        match b_original.status {
+        let commit = match b_original.status {
             BundleStatus::Accepted => {
                 // Fresh integration: the branch cannot be already-
                 // merged into the integration branch (nothing else
                 // writes to loopr/plan-<id> in first gate). Use the
                 // standard merge-base check to detect an empty branch;
                 // it cannot falsely trip here.
-                if let Err(err) =
-                    git::assert_nontrivial_branch(&deps.target, b.id.as_ref(), &b.branch_name, deps.config.git_timeout)
-                        .await
-                {
-                    return fail_all(&bundle_states, &pre_merge, deps, err).await;
-                }
                 // No ancestry check: if Accepted, the branch has never
                 // been merged, so is_ancestor is guaranteed false.
+                reviewed_commit(b, head_commit, deps).await
             }
             BundleStatus::Integrating | BundleStatus::Merged => {
                 // Crash-recovery re-entry: a prior call may have
@@ -393,17 +388,16 @@ where
                 // Bundle exists, so merge-base HEAD branch != branch tip
                 // unless the branch is genuinely empty (which EmptyBranch
                 // correctly reports).
-                if let Err(err) =
-                    git::assert_nontrivial_branch(&deps.target, b.id.as_ref(), &b.branch_name, deps.config.git_timeout)
-                        .await
-                {
-                    return fail_all(&bundle_states, &pre_merge, deps, err).await;
-                }
+                reviewed_commit(b, head_commit, deps).await
             }
             _ => unreachable!("pre-flight rejects non-Accepted/non-Integrating bundles"),
-        }
+        };
+        let commit = match commit {
+            Ok(commit) => commit,
+            Err(err) => return fail_all(&bundle_states, &pre_merge, deps, err).await,
+        };
 
-        match git::merge_no_ff(&deps.target, &b.branch_name, deps.config.git_timeout).await {
+        match git::merge_no_ff(&deps.target, &b.branch_name, &commit, deps.config.git_timeout).await {
             Ok(Ok(sha)) => {
                 outcomes.push((b.id.clone(), MergeOutcome::NewMerge { sha }));
             }
@@ -564,6 +558,20 @@ where
     );
     let merges = outcomes.iter().map(|(id, o)| (id.clone(), o.sha())).collect();
     commit(plan, &bundle_states, merges, integ_branch, sha, deps).await
+}
+
+async fn reviewed_commit<U, W, T>(
+    bundle: &Bundle,
+    head_commit: &str,
+    deps: &IntegratorDeps<U, W, T>,
+) -> Result<String, IntegrationError>
+where
+    U: BundleUpdateSink + CheckRunSink,
+    W: WorkLookup,
+    T: TickSink,
+{
+    let (id, branch) = (bundle.id.as_ref(), &bundle.branch_name);
+    git::reviewed_commit(&deps.target, id, branch, head_commit, deps.config.git_timeout).await
 }
 
 /// Phase 4: write the Tick, then every Bundle as `Merged`, then delete the

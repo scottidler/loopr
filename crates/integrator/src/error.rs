@@ -3,7 +3,7 @@
 //! Variants are grouped by pipeline position:
 //! - pre-flight: NoBundles, MultiBundleNotSupported, BundleNotAccepted,
 //!   WorkNotFound, PlanBundleMismatch, NotCurrentAttempt, IntegrationBranchMissing
-//! - git sequence: EmptyBranch, ConflictStructural, ConflictRetryable, Git
+//! - git sequence: BranchMoved, EmptyBranch, ConflictStructural, ConflictRetryable, Git
 //! - commit: Store, Update, Transition
 //! - wrappers: Io
 //!
@@ -52,6 +52,14 @@ pub enum IntegrationError {
 
     #[error("working tree is dirty; refusing to integrate onto {branch}")]
     DirtyWorkingTree { branch: String },
+
+    #[error("bundle branch {branch} (bundle {bundle_id}) is at {found}, and the reviewed commit is {reviewed}")]
+    BranchMoved {
+        bundle_id: String,
+        branch: String,
+        reviewed: String,
+        found: String,
+    },
 
     #[error("bundle branch {branch} (bundle {bundle_id}) has no commits beyond merge base")]
     EmptyBranch { bundle_id: String, branch: String },
