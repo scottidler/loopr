@@ -8,6 +8,7 @@ mod items;
 mod owners;
 mod prompt;
 mod resolve;
+mod section;
 mod tool;
 mod tree;
 

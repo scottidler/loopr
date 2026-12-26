@@ -11,7 +11,10 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use domain::{AcceptanceCriteria, BreakOutcome, Bundle, BundleStatus, Plan, Review, Work, WorkId, WorkStatus};
+use domain::{
+    AcceptanceCriteria, BreakOutcome, Bundle, BundleStatus, Plan, PlanRule, Review, RuleStatus, Work, WorkId,
+    WorkStatus,
+};
 use ipc::MethodName;
 use llm::{
     CallContext, FatalReason, LlmClient, LlmError, Message, MessageContent, ToolCall, ToolSchema, Turn, Usage, asks,
@@ -154,6 +157,10 @@ fn git(repo: &Path, args: &[&str]) {
 impl Daemon {
     /// On a Plan with one Work, which waits for its next attempt.
     async fn start(attempts: u32, customize: impl FnOnce(&mut Config)) -> Self {
+        Self::start_with_rules(attempts, Vec::new(), customize).await
+    }
+
+    async fn start_with_rules(attempts: u32, rules: Vec<PlanRule>, customize: impl FnOnce(&mut Config)) -> Self {
         let dir = TempDir::new().unwrap();
         let repo = dir.path();
         init_git_repo(repo);
@@ -168,6 +175,7 @@ impl Daemon {
         git(repo, &["branch", &branch]);
         plan.branch = Some(branch);
         let mut work = Work::new(plan.id.clone(), "Test two".to_string());
+        work.rules = rules;
         work.acceptance_criteria = AcceptanceCriteria::from_texts(vec!["two is tested".to_string()]);
         work.files = vec!["tests/two.rs".to_string(), "notes.txt".to_string()];
         (work.status, work.attempt_count) = (WorkStatus::Blocked, attempts);
@@ -300,6 +308,33 @@ async fn a_weak_test_goes_back_with_the_edit_and_the_fixed_one_is_accepted() {
     let runs = daemon.ctx.store.check_runs().list_by_bundle(&second.id).await.unwrap();
     assert_eq!(runs.len(), 1, "the run of the break is no check run");
     assert!(domain::decide_accept(&[review], &runs).is_accept());
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_untested_goal_is_a_warning_beside_a_weak_test_and_does_not_block_alone() {
+    let rule = PlanRule {
+        number: 1,
+        text: "two is never three".to_string(),
+        heading: "Goals".to_string(),
+    };
+    let daemon = Daemon::start_with_rules(0, vec![rule], |_| {}).await;
+    let untested = || json!([{ "rule": "[1]", "status": "untested", "why": "nobody passes a three" }]);
+    let mut reply = the_break();
+    reply["rules"] = untested();
+    let first = daemon.attempt(Some(WEAK), [reply]).await;
+    assert_eq!(first.status, BundleStatus::Rejected);
+
+    let only_rules = json!({ "breaks": [], "rules": untested() });
+    let second = daemon.attempt(Some(STRONG), [only_rules]).await;
+    let prompt = daemon.model.prompts.lock().unwrap()[1].clone();
+    let warning = "[warning] no test protects [1] (Goals) two is never three\n";
+    assert!(prompt.contains(warning), "{prompt}");
+    assert!(prompt.contains("nobody passes a three"), "{prompt}");
+    assert_eq!(second.status, BundleStatus::Reviewed);
+    let review = daemon.last_review().await;
+    assert_eq!(review.rules[0].status, Some(RuleStatus::Untested));
+    assert_eq!(review.summary, "fine");
     daemon.stop().await;
 }
 

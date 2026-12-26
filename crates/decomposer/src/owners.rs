@@ -1,8 +1,9 @@
 //! Checks that every item of the plan has an owner: a Work, or the background
 //! with a reason. Whether it is the right one is not checked here, except where a
 //! heading says it. Goals, non-goals and decisions are never background, and
-//! neither is a fenced block of the proposed solution. The success criteria of a
-//! phase have to go to a Work that builds it, and nothing in a phase that some
+//! neither is a fenced block of the proposed solution. An acceptance criterion of
+//! the whole plan is background only when no Work can meet it. The success
+//! criteria of a phase have to go to a Work that builds it, and nothing in a phase that some
 //! Work builds is background.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +13,7 @@ use crate::copy::headings_below_title;
 use crate::error::DecomposerError;
 use crate::items::{Heading, ItemKind, PlanItem};
 use crate::prompt::RETRY_ERROR_MAX_BYTES;
+use crate::section::{Section, is_beyond_a_work, section_of};
 use crate::tool::DecomposeResponse;
 
 /// How much of a missing item the error quotes.
@@ -20,45 +22,6 @@ const QUOTE_MAX_CHARS: usize = 100;
 /// "**Depends on:** Phase 1" says something about a phase. With a longer value,
 /// a paragraph behind a bold label can be a task.
 const METADATA_MAX_WORDS: usize = 3;
-
-/// A heading that has one of these words is about requirements, when it has no
-/// words besides them and `QUALIFIERS`.
-const REQUIREMENT_WORDS: &[&str] = &["goal", "goals", "nongoal", "nongoals", "decision", "decisions"];
-
-/// Any other word can turn the meaning around: "Alternatives to this decision",
-/// "Open decisions". Such a heading does not count.
-const QUALIFIERS: &[&str] = &[
-    "and",
-    "architectural",
-    "architecture",
-    "design",
-    "explicit",
-    "final",
-    "important",
-    "key",
-    "log",
-    "made",
-    "main",
-    "non",
-    "of",
-    "or",
-    "our",
-    "out",
-    "phase",
-    "plan",
-    "primary",
-    "product",
-    "project",
-    "record",
-    "records",
-    "resolved",
-    "scope",
-    "secondary",
-    "taken",
-    "technical",
-    "the",
-    "this",
-];
 
 /// Who owns what, by item number.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -137,11 +100,19 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
     };
     let missing = numbers_of(&|n| !is_owned(n) && !is_background(n));
     let doubled = numbers_of(&|n| is_owned(n) && is_background(n));
-    let wrongly_background: BTreeSet<usize> = items
-        .iter()
-        .filter(|i| is_background(i.number) && is_named_a_requirement(i, items))
-        .map(|i| i.number)
-        .collect();
+    let (mut wrongly_background, mut dropped_criteria) = (BTreeSet::new(), BTreeSet::new());
+    for item in items.iter().filter(|i| is_background(i.number)) {
+        match section_of(item, items) {
+            Some((Section::Rules | Section::Decisions, _)) => {
+                wrongly_background.insert(item.number);
+            }
+            // The criteria of a phase are in `faults_of_phases`.
+            Some((Section::AcceptanceCriteria, _)) if phase_of(item, items).is_none() && !is_beyond_a_work(item) => {
+                dropped_criteria.insert(item.number);
+            }
+            _ => {}
+        }
+    }
     let blocks: BTreeSet<usize> = items
         .iter()
         .filter(|i| matches!(i.kind, ItemKind::Fence | ItemKind::Table | ItemKind::Quote))
@@ -170,6 +141,11 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
         // Without this the model moved all of them into its last Work.
         fault.push_str(" Decide for each one: it goes to the Works that change the code it is about.");
     }
+    add(
+        &mut faults,
+        &dropped_criteria,
+        "Acceptance criteria of the whole Plan in `background`, which belong to the Works whose files can make them fail",
+    );
     add(
         &mut faults,
         &doubled,
@@ -328,13 +304,16 @@ fn phase_of<'a>(item: &'a PlanItem, items: &[PlanItem]) -> Option<&'a [Heading]>
     (last >= title_count).then(|| &item.headings[..=last])
 }
 
-/// Whether "Success criteria" begins a heading below the phase, a lead-in, or
-/// the item itself, as in "**Success criteria:** `otto ci` exits 0".
+/// Whether "Success criteria" or "Acceptance criteria" begins a heading below
+/// the phase, a lead-in, or the item itself, as in "**Success criteria:**
+/// `otto ci` exits 0".
 fn is_success_criterion(item: &PlanItem, phase_depth: usize) -> bool {
     let headings = item.headings[phase_depth..].iter().map(|h| &h.text);
     headings.chain(&item.context).chain([&item.text]).any(|text| {
         let text = text.trim_start_matches(|c: char| !c.is_alphabetic()).to_lowercase();
-        text.starts_with("success criteria") || text.starts_with("success criterion")
+        ["success criteri", "acceptance criteri"]
+            .iter()
+            .any(|label| text.starts_with(label))
     })
 }
 
@@ -352,26 +331,6 @@ fn is_metadata(item: &PlanItem) -> bool {
         value.is_some_and(|v| v.split_whitespace().count() <= METADATA_MAX_WORDS)
     };
     item.kind == ItemKind::Paragraph && item.text.lines().all(is_label_with_value)
-}
-
-/// Whether a heading or lead-in above `item` is for goals, non-goals or
-/// decisions. The title of the plan does not count.
-fn is_named_a_requirement(item: &PlanItem, items: &[PlanItem]) -> bool {
-    let headings = headings_below_title(item, items).iter().map(|h| &h.text);
-    headings.chain(&item.context).any(|text| names_requirements(text))
-}
-
-pub(crate) fn names_requirements(heading: &str) -> bool {
-    let text = heading.to_lowercase();
-    let words: Vec<&str> = text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let is_number = |word: &str| word.chars().all(|c| c.is_ascii_digit());
-    words.iter().any(|w| REQUIREMENT_WORDS.contains(w))
-        && words
-            .iter()
-            .all(|w| REQUIREMENT_WORDS.contains(w) || QUALIFIERS.contains(w) || is_number(w))
 }
 
 fn not_blank(text: &str) -> Option<&str> {

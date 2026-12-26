@@ -101,10 +101,13 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 
 `reviewer/breaks.rs` applies one edit that removes a test's behaviour to the checkout, runs the checks and puts the file back. `run_reviewer` does it for every accept that is left after the citations and the red checks (`reviewer/challenge.rs`).
 
-- **The step only turns an accept into `ChangeRequested`.** No accept is saved without it. Without a commit, a base commit or `check-commands`, or with nothing to break, it runs nothing, and `Review.breaks_notes` says which.
+- **The step only turns an accept into `ChangeRequested`.** No accept is saved without it. Without a commit, a base commit or `check-commands`, or with neither a test, a rule nor an earlier break, it runs nothing, and `Review.breaks_notes` says which.
 - **What an earlier review left** (`breaks/round.rs`): `Earlier` holds the breaks of the Work's last review that has any. `Round::start` runs them again, the weak ones first, and the reviewer is asked only for new tests and for edits that fit no longer. A weak test that is gone is `Lost` until an entry with an edit names it in `replaces`.
 - **"Another attempt" means another Bundle, never another review.** The same edit was `Weak` on another Bundle of the Work: only then may the reviewer withdraw it, and only then does it block in the last attempt too. A review of the same Bundle is a repetition after a crash.
 - `ReviewerDeps.last_attempt` comes from the daemon. A break that is green for the first time there does not block, and the accept names it.
+- **Rules never block** (`breaks/rules.rs`). For each goal and non-goal in `Work.rules` the reviewer says `tested`, `untested` or `not_testable`, in the same call. An edit for a `tested` one that all checks pass makes it `Untested`. The untested ones are warnings behind the weak tests, and only when a weak test sends the Work back anyway. The step runs for rules alone too.
+- **Tests get the limits before the rules:** an edit for a rule runs only while `has_room_beside` leaves room for the tests that are still open, and what waited runs at the end.
+- The next review keeps `not_testable` and an edit that is still caught, and asks about every other rule again.
 - The runs of the breaks are no `CheckRun` records, because `decide_accept` reads a red one as a failure.
 
 - **Order of a review:** `restore_leftover` before the checks, the checks, then `Breaks::begin`, which refuses a checkout with a leftover, then the verdict, then `run` once per break. An error of `begin` counts only when there is something to break. A `BreaksError` says that the checkout cannot be trusted: no break counts and the Work is blocked.

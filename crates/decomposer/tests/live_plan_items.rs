@@ -663,6 +663,37 @@ async fn the_expected_owners_pass() {
 }
 
 #[tokio::test]
+async fn the_rules_are_the_goals_and_non_goals_and_every_number_is_kept() {
+    let decomposed = decompose_the_plan(scripted(&[expected_reply()])).await;
+    let works = decomposed.result.as_ref().unwrap().works.clone();
+    let line = |number: &usize| *decomposed.items[number - 1].lines.start();
+    let rules: Vec<(usize, &str)> = works
+        .iter()
+        .flat_map(|w| &w.rules)
+        .map(|r| (line(&r.number), r.heading.as_str()))
+        .collect();
+    let goals = (36..=39).map(|line| (line, "Goals"));
+    let expected: Vec<(usize, &str)> = goals.chain((43..=48).map(|line| (line, "Non-Goals"))).collect();
+    assert_eq!(rules, expected);
+    assert_eq!(
+        works[0].rules[2].text,
+        "Never scan or rewrite a file that today's walk skips (subset)"
+    );
+
+    for (work, owner) in works
+        .iter()
+        .zip(&Assignment::of(decomposed.result.as_ref().unwrap()).works)
+    {
+        assert_eq!(
+            work.plan_requirements,
+            owner.requirements.iter().copied().collect::<Vec<_>>()
+        );
+        assert_eq!(work.plan_criteria, owner.criteria.iter().copied().collect::<Vec<_>>());
+    }
+    assert_eq!(works[1].plan_criteria, [71, 72, 75]);
+}
+
+#[tokio::test]
 async fn the_model_sees_the_plan_and_the_files_of_the_run() {
     let decomposed = decompose_the_plan(scripted(&[expected_reply()])).await;
     let call = &decomposed.calls[0];

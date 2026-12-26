@@ -16,7 +16,7 @@
 //!    empty acceptance criteria (falling back to extraction from
 //!    `content` when the LLM didn't populate the array). The items that a
 //!    Work owns are copied behind its `content`, as `brief`, and behind
-//!    its criteria (`copy`). The items that no Work owns are returned as
+//!    its criteria (`copy`), and the Work keeps their numbers. The items that no Work owns are returned as
 //!    the background, with their reasons.
 //!
 //! The function is pure with respect to the store: no persistence.
@@ -29,16 +29,17 @@ use std::path::Path;
 use tracing::{info, instrument, warn};
 
 use context::PromptLoader;
-use domain::{AcceptanceCriteria, BackgroundItem, GraphError, Plan, Work, WorkGraph, WorkId};
+use domain::{AcceptanceCriteria, BackgroundItem, GraphError, Plan, PlanRule, Work, WorkGraph, WorkId};
 use llm::{CallContext, LlmClient, ToolCall};
 
 use crate::config::DecomposerConfig;
-use crate::copy::{copy_into_brief, copy_into_criteria, headings_below_title};
+use crate::copy::{copy_into_brief, copy_into_criteria, headings_below_title, join_lines};
 use crate::error::DecomposerError;
 use crate::items::{PlanItem, number_items, plan_items};
 use crate::owners::{OwnedItems, Owners, assign_items};
 use crate::prompt::{FailedAttempt, assemble_system, assemble_user};
 use crate::resolve::{normalize, resolve_deps};
+use crate::section::{Section, section_of};
 use crate::tool::{DecomposeChild, read_reply, submit_decomposition_schema};
 use crate::tree::collect_workspace_tree;
 
@@ -355,6 +356,10 @@ fn parse_and_validate(
         work.acceptance_criteria = AcceptanceCriteria::from_texts(ac);
         work.files = child.files.clone();
         work.brief = Some(copy_into_brief(index, &response.children, &owners.works, items));
+        let owned = &owners.works[index];
+        work.plan_requirements = owned.requirements.keys().copied().collect();
+        work.plan_criteria = owned.criteria.iter().copied().collect();
+        work.rules = rules(owned, items);
         works.push(work);
     }
     if let Some(title) = empty_ac_title {
@@ -381,6 +386,20 @@ fn parse_and_validate(
         works,
         background: background.collect(),
     })
+}
+
+/// The goals and non-goals that a Work owns, in the order of the plan.
+fn rules(owned: &OwnedItems, items: &[PlanItem]) -> Vec<PlanRule> {
+    let owned = items.iter().filter(|item| owned.owns(item.number));
+    let rules = owned.filter_map(|item| match section_of(item, items)? {
+        (Section::Rules, heading) => Some(PlanRule {
+            number: item.number,
+            text: join_lines(&item.text),
+            heading,
+        }),
+        _ => None,
+    });
+    rules.collect()
 }
 
 #[instrument(level = "debug", skip_all, fields(system_chars = system.len(), user_chars = user.len()), err)]

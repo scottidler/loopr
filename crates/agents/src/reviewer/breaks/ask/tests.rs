@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
 use context::{BreaksRequest, ContextBuilder, InlineContextBuilder};
+use domain::{PlanRule, RuleResult, RuleStatus};
 use llm::{Message, ToolCall, Usage};
 
 use super::super::added::NewTests;
@@ -117,6 +118,7 @@ fn config(max_requeries: u32) -> ReviewerConfig {
 
 struct Asked {
     results: Result<Vec<BreakResult>, AskError>,
+    rules: Vec<RuleResult>,
     /// The user messages.
     asked: Vec<String>,
     /// How often the checks ran.
@@ -134,6 +136,16 @@ impl Asked {
 }
 
 async fn ask_with(model: Model, tests: &NewTests, config: &ReviewerConfig, limits: Limits) -> Asked {
+    ask_with_rules(model, tests, &[], config, limits).await
+}
+
+async fn ask_with_rules(
+    model: Model,
+    tests: &NewTests,
+    rules: &[PlanRule],
+    config: &ReviewerConfig,
+    limits: Limits,
+) -> Asked {
     let mut repo = Repo::new();
     repo.write("src/abc.rs", CODE);
     repo.commit();
@@ -150,7 +162,9 @@ async fn ask_with(model: Model, tests: &NewTests, config: &ReviewerConfig, limit
     let mut asker = Asker::new(&model, config, request);
     let earlier = Earlier::default();
     let mut round = Round::start(tests, &earlier, &mut breaks).await.unwrap();
+    round.add_rules(rules, &earlier, &mut breaks).await.unwrap();
     let results = break_tests(&mut asker, &mut breaks, &mut round).await;
+    let rules = round.take_rules();
     let results = results.map(|()| round.finish().into_iter().map(|(result, _)| result).collect());
     assert_eq!(
         std::fs::read_to_string(repo.path().join("src/abc.rs")).unwrap(),
@@ -159,6 +173,7 @@ async fn ask_with(model: Model, tests: &NewTests, config: &ReviewerConfig, limit
     );
     Asked {
         results,
+        rules,
         asked: model.asked(),
         runs: runner.runs.load(Ordering::SeqCst),
     }
@@ -415,4 +430,151 @@ fn a_test_is_found_by_every_name_that_fits_only_one() {
         let names: Vec<Name<'_>> = entries.iter().map(|entry| entry.name(true)).collect();
         assert_eq!(find(&names, asked), expected, "{asked}");
     }
+}
+
+// ---------- The rules ----------
+
+fn plan_rules(numbers: &[usize]) -> Vec<PlanRule> {
+    let rules = numbers.iter().map(|number| PlanRule {
+        number: *number,
+        text: format!("rule {number} holds"),
+        heading: "Goals".to_string(),
+    });
+    rules.collect()
+}
+
+/// `test` protects the rule, and the edit of `entry(test)` proves it.
+fn tested(rule: &str, test: &str) -> Value {
+    let mut named = entry(test);
+    named["rule"] = json!(rule);
+    named["status"] = json!("tested");
+    named["why"] = json!("it reads the number");
+    named
+}
+
+fn both(tests: &[Value], rules: &[Value]) -> Result<Value, LlmError> {
+    Ok(json!({ "breaks": tests, "rules": rules }))
+}
+
+/// The status and the outcome of each rule.
+fn found(rules: &[RuleResult]) -> Vec<(usize, Option<RuleStatus>, Option<BreakOutcome>)> {
+    let found = rules
+        .iter()
+        .map(|r| (r.rule.number, r.status, r.proof.as_ref().map(|p| p.outcome)));
+    found.collect()
+}
+
+const TESTED: Option<RuleStatus> = Some(RuleStatus::Tested);
+const UNTESTED: Option<RuleStatus> = Some(RuleStatus::Untested);
+
+#[tokio::test]
+async fn a_rule_without_an_entry_or_with_an_unclear_edit_is_asked_for_once_more() {
+    let rules = plan_rules(&[13, 14, 15]);
+    let first = both(
+        &[],
+        &[tested("[13] (Goals) rule 13 holds", "a_holds"), tested("14", "c_holds")],
+    );
+    let second = both(&[], &[tested("[14]", "a_holds"), tested("[13]", "b_holds")]);
+    let model = Model::new([first, second]);
+    let asked = ask_with_rules(model, &new_tests(&[]), &rules, &config(3), LIMITS).await;
+
+    let again = asked.asked[1].strip_prefix(&asked.asked[0]).unwrap();
+    assert!(again.contains("submit an empty `breaks`"), "{again}");
+    assert!(!again.contains("[13]"), "{again}");
+    let unclear = again.split("[14] (Goals) rule 14 holds").nth(1).unwrap();
+    let (unclear, missing) = unclear.split_once("[15] (Goals) rule 15 holds").unwrap();
+    assert!(unclear.contains(&format!("output:\n```\n{NO_BUILD}```\n")), "{unclear}");
+    assert!(missing.contains("You gave no status for it."), "{missing}");
+
+    assert_eq!(
+        found(&asked.rules),
+        [(13, TESTED, Some(CAUGHT)), (14, TESTED, Some(CAUGHT)), (15, None, None)]
+    );
+    assert_eq!(asked.runs, 3, "an entry for a settled rule is ignored");
+}
+
+#[tokio::test]
+async fn a_tested_rule_without_a_test_or_an_edit_proves_nothing() {
+    let mut nameless = tested("13", "a_holds");
+    nameless["test"] = json!(" ");
+    let mut without_edit = tested("14", "a_holds");
+    without_edit["old"] = json!("");
+    let reply = || both(&[], &[nameless.clone(), without_edit.clone()]);
+    let model = Model::new([reply(), reply()]);
+    let asked = ask_with_rules(model, &new_tests(&[]), &plan_rules(&[13, 14]), &config(3), LIMITS).await;
+    assert_eq!(asked.runs, 0);
+    assert_eq!(asked.asked[1].matches("named no edit or no test").count(), 2);
+    assert_eq!(found(&asked.rules), [(13, TESTED, None), (14, TESTED, None)]);
+}
+
+#[tokio::test]
+async fn an_edit_for_a_rule_that_no_check_notices_makes_it_untested() {
+    let model = Model::new([both(&[], &[tested("13", "b_holds"), tested("13", "a_holds")])]);
+    let asked = ask_with_rules(model, &new_tests(&[]), &plan_rules(&[13]), &config(3), LIMITS).await;
+    assert_eq!(found(&asked.rules), [(13, UNTESTED, Some(WEAK))]);
+}
+
+#[tokio::test]
+async fn the_tests_get_the_limit_before_the_rules() {
+    let limits = Limits { max: 3, ..LIMITS };
+    let tests = new_tests(&["a_holds", "c_holds"]);
+    let mut better = entry("a_holds");
+    better["test"] = json!("c_holds");
+    let first = both(&[entry("a_holds"), entry("c_holds")], &[tested("13", "b_holds")]);
+    let model = Model::new([first, both(&[better], &[])]);
+    let asked = ask_with_rules(model, &tests, &plan_rules(&[13]), &config(3), limits).await;
+    assert!(
+        !asked.asked[1].contains("### Rules"),
+        "its edit waits: {}",
+        asked.asked[1]
+    );
+    assert_eq!(
+        asked.results.as_ref().unwrap()[1].old,
+        "{ 1 }",
+        "the second edit for the test ran"
+    );
+    assert_eq!(found(&asked.rules), [(13, TESTED, Some(UNCLEAR))]);
+    let reason = asked.rules[0].proof.as_ref().unwrap().reason.as_deref();
+    assert_eq!(reason, Some("the limit on breaks of one review was reached"));
+}
+
+#[tokio::test]
+async fn a_status_that_does_not_exist_is_an_unusable_reply() {
+    let wrong = both(&[], &[json!({"rule": "13", "status": "maybe"})]);
+    let right = both(
+        &[],
+        &[json!({"rule": "13", "status": "not_testable", "why": "it is about a doc"})],
+    );
+    let model = Model::new([wrong, right]);
+    let asked = ask_with_rules(model, &new_tests(&[]), &plan_rules(&[13]), &config(3), LIMITS).await;
+    assert!(asked.asked[1].contains("unknown variant `maybe`"), "{}", asked.asked[1]);
+    assert!(
+        asked.asked[1].contains("Submit `rules` in the same way"),
+        "{}",
+        asked.asked[1]
+    );
+    assert_eq!(found(&asked.rules), [(13, Some(RuleStatus::NotTestable), None)]);
+    assert_eq!(asked.rules[0].why, "it is about a doc");
+}
+
+#[test]
+fn without_rules_the_schema_is_the_measured_one() {
+    let measured = json!({
+        "type": "object",
+        "required": ["breaks"],
+        "properties": { "breaks": { "type": "array", "items": {
+            "type": "object",
+            "required": ["test", "behaviour", "file", "old", "new"],
+            "properties": {
+                "test": {"type": "string"}, "behaviour": {"type": "string"}, "file": {"type": "string"},
+                "old": {"type": "string"}, "new": {"type": "string"},
+            },
+        } } },
+    });
+    let tool = schema(false, false, false);
+    assert_eq!(tool.input_schema, measured);
+    assert_eq!(tool.description, "Submit one break per added test.");
+    let with_rules = schema(false, false, true).input_schema;
+    assert_eq!(with_rules["required"], json!(["breaks", "rules"]));
+    assert_eq!(with_rules["properties"]["breaks"], measured["properties"]["breaks"]);
 }

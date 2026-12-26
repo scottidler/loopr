@@ -1,11 +1,11 @@
-//! The step between an accept and its Review: can the tests of the Bundle fail?
-//! It turns an accept into `ChangeRequested` or leaves it one.
+//! The step between an accept and its Review: can the tests of the Bundle fail,
+//! and which goals and non-goals of the plan have one? It turns an accept into `ChangeRequested` or leaves it one.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use context::{BreaksRequest, ContextBuilder, dynamic_fence, one_line};
-use domain::{BreakOutcome, BreakResult, Bundle, ReviewIssue, Severity, Verdict, Work};
+use domain::{BreakOutcome, BreakResult, Bundle, ReviewIssue, RuleResult, RuleStatus, Severity, Verdict, Work};
 use llm::LlmClient;
 use store::{BundleUpdateSink, CheckRunSink, ReviewSink, WorkHistory};
 use tracing::{info, instrument, warn};
@@ -25,6 +25,8 @@ pub(super) struct Challenged {
     pub(super) breaks: Vec<BreakResult>,
     /// What the breaks leave open, or why none ran.
     pub(super) notes: Vec<String>,
+    /// Never a reason for the verdict.
+    pub(super) rules: Vec<RuleResult>,
 }
 
 impl Challenged {
@@ -34,6 +36,7 @@ impl Challenged {
             verdict,
             breaks: Vec::new(),
             notes: notes.into_iter().collect(),
+            rules: Vec::new(),
         }
     }
 }
@@ -79,12 +82,14 @@ where
     let tests = new_tests(&deps.target, base, head).await?;
     let reviews = deps.store.list_reviews_by_work(&work.id).await;
     let earlier = Earlier::new(&reviews.map_err(ReviewerError::History)?, &bundle.id);
-    let nothing = "the Bundle adds no test, and no earlier review left a break for it";
-    if tests.is_empty() && earlier.is_empty() {
+    let nothing = "the Bundle adds no test, no earlier review left a break for it, and the Work owns no goal or \
+                   non-goal of the plan";
+    if tests.is_empty() && earlier.is_empty() && work.rules.is_empty() {
         return Ok(Challenged::unchallenged(accept(summary), Some(nothing)));
     }
     let mut breaks = breaks?;
     let mut round = Round::start(&tests, &earlier, &mut breaks).await?;
+    round.add_rules(&work.rules, &earlier, &mut breaks).await?;
     if round.is_empty() {
         return Ok(Challenged::unchallenged(accept(summary), Some(nothing)));
     }
@@ -92,6 +97,11 @@ where
         ask(deps, work, (base, head), review, &tests, &mut round, &mut breaks).await?;
     }
 
+    let rules = round.take_rules();
+    let untested: Vec<&RuleResult> = rules
+        .iter()
+        .filter(|r| r.status == Some(RuleStatus::Untested))
+        .collect();
     let ruled = round.finish();
     let blocks = |ruling| match ruling {
         Ruling::Stands => false,
@@ -104,6 +114,8 @@ where
         work_id = %work.id,
         breaks = ruled.len(),
         blocking = weak.len(),
+        rules = rules.len(),
+        untested_rules = untested.len(),
         "reviewer: breaks done"
     );
     let verdict = if weak.is_empty() {
@@ -120,13 +132,14 @@ where
                 weak.len(),
                 ruled.len()
             ),
-            reasons: issues(&deps.checkout_path, &weak),
+            reasons: issues(&deps.checkout_path, &weak, &untested),
         }
     };
     Ok(Challenged {
         verdict,
         breaks: ruled.into_iter().map(|(result, _)| result).collect(),
         notes: tests.note().into_iter().collect(),
+        rules,
     })
 }
 
@@ -159,6 +172,7 @@ where
         lost: &round.lost(),
         green: &round.green(),
         others_settled: round.has_settled(),
+        rules: &round.open_rules(),
     })?;
     let mut asker = Asker::new(&deps.llm, &deps.config, request);
     break_tests(&mut asker, breaks, round).await.map_err(|e| match e {
@@ -193,9 +207,9 @@ fn accepted(summary: &str, ruled: &[(BreakResult, Ruling)]) -> String {
     format!("{summary} {}", said.join(" "))
 }
 
-/// At most as many as the next prompt shows. When there are more, the last one
-/// says so.
-fn issues(checkout: &Path, weak: &[&(BreakResult, Ruling)]) -> Vec<ReviewIssue> {
+/// At most as many as the next prompt shows, the rules without a test behind
+/// the weak tests. When there are more, the last one says so.
+fn issues(checkout: &Path, weak: &[&(BreakResult, Ruling)], untested: &[&RuleResult]) -> Vec<ReviewIssue> {
     let shown = if weak.len() > REJECTION_REASONS_CAP {
         REJECTION_REASONS_CAP - 1
     } else {
@@ -221,7 +235,66 @@ fn issues(checkout: &Path, weak: &[&(BreakResult, Ruling)]) -> Vec<ReviewIssue> 
             suggestion: None,
         });
     }
+
+    let room = REJECTION_REASONS_CAP - issues.len();
+    let shown = if untested.len() > room { room.saturating_sub(1) } else { untested.len() };
+    let (shown, rest) = untested.split_at(shown);
+    issues.extend(shown.iter().map(|rule| warning(checkout, rule)));
+    if !rest.is_empty() {
+        let numbers: Vec<String> = rest.iter().map(|r| format!("[{}]", r.rule.number)).collect();
+        let message = format!(
+            "{} more goals or non-goals of the plan have no test: {}. Add one where one of your files can hold it.",
+            rest.len(),
+            numbers.join(", ")
+        );
+        match issues.last_mut().filter(|_| room == 0) {
+            Some(last) => last.message.push_str(&format!("\nWarning: {message}")),
+            None => issues.push(about_the_plan(message)),
+        }
+    }
     issues
+}
+
+fn about_the_plan(message: String) -> ReviewIssue {
+    ReviewIssue {
+        severity: Severity::Warning,
+        file: String::new(),
+        line: None,
+        message,
+        suggestion: None,
+    }
+}
+
+fn warning(checkout: &Path, untested: &RuleResult) -> ReviewIssue {
+    let rule = &untested.rule;
+    let mut issue = about_the_plan(format!(
+        "no test protects [{}] ({}) {}\n",
+        rule.number,
+        one_line(&rule.heading),
+        cap_str(&one_line(&rule.text), SHOWN_EDIT_CAP).trim_end()
+    ));
+    match untested
+        .proof
+        .as_ref()
+        .filter(|proof| proof.outcome == BreakOutcome::Weak)
+    {
+        Some(proof) => {
+            let code = std::fs::read_to_string(checkout.join(&proof.file)).ok();
+            let (line, diff) = diff(code.as_deref(), proof);
+            let diff = dynamic_fence(&cap_str(&diff, SHOWN_EDIT_CAP));
+            issue.message.push_str(&format!(
+                "The edit violates it, and all checks pass, `{}` too:\n{diff}",
+                one_line(&proof.test)
+            ));
+            (issue.file, issue.line) = (proof.file.clone(), line);
+        }
+        None => {
+            let why = cap_str(&one_line(&untested.why), SHOWN_EDIT_CAP);
+            issue.message.push_str(&format!("{}\n", why.trim_end()));
+        }
+    }
+    issue.message.push_str("Add a test if one of your files can hold it.");
+    issue
 }
 
 fn issue(checkout: &Path, brk: &BreakResult, ruling: Ruling) -> ReviewIssue {

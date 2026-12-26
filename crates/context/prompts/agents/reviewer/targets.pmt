@@ -79,3 +79,24 @@ behaviour:
 {{#if others_settled}}
 Every new test that is not named above is settled: an entry for it is ignored. When nothing needs a break, submit an empty `breaks`.
 {{/if}}
+{{#if rules}}
+## Rules of the plan
+
+These goals and non-goals of the user's plan belong to this change:
+
+{{rules}}
+
+For each one, say which test protects it, and prove it with one break: the smallest edit of the non-test code that makes the program violate the rule. The harness applies the edit, runs the whole suite, and expects that test to fail.
+
+`status` is one of:
+- `tested`: `test` names the test, and `file`, `old` and `new` hold the break. `old` is copied exactly from the file as it is after the change, and stands in it exactly once. `new` replaces it and must compile.
+- `untested`: the program could violate the rule and no test would notice. `why` names the input for which it would happen, and what a test has to check.
+- `not_testable`: no test of this program can show it, for example a rule about other work or about how the work is done. `why` says so.
+
+Take the rule at its word and in full. A test that covers one case of a rule does not protect the others: when an important case has no test, the status is `untested`.
+
+These entries go into `rules`, one per rule, with the number of the rule in `rule`.
+{{#if only_rules}}
+No test of this change needs a break: submit an empty `breaks`.
+{{/if}}
+{{/if}}

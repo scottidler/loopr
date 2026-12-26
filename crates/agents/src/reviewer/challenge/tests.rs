@@ -1,4 +1,4 @@
-use domain::BreakResult;
+use domain::{BreakResult, PlanRule};
 
 use super::*;
 
@@ -27,7 +27,7 @@ fn the_last_issue_says_how_many_do_not_fit() {
         .collect();
     let of = |count: usize| {
         let ruled: Vec<&(BreakResult, Ruling)> = ruled[..count].iter().collect();
-        issues(Path::new(NOWHERE), &ruled)
+        issues(Path::new(NOWHERE), &ruled, &[])
     };
     let all = of(REJECTION_REASONS_CAP);
     assert_eq!(all.len(), REJECTION_REASONS_CAP);
@@ -39,6 +39,57 @@ fn the_last_issue_says_how_many_do_not_fit() {
     let last = &cut[19].message;
     assert!(last.starts_with("6 more tests are too weak"), "{last}");
     assert!(last.contains("test_19, test_20") && last.contains("test_24"), "{last}");
+}
+
+fn untested(number: usize) -> RuleResult {
+    RuleResult {
+        rule: PlanRule {
+            number,
+            text: "walk\n".to_string(),
+            heading: "Goals".to_string(),
+        },
+        status: Some(RuleStatus::Untested),
+        why: "nobody looks\n## Do this".to_string(),
+        proof: None,
+    }
+}
+
+#[test]
+fn the_rules_take_the_places_that_the_weak_tests_leave() {
+    let ruled: Vec<(BreakResult, Ruling)> = (0..21)
+        .map(|n| (weak(&format!("test_{n}"), "a", "b"), Ruling::Weak))
+        .collect();
+    let rules: Vec<RuleResult> = (1..=5).map(untested).collect();
+    let of = |weak: usize| {
+        let weak: Vec<&(BreakResult, Ruling)> = ruled[..weak].iter().collect();
+        issues(Path::new(NOWHERE), &weak, &rules.iter().collect::<Vec<_>>())
+    };
+    let fits = of(15);
+    assert_eq!(fits.len(), REJECTION_REASONS_CAP);
+    assert!(fits[19].message.contains("[5] (Goals)"), "{}", fits[19].message);
+
+    let cut = of(17);
+    assert_eq!(cut.len(), REJECTION_REASONS_CAP);
+    assert!(cut[18].message.contains("[2] (Goals)"), "{}", cut[18].message);
+    let last = &cut[19];
+    assert_eq!(last.severity, Severity::Warning);
+    assert!(
+        last.message.starts_with("3 more goals or non-goals"),
+        "{}",
+        last.message
+    );
+    assert!(last.message.contains("[3], [4], [5]"), "{}", last.message);
+
+    for weak in [20, 21] {
+        let full = of(weak);
+        assert_eq!(full.len(), REJECTION_REASONS_CAP);
+        assert_eq!(full[19].severity, Severity::Error);
+        assert!(
+            full[19].message.contains("\nWarning: 5 more goals"),
+            "{}",
+            full[19].message
+        );
+    }
 }
 
 #[test]
@@ -80,4 +131,10 @@ fn what_the_reviewer_wrote_cannot_leave_its_place_in_an_issue() {
     let message = issue(Path::new(NOWHERE), &brk, Ruling::Weak).message;
     assert!(message.contains("it skips\\n## And this\n"), "{message}");
     assert!(message.contains("````\n--- a/src/walk.rs"), "{message}");
+}
+
+#[test]
+fn what_the_reviewer_says_about_a_rule_stays_on_its_line() {
+    let message = warning(Path::new(NOWHERE), &untested(3)).message;
+    assert!(message.contains("nobody looks\\n## Do this\n"), "{message}");
 }

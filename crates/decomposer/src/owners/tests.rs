@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use super::{Owners, assign_items, names_requirements};
+use super::{Owners, assign_items};
 use crate::items::plan_items;
 
 /// 1 to 4 are bullets, 5 is a table, 6 a quote and 7 a fence.
@@ -244,39 +244,6 @@ fn plan_items_under_a_sole_heading_of_level_1_for_non_goals_are_rejected_as_back
     assert!(error.contains("which belong to a Work: 2."), "{error}");
 }
 
-#[test]
-fn plan_items_are_requirements_only_under_a_heading_that_says_so() {
-    for heading in [
-        "Goals",
-        "Goal",
-        "**Non-Goals:**",
-        "NON GOALS",
-        "Nongoals",
-        "Goals & Non-Goals",
-        "Goals and scope",
-        "Resolved Decisions",
-        "3. Key design decisions",
-        "Decision Log",
-        "Phase 2 goals",
-    ] {
-        assert!(names_requirements(heading), "{heading}");
-    }
-    for heading in [
-        "Alternatives Considered",
-        "Alternatives to this decision",
-        "Alternative 1: store goals as JSON",
-        "Open Decisions",
-        "Rejected goals",
-        "Goalkeeper",
-        "Undecided",
-        "Background",
-        "The plan",
-        "",
-    ] {
-        assert!(!names_requirements(heading), "{heading}");
-    }
-}
-
 /// 1 is the goal and 2-4 the design. 5-6 are the tasks of phase 1 and 7-8 its
 /// criteria, 9 and 10 those of phase 2. 11-12 stand outside of any phase.
 const PHASES: &str = "\
@@ -508,5 +475,83 @@ fn plan_items_of_the_saved_plan_need_more_than_the_model_line_of_a_phase() {
             "Success criteria that no Work building their phase owns: {ci}. "
         )),
         "{error}"
+    );
+}
+
+/// The error when these items are background and one Work owns the rest.
+fn background_error(plan: &str, background: &[&str]) -> Option<String> {
+    let items = plan_items(plan);
+    let (dropped, owned): (Vec<_>, Vec<_>) = items.iter().partition(|i| background.contains(&i.text.as_str()));
+    assert_eq!(dropped.len(), background.len(), "{items:?}");
+    let numbers = |items: &[&crate::items::PlanItem]| items.iter().map(|i| i.number.to_string()).collect::<Vec<_>>();
+    let response = serde_json::from_value(json!({
+        "children": [child("A", json!([{"items": numbers(&owned)}]), json!([]))],
+        "background": [{"items": numbers(&dropped), "reason": "recorded"}],
+    }));
+    let result = assign_items(&items, &response.expect("reply"));
+    result.err().map(|e| e.to_string())
+}
+
+const WHOLE_PLAN_CRITERIA: &str = "\
+# Planning Doc: The walk
+
+## Tasks
+- walk
+
+## Acceptance Criteria
+- [ ] `walk --help` prints the flag
+  - Observed on main: no match.
+  - also with `--quiet`
+- [ ] Over 7 days after the install, no error is logged
+- [ ] Operator steps 1 and 2 pass
+- [ ] The lock is gone after an error
+";
+
+#[test]
+fn plan_items_that_are_acceptance_criteria_of_the_whole_plan_are_rejected_as_background() {
+    for (criterion, number) in [
+        ("`walk --help` prints the flag", 2),
+        ("also with `--quiet`", 4),
+        ("The lock is gone after an error", 7),
+    ] {
+        let error = background_error(WHOLE_PLAN_CRITERIA, &[criterion]).expect(criterion);
+        assert_eq!(
+            error.lines().skip(1).collect::<Vec<_>>(),
+            [format!(
+                "Acceptance criteria of the whole Plan in `background`, which belong to the Works whose files can \
+                 make them fail: {number}."
+            )]
+        );
+    }
+}
+
+#[test]
+fn plan_items_that_no_work_can_show_are_accepted_as_background() {
+    let beyond = [
+        "Observed on main: no match.",
+        "Over 7 days after the install, no error is logged",
+        "Operator steps 1 and 2 pass",
+    ];
+    assert_eq!(background_error(WHOLE_PLAN_CRITERIA, &beyond), None);
+}
+
+#[test]
+fn plan_items_that_are_acceptance_criteria_of_a_phase_count_as_its_success_criteria() {
+    // The plan puts Phase 2 elsewhere, so nobody builds it.
+    let plan = "\
+## Phase 1: Walk
+- walk
+
+## Phase 2: Run
+- run
+
+### Acceptance criteria
+- it runs
+";
+    assert_eq!(background_error(plan, &["run", "it runs"]), None);
+    let error = background_error(plan, &["run"]);
+    assert_eq!(
+        error, None,
+        "a criterion alone does not make its owner a builder of the phase"
     );
 }

@@ -12,6 +12,8 @@ Records + FSM transition tables. The pure symbol layer of v5. No I/O, no persist
 - `Plan.branch` is the branch that its Works start from and are merged into, and `Plan.base_commit` where that branch was at the start. Both are `None` on a Plan from before them. `own_plan_branch` makes the name of a branch that loopr creates.
 - Stalling a Plan goes through `Plan::stall`, which takes the reason. `transition` would leave `stalled_reason` empty. The reason goes when the Plan is active again.
 - `BreakResult` on `Review.breaks`: one edit that removes the behaviour of a new test, and whether a check failed. Its checks are no `CheckRun` records, because `decide_accept` reads a red one as a failure. `Review.breaks_notes` says what the breaks leave open, or why none ran. `BreakResult.withdrawn` is the reason why the reviewer took back a break that no test can catch.
+- `Work.plan_requirements` and `Work.plan_criteria`: the numbers of the plan items that the Work owns, never one in both. `Work.rules` (`PlanRule`): the goals and non-goals among them, with number, text and heading. All three are empty on a Work from before them and for a goal of one item.
+- `RuleResult` on `Review.rules`: what a review found out about one of these. `proof` is the edit that violates the rule, with its own outcome. They are not in `Review.breaks`, because a break there can block and a rule never does.
 - Shared enums: `Status`, `Role`, `Tier`
 - Typed IDs: `PlanId`, `WorkId`, `SessionId`, `BundleId`, etc.
 - Serde types with `deny_unknown_fields`

@@ -5,7 +5,8 @@
 //! compile as a separate crate).
 
 use domain::{
-    AcceptanceCriteria, FsmErrorKind, PlanId, Role, Transition, UnfinishedAttempt, UnfinishedChanges, Work, WorkStatus,
+    AcceptanceCriteria, FsmErrorKind, PlanId, PlanRule, Role, Transition, UnfinishedAttempt, UnfinishedChanges, Work,
+    WorkStatus,
 };
 use taskstore_traits::{IndexValue, Record};
 
@@ -204,6 +205,29 @@ fn work_row_without_unfinished_attempt_loads_as_none() {
     assert!(row.as_object_mut().unwrap().remove("unfinished_attempt").is_some());
     let old: Work = serde_json::from_value(row).unwrap();
     assert_eq!(old.unfinished_attempt, None);
+}
+
+#[test]
+fn work_row_without_the_items_of_the_plan_loads_with_none() {
+    let mut work = Work::new(PlanId::new(), "t".to_string());
+    work.plan_requirements = vec![13, 20];
+    work.plan_criteria = vec![57];
+    work.rules = vec![PlanRule {
+        number: 13,
+        text: "walk".to_string(),
+        heading: "Goals".to_string(),
+    }];
+    let mut row = serde_json::to_value(&work).unwrap();
+    let back: Work = serde_json::from_value(row.clone()).unwrap();
+    assert_eq!(
+        (&back.plan_requirements, &back.plan_criteria, &back.rules),
+        (&work.plan_requirements, &work.plan_criteria, &work.rules)
+    );
+    for field in ["plan_requirements", "plan_criteria", "rules"] {
+        assert!(row.as_object_mut().unwrap().remove(field).is_some(), "{field}");
+    }
+    let old: Work = serde_json::from_value(row).unwrap();
+    assert!(old.plan_requirements.is_empty() && old.plan_criteria.is_empty() && old.rules.is_empty());
 }
 
 #[test]

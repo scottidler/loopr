@@ -162,6 +162,18 @@ pub struct Work {
     /// Written with the transition to `Blocked`, read by the next attempt.
     #[serde(default)]
     pub unfinished_attempt: Option<crate::UnfinishedAttempt>,
+    /// The numbers of the plan items that this Work has to meet, ascending.
+    /// Their text is in `brief`. Empty for a goal of one item, and on rows from
+    /// before the field.
+    #[serde(default)]
+    pub plan_requirements: Vec<usize>,
+    /// The numbers of the plan items among its `acceptance_criteria`,
+    /// ascending. No number is in `plan_requirements` as well.
+    #[serde(default)]
+    pub plan_criteria: Vec<usize>,
+    /// The goals and non-goals among both.
+    #[serde(default)]
+    pub rules: Vec<crate::PlanRule>,
 }
 
 impl Work {
@@ -191,6 +203,9 @@ impl Work {
             blocked_reason: None,
             failure_reason: None,
             unfinished_attempt: None,
+            plan_requirements: Vec::new(),
+            plan_criteria: Vec::new(),
+            rules: Vec::new(),
         }
     }
 

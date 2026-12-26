@@ -13,6 +13,7 @@
 //!   is still to be asked.
 //! - `ask.rs` asks the reviewer for the breaks, runs them here, and asks once
 //!   more for what has no answer.
+//! - `rules.rs` does the same for the goals and non-goals of the Work.
 //! - `edit.rs` decides whether an edit may be applied, `source.rs` reads the
 //!   source for it.
 //! - `applied.rs` writes the edit and undoes it, also after a kill.
@@ -44,6 +45,7 @@ mod edit;
 mod naming;
 mod paths;
 mod round;
+mod rules;
 mod shown;
 mod source;
 
@@ -166,6 +168,7 @@ pub struct Breaks<'a> {
     tracked: Tracked,
     left: usize,
     time_left: Duration,
+    slowest: Duration,
 }
 
 type Tracked = BTreeMap<PathBuf, Option<OnDisk>>;
@@ -195,7 +198,15 @@ impl<'a> Breaks<'a> {
             tracked: tracked(checkout).await?,
             left: limits.max,
             time_left: limits.timeout,
+            slowest: Duration::ZERO,
         })
+    }
+
+    /// Whether the limits allow `others` more breaks after the next one, when
+    /// each is as slow as the slowest so far.
+    fn has_room_beside(&self, others: usize) -> bool {
+        let runs = u32::try_from(others.saturating_add(1)).unwrap_or(u32::MAX);
+        self.left > others && self.time_left > self.slowest.saturating_mul(runs)
     }
 
     /// Apply `brk`, run the checks, put the file back. Dropping the future
@@ -221,7 +232,9 @@ impl<'a> Breaks<'a> {
             file: brk.file.clone(),
             source,
         })?;
-        self.time_left = self.time_left.saturating_sub(started.elapsed());
+        let took = started.elapsed();
+        self.time_left = self.time_left.saturating_sub(took);
+        self.slowest = self.slowest.max(took);
         self.unchanged().await?;
 
         let trial = match checks {

@@ -17,6 +17,9 @@ pub(crate) struct TargetsCtx {
     lost: Vec<EarlierCtx>,
     green: Vec<EarlierCtx>,
     others_settled: bool,
+    rules: Option<String>,
+    /// Nothing else in the message asks for a break.
+    only_rules: bool,
 }
 
 #[derive(Serialize)]
@@ -34,6 +37,10 @@ struct SourceCtx {
 
 impl From<&BreaksRequest<'_>> for TargetsCtx {
     fn from(request: &BreaksRequest<'_>) -> Self {
+        let asks_for_breaks = !(request.tests.is_empty()
+            && request.unlisted.is_empty()
+            && request.misfits.is_empty()
+            && request.lost.is_empty());
         Self {
             tests: lines(request.tests),
             new_tests: !(request.tests.is_empty() && request.unlisted.is_empty()),
@@ -45,13 +52,19 @@ impl From<&BreaksRequest<'_>> for TargetsCtx {
             lost: earlier(request.lost),
             green: earlier(request.green),
             others_settled: request.others_settled,
+            rules: joined(request.rules),
+            only_rules: !(asks_for_breaks || request.others_settled),
         }
     }
 }
 
 fn lines(items: &[String]) -> Option<String> {
+    joined(items).map(|lines| dynamic_fence(&lines))
+}
+
+fn joined(items: &[String]) -> Option<String> {
     let lines: Vec<String> = items.iter().map(|item| one_line(item)).collect();
-    (!lines.is_empty()).then(|| dynamic_fence(&lines.join("\n")))
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 fn earlier(breaks: &[EarlierBreak]) -> Vec<EarlierCtx> {

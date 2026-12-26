@@ -70,6 +70,8 @@ const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
             "lost": [],
             "green": [],
             "others_settled": false,
+            "rules": "[13] (Goals) walk",
+            "only_rules": false,
         })
     }),
     ("decompose/work/rules.pmt", || json!({"tree": "(empty)"})),

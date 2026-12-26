@@ -240,6 +240,7 @@ impl ContextBuilder for InlineContextBuilder {
             unlisted = request.unlisted.len(),
             sources = request.sources.len() + request.own_sources.len(),
             left_out = request.left_out.len(),
+            rules = request.rules.len(),
             system_chars = tracing::field::Empty,
             user_chars = tracing::field::Empty,
             token_estimate = tracing::field::Empty,

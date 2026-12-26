@@ -13,6 +13,7 @@ use tracing::{debug, instrument, warn};
 
 use super::added::NewTest;
 use super::round::Round;
+use super::rules::{self, NamedRule};
 use super::{Break, Breaks, BreaksError, Outcome, Trial, naming};
 use crate::check::CheckOutcome;
 use crate::config::ReviewerConfig;
@@ -68,11 +69,12 @@ struct Withdrawal {
 struct Reply {
     breaks: Vec<Named>,
     withdrawn: Vec<Withdrawal>,
+    rules: Vec<NamedRule>,
 }
 
-/// The measured schema. It has the fields for an earlier review only when the
-/// round has something of one.
-fn schema(replaces: bool, withdrawn: bool) -> ToolSchema {
+/// The measured schemas, for tests and for rules, in one. What the round has
+/// nothing for is not in it.
+fn schema(replaces: bool, withdrawn: bool, rules: bool) -> ToolSchema {
     let strings = |fields: &[&str]| -> serde_json::Map<String, Value> {
         let properties = fields
             .iter()
@@ -95,10 +97,17 @@ fn schema(replaces: bool, withdrawn: bool) -> ToolSchema {
     if withdrawn {
         properties.insert("withdrawn".to_string(), array(&["test", "reason"], &[]));
     }
+    let mut required = vec!["breaks"];
+    let mut description = "Submit one break per added test.".to_string();
+    if rules {
+        properties.insert("rules".to_string(), array(&rules::FIELDS, &[]));
+        required.push("rules");
+        description.push_str(" Submit one entry per rule.");
+    }
     ToolSchema {
         name: "submit_breaks".to_string(),
-        description: "Submit one break per added test.".to_string(),
-        input_schema: json!({ "type": "object", "required": ["breaks"], "properties": properties }),
+        description,
+        input_schema: json!({ "type": "object", "required": required, "properties": properties }),
     }
 }
 
@@ -106,6 +115,8 @@ fn read(mut input: Value) -> Result<Reply, String> {
     Ok(Reply {
         breaks: read_list(&mut input, "breaks")?.ok_or("it has no `breaks`")?,
         withdrawn: read_list(&mut input, "withdrawn")?.unwrap_or_default(),
+        // A rule without an entry is asked for once more.
+        rules: read_list(&mut input, "rules")?.unwrap_or_default(),
     })
 }
 
@@ -148,6 +159,7 @@ impl<'a, L: LlmClient> Asker<'a, L> {
         let request = format!("{}{addition}", self.message);
         let mut message = request.clone();
         let mut calls = 0;
+        let wants_rules = tool.input_schema["properties"].get("rules").is_some();
         loop {
             let sent = with_llm_retry(&RetryPolicy::default(), || {
                 self.llm
@@ -162,6 +174,7 @@ impl<'a, L: LlmClient> Asker<'a, L> {
                             calls,
                             breaks = reply.breaks.len(),
                             withdrawn = reply.withdrawn.len(),
+                            rules = reply.rules.len(),
                             "breaks: list received"
                         );
                         return Ok(reply);
@@ -186,6 +199,13 @@ impl<'a, L: LlmClient> Asker<'a, L> {
                  `breaks` as an array of objects, each with the strings `test`, `behaviour`, `file`, `old` and \
                  `new`.\n"
             );
+            if wants_rules {
+                let fields = rules::FIELDS.map(|field| format!("`{field}`")).join(", ");
+                let _ = writeln!(
+                    message,
+                    "Submit `rules` in the same way, each with the strings {fields}."
+                );
+            }
         }
     }
 }
@@ -282,7 +302,7 @@ impl<'a> Entry<'a> {
 }
 
 /// `blank` with what came of `brk`.
-fn recorded(blank: BreakResult, brk: Break, trial: &Trial) -> BreakResult {
+pub(super) fn recorded(blank: BreakResult, brk: Break, trial: &Trial) -> BreakResult {
     let (outcome, reason) = match &trial.outcome {
         Outcome::Caught => (BreakOutcome::Caught, None),
         Outcome::Weak => (BreakOutcome::Weak, None),
@@ -312,7 +332,7 @@ fn output_tail(checks: &[CheckOutcome], cap: usize) -> String {
         .map_or_else(String::new, |check| tail_capped(&check.combined_output, cap))
 }
 
-fn unanswered(brk: &Break, trial: &Trial, why: &str) -> String {
+pub(super) fn unanswered(brk: &Break, trial: &Trial, why: &str) -> String {
     let mut text = format!(
         "Your break in `{}` gave no answer: {why}.\nold:\n{}new:\n{}",
         one_line(&brk.file),
@@ -328,24 +348,32 @@ fn unanswered(brk: &Break, trial: &Trial, why: &str) -> String {
 
 /// Give every open test of `round` an answer. A first `Weak` is final: the
 /// reviewer is asked again only for a test without a break, for one that gave no
-/// answer, and for a lost behaviour that no test took over.
+/// answer, for a lost behaviour that no test took over, and in the same way for a
+/// rule. The edits for the rules run last, or earlier when the open tests keep
+/// their room.
 #[instrument(level = "debug", skip_all, err)]
 pub async fn break_tests<L: LlmClient>(
     asker: &mut Asker<'_, L>,
     breaks: &mut Breaks<'_>,
     round: &mut Round<'_>,
 ) -> Result<(), AskError> {
-    let tool = schema(!round.lost.is_empty(), round.has_green());
+    let tool = schema(!round.lost.is_empty(), round.has_green(), round.has_open_rules());
     let reply = asker.ask(tool, "").await?;
     for Withdrawal { test, reason } in reply.withdrawn {
         round.withdraw(&test, &reason);
     }
     take(reply.breaks, breaks, round, !round.unlisted.is_empty()).await?;
+    rules::take(reply.rules, &mut round.rules);
+    let open_tests = round.count_open_tests();
+    rules::prove(&mut round.rules, open_tests, breaks).await?;
 
-    if round.entries.iter().any(|entry| entry.open.is_some()) || !round.lost.is_empty() {
-        let tool = schema(!round.lost.is_empty(), false);
+    if open_tests > 0 || round.has_open_rules() {
+        let tool = schema(!round.lost.is_empty(), false, round.has_open_rules());
         match asker.ask(tool, &second_request(round)).await {
-            Ok(again) => take(again.breaks, breaks, round, false).await?,
+            Ok(again) => {
+                take(again.breaks, breaks, round, false).await?;
+                rules::take(again.rules, &mut round.rules);
+            }
             // The first list was usable, and an unclear break does not block.
             Err(AskError::Unreadable { calls, problem }) => {
                 warn!(calls, problem = %problem, "breaks: no second list, what is unclear stays unclear");
@@ -353,6 +381,7 @@ pub async fn break_tests<L: LlmClient>(
             Err(e) => return Err(e),
         }
     }
+    rules::prove(&mut round.rules, 0, breaks).await?;
     Ok(())
 }
 
@@ -411,9 +440,15 @@ async fn take(
 }
 
 fn second_request(round: &Round<'_>) -> String {
-    let mut text = "\n\n## Submit again, for these tests only\n\nThe harness ran your breaks. The tests below still \
-                    need one. Every other test is settled: an entry for it is ignored.\n"
-        .to_string();
+    let mut text = String::new();
+    if round.count_open_tests() > 0 {
+        text.push_str(
+            "\n\n## Submit again, for these tests only\n\nThe harness ran your breaks. The tests below still \
+             need one. Every other test is settled: an entry for it is ignored.\n",
+        );
+    } else {
+        text.push_str("\n\n## Submit again\n\nEvery test is settled: submit an empty `breaks`.\n");
+    }
     for entry in &round.entries {
         if let Some(open) = &entry.open {
             let _ = write!(text, "\ntest:\n{}{open}\n", dynamic_fence(&entry.label));
@@ -425,6 +460,14 @@ fn second_request(round: &Round<'_>) -> String {
             "\nold test:\n{}No entry with an edit has it in `replaces`.\n",
             dynamic_fence(&lost.label)
         );
+    }
+    if round.has_open_rules() {
+        text.push_str("\n### Rules\n\nThese rules still need an entry in `rules`. Every other rule is settled.\n");
+    }
+    for rule in &round.rules {
+        if let Some(open) = &rule.open {
+            let _ = write!(text, "\nrule:\n{}{open}\n", dynamic_fence(&rule.line()));
+        }
     }
     text
 }

@@ -262,6 +262,8 @@ pub struct BreaksRequest<'a> {
     pub green: &'a [EarlierBreak],
     /// Other new tests have an answer, and are not in `tests`.
     pub others_settled: bool,
+    /// One line per goal and non-goal of the plan that needs a status.
+    pub rules: &'a [String],
 }
 
 /// Query passed to `build_for_researcher`.

@@ -2374,3 +2374,329 @@ This section holds the fixes of the Part 1 audit. The audit read the code and ra
   }
 ]
 ```
+
+## Phase 6: One status per goal and non-goal
+### Design decisions
+- `Work` has three new fields: `plan_requirements` and `plan_criteria` (the numbers of the items it owns), and `rules` (number, text, heading). Their text stays in the brief and the criteria. `rules[].heading` starts at the heading or lead-in that makes the item a goal or non-goal and goes on with what stands below it, as in "Non-Goals > Never build these:", because "a cache" says nothing alone.
+- `decomposer/src/section.rs` reads the headings: goals and non-goals, decisions, acceptance criteria. It has the word lists that were in `owners.rs`. The innermost heading or lead-in decides.
+- An acceptance criterion of the whole plan is refused as background, with two exceptions that code reads from the text. One is the line "Observed on main: ...". The other is a criterion that no branch can show: "after the merge/release/install/deployment ..." or "operator step". A Work with such a criterion could never be accepted. In all recorded paid runs of the `eratosthenes` plan the two "after install" criteria (lines 170 and 172) are background, and the key leaves them open.
+- "Acceptance criteria" under a "Phase N" are the success criteria of that phase, so their owner alone does not count as a builder.
+- `decompose/work/rules.pmt` says all this in one more sentence. It was not released with v0.7.24, so it is edited in place.
+- `breaks/rules.rs` has the rules of one review. They are asked in the same call as the tests, as a second list `rules` in the schema with the measured seven fields. The measured text stands at the end of `targets.pmt`, word for word, and is pinned. Without rules the message and the schema are what they were.
+- **Tests before rules.** A weak test blocks and a rule never does. So an edit for a rule runs only while the limits leave room for every test that is still open, each as slow as the slowest run so far (`Breaks::has_room_beside`). What waited runs at the very end, and is `unclear` with the limit as its reason when nothing is left.
+- The outcome of the edit corrects the reviewer: a `tested` rule whose edit passes all checks is stored as `Untested`, and the edit goes along with the warning.
+- The next review runs the stored edits again. A caught one settles its rule, also when it was missed before. `not_testable` stays. Every other rule is asked about again, because the new Bundle can have a test for it.
+- The warnings fill the places that the weak tests leave of the 20. When they do not fit, the last issue names the numbers of the rest.
+- An issue about the plan has an empty `file`, and both renderers leave the place out then.
+### Deviations
+- The rules are in `Review.rules` and not in `Review.breaks`, where the plan puts both. An `untested` rule has no edit and no outcome, and a green edit for a rule would have looked like a weak test to the next review, which blocks. The edit of a rule is a `BreakResult` inside its entry.
+- The measured request for the rules was a call of its own with the text as system prompt. Here it follows the tests in the user message, because the plan asks for one call. The two together are not measured; operator step 2 is the first paid run of it.
+- `untested` and `not_testable` have their reason in `why`, as measured, and a rule has no `behaviour` in the request.
+- An unclear edit whose rule had to wait for the open tests is not asked for again. A third call for something that never blocks is not worth its cost.
+### Tradeoffs
+- Words such as "after the install" vs asking the model for the reason: a wrong word only lets a criterion into the background, as before this phase, and it stands there with its reason. Refusing all of them would put a criterion that nobody can meet on a Work.
+- One review with untested rules costs a call even when all tests are settled vs keeping the old status: a test that the retry added would never be seen.
+### Checked by hand
+- The last reply of each recorded paid run of operator step 1, through today's code, with a throwaway test that is not committed: 15 replies, 12 accepted. All that belong to a passing run are among them: `step1-whitespace` 3 of 3, `step1-whitespace-2` 3 of 3, `step1-eratosthenes-3` 3 of 3. The three refused ones are of failed tries (`step1-eratosthenes` run 3, `step1-eratosthenes-2` runs 1 and 3), and are refused by the two rules of `2bec8111` and not by this phase.
+- In each accepted `whitespace` reply the rules over both Works are the items 13 to 22, lines 36 to 39 and 43 to 48.
+- `askrules.py` in the evidence folder is the other experiment, tests that try to violate a rule. The measured text for the statuses is in `askprotect.py`, and that one is used.
+### Open questions
+- None.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "an old Work without the numbers does not load",
+    "file": "crates/domain/src/work.rs",
+    "old": "    #[serde(default)]\n    pub plan_criteria: Vec<usize>,",
+    "new": "    pub plan_criteria: Vec<usize>,",
+    "run": "cargo test -p domain --test work the_items_of_the_plan",
+    "tests": [
+      "work_row_without_the_items_of_the_plan_loads_with_none"
+    ]
+  },
+  {
+    "break": "an old Review without the rules does not load",
+    "file": "crates/domain/src/review.rs",
+    "old": "    #[serde(default)]\n    pub rules: Vec<RuleResult>,",
+    "new": "    pub rules: Vec<RuleResult>,",
+    "run": "cargo test -p domain --lib review",
+    "tests": [
+      "a_review_from_before_the_breaks_loads"
+    ]
+  },
+  {
+    "break": "the status gets another name on disk",
+    "file": "crates/domain/src/rule.rs",
+    "old": "rename_all = \"snake_case\"",
+    "new": "rename_all = \"lowercase\"",
+    "run": "cargo test -p domain --lib review",
+    "tests": [
+      "the_rules_survive_a_round_trip"
+    ]
+  },
+  {
+    "break": "Goals are no heading for rules",
+    "file": "crates/decomposer/src/section.rs",
+    "old": "if has(GOAL_WORDS) {",
+    "new": "if has(&[\"goal\"]) {",
+    "run": "cargo test -p decomposer --test live_plan_items the_rules_are",
+    "tests": [
+      "the_rules_are_the_goals_and_non_goals_and_every_number_is_kept"
+    ]
+  },
+  {
+    "break": "the numbers of the criteria are lost",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "work.plan_criteria = owned.criteria.iter().copied().collect();",
+    "new": "work.plan_criteria = Vec::new();",
+    "run": "cargo test -p decomposer --test live_plan_items the_rules_are",
+    "tests": [
+      "the_rules_are_the_goals_and_non_goals_and_every_number_is_kept"
+    ]
+  },
+  {
+    "break": "Acceptance Criteria is no known heading",
+    "file": "crates/decomposer/src/section.rs",
+    "old": "names_criteria.then_some(",
+    "new": "false.then_some(",
+    "run": "cargo test -p decomposer --lib",
+    "tests": [
+      "plan_items_are_requirements_only_under_a_heading_that_says_so",
+      "plan_items_that_are_acceptance_criteria_of_the_whole_plan_are_rejected_as_background"
+    ]
+  },
+  {
+    "break": "the outermost heading decides",
+    "file": "crates/decomposer/src/section.rs",
+    "old": "above.iter().enumerate().rev();",
+    "new": "above.iter().enumerate();",
+    "run": "cargo test -p decomposer --lib section",
+    "tests": [
+      "the_innermost_heading_or_lead_in_decides_and_names_the_place"
+    ]
+  },
+  {
+    "break": "an observation has to go to a Work",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "!is_beyond_a_work(item)",
+    "new": "true",
+    "run": "cargo test -p decomposer --lib owners",
+    "tests": [
+      "plan_items_that_no_work_can_show_are_accepted_as_background"
+    ]
+  },
+  {
+    "break": "the acceptance criteria of a phase count as its tasks",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "[\"success criteri\", \"acceptance criteri\"]",
+    "new": "[\"success criteri\"]",
+    "run": "cargo test -p decomposer --lib owners",
+    "tests": [
+      "plan_items_that_are_acceptance_criteria_of_a_phase_count_as_its_success_criteria"
+    ]
+  },
+  {
+    "break": "the measured text for the rules changes",
+    "file": "crates/context/prompts/agents/reviewer/targets.pmt",
+    "old": "Take the rule at its word and in full.",
+    "new": "Take the rule at its word.",
+    "run": "cargo test -p context --lib breaks",
+    "tests": [
+      "the_measured_text_for_the_rules_stands_behind_the_tests_word_for_word"
+    ]
+  },
+  {
+    "break": "rules alone do not say that the breaks may be empty",
+    "file": "crates/context/src/breaks.rs",
+    "old": "only_rules: !(asks_for_breaks || request.others_settled),",
+    "new": "only_rules: false,",
+    "run": "cargo test -p context --lib breaks",
+    "tests": [
+      "with_rules_alone_the_reviewer_may_leave_the_breaks_empty"
+    ]
+  },
+  {
+    "break": "an open rule is not asked for again",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "if open_tests > 0 || round.has_open_rules() {",
+    "new": "if open_tests > 0 {",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "a_rule_without_an_entry_or_with_an_unclear_edit_is_asked_for_once_more"
+    ]
+  },
+  {
+    "break": "a rule can be tested by a test without a name",
+    "file": "crates/agents/src/reviewer/breaks/rules.rs",
+    "old": " || named.test.trim().is_empty()",
+    "new": "",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "a_tested_rule_without_a_test_or_an_edit_proves_nothing"
+    ]
+  },
+  {
+    "break": "a rule whose edit nobody notices stays tested",
+    "file": "crates/agents/src/reviewer/breaks/rules.rs",
+    "old": "Outcome::Weak => self.status = Some(RuleStatus::Untested),",
+    "new": "Outcome::Weak => self.status = Some(RuleStatus::Tested),",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "an_edit_for_a_rule_that_no_check_notices_makes_it_untested"
+    ]
+  },
+  {
+    "break": "the rules use up the limit of the open tests",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "rules::prove(&mut round.rules, open_tests, breaks)",
+    "new": "rules::prove(&mut round.rules, 0 * open_tests, breaks)",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "the_tests_get_the_limit_before_the_rules"
+    ]
+  },
+  {
+    "break": "the correction does not name the rules",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "if wants_rules {",
+    "new": "if wants_rules && false {",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "a_status_that_does_not_exist_is_an_unusable_reply"
+    ]
+  },
+  {
+    "break": "the schema always has the rules",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "    if rules {",
+    "new": "    if rules || true {",
+    "run": "cargo test -p agents --lib reviewer",
+    "tests": [
+      "without_rules_the_schema_is_the_measured_one",
+      "a_work_without_rules_is_asked_as_before"
+    ]
+  },
+  {
+    "break": "a rule that no test can show is asked about each time",
+    "file": "crates/agents/src/reviewer/breaks/rules.rs",
+    "old": "known.status == Some(RuleStatus::NotTestable)",
+    "new": "known.status.is_none()",
+    "run": "cargo test -p agents --lib reviewer::breaks::rules",
+    "tests": [
+      "an_earlier_answer_that_still_holds_is_not_asked_for_again"
+    ]
+  },
+  {
+    "break": "a noticed edit does not make its rule tested",
+    "file": "crates/agents/src/reviewer/breaks/rules.rs",
+    "old": "Outcome::Caught => self.status = Some(RuleStatus::Tested),",
+    "new": "Outcome::Caught => {}",
+    "run": "cargo test -p agents --lib reviewer::breaks::rules",
+    "tests": [
+      "an_edit_that_a_test_notices_since_the_last_review_settles_its_rule"
+    ]
+  },
+  {
+    "break": "no room is kept in the number of breaks",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "self.left > others &&",
+    "new": "self.left > 0 &&",
+    "run": "cargo test -p agents --lib reviewer::breaks::rules",
+    "tests": [
+      "an_earlier_edit_runs_only_beside_the_open_tests"
+    ]
+  },
+  {
+    "break": "the time of a run is not remembered",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "self.slowest = self.slowest.max(took);",
+    "new": "",
+    "run": "cargo test -p agents --lib reviewer::breaks::rules",
+    "tests": [
+      "slow_checks_leave_their_time_to_the_open_tests"
+    ]
+  },
+  {
+    "break": "a number in brackets is not read",
+    "file": "crates/agents/src/reviewer/breaks/rules.rs",
+    "old": "rule.trim().trim_start_matches('[');",
+    "new": "rule.trim();",
+    "run": "cargo test -p agents --lib reviewer::breaks::rules",
+    "tests": [
+      "a_rule_is_known_by_its_number"
+    ]
+  },
+  {
+    "break": "an untested rule blocks",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "let verdict = if weak.is_empty() {",
+    "new": "let verdict = if weak.is_empty() && untested.is_empty() {",
+    "run": "cargo test -p agents --lib reviewer::tests::weak::rules",
+    "tests": [
+      "an_untested_rule_alone_leaves_the_accept_alone"
+    ]
+  },
+  {
+    "break": "rules alone do not start the step",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": " && work.rules.is_empty()",
+    "new": "",
+    "run": "cargo test -p agents --lib reviewer::tests::weak::rules",
+    "tests": [
+      "a_bundle_without_new_tests_is_asked_about_its_rules"
+    ]
+  },
+  {
+    "break": "the untested rules are no warnings",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "issues(&deps.checkout_path, &weak, &untested)",
+    "new": "issues(&deps.checkout_path, &weak, &[])",
+    "run": "cargo test -p agents --lib reviewer::tests::weak::rules",
+    "tests": [
+      "with_a_weak_test_the_untested_rules_are_warnings_behind_it"
+    ]
+  },
+  {
+    "break": "the same through the daemon",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "issues(&deps.checkout_path, &weak, &untested)",
+    "new": "issues(&deps.checkout_path, &weak, &[])",
+    "run": "cargo test -p loopr --test weak_tests an_untested_goal",
+    "tests": [
+      "an_untested_goal_is_a_warning_beside_a_weak_test_and_does_not_block_alone"
+    ]
+  },
+  {
+    "break": "the next review forgets the rules",
+    "file": "crates/agents/src/reviewer/breaks/round.rs",
+    "old": "find(|review| !review.rules.is_empty())",
+    "new": "find(|_| false)",
+    "run": "cargo test -p agents --lib reviewer::tests::weak::rules",
+    "tests": [
+      "the_next_review_asks_again_only_about_a_rule_without_a_test"
+    ]
+  },
+  {
+    "break": "the warnings do not stop at the limit of the prompt",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "if untested.len() > room {",
+    "new": "if untested.len() > usize::MAX - room {",
+    "run": "cargo test -p agents --lib reviewer::challenge",
+    "tests": [
+      "the_rules_take_the_places_that_the_weak_tests_leave"
+    ]
+  },
+  {
+    "break": "the text of the reviewer can leave its line",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "cap_str(&one_line(&untested.why), SHOWN_EDIT_CAP)",
+    "new": "cap_str(&untested.why, SHOWN_EDIT_CAP)",
+    "run": "cargo test -p agents --lib reviewer::challenge",
+    "tests": [
+      "what_the_reviewer_says_about_a_rule_stays_on_its_line"
+    ]
+  }
+]
+```

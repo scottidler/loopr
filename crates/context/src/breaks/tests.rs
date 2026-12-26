@@ -22,6 +22,24 @@ const MEASURED_TESTS_ONLY: (&str, &str) = (
     "- Edit only non-test code, also in the source files that the change does not touch. ",
 );
 
+/// The request for the rules, as it was measured. The numbers and texts of the
+/// rules are other ones.
+const MEASURED_RULES: &str = "\
+These goals and non-goals of the user's plan belong to this change:
+
+[13] (Goals) walk
+[20] (Non-Goals) Reading `.ignore` files
+
+For each one, say which test protects it, and prove it with one break: the smallest edit of the non-test code that makes the program violate the rule. The harness applies the edit, runs the whole suite, and expects that test to fail.
+
+`status` is one of:
+- `tested`: `test` names the test, and `file`, `old` and `new` hold the break. `old` is copied exactly from the file as it is after the change, and stands in it exactly once. `new` replaces it and must compile.
+- `untested`: the program could violate the rule and no test would notice. `why` names the input for which it would happen, and what a test has to check.
+- `not_testable`: no test of this program can show it, for example a rule about other work or about how the work is done. `why` says so.
+
+Take the rule at its word and in full. A test that covers one case of a rule does not protect the others: when an important case has no test, the status is `untested`.
+";
+
 fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
@@ -170,4 +188,43 @@ fn what_an_earlier_review_left_has_its_own_sections() {
         );
     }
     assert!(text.contains("an entry for it is ignored"), "{text}");
+}
+
+#[test]
+fn the_measured_text_for_the_rules_stands_behind_the_tests_word_for_word() {
+    let tests = strings(&["src/walk.rs: tests::a"]);
+    let rules = strings(&["[13] (Goals) walk", "[20] (Non-Goals) Reading `.ignore` files"]);
+    let without = BreaksRequest {
+        review: "## Work",
+        tests: &tests,
+        ..BreaksRequest::default()
+    };
+    let with = build(&BreaksRequest {
+        rules: &rules,
+        ..without.clone()
+    });
+    let without = build(&without);
+    assert_eq!(with.system_prompt, without.system_prompt);
+    let added = with
+        .first_user_text()
+        .unwrap()
+        .strip_prefix(without.first_user_text().unwrap());
+    let added = added.expect("the rest of the request stays as it is");
+    let measured = added.strip_prefix("## Rules of the plan\n\n").unwrap();
+    let own = measured.strip_prefix(MEASURED_RULES).expect(added);
+    assert!(own.contains("into `rules`"), "{own}");
+    assert!(!own.contains("empty `breaks`"), "{own}");
+}
+
+#[test]
+fn with_rules_alone_the_reviewer_may_leave_the_breaks_empty() {
+    let rules = strings(&["[13] (Goals) walk"]);
+    let context = build(&BreaksRequest {
+        review: "## Work",
+        rules: &rules,
+        ..BreaksRequest::default()
+    });
+    let text = context.first_user_text().unwrap();
+    assert!(text.contains("submit an empty `breaks`"), "{text}");
+    assert!(!text.contains("## New tests"), "{text}");
 }

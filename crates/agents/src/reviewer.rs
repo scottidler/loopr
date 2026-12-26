@@ -327,6 +327,7 @@ where
         verdict,
         breaks,
         notes: breaks_notes,
+        rules,
     } = challenge::challenge(deps, bundle, work, &user_text, breaks, verdict).await?;
 
     // Phase 8: synthesize one `CriterionResult` per acceptance criterion
@@ -360,6 +361,7 @@ where
     review.criteria = criteria_results;
     review.breaks = breaks;
     review.breaks_notes = breaks_notes;
+    review.rules = rules;
     let review_id = deps
         .store
         .create_review(review)
@@ -997,11 +999,7 @@ pub fn render_review_feedback(review: &Review) -> Option<String> {
             Severity::Warning => "warning",
             Severity::Info => "info",
         };
-        let location = match issue.line {
-            Some(l) => format!("{}:{l}", issue.file),
-            None => issue.file.clone(),
-        };
-        let _ = write!(out, "\n  [{severity}] {location}: {}", issue.message);
+        let _ = write!(out, "\n  [{severity}] {}{}", location(issue), issue.message);
         if let Some(sug) = &issue.suggestion {
             let _ = write!(out, " (suggestion: {sug})");
         }
@@ -1016,6 +1014,15 @@ pub fn render_review_feedback(review: &Review) -> Option<String> {
     Some(out)
 }
 
+/// `src/a.rs:3: `. An issue about the plan and not about a file has none.
+fn location(issue: &ReviewIssue) -> String {
+    match (issue.file.as_str(), issue.line) {
+        ("", _) => String::new(),
+        (file, Some(line)) => format!("{file}:{line}: "),
+        (file, None) => format!("{file}: "),
+    }
+}
+
 /// Render a `ChangeRequested` as a compact multi-line string for
 /// `Bundle.verification`. Caller enforces `VERIFICATION_CAP`.
 pub fn render_issue_summary(summary: &str, reasons: &[ReviewIssue]) -> String {
@@ -1028,11 +1035,7 @@ pub fn render_issue_summary(summary: &str, reasons: &[ReviewIssue]) -> String {
             domain::Severity::Warning => "warning",
             domain::Severity::Info => "info",
         };
-        let location = match issue.line {
-            Some(l) => format!("{}:{l}", issue.file),
-            None => issue.file.clone(),
-        };
-        let _ = write!(out, "\n  [{severity}] {location}: {}", issue.message);
+        let _ = write!(out, "\n  [{severity}] {}{}", location(issue), issue.message);
         if let Some(sug) = &issue.suggestion {
             let _ = write!(out, " (suggestion: {sug})");
         }

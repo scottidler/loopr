@@ -12,6 +12,8 @@ use tokio::sync::Notify;
 
 use super::*;
 
+mod rules;
+
 const CODE: &str = "\
 pub fn a() -> u8 { 1 }
 pub fn b() -> u8 { 2 }

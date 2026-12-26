@@ -1,0 +1,143 @@
+//! Which items of the plan bind, by the heading or lead-in above them: goals and
+//! non-goals, decisions, and the acceptance criteria of the whole plan.
+
+use crate::copy::{headings_below_title, path};
+use crate::items::PlanItem;
+
+const GOAL_WORDS: &[&str] = &["goal", "goals", "nongoal", "nongoals"];
+const DECISION_WORDS: &[&str] = &["decision", "decisions"];
+const CRITERION_WORDS: &[&str] = &["criterion", "criteria"];
+
+/// Any other word can turn the meaning around: "Alternatives to this decision",
+/// "Open decisions". Such a heading does not count.
+const QUALIFIERS: &[&str] = &[
+    "and",
+    "architectural",
+    "architecture",
+    "design",
+    "explicit",
+    "final",
+    "important",
+    "key",
+    "log",
+    "made",
+    "main",
+    "non",
+    "of",
+    "or",
+    "our",
+    "out",
+    "phase",
+    "plan",
+    "primary",
+    "product",
+    "project",
+    "record",
+    "records",
+    "resolved",
+    "scope",
+    "secondary",
+    "taken",
+    "technical",
+    "the",
+    "this",
+];
+
+/// "After the install", "after release": what a branch cannot show.
+const AFTER_THE_BRANCH: &[&str] = &[
+    "deploy",
+    "deploying",
+    "deployment",
+    "install",
+    "installation",
+    "installing",
+    "merge",
+    "merging",
+    "release",
+    "releasing",
+    "rollout",
+    "shipping",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Section {
+    /// Goals and non-goals.
+    Rules,
+    Decisions,
+    AcceptanceCriteria,
+}
+
+/// What a heading or lead-in says about the items under it.
+pub(crate) fn section_named(heading: &str) -> Option<Section> {
+    let words = words(heading);
+    let has = |known: &[&str]| words.iter().any(|w| known.contains(&w.as_str()));
+    let names_criteria = has(&["acceptance"]) && has(CRITERION_WORDS);
+    let is_known = |word: &String| {
+        let word = word.as_str();
+        [GOAL_WORDS, DECISION_WORDS, QUALIFIERS]
+            .iter()
+            .any(|known| known.contains(&word))
+            || word.chars().all(|c| c.is_ascii_digit())
+            || (names_criteria && (word == "acceptance" || CRITERION_WORDS.contains(&word)))
+    };
+    if !words.iter().all(is_known) {
+        return None;
+    }
+    if has(GOAL_WORDS) {
+        Some(Section::Rules)
+    } else if has(DECISION_WORDS) {
+        Some(Section::Decisions)
+    } else {
+        names_criteria.then_some(Section::AcceptanceCriteria)
+    }
+}
+
+/// The section of `item`, with its name and what stands below that: the
+/// innermost heading or lead-in decides. The title of the plan does not count.
+pub(crate) fn section_of(item: &PlanItem, items: &[PlanItem]) -> Option<(Section, String)> {
+    let headings = headings_below_title(item, items).iter().map(|h| h.text.as_str());
+    let above: Vec<&str> = headings.chain(item.context.iter().map(String::as_str)).collect();
+    let sections = above.iter().enumerate().rev();
+    let (at, section) = sections
+        .filter_map(|(at, text)| Some((at, section_named(text)?)))
+        .next()?;
+    Some((section, path(above[at..].iter().copied())))
+}
+
+/// Whether an item under acceptance criteria may be background: it says what was
+/// seen before the work, or what only a person or time can show, after the
+/// branch is done.
+pub(crate) fn is_beyond_a_work(criterion: &PlanItem) -> bool {
+    criterion
+        .context
+        .iter()
+        .chain([&criterion.text])
+        .any(|text| is_observation(text) || is_for_later(text))
+}
+
+/// "Observed on main: 3 tests fail."
+fn is_observation(text: &str) -> bool {
+    let label = text.split_once(':').map(|(label, _)| words(label));
+    label.is_some_and(|label| label.len() == 3 && label[..2] == ["observed", "on"])
+}
+
+fn is_for_later(text: &str) -> bool {
+    let words = words(text);
+    let is_operator_step = |two: &[String]| two[0] == "operator" && matches!(two[1].as_str(), "step" | "steps");
+    let comes_after = |at: usize| {
+        let mut rest = words[at + 1..].iter().map(String::as_str);
+        let next = rest.next().filter(|w| !matches!(*w, "a" | "an" | "each" | "the"));
+        next.or_else(|| rest.next())
+            .is_some_and(|w| AFTER_THE_BRANCH.contains(&w))
+    };
+    words.windows(2).any(is_operator_step) || (0..words.len()).any(|at| words[at] == "after" && comes_after(at))
+}
+
+fn words(text: &str) -> Vec<String> {
+    let text = text.to_lowercase();
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    words.filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+#[cfg(test)]
+mod tests;

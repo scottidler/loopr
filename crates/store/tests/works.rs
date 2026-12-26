@@ -110,6 +110,13 @@ async fn create_same_id_twice_returns_already_exists() {
         blocked_reason: None,
         failure_reason: None,
         unfinished_attempt: None,
+        plan_requirements: vec![1, 3],
+        plan_criteria: vec![2],
+        rules: vec![domain::PlanRule {
+            number: 3,
+            text: "walk".to_string(),
+            heading: "Goals".to_string(),
+        }],
     };
     store.works().create(w1).await.expect("first create");
     let err = store.works().create(w2).await.expect_err("second should reject");

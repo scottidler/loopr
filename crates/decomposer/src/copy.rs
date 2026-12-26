@@ -2,7 +2,8 @@
 //! for word. The model decides who owns an item, and never its text.
 
 use crate::items::{Heading, ItemKind, PlanItem};
-use crate::owners::{OwnedItems, names_requirements, one_line};
+use crate::owners::{OwnedItems, one_line};
+use crate::section::section_named;
 use crate::tool::DecomposeChild;
 
 /// Both agents' prompts name this heading in the rule for what binds.
@@ -115,12 +116,12 @@ fn parent_at(depth: usize, item: &PlanItem, items: &[PlanItem]) -> Option<usize>
 
 /// The headings of `item` without the title of the plan. A heading of level 1
 /// is the title only when every item is under it, and it does not name goals,
-/// non-goals or decisions: without "Non-Goals" its items say the opposite.
+/// non-goals, decisions or acceptance criteria: without "Non-Goals" its items say the opposite.
 pub(crate) fn headings_below_title<'a>(item: &'a PlanItem, items: &[PlanItem]) -> &'a [Heading] {
     match item.headings.split_first() {
         Some((first, rest))
             if first.level == 1
-                && !names_requirements(&first.text)
+                && section_named(&first.text).is_none()
                 && items.iter().all(|i| i.headings.first() == Some(first)) =>
         {
             rest
@@ -129,12 +130,12 @@ pub(crate) fn headings_below_title<'a>(item: &'a PlanItem, items: &[PlanItem]) -
     }
 }
 
-fn path<'a>(parts: impl Iterator<Item = &'a str>) -> String {
+pub(crate) fn path<'a>(parts: impl Iterator<Item = &'a str>) -> String {
     parts.map(join_lines).collect::<Vec<_>>().join(" > ")
 }
 
 /// `text` on one line. The spaces inside a line stay: in a command, they count.
-fn join_lines(text: &str) -> String {
+pub(crate) fn join_lines(text: &str) -> String {
     let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     lines.collect::<Vec<_>>().join(" ")
 }

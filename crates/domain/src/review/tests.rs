@@ -3,7 +3,10 @@
 //! types (Phase 7 of `docs/design/2026-07-11-verified-swarm.md`).
 
 use crate::id::{BundleId, CheckRunId, WorkId};
-use crate::{BreakCheck, BreakOutcome, BreakResult, CheckRun, ReviewIssue, Role, Severity, Verdict};
+use crate::{
+    BreakCheck, BreakOutcome, BreakResult, CheckRun, PlanRule, ReviewIssue, Role, RuleResult, RuleStatus, Severity,
+    Verdict,
+};
 
 use super::{AcceptDecision, CriterionResult, CriterionStatus, Review, decide_accept};
 
@@ -114,6 +117,7 @@ fn a_review_from_before_the_breaks_loads() {
     let review: Review = serde_json::from_str(row).unwrap();
     assert!(review.breaks.is_empty());
     assert!(review.breaks_notes.is_empty());
+    assert!(review.rules.is_empty());
 }
 
 #[test]
@@ -138,6 +142,24 @@ fn breaks_survive_a_round_trip() {
     review.breaks_notes = vec!["nobody checked tests/walk.sh".to_string()];
     let row = serde_json::to_string(&review).unwrap();
     assert!(row.contains(r#""outcome":"weak""#), "{row}");
+    assert_eq!(serde_json::from_str::<Review>(&row).unwrap(), review);
+}
+
+#[test]
+fn the_rules_survive_a_round_trip() {
+    let mut review = sample();
+    review.rules = vec![RuleResult {
+        rule: PlanRule {
+            number: 20,
+            text: "Reading `.ignore` files".to_string(),
+            heading: "Non-Goals".to_string(),
+        },
+        status: Some(RuleStatus::NotTestable),
+        why: "it is about another repo".to_string(),
+        proof: None,
+    }];
+    let row = serde_json::to_string(&review).unwrap();
+    assert!(row.contains(r#""status":"not_testable""#), "{row}");
     assert_eq!(serde_json::from_str::<Review>(&row).unwrap(), review);
 }
 

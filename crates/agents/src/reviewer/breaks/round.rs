@@ -5,11 +5,12 @@
 use std::collections::BTreeSet;
 
 use context::{EarlierBreak, dynamic_fence, one_line};
-use domain::{BreakOutcome, BreakResult, BundleId, Review};
+use domain::{BreakOutcome, BreakResult, BundleId, PlanRule, Review, RuleResult};
 use tracing::{debug, instrument, warn};
 
 use super::added::{NewTest, NewTests};
 use super::ask::{Entry, Match, Name, Named, find};
+use super::rules::{self, RuleEntry};
 use super::{Breaks, BreaksError};
 
 /// The same edit in another review is the same break, whatever its test is
@@ -28,12 +29,15 @@ pub struct Earlier {
     /// Those that no test caught on another Bundle, so that the author has had
     /// a try at them. A review of the same Bundle was repeated after a crash.
     answered: BTreeSet<Edit>,
+    /// Of the last review that has any.
+    rules: Vec<RuleResult>,
 }
 
 impl Earlier {
     /// `reviews` are all of the Work, the oldest first.
     pub fn new(reviews: &[Review], bundle: &BundleId) -> Self {
         let last = reviews.iter().rev().find(|review| !review.breaks.is_empty());
+        let last_rules = reviews.iter().rev().find(|review| !review.rules.is_empty());
         let others = reviews.iter().filter(|review| review.bundle_id != *bundle);
         Self {
             breaks: last.map(|review| review.breaks.clone()).unwrap_or_default(),
@@ -42,9 +46,11 @@ impl Earlier {
                 .filter(|brk| brk.outcome == BreakOutcome::Weak)
                 .map(edit)
                 .collect(),
+            rules: last_rules.map(|review| review.rules.clone()).unwrap_or_default(),
         }
     }
 
+    /// Whether no break of a test is left.
     pub fn is_empty(&self) -> bool {
         self.breaks.is_empty()
     }
@@ -82,6 +88,7 @@ pub struct Round<'a> {
     pub(super) entries: Vec<Entry<'a>>,
     pub(super) lost: Vec<Lost>,
     pub(super) unlisted: &'a [String],
+    pub(super) rules: Vec<RuleEntry<'a>>,
     answered: &'a BTreeSet<Edit>,
 }
 
@@ -98,6 +105,7 @@ impl<'a> Round<'a> {
             entries: Vec::new(),
             lost: Vec::new(),
             unlisted: &tests.unlisted,
+            rules: Vec::new(),
             answered: &earlier.answered,
         };
         let mut stored: Vec<Vec<&BreakResult>> = vec![Vec::new(); tests.tests.len()];
@@ -158,17 +166,37 @@ impl<'a> Round<'a> {
         Ok(round)
     }
 
+    /// The goals and non-goals of the Work, after `start`: a test can block, and
+    /// a rule never does, so the tests get the limits first.
+    pub async fn add_rules(
+        &mut self,
+        plan_rules: &'a [PlanRule],
+        earlier: &Earlier,
+        breaks: &mut Breaks<'_>,
+    ) -> Result<(), BreaksError> {
+        // Each unlisted file has at least one test.
+        let open_tests = self.count_open_tests() + self.unlisted.len();
+        self.rules = rules::start(plan_rules, &earlier.rules, open_tests, breaks).await?;
+        Ok(())
+    }
+
+    /// Tests and lost behaviours that still need a break.
+    pub(super) fn count_open_tests(&self) -> usize {
+        self.entries.iter().filter(|entry| entry.open.is_some()).count() + self.lost.len()
+    }
+
+    pub(super) fn has_open_rules(&self) -> bool {
+        self.rules.iter().any(|rule| rule.open.is_some())
+    }
+
     /// Nothing to break, now or before.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.lost.is_empty() && self.unlisted.is_empty()
+        self.entries.is_empty() && self.lost.is_empty() && self.unlisted.is_empty() && self.rules.is_empty()
     }
 
     /// Nothing to ask the reviewer.
     pub fn is_settled(&self) -> bool {
-        self.lost.is_empty()
-            && self.unlisted.is_empty()
-            && !self.has_green()
-            && self.entries.iter().all(|entry| entry.open.is_none())
+        self.count_open_tests() == 0 && self.unlisted.is_empty() && !self.has_green() && !self.has_open_rules()
     }
 
     fn ruling(&self, result: &BreakResult) -> Ruling {
@@ -248,6 +276,18 @@ impl<'a> Round<'a> {
 
     pub fn has_settled(&self) -> bool {
         self.entries.iter().any(|entry| entry.open.is_none())
+    }
+
+    /// The lines of the rules that need a status.
+    pub fn open_rules(&self) -> Vec<String> {
+        let open = self.rules.iter().filter(|rule| rule.open.is_some());
+        open.map(RuleEntry::line).collect()
+    }
+
+    /// What was found about the rules, in the order of the plan. Call it before
+    /// `finish`.
+    pub fn take_rules(&mut self) -> Vec<RuleResult> {
+        self.rules.drain(..).map(RuleEntry::into_result).collect()
     }
 
     pub fn finish(self) -> Vec<(BreakResult, Ruling)> {
