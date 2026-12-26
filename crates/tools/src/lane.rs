@@ -84,7 +84,7 @@ impl LanePolicy {
 
 pub fn classify(tool_name: &str) -> Lane {
     match tool_name {
-        "read" | "write" | "edit" | "grep" | "glob" => Lane::Local,
+        "read" | "write" | "edit" | "grep" | "glob" | "list" | "tree" | "find" => Lane::Local,
         "bash" => Lane::Net,
         _ => Lane::Heavy,
     }

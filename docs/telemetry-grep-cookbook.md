@@ -72,7 +72,7 @@ grep '"name":"tool\.' events.log \
 The `tool.<name>` span carries `tool_name`, `lane`, `path`/`pattern`/`command_chars`,
 `working_dir`. Each tool call's success path emits a `"tool: ok"` debug event
 carrying `elapsed_ms` and a per-tool size metric (`bytes` for
-read/write/edit/bash; `match_count` for glob/grep).
+read/write/edit/bash; `match_count` for glob/grep/find; `entry_count` for list/tree).
 
 > **Level note.** `tool.<name>` and `router.spawn` are **DEBUG**-level by design
 > (per-tool-call spans are high-frequency; see `2026-04-24-instrumentation-sweep.md`

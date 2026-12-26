@@ -163,42 +163,64 @@ async fn spawn_working_dir_applied() {
     assert_eq!(actual, expected);
 }
 
+/// `count` numbered lines of 10 bytes each.
+fn numbered(count: usize) -> String {
+    (0..count).map(|i| format!("line {i:04}\n")).collect()
+}
+
 #[test]
-fn truncate_inline_with_persist_path_appends_reference() {
-    let mut s = "a\n".repeat(MAX_INLINE_OUTPUT); // well over cap
+fn truncate_inline_keeps_the_first_and_the_last_half() {
+    let mut s = numbered(9_000);
     let p = PathBuf::from("/tmp/foo.log");
     truncate_inline(&mut s, Some(&p));
-    assert!(s.contains("/tmp/foo.log"));
-    assert!(s.contains("truncated"));
+    assert!(s.starts_with("line 0000\n"), "{}", &s[..50]);
+    assert!(s.ends_with("line 8999\n"), "{}", &s[s.len() - 50..]);
+    let marker = s.lines().find(|l| l.starts_with(CUT_MARKER)).unwrap();
+    assert!(marker.ends_with("full output at /tmp/foo.log]"), "{marker}");
     assert!(s.len() <= MAX_INLINE_OUTPUT + 100);
+    // Only whole lines on both sides.
+    assert!(
+        s.lines().all(|l| l.starts_with(CUT_MARKER) || l.len() == 9),
+        "a line was cut in two"
+    );
 }
 
 #[test]
-fn truncate_inline_without_persist_path_marks_truncated() {
-    let mut s = "a\n".repeat(MAX_INLINE_OUTPUT);
+fn truncate_inline_keeps_both_ends_of_one_long_line() {
+    let mut s = format!("first\n{}last\n", "x".repeat(100_000));
     truncate_inline(&mut s, None);
-    assert!(s.ends_with("[truncated]"));
+    assert!(s.starts_with("first\nxxx"), "{}", &s[..20]);
+    assert!(s.ends_with("xxxlast\n"));
+    // The end of the line shares the marker's line.
+    let marker = s.lines().find(|l| l.starts_with(CUT_MARKER)).unwrap();
+    assert!(marker.ends_with("xxxlast"));
 }
 
 #[test]
-fn truncate_inline_below_cap_is_noop() {
-    let mut s = "short\n".to_string();
+fn truncate_inline_without_persist_path_says_how_much_is_missing() {
+    let mut s = numbered(3_201);
     truncate_inline(&mut s, None);
-    assert_eq!(s, "short\n");
+    assert!(s.contains("\n... [truncated 10 bytes]\n"), "no marker");
+}
+
+#[test]
+fn truncate_inline_at_the_cap_is_noop() {
+    let mut s = "x".repeat(MAX_INLINE_OUTPUT);
+    truncate_inline(&mut s, None);
+    assert_eq!(s.len(), MAX_INLINE_OUTPUT);
+    s.push('y');
+    truncate_inline(&mut s, None);
+    assert!(s.contains(CUT_MARKER));
 }
 
 #[test]
 fn truncate_inline_multibyte_overflow_does_not_panic() {
-    // Phase 1 remediation: a >32 KB string of multibyte chars whose
-    // byte at MAX_INLINE_OUTPUT lands mid-codepoint must not panic
-    // `String::truncate`. '€' is 3 bytes; 32_000 % 3 != 0 guarantees
-    // the cap falls mid-char.
+    // A slice at a byte inside a character panics. 16_000 % 3 != 0, so both
+    // cuts fall inside one.
     let mut s = "€".repeat(MAX_INLINE_OUTPUT); // 3 * 32_000 bytes
     truncate_inline(&mut s, None);
     assert!(s.len() <= MAX_INLINE_OUTPUT + 100);
-    assert!(s.ends_with("[truncated]"));
-    // The truncated prefix must remain valid UTF-8 (no broken codepoint).
-    assert!(std::str::from_utf8(s.as_bytes()).is_ok());
+    assert!(s.starts_with('€') && s.ends_with('€'));
 }
 
 /// `kill(pid, 0)`: `0` => the process (or a zombie) still exists; `-1` with

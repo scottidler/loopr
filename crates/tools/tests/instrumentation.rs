@@ -191,6 +191,28 @@ async fn glob_emits_tool_span() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn list_tree_and_find_emit_tool_spans() {
+    let (cap, sub) = capture_subscriber();
+    telemetry::ensure_global_interested_default();
+    let _g = tracing::subscriber::set_default(sub);
+    let td = TempDir::new().unwrap();
+
+    // No repository, so each of them fails: the span opens all the same.
+    for (name, input) in [
+        ("list", json!({})),
+        ("tree", json!({})),
+        ("find", json!({ "pattern": "*.txt" })),
+    ] {
+        let _ = dispatch(name, input, &ctx(td.path())).await;
+        let span = format!("tool.{name}");
+        let s = cap.find(&span).unwrap_or_else(|| panic!("{span} span must fire"));
+        assert_eq!(s.fields.get("tool_name").map(String::as_str), Some(name));
+        assert_eq!(s.fields.get("lane").map(String::as_str), Some("local"));
+        assert!(s.fields.contains_key("working_dir"), "{span}: {:?}", s.fields);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn grep_emits_tool_span() {
     let (cap, sub) = capture_subscriber();
     telemetry::ensure_global_interested_default();

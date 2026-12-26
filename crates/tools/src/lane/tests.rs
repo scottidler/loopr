@@ -7,6 +7,9 @@ fn classify_first_gate_tools() {
     assert_eq!(classify("edit"), Lane::Local);
     assert_eq!(classify("grep"), Lane::Local);
     assert_eq!(classify("glob"), Lane::Local);
+    assert_eq!(classify("list"), Lane::Local);
+    assert_eq!(classify("tree"), Lane::Local);
+    assert_eq!(classify("find"), Lane::Local);
     assert_eq!(classify("bash"), Lane::Net);
 }
 

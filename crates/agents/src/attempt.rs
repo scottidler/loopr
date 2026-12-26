@@ -51,7 +51,7 @@ pub struct AttemptFiles {
 struct Touched {
     read: BTreeSet<String>,
     matched: BTreeSet<String>,
-    /// A `grep` output was cut, so `matched` lacks paths.
+    /// A `grep` output or a `find` result was cut, so `matched` lacks paths.
     matched_partial: bool,
 }
 
@@ -66,7 +66,7 @@ struct Files<'a> {
     error: Option<&'a str>,
 }
 
-/// The fields of the results of `grep` and `glob` that name files. Results
+/// The fields of the results of `grep`, `glob` and `find` that name files. Results
 /// cross the `ToolExecutor` seam as JSON text.
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -74,7 +74,7 @@ struct Found {
     /// `grep`: `<path>:<line>:<text>`, or `<line>:<text>` for a single file.
     matches: Vec<String>,
     truncated: bool,
-    /// `glob`.
+    /// `glob` and `find`.
     paths: Vec<String>,
 }
 
@@ -155,7 +155,7 @@ impl AttemptFiles {
                     touched.read.insert(resolve_in(&self.worktree, &self.root, path).0);
                 }
             }
-            "grep" | "glob" => {
+            "grep" | "glob" | "find" => {
                 let found: Found = serde_json::from_str(output).unwrap_or_default();
                 touched.matched_partial = found.truncated;
                 let searched = input.get("path").and_then(Value::as_str).map(|p| self.worktree.join(p));
@@ -201,6 +201,10 @@ impl Touched {
 /// The path of a line of `grep -rn`: before the first `:<number>:`, or in the
 /// notice about a binary file.
 fn grep_path(line: &str) -> Option<&str> {
+    // Where an output was cut. What follows on the line is not a whole line.
+    if line.starts_with(tools::CUT_MARKER) {
+        return None;
+    }
     if let Some(path) = line
         .strip_prefix("grep: ")
         .and_then(|l| l.strip_suffix(": binary file matches"))

@@ -1,9 +1,13 @@
 pub mod bash;
 pub mod edit;
+pub mod find;
 pub mod glob;
 pub mod grep;
+pub mod list;
+mod listing;
 mod path;
 pub mod read;
+pub mod tree;
 pub mod write;
 
 pub struct Read;
@@ -12,6 +16,9 @@ pub struct Edit;
 pub struct Bash;
 pub struct Grep;
 pub struct Glob;
+pub struct List;
+pub struct Tree;
+pub struct Find;
 
 use crate::error::ToolError;
 use crate::lane::Lane;
@@ -147,5 +154,71 @@ impl Tool for Glob {
     }
     async fn execute(input: Self::Input, ctx: &ToolContext) -> Result<Self::Output, Self::Error> {
         glob::execute(input, ctx).await
+    }
+}
+
+impl Tool for List {
+    type Input = list::Input;
+    type Output = list::Output;
+    type Error = ToolError;
+
+    fn name() -> &'static str {
+        "list"
+    }
+    fn description() -> &'static str {
+        list::DESCRIPTION
+    }
+    fn lane() -> Lane {
+        Lane::Local
+    }
+    fn schema() -> ToolSchema {
+        for_tool::<Self>()
+    }
+    async fn execute(input: Self::Input, ctx: &ToolContext) -> Result<Self::Output, Self::Error> {
+        list::execute(input, ctx).await
+    }
+}
+
+impl Tool for Tree {
+    type Input = tree::Input;
+    type Output = tree::Output;
+    type Error = ToolError;
+
+    fn name() -> &'static str {
+        "tree"
+    }
+    fn description() -> &'static str {
+        tree::DESCRIPTION
+    }
+    fn lane() -> Lane {
+        Lane::Local
+    }
+    fn schema() -> ToolSchema {
+        for_tool::<Self>()
+    }
+    async fn execute(input: Self::Input, ctx: &ToolContext) -> Result<Self::Output, Self::Error> {
+        tree::execute(input, ctx).await
+    }
+}
+
+impl Tool for Find {
+    type Input = find::Input;
+    type Output = find::Output;
+    type Error = ToolError;
+
+    fn name() -> &'static str {
+        "find"
+    }
+    fn description() -> &'static str {
+        find::DESCRIPTION
+    }
+    fn lane() -> Lane {
+        Lane::Local
+    }
+    fn schema() -> ToolSchema {
+        for_tool::<Self>()
+    }
+    async fn execute(input: Self::Input, ctx: &ToolContext) -> Result<Self::Output, Self::Error> {
+        find::execute(input, ctx).await
     }
 }

@@ -507,3 +507,266 @@
   }
 ]
 ```
+
+## Phase 4: The three tools
+
+### Design decisions
+- One reader for all three: `crates/tools/src/builtin/listing.rs` (`read_folder`, `Folder::nodes`, `capped`). `list` is its nodes at depth 1, `tree` at the asked depth, `find` at any depth.
+- `git -C <folder>`, with the worktree left as the current directory: the lane's sandbox binds the current directory for writing and puts a mount point in it.
+- The file that the lane saved holds stderr too, in the order of arrival. `saved_output` takes the lines of stderr out again. If git wrote more to stderr than the lane hands back, the call fails.
+- A name that is not UTF-8 reaches the tool with replacement characters and cannot be looked up on disk. It is listed, not dropped as gone.
+- A submodule or nested repository is a folder, and what is in it does not show unless it is the `path`.
+- `tree` takes a `depth` of 1 or more, the number of levels shown, and indents by two spaces per level.
+- `find` matches its pattern against names only, and refuses one with a `/`. Its paths are relative to the worktree, folders with a trailing `/`.
+- `truncate_inline` cuts between lines only when that keeps at least half of a half. Otherwise the end of the cut line stays on the marker's line, and `attempt.rs:grep_path` skips that line, so a piece of a line never names a file.
+
+### Deviations
+- `tree` indents instead of drawing the connectors of v4: fewer characters for the same content.
+- `list`, `tree` and `find` leave out empty folders, which git does not list. v4's `list` and `tree` showed them.
+- `list` and `tree` of an ignored folder give an empty list, not an error.
+- Also changed, not in the plan: the tool lists in `docs/vision.md` and `crates/tools/CLAUDE.md`.
+
+### Tradeoffs
+- Names are listed for paths that match `path-deny-patterns`, as `glob` does: the patterns are checked on the `path` that is asked for. Filtering each entry would hide files that a `bash` `ls` shows anyway.
+- `find` does not use v4's `find` command: git's list applies the ignore rules, and no pattern goes through a shell.
+
+### Open questions
+- A folder that git cannot open gives a warning and exit code 0, so its files are missing from the list without a word. Should that be an error?
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "ignored files are listed",
+    "file": "crates/tools/src/builtin/listing.rs",
+    "old": ".args([\"ls-files\", \"-co\", \"--exclude-standard\", \"-z\"]);",
+    "new": ".args([\"ls-files\", \"-co\", \"-z\"]);",
+    "run": "cargo test -p tools --lib builtin::",
+    "tests": [
+      "list_shows_one_level_with_folders_marked",
+      "list_shows_nothing_of_an_ignored_folder",
+      "tree_indents_each_level_down_to_the_depth",
+      "tree_shows_nothing_of_an_ignored_folder",
+      "find_matches_names_at_any_depth",
+      "find_shows_nothing_of_an_ignored_folder"
+    ]
+  },
+  {
+    "break": "a path outside the worktree is read",
+    "file": "crates/tools/src/builtin/path.rs",
+    "old": "if !canonical.starts_with(&working_canonical) {",
+    "new": "if canonical.as_os_str().is_empty() {",
+    "run": "cargo test -p tools --lib builtin::",
+    "tests": [
+      "list_refuses_a_path_outside_the_worktree",
+      "tree_refuses_a_path_outside_the_worktree",
+      "find_refuses_a_path_outside_the_worktree"
+    ]
+  },
+  {
+    "break": "the list is taken from the cut output",
+    "file": "crates/tools/src/builtin/listing.rs",
+    "old": "if result.truncated {",
+    "new": "if result.exit_code == i32::MIN {",
+    "run": "cargo test -p tools --lib builtin::",
+    "tests": [
+      "read_folder_reads_the_saved_file_when_the_lane_cut_the_output",
+      "list_counts_the_rest_of_a_large_folder"
+    ]
+  },
+  {
+    "break": "a git that failed gives a list",
+    "file": "crates/tools/src/builtin/listing.rs",
+    "old": "if result.timed_out || result.exit_code != 0 {",
+    "new": "if result.timed_out {",
+    "run": "cargo test -p tools --lib builtin::listing",
+    "tests": [
+      "read_folder_fails_when_git_fails"
+    ]
+  },
+  {
+    "break": "names are read line by line",
+    "file": "crates/tools/src/builtin/listing.rs",
+    "old": "split_terminator('\\0')",
+    "new": "split_terminator(['\\0', '\\n'])",
+    "run": "cargo test -p tools --lib builtin::listing",
+    "tests": [
+      "read_folder_keeps_names_with_spaces_newlines_and_other_letters"
+    ]
+  },
+  {
+    "break": "files that are gone are listed",
+    "file": "crates/tools/src/builtin/listing.rs",
+    "old": "Err(_) => continue,",
+    "new": "Err(_) => entries.insert(name.to_string(), false),",
+    "run": "cargo test -p tools --lib builtin::listing",
+    "tests": [
+      "read_folder_drops_loopr_and_files_that_are_gone"
+    ]
+  },
+  {
+    "break": "a nested repository counts as a file",
+    "file": "crates/tools/src/builtin/listing.rs",
+    "old": "Ok(meta) => entries.insert(name.to_string(), meta.is_dir()),",
+    "new": "Ok(meta) => entries.insert(name.to_string(), meta.len() == u64::MAX),",
+    "run": "cargo test -p tools --lib builtin::listing",
+    "tests": [
+      "read_folder_marks_a_nested_repository_as_a_folder"
+    ]
+  },
+  {
+    "break": "a file is read as a folder",
+    "file": "crates/tools/src/builtin/listing.rs",
+    "old": "if !folder.is_dir() {",
+    "new": "if !folder.exists() {",
+    "run": "cargo test -p tools --lib builtin::listing",
+    "tests": [
+      "read_folder_refuses_a_file"
+    ]
+  },
+  {
+    "break": "the count of the rest is lost",
+    "file": "crates/tools/src/builtin/listing.rs",
+    "old": "let omitted = entries.len().saturating_sub(MAX_ENTRIES);",
+    "new": "let omitted = 0;",
+    "run": "cargo test -p tools --lib builtin::",
+    "tests": [
+      "capped_counts_nothing_at_the_limit",
+      "list_counts_the_rest_of_a_large_folder"
+    ]
+  },
+  {
+    "break": "stderr stays in the saved list",
+    "file": "crates/tools/src/builtin/listing.rs",
+    "old": "output = output.replacen(line, \"\", 1);",
+    "new": "output = output.replacen(line, line, 1);",
+    "run": "cargo test -p tools --lib builtin::listing",
+    "tests": [
+      "saved_output_takes_the_lines_of_stderr_out"
+    ]
+  },
+  {
+    "break": "a linked worktree is read from the wrong folder",
+    "file": "crates/tools/src/builtin/listing.rs",
+    "old": "cmd.arg(\"-C\")\n        .arg(folder)",
+    "new": "cmd.arg(\"-C\")\n        .arg(\"/\")",
+    "run": "cargo test -p tools --lib builtin::listing",
+    "tests": [
+      "read_folder_works_in_a_linked_worktree"
+    ]
+  },
+  {
+    "break": "a depth of zero is accepted",
+    "file": "crates/tools/src/builtin/tree.rs",
+    "old": "if depth == 0 {",
+    "new": "if depth == u64::MAX {",
+    "run": "cargo test -p tools --lib builtin::tree",
+    "tests": [
+      "tree_refuses_a_depth_of_zero"
+    ]
+  },
+  {
+    "break": "the type is ignored",
+    "file": "crates/tools/src/builtin/find.rs",
+    "old": "input.kind.is_none_or(|kind| (kind == Kind::Folder) == *is_folder)",
+    "new": "input.kind.is_none_or(|kind| kind == Kind::File || kind == Kind::Folder)",
+    "run": "cargo test -p tools --lib builtin::find",
+    "tests": [
+      "find_keeps_only_the_type_that_was_asked_for"
+    ]
+  },
+  {
+    "break": "the type field has another name",
+    "file": "crates/tools/src/builtin/find.rs",
+    "old": "rename = \"type\"",
+    "new": "rename = \"kind\"",
+    "run": "cargo test -p tools --lib builtin::find",
+    "tests": [
+      "find_reads_the_type_field"
+    ]
+  },
+  {
+    "break": "a pattern with a slash finds nothing without a word",
+    "file": "crates/tools/src/builtin/find.rs",
+    "old": "if input.pattern.contains('/') {",
+    "new": "if input.pattern.is_empty() {",
+    "run": "cargo test -p tools --lib builtin::find",
+    "tests": [
+      "find_refuses_a_pattern_with_a_slash_and_a_broken_one"
+    ]
+  },
+  {
+    "break": "the new tools are not in the schemas",
+    "file": "crates/tools/src/lib.rs",
+    "old": "        Find::schema(),\n",
+    "new": "",
+    "run": "cargo test -p tools --test dispatch",
+    "tests": [
+      "all_schemas_has_exactly_nine_with_distinct_names"
+    ]
+  },
+  {
+    "break": "find has no span",
+    "file": "crates/tools/src/builtin/find.rs",
+    "old": "name = \"tool.find\",",
+    "new": "name = \"tool.search\",",
+    "run": "cargo test -p tools --test instrumentation",
+    "tests": [
+      "list_tree_and_find_emit_tool_spans"
+    ]
+  },
+  {
+    "break": "the end of a long output is dropped",
+    "file": "crates/tools/src/spawn.rs",
+    "old": "&s[tail..]\n",
+    "new": "\"\"\n",
+    "run": "cargo test -p tools --lib spawn::",
+    "tests": [
+      "truncate_inline_keeps_the_first_and_the_last_half",
+      "truncate_inline_keeps_both_ends_of_one_long_line",
+      "truncate_inline_multibyte_overflow_does_not_panic"
+    ]
+  },
+  {
+    "break": "the marker does not say how much is missing",
+    "file": "crates/tools/src/spawn.rs",
+    "old": "tail - head,",
+    "new": "tail,",
+    "run": "cargo test -p tools --lib spawn::",
+    "tests": [
+      "truncate_inline_without_persist_path_says_how_much_is_missing"
+    ]
+  },
+  {
+    "break": "an output at the cap is cut",
+    "file": "crates/tools/src/spawn.rs",
+    "old": "if s.len() <= MAX_INLINE_OUTPUT {\n        return;",
+    "new": "if s.len() < MAX_INLINE_OUTPUT {\n        return;",
+    "run": "cargo test -p tools --lib spawn::",
+    "tests": [
+      "truncate_inline_at_the_cap_is_noop"
+    ]
+  },
+  {
+    "break": "the recorded run loses its last line",
+    "file": "crates/tools/src/spawn.rs",
+    "old": "&s[tail..]\n",
+    "new": "\"\"\n",
+    "run": "cargo test -p agents --lib a_long_bash_run_records_its_last_line",
+    "tests": [
+      "a_long_bash_run_records_its_last_line"
+    ]
+  },
+  {
+    "break": "what find returns is not recorded",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "\"grep\" | \"glob\" | \"find\" => {",
+    "new": "\"grep\" | \"glob\" => {",
+    "run": "cargo test -p agents --lib trace_files_records_what_find_returns",
+    "tests": [
+      "trace_files_records_what_find_returns"
+    ]
+  }
+]
+```

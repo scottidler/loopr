@@ -11,7 +11,7 @@ pub mod shell;
 pub mod spawn;
 pub mod tool;
 
-pub use builtin::{Bash, Edit, Glob, Grep, Read, Write};
+pub use builtin::{Bash, Edit, Find, Glob, Grep, List, Read, Tree, Write};
 pub use config::{DenyEntryConfig, ToolsConfig};
 pub use denylist::{BashDenylist, DenyPattern, TokenMatcher};
 pub use error::ToolError;
@@ -20,7 +20,7 @@ pub use router::{LaneRouter, RouterInitError};
 pub use sandbox::{SandboxMode, bwrap_command, detect_bwrap_functional};
 pub use schema::ToolSchema;
 pub use shell::sh_command;
-pub use spawn::{KillStrategy, MAX_INLINE_OUTPUT, PersistConfig, SpawnResult, spawn_with_process_group};
+pub use spawn::{CUT_MARKER, KillStrategy, MAX_INLINE_OUTPUT, PersistConfig, SpawnResult, spawn_with_process_group};
 pub use tool::{Tool, ToolContext};
 
 /// Dispatch a tool-use call from Anthropic's wire format into the selected
@@ -38,6 +38,9 @@ pub async fn dispatch(name: &str, input: serde_json::Value, ctx: &ToolContext) -
         "bash" => run::<Bash>(input, ctx).await,
         "grep" => run::<Grep>(input, ctx).await,
         "glob" => run::<Glob>(input, ctx).await,
+        "list" => run::<List>(input, ctx).await,
+        "tree" => run::<Tree>(input, ctx).await,
+        "find" => run::<Find>(input, ctx).await,
         other => Err(ToolError::UnknownTool(other.to_string())),
     }
 }
@@ -57,6 +60,9 @@ pub fn all_schemas() -> Vec<ToolSchema> {
         Bash::schema(),
         Grep::schema(),
         Glob::schema(),
+        List::schema(),
+        Tree::schema(),
+        Find::schema(),
     ]
 }
 

@@ -94,3 +94,33 @@ fn a_bash_call_that_changed_files_clears_even_when_it_failed() {
     log.observe(&action, &ActionResult::Error("tool failed".to_string()), true);
     assert_eq!(log.into_recorded(), RecordedRuns::default());
 }
+
+#[tokio::test]
+async fn a_long_bash_run_records_its_last_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = tools::ToolContext {
+        working_dir: dir.path().to_path_buf(),
+        router: std::sync::Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap()),
+        sandbox: tools::SandboxMode::Off,
+        path_deny_patterns: Vec::new(),
+        bash_denylist: std::sync::Arc::new(tools::BashDenylist::with_base()),
+        persist_base: Some(dir.path().to_path_buf()),
+        invocation_id: None,
+    };
+    // 100,000 bytes and more, with a line at each end.
+    let command = "echo FIRST; yes 123456789 | head -n 10000; echo LAST";
+    let input = json!({ "command": command });
+    let output = tools::dispatch("bash", input.clone(), &ctx).await.unwrap();
+    let shown = output["combined_output"].as_str().unwrap();
+    assert!(shown.len() < 40_000, "the output was not cut: {}", shown.len());
+    assert!(shown.starts_with("FIRST\n") && shown.ends_with("\nLAST\n"));
+
+    let mut log = RunLog::default();
+    log.observe(
+        &tool("bash", input),
+        &ActionResult::ToolOutput(output.to_string()),
+        false,
+    );
+    let recorded = log.into_recorded();
+    assert!(recorded.runs[0].output_tail.ends_with("\nLAST\n"));
+}

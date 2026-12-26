@@ -42,7 +42,7 @@ Explicit non-goals, extracted from v1–v4 post-mortems:
 | `store` | Typed wrapper around `scottidler/taskstore`; JSONL + SQLite cache + git-hooks install; anti-corruption layer | `derive`, `taskstore` |
 | `domain` | Records + FSM const transition tables only; no I/O, no persistence | `derive`, `taskstore-traits` (trait-only; no I/O transitively) |
 | `llm` | `LlmClient` trait + Anthropic backend (calls with one tool, for text, and in a conversation with tools; streamed, returned whole); model tier resolution. **No prompt assembly**: that is `agents`. | `domain`, `telemetry` |
-| `tools` | `Tool` trait + built-in tool impls (`Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob`) + lane classification (`Local`/`Net`/`Heavy`) + bwrap sandbox integration | `domain`, `telemetry` |
+| `tools` | `Tool` trait + built-in tool impls (`Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob`, `List`, `Tree`, `Find`) + lane classification (`Local`/`Net`/`Heavy`) + bwrap sandbox integration | `domain`, `telemetry` |
 | `worktree` | Sibling git worktree lifecycle + registry + daemon-startup crash recovery | `domain`, `telemetry`, `tools` (environment rule only) |
 | `ipc` | Typed daemon-client wire protocol (messages + framing, no transport) | `domain` |
 | `context` | Prompt assembly (handlebars templates + partials + token budgeting); shared by decomposer and agents | `domain`, `store`, `tools`, `telemetry` |
@@ -121,7 +121,7 @@ The LLM API-bounds crate. Agnostic of what we say; owns how we say it on the wir
 The subprocess and capability layer. Tools are agent-callable capabilities with typed input/output and lane-based isolation.
 
 - `Tool` trait with typed `Input` / `Output` / `Error`.
-- Built-in tool impls (first-gate set: `Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob`); one per file under `src/tools/`.
+- Built-in tool impls (`Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob`, `List`, `Tree`, `Find`); one per file under `src/tools/`.
 - Lane classification (`fn classify(tool_name) -> Lane`): `Local` (no-network, `bwrap --unshare-net`, 10 slots, 30s/60s), `Net` (network allowed, `bwrap` filesystem-contained — Bash lives here, 5 slots, 60s/120s), `Heavy` (network allowed, unsandboxed, 1-slot serial, 600s/1800s — for builds/tests/lints).
 - `LaneRouter`: enforces per-lane concurrency via tokio semaphores.
 - bwrap sandbox integration + the `security.sandbox: required | preferred | off` posture logic.
@@ -657,7 +657,7 @@ Kept sparse on purpose. Only questions that block first-gate work. Decisions mad
 **Closed:**
 - **TaskStore:** git dep on `scottidler/taskstore`. (No vendoring.)
 - **Fsm derive:** revive `#[derive(Fsm)]` from v3's `loopr-derive` (v4 deleted it in favor of a runtime YAML interpreter that v5 also rejects). Rehomed in `crates/derive` under v5's single-word naming convention. The v5 shape is v3's compile-time derive plus v4's rich-error output minus v4's YAML/string-dispatch regressions; full rationale and provenance in [`docs/design/2026-04-20-fsm-macro.md`](design/2026-04-20-fsm-macro.md). New `#[derive(Record)]` joins it; derives only, no function-like or attribute macros.
-- **Tool registry:** minimal for first gate ({Read, Write, Edit, Bash, Grep, Glob}). Expands toward Claude / Gemini / Codex parity.
+- **Tool registry:** minimal ({Read, Write, Edit, Bash, Grep, Glob, List, Tree, Find}). Expands toward Claude / Gemini / Codex parity.
 - **Observability:** `tracing` + `tracing-subscriber` + `tracing-appender`, owned by `crates/telemetry`. Overrides the `rules/rust.md` default of `log` + `env_logger` for v5 specifically.
 - **Target-repo state:** single top-level `.loopr/` with `.loopr/taskstore/` (committed truth) and everything else transient (excluded via `.git/info/exclude`).
 - **Prompts:** handlebars-rust, `.pmt` files, themed layout under `.loopr/prompts/` populated from `include_dir!()`, partials for SSOT, **three-layer override resolution** (target → XDG user → baked-in). See "Prompts" section.

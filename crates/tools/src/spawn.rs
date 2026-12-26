@@ -13,6 +13,9 @@ use uuid::Uuid;
 /// `persist_base` and the inline copy truncated.
 pub const MAX_INLINE_OUTPUT: usize = 32_000;
 
+/// Starts the line that stands where the middle of a cut output was.
+pub const CUT_MARKER: &str = "... [truncated";
+
 /// Grace period between SIGTERM and SIGKILL during timeout escalation
 /// (used only by `KillStrategy::Pgid`).
 const KILL_GRACE_SECS: u64 = 5;
@@ -402,27 +405,50 @@ fn force_kill_group(child_pid: i32, strategy: KillStrategy) {
     }
 }
 
+/// Keep the first and the last half, with a marker between them: a long test
+/// run says at its end what failed.
 fn truncate_inline(s: &mut String, persist_path: Option<&Path>) {
     if s.len() <= MAX_INLINE_OUTPUT {
         return;
     }
-    // `String::truncate` panics when the cut index is not a UTF-8 char
-    // boundary. `MAX_INLINE_OUTPUT` is a round number, so a subprocess
-    // emitting >32 KB of multibyte output (cargo/test spew with unicode)
-    // would otherwise panic the spawn future. Floor to the nearest char
-    // boundary at or below the cap before truncating.
-    let mut cut = MAX_INLINE_OUTPUT;
-    while cut > 0 && !s.is_char_boundary(cut) {
-        cut -= 1;
+    let half = MAX_INLINE_OUTPUT / 2;
+    // A slice panics on an index inside a character.
+    let mut head = half;
+    while !s.is_char_boundary(head) {
+        head -= 1;
     }
-    s.truncate(cut);
-    if let Some(pos) = s.rfind('\n') {
-        s.truncate(pos);
+    let mut tail = s.len() - half;
+    while !s.is_char_boundary(tail) {
+        tail += 1;
     }
-    match persist_path {
-        Some(p) => s.push_str(&format!("\n... [truncated, full output at {}]", p.display())),
-        None => s.push_str("\n... [truncated]"),
+    // Cut between lines, unless that would give up most of a half.
+    if let Some(pos) = s[..head].rfind('\n')
+        && pos >= half / 2
+    {
+        head = pos + 1;
     }
+    let mut at_line_start = s[..tail].ends_with('\n');
+    if !at_line_start
+        && let Some(pos) = s[tail..].find('\n')
+        && pos < half / 2
+    {
+        tail += pos + 1;
+        at_line_start = true;
+    }
+    let saved = match persist_path {
+        Some(p) => format!(", full output at {}", p.display()),
+        None => String::new(),
+    };
+    // What is left of a line stays on the marker's line, so that a reader of
+    // lines does not take it for a whole one.
+    let after = if at_line_start { '\n' } else { ' ' };
+    let before = if s[..head].ends_with('\n') { "" } else { "\n" };
+    *s = format!(
+        "{}{before}{CUT_MARKER} {} bytes{saved}]{after}{}",
+        &s[..head],
+        tail - head,
+        &s[tail..]
+    );
 }
 
 fn persist_combined(content: &str, persist: &PersistConfig<'_>) -> Result<PathBuf, std::io::Error> {

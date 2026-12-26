@@ -5,7 +5,9 @@ The subprocess-execution and capability-exposure layer. Owns the `Tool` trait, b
 ## In scope
 
 - `Tool` trait with typed `Input` / `Output` / `Error` associated types
-- Built-in tool impls — first-gate set: `Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob`. Later additions per vision.md Deferred Enhancements.
+- Built-in tool impls: `Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob`, and `List`, `Tree`, `Find`. Later additions per vision.md Deferred Enhancements.
+- `list`, `tree` and `find` see a folder as `git ls-files -co --exclude-standard` does, read through the `Local` lane (`builtin/listing.rs`), so ignored files, `.git` and empty folders do not show up. `.loopr` and files that are gone from the disk are dropped. A `git` that failed is an error, never a short list. At most `MAX_ENTRIES` entries, with a count of the rest.
+- An output over `MAX_INLINE_OUTPUT` keeps its first and its last half, with a line that starts with `CUT_MARKER` between them. Whoever reads output line by line skips that line: what follows the marker on it is the end of a cut line.
 - Lane classification: `fn classify(tool_name: &str) -> Lane` (v4-verbatim pattern)
 - Lane policy: `LanePolicy` with slot limits, timeouts, sandbox-net flag
 - `LaneRouter`: enforces per-lane concurrency caps via tokio semaphores
@@ -53,9 +55,9 @@ Decide in the Stage 7 design doc (`docs/design/2026-04-21-tool-registry.md`). Us
 
 Each builtin's `execute()` opens a `tool.<name>` span at `debug` with `err`. Required scope fields, inherited by every event below:
 
-- `tool_name` — `read` / `write` / `edit` / `bash` / `grep` / `glob`. Mirrors `Tool::name()`.
+- `tool_name` — `read` / `write` / `edit` / `bash` / `grep` / `glob` / `list` / `tree` / `find`. Mirrors `Tool::name()`.
 - `lane` — `local` / `net` / `heavy`. For `bash`, recorded after tree-sitter classification (it's `Empty` at span open, filled when the lane is decided). For others, set at span open.
-- Tool-specific keys: `path` for read/write/edit, `pattern` for grep/glob, `command_chars` for bash. Heavy payloads (full command bytes, file contents) are summarized to length, never inlined per `rules/log.md`.
+- Tool-specific keys: `path` for read/write/edit/list/tree, `pattern` for grep/glob/find, `command_chars` for bash. Heavy payloads (full command bytes, file contents) are summarized to length, never inlined per `rules/log.md`.
 - `working_dir` on every tool span so a path-resolution error names the directory it was working from.
 
 The router's `spawn` opens `router.spawn` (`debug`, `err`) carrying `lane`, `working_dir`, `timeout_secs`, `sandbox`. The subprocess wrapper opens `spawn.process_group` (`debug`, `err`) carrying `timeout_secs`, `kill_strategy`, `invocation_id`.

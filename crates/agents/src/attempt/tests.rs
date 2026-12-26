@@ -533,3 +533,16 @@ async fn kept_attempt_says_when_files_out_of_scope_could_not_be_put_back() {
     assert_eq!(kept.left_out, ["gen.txt", "src/b.txt"]);
     assert!(kept.changed);
 }
+
+#[tokio::test]
+async fn trace_files_records_what_find_returns() {
+    let rig = Rig::new(&["src/"]);
+    let turns = vec![
+        Turn::Say(json!([tool("find", json!({ "pattern": "a.*", "path": "src" }))])),
+        Turn::Fail,
+    ];
+    let (_, lines) = rig.attempt(turns, ImplementerConfig::default()).await;
+    let turn = of_kind(&lines, "turn")[0];
+    assert_eq!(turn["data"]["matched"], json!(["src/a.txt"]));
+    assert_eq!(turn["data"]["matched_partial"], false);
+}

@@ -340,12 +340,15 @@ async fn long_output_truncates_and_persists_via_dispatch() {
 }
 
 #[test]
-fn all_schemas_has_exactly_six_with_distinct_names() {
+fn all_schemas_has_exactly_nine_with_distinct_names() {
     let schemas = all_schemas();
-    assert_eq!(schemas.len(), 6);
+    assert_eq!(schemas.len(), 9);
     let mut names: Vec<&str> = schemas.iter().map(|s| s.name).collect();
     names.sort();
-    assert_eq!(names, vec!["bash", "edit", "glob", "grep", "read", "write"]);
+    assert_eq!(
+        names,
+        vec!["bash", "edit", "find", "glob", "grep", "list", "read", "tree", "write"]
+    );
 }
 
 #[test]
