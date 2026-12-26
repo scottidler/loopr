@@ -18,7 +18,7 @@ pub trait WorkSpawner: Send + Sync + 'static {
     // ---------- Phase 2 stuck-state recovery surface ----------
     //
     // These methods support `reconcile_director`'s detection of
-    // crash-interrupted FSM states (Triaged-no-Reviewer, Accepted- or
+    // crash-interrupted FSM states (Proposed- or Triaged-no-Reviewer, Accepted- or
     // Integrating-no-Integrator, InProgress-no-Implementer, InReview with a
     // Bundle that has ended). The `list_running_*_ids`
     // helpers expose the daemon's per-task sidecar maps so the sweep
@@ -31,8 +31,8 @@ pub trait WorkSpawner: Send + Sync + 'static {
     // spawn helpers default to no-op. Production impls in `crates/loopr`
     // override all of them.
 
-    /// Re-spawn a Reviewer task for a Bundle stuck in `Triaged` status.
-    /// Production impl validates Bundle is currently Triaged; logs and
+    /// Re-spawn a Reviewer task for a Bundle stuck in `Proposed` or `Triaged`.
+    /// Production impl validates the status; logs and
     /// skips otherwise (re-running a Reviewer on already-Reviewed redoes
     /// work). Default no-op.
     fn spawn_reviewer(&self, _bundle_id: BundleId) {}

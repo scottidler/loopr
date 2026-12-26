@@ -20,6 +20,8 @@ use std::time::Duration;
 use llm::{LlmError, RetryableReason};
 use tracing::warn;
 
+use crate::shutdown::Shutdown;
+
 /// Total attempts (initial call + retries) before a persistent transient
 /// failure is surfaced to the caller.
 pub const RETRY_MAX_ATTEMPTS: u32 = 5;
@@ -88,11 +90,34 @@ impl RetryPolicy {
 /// The caller supplies the identical call each time (same prompt, same
 /// messages): retrying a transient 429/5xx/network blip is safe precisely
 /// because the inputs don't change.
-pub async fn with_llm_retry<T, F, Fut>(policy: &RetryPolicy, mut op: F) -> Result<T, LlmError>
+pub async fn with_llm_retry<T, F, Fut>(policy: &RetryPolicy, op: F) -> Result<T, LlmError>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, LlmError>>,
 {
+    retry(policy, std::future::pending(), op).await
+}
+
+/// [`with_llm_retry`] that makes no further call once `shutdown` is requested.
+/// It ends the wait between two calls, and the last error is surfaced.
+pub(crate) async fn with_llm_retry_until<T, F, Fut>(
+    shutdown: &Shutdown,
+    policy: &RetryPolicy,
+    op: F,
+) -> Result<T, LlmError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, LlmError>>,
+{
+    retry(policy, shutdown.wait(), op).await
+}
+
+async fn retry<T, F, Fut>(policy: &RetryPolicy, stop: impl Future<Output = ()>, mut op: F) -> Result<T, LlmError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, LlmError>>,
+{
+    let mut stop = std::pin::pin!(stop);
     let mut attempt: u32 = 1;
     loop {
         match op().await {
@@ -115,7 +140,15 @@ where
                     delay_ms = delay.as_millis() as u64,
                     "retryable LLM failure; backing off before retry"
                 );
-                tokio::time::sleep(delay).await;
+                tokio::select! {
+                    // First, so that a wait of zero does not win over it.
+                    biased;
+                    _ = &mut stop => {
+                        warn!(attempt, %reason, "shutdown requested; the call is not tried again");
+                        return Err(LlmError::Retryable { reason });
+                    }
+                    _ = tokio::time::sleep(delay) => {}
+                }
                 attempt = attempt.saturating_add(1);
             }
             Err(fatal) => return Err(fatal),

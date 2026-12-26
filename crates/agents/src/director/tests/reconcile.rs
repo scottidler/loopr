@@ -326,3 +326,30 @@ async fn reconcile_brings_back_an_integrating_bundle_without_an_integrator() {
         .expect("ok");
     assert!(spawner.spawn_integrator_calls.lock().unwrap().is_empty());
 }
+
+/// The Reviewer could not save its first write. While the Work is `InProgress`,
+/// the Implementer or its own recovery has the Bundle.
+#[tokio::test]
+async fn reconcile_brings_back_a_proposed_bundle_without_a_reviewer() {
+    let plan_id = PlanId::new();
+    for (work_status, age_ms, live, expected) in [
+        (WorkStatus::InReview, PAST_GRACE, false, true),
+        (WorkStatus::InReview, PAST_GRACE, true, false),
+        (WorkStatus::InReview, 0, false, false),
+        (WorkStatus::InProgress, PAST_GRACE, false, false),
+    ] {
+        let work = make_work(plan_id.clone(), "wk-1", work_status);
+        let bundle = aged_bundle(work.id.clone(), BundleStatus::Proposed, age_ms);
+        let spawner = Arc::new(RecordingSpawner::default());
+        if live {
+            spawner.live_reviewer_bundle_ids.lock().unwrap().push(bundle.id.clone());
+        }
+        let store = FakeStore::with(vec![work], vec![bundle.clone()]);
+        reconcile_director(&plan_id, &store, &spawner, 30_000)
+            .await
+            .expect("ok");
+        let calls = spawner.spawn_reviewer_calls.lock().unwrap();
+        let expected = if expected { vec![bundle.id] } else { Vec::new() };
+        assert_eq!(*calls, expected, "{work_status}, age {age_ms}, live: {live}");
+    }
+}

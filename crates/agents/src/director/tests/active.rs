@@ -117,3 +117,69 @@ async fn a_shutdown_during_a_call_ends_the_director_after_that_call() {
         assert_eq!(deps.llm.calls(), 1, "after {reply:?}");
     }
 }
+
+/// Every call fails with an error that is worth another try.
+struct RateLimited {
+    calls: Mutex<u32>,
+    retry_after: u64,
+    shutdown: Shutdown,
+    /// The shutdown comes in the first call, or in the wait after it.
+    in_the_call: bool,
+}
+
+impl LlmClient for RateLimited {
+    async fn complete_with_tool(
+        &self,
+        _system: &str,
+        _user: &str,
+        _tool: LlmToolSchema,
+        _model: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        panic!("the Director uses no tool")
+    }
+
+    async fn complete_free(
+        &self,
+        _system: &str,
+        _messages: &[Message],
+        _model: Option<&str>,
+    ) -> Result<(String, Usage), LlmError> {
+        *self.calls.lock().unwrap() += 1;
+        if self.in_the_call {
+            self.shutdown.request();
+        } else {
+            let shutdown = self.shutdown.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                shutdown.request();
+            });
+        }
+        let retry_after = Some(self.retry_after);
+        Err(LlmError::Retryable {
+            reason: llm::RetryableReason::RateLimited { retry_after },
+        })
+    }
+}
+
+/// The policy would allow four more calls, and here a wait of a minute.
+#[tokio::test]
+async fn a_shutdown_ends_the_retries_of_a_failed_call() {
+    for (in_the_call, retry_after) in [(true, 0), (false, 60)] {
+        let plan_id = PlanId::new();
+        let works = vec![make_work(plan_id.clone(), "wk-1", WorkStatus::Pending)];
+        let shutdown = Shutdown::default();
+        let llm = RateLimited {
+            calls: Mutex::new(0),
+            retry_after,
+            shutdown: shutdown.clone(),
+            in_the_call,
+        };
+        let spawner = Arc::new(RecordingSpawner::default());
+        let deps = make_deps(llm, FakeStore::with(works, vec![]), spawner, fast_config(), shutdown);
+
+        let run = tokio::time::timeout(std::time::Duration::from_secs(5), run_director(&plan_id, &deps));
+        run.await.expect("the Director hears the shutdown").expect("it ends Ok");
+
+        assert_eq!(*deps.llm.calls.lock().unwrap(), 1, "in the call: {in_the_call}");
+    }
+}

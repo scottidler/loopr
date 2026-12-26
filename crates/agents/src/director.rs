@@ -949,7 +949,17 @@ impl DirectorSession {
                 return Ok(DirectorIterOutcome::ShuttingDown);
             }
             let model = deps.config.model.as_str();
-            let (reply, _usage) = reply::call(&deps.llm, &assembled.system_prompt, &messages, model).await?;
+            let system = assembled.system_prompt.as_str();
+            let (reply, _usage) = match reply::call_until(&deps.shutdown, &deps.llm, system, &messages, model).await {
+                Ok(reply) => reply,
+                // Not an error to restart after.
+                Err(e) if deps.shutdown.requested() => {
+                    info!(plan_id = %plan_id, error = %e, "director: the last call failed during the shutdown");
+                    stage.output("shutting_down", &true);
+                    return Ok(DirectorIterOutcome::ShuttingDown);
+                }
+                Err(e) => return Err(e.into()),
+            };
             let parsed = match &reply {
                 Reply::Whole(raw) => parse_director_actions(raw).map(|parsed| (parsed, raw)),
                 Reply::CutOff { limit, .. } => Err(DirectorError::Parse(cut_off(*limit))),

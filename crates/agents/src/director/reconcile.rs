@@ -5,14 +5,14 @@
 
 use std::collections::HashSet;
 
-use domain::{BundleId, BundleStatus, PlanId, WorkId, WorkStatus, now_millis};
+use domain::{Bundle, BundleId, BundleStatus, PlanId, WorkId, WorkStatus, now_millis};
 use tracing::{instrument, warn};
 use worktree::newest_bundle;
 
 use super::{DirectorError, DirectorStore, WorkSpawner};
 
 /// Reconcile sweep. Promotes any `Integrated` Work to `Done`, recovers
-/// four deterministic stuck-state cases (Triaged-no-Reviewer, Accepted- or
+/// four deterministic stuck-state cases (Proposed- or Triaged-no-Reviewer, Accepted- or
 /// Integrating-no-Integrator, InProgress-no-Implementer, InReview with a Bundle
 /// that has ended), and reports whether the Plan has
 /// reached GoalComplete (every Work terminal AND at least one Done).
@@ -72,9 +72,19 @@ pub async fn reconcile_director<S: DirectorStore, P: WorkSpawner>(
     let now_ms = now_millis();
     let mut recovered: u32 = 0;
 
-    // 1. Triaged Bundle without live Reviewer -> spawn_reviewer.
+    // 1. Proposed or Triaged Bundle without live Reviewer -> spawn_reviewer. A
+    //    `Proposed` one is left behind when the Reviewer could not save its first
+    //    write. While its Work is `InProgress`, it belongs to the Implementer, or
+    //    to case 3.
+    let in_progress = |b: &Bundle| {
+        let mut own = works.iter().filter(|w| w.id == b.work_id);
+        own.any(|w| w.status == WorkStatus::InProgress)
+    };
     let live_reviewer_bundles: HashSet<BundleId> = spawner.list_running_reviewer_bundle_ids().into_iter().collect();
-    for b in bundles.iter().filter(|b| b.status == BundleStatus::Triaged) {
+    for b in bundles.iter().filter(|b| match b.status {
+        BundleStatus::Proposed => !in_progress(b),
+        status => status == BundleStatus::Triaged,
+    }) {
         let age_ms = now_ms - b.updated_at;
         if age_ms < grace_ms {
             continue;
@@ -83,7 +93,8 @@ pub async fn reconcile_director<S: DirectorStore, P: WorkSpawner>(
             warn!(
                 bundle_id = %b.id,
                 age_ms,
-                "reconcile: Triaged Bundle with no live Reviewer; re-spawning"
+                bundle_status = %b.status,
+                "reconcile: Bundle with no live Reviewer; re-spawning"
             );
             spawner.spawn_reviewer(b.id.clone());
             recovered += 1;

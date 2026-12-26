@@ -206,7 +206,7 @@ Per-area contract tests in `tests/agents_visibility.rs`, `tests/reviewer_ac_visi
 ## A Plan that is not active, and a shutdown
 
 - The Director reads the Plan's status before each pass (`director/active.rs`), and again when a reply came. On a Plan that is not active it carries out nothing and `run_director` returns `Ok`. The notes of the operator stay unread then. A status that cannot be read is an error, never "active".
-- `Shutdown` (`shutdown.rs`) is the flag and the wake-up of the daemon in one. `notify_waiters` wakes only who waits at that moment, so `requested()` is read before each model call, and `wait()` reads the flag before it sleeps. Never wait on the bare `Notify`. A test ends a run with `Shutdown::request`, as the daemon does.
+- `Shutdown` (`shutdown.rs`) is the flag and the wake-up of the daemon in one. `notify_waiters` wakes only who waits at that moment, so `requested()` is read before each model call, and `wait()` reads the flag before it sleeps. The Director calls the model through `reply::call_until`, so a failed call is not tried again either. The Implementer and the Reviewer use `reply::call` and finish within their drain. Never wait on the bare `Notify`. A test ends a run with `Shutdown::request`, as the daemon does.
 
 ## Passes of the Director without a call
 

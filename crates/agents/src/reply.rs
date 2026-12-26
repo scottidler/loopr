@@ -4,7 +4,8 @@
 
 use llm::{LlmClient, LlmError, Message, MessageContent, MessageRole, Usage};
 
-use crate::retry::{RetryPolicy, with_llm_retry};
+use crate::retry::{RetryPolicy, with_llm_retry, with_llm_retry_until};
+use crate::shutdown::Shutdown;
 
 pub(crate) enum Reply {
     Whole(String),
@@ -15,7 +16,9 @@ pub(crate) enum Reply {
     },
 }
 
-/// Send `messages`, with the retries for passing errors.
+/// Send `messages`, with the retries for passing errors. A shutdown does not end
+/// them: the Implementer and the Reviewer get the time of their drain to finish,
+/// and an error would be saved as the reason why their attempt failed.
 pub(crate) async fn call<L: LlmClient>(
     llm: &L,
     system: &str,
@@ -26,6 +29,26 @@ pub(crate) async fn call<L: LlmClient>(
         llm.complete_free(system, messages, Some(model))
     })
     .await;
+    reply_of(sent)
+}
+
+/// [`call`] that is not tried again once `shutdown` is requested. For the
+/// Director, whose pass can be dropped without a trace.
+pub(crate) async fn call_until<L: LlmClient>(
+    shutdown: &Shutdown,
+    llm: &L,
+    system: &str,
+    messages: &[Message],
+    model: &str,
+) -> Result<(Reply, Usage), LlmError> {
+    let sent = with_llm_retry_until(shutdown, &RetryPolicy::default(), || {
+        llm.complete_free(system, messages, Some(model))
+    })
+    .await;
+    reply_of(sent)
+}
+
+fn reply_of(sent: Result<(String, Usage), LlmError>) -> Result<(Reply, Usage), LlmError> {
     match sent {
         Ok((text, usage)) => Ok((Reply::Whole(text), usage)),
         Err(LlmError::Truncated { text, limit, usage }) => Ok((Reply::CutOff { text, limit }, usage)),
