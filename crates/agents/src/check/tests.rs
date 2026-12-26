@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use llm::CallContext;
+use telemetry::Trace;
 use tempfile::TempDir;
 use tools::{LaneRouter, SandboxMode, ToolsConfig};
 
@@ -90,4 +92,25 @@ async fn timed_out_command_is_environment_error_not_red() {
         .as_deref()
         .expect("timeout must surface as an environment error");
     assert!(detail.contains("timed out"), "detail must name the timeout: {detail}");
+}
+
+#[tokio::test]
+async fn only_a_traced_run_writes_check_lines() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("trace.jsonl");
+    let context = CallContext {
+        trace: Some(Arc::new(Trace::new(&path))),
+        ..CallContext::default()
+    };
+    let r = runner();
+    let commands = ["true".to_string(), "false".to_string()];
+    CallContext::scope(context.clone(), async {
+        let out = r.run_untraced(dir.path(), &commands).await;
+        assert_eq!(out.iter().map(|o| o.exit_code).collect::<Vec<_>>(), [0, 1]);
+    })
+    .await;
+    assert!(!path.exists(), "no line for a run on broken code");
+    CallContext::scope(context, r.run(dir.path(), &commands)).await;
+    let lines = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(lines.matches(r#""kind":"check""#).count(), 2, "{lines}");
 }

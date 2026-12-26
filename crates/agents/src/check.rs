@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -84,6 +84,17 @@ pub trait CheckRunner: Send + Sync {
         checkout_path: &'a Path,
         commands: &'a [String],
     ) -> Pin<Box<dyn Future<Output = Vec<CheckOutcome>> + Send + 'a>>;
+
+    /// `run` without the `check` lines of the trace, for a run on broken code:
+    /// a nonzero exit is wanted there, and the caller writes its own line. A
+    /// runner that writes to the trace overrides it.
+    fn run_untraced<'a>(
+        &'a self,
+        checkout_path: &'a Path,
+        commands: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Vec<CheckOutcome>> + Send + 'a>> {
+        self.run(checkout_path, commands)
+    }
 }
 
 /// Production `CheckRunner`: shells each command through the tools crate's
@@ -106,34 +117,46 @@ impl CheckRunner for ProductionCheckRunner {
         checkout_path: &'a Path,
         commands: &'a [String],
     ) -> Pin<Box<dyn Future<Output = Vec<CheckOutcome>> + Send + 'a>> {
-        Box::pin(async move {
-            let mut outcomes = Vec::with_capacity(commands.len());
-            for command in commands {
-                let outcome = self.run_one(checkout_path, command).await;
-                record(&outcome);
-                outcomes.push(outcome);
-            }
-            outcomes
-        })
+        Box::pin(self.run_all(checkout_path, commands, record))
+    }
+
+    fn run_untraced<'a>(
+        &'a self,
+        checkout_path: &'a Path,
+        commands: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Vec<CheckOutcome>> + Send + 'a>> {
+        Box::pin(self.run_all(checkout_path, commands, |_| {}))
     }
 }
 
 /// Write one check to the trace, as soon as it ended: a later one can hang.
 fn record(outcome: &CheckOutcome) {
-    CallContext::current().record(
-        CHECK_KIND,
-        json!({
-            "command": outcome.command,
-            "exit_code": outcome.exit_code,
-            "duration_ms": outcome.duration_ms,
-            "output": outcome.combined_output,
-            "output_file": outcome.persisted_output_path.as_ref().map(|p| p.display().to_string()),
-            "environment_error": outcome.environment_error,
-        }),
-    );
+    CallContext::current().record(CHECK_KIND, trace_data(outcome));
+}
+
+/// What a trace line says about one check.
+pub(crate) fn trace_data(outcome: &CheckOutcome) -> Value {
+    json!({
+        "command": outcome.command,
+        "exit_code": outcome.exit_code,
+        "duration_ms": outcome.duration_ms,
+        "output": outcome.combined_output,
+        "output_file": outcome.persisted_output_path.as_ref().map(|p| p.display().to_string()),
+        "environment_error": outcome.environment_error,
+    })
 }
 
 impl ProductionCheckRunner {
+    async fn run_all(&self, checkout_path: &Path, commands: &[String], done: fn(&CheckOutcome)) -> Vec<CheckOutcome> {
+        let mut outcomes = Vec::with_capacity(commands.len());
+        for command in commands {
+            let outcome = self.run_one(checkout_path, command).await;
+            done(&outcome);
+            outcomes.push(outcome);
+        }
+        outcomes
+    }
+
     async fn run_one(&self, checkout_path: &Path, command: &str) -> CheckOutcome {
         debug!(command = %command, checkout = %checkout_path.display(), "check: running");
 

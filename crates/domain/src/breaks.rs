@@ -31,6 +31,11 @@ pub struct BreakResult {
     /// code that it removes does nothing. Only a `Weak` one has it.
     #[serde(default)]
     pub withdrawn: Option<String>,
+    /// Whether this break turned the accept into `ChangeRequested`. A `Weak`
+    /// one does not when it was withdrawn, or was green for the first time in
+    /// the last attempt.
+    #[serde(default)]
+    pub blocking: bool,
     /// Empty when nothing ran.
     #[serde(default)]
     pub checks: Vec<BreakCheck>,

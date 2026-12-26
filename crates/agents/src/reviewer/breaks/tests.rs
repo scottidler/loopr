@@ -5,16 +5,18 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Command;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use llm::CallContext;
+use telemetry::Trace;
 use tempfile::TempDir;
 use tokio::sync::Notify;
 
 use super::applied::{Applied, store};
 use super::{Break, Breaks, BreaksError, Limits, Outcome, Trial, Unclear, edit, restore_leftover};
-use crate::check::{CheckOutcome, CheckRunner};
+use crate::check::{CheckOutcome, CheckRunner, ProductionCheckRunner};
 
 mod refused;
 
@@ -558,4 +560,52 @@ async fn a_changed_tracked_file_stops_the_step_and_is_named() {
         matches!(&error, BreaksError::FilesChanged(files) if files == &["README.md"]),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn every_run_of_a_break_writes_one_break_line_and_no_check_line() {
+    let mut repo = Repo::new();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("trace.jsonl");
+    let context = CallContext {
+        trace: Some(Arc::new(Trace::new(&path))),
+        ..CallContext::default()
+    };
+    let router = Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap());
+    let real = ProductionCheckRunner::new(router, None);
+    let mut refused = a_break();
+    refused.old = "nothing like it".to_string();
+    CallContext::scope(context, async {
+        repo.commands = vec!["true".to_string()];
+        repo.run(&real, &a_break()).await.unwrap();
+        repo.commands = vec!["false".to_string()];
+        repo.run(&real, &a_break()).await.unwrap();
+        repo.run(&real, &refused).await.unwrap();
+    })
+    .await;
+    let lines: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let kinds: Vec<&str> = lines.iter().map(|line| line["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["break", "break"], "a refused edit ran nothing");
+    let data = &lines[0]["data"];
+    assert_eq!(
+        (
+            &data["outcome"],
+            &data["test"],
+            &data["file"],
+            &data["checks"][0]["exit_code"]
+        ),
+        (
+            &"weak".into(),
+            &"hidden_is_skipped".into(),
+            &"src/walk.rs".into(),
+            &0.into()
+        )
+    );
+    assert_eq!(lines[1]["data"]["outcome"], "unclear");
+    assert!(lines[1]["data"]["reason"].as_str().unwrap().contains("a check failed"));
+    assert_eq!(lines[1]["data"]["checks"][0]["exit_code"], 1);
 }

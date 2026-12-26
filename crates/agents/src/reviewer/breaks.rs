@@ -19,6 +19,7 @@
 //! - `applied.rs` writes the edit and undoes it, also after a kill.
 //! - `naming.rs` finds a failed test in the output of a check.
 //! - `paths.rs` tells tests, manifests and code apart by their path.
+//! - `trace.rs` writes the `break` line of a run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -48,6 +49,7 @@ mod round;
 mod rules;
 mod shown;
 mod source;
+mod trace;
 
 pub use added::{NewTest, NewTests, new_tests};
 pub use applied::restore_leftover;
@@ -227,16 +229,12 @@ impl<'a> Breaks<'a> {
 
         let started = Instant::now();
         let applied = Applied::write(&self.store, &self.commit, &brk.file, edit)?;
-        let checks = tokio::time::timeout(self.time_left, self.runner.run(self.checkout, self.commands)).await;
-        applied.restore().map_err(|source| BreaksError::NotRestored {
-            file: brk.file.clone(),
-            source,
-        })?;
+        let run = self.runner.run_untraced(self.checkout, self.commands);
+        let checks = tokio::time::timeout(self.time_left, run).await;
+        let restored = applied.restore();
         let took = started.elapsed();
         self.time_left = self.time_left.saturating_sub(took);
         self.slowest = self.slowest.max(took);
-        self.unchanged().await?;
-
         let trial = match checks {
             Ok(checks) => Trial {
                 outcome: judge(&brk.test, &checks, self.commands.len()),
@@ -244,6 +242,13 @@ impl<'a> Breaks<'a> {
             },
             Err(_) => Trial::unclear(Unclear::OutOfTime),
         };
+        // Before anything that can stop the step, so that every run has its line.
+        trace::record(brk, &trial, took);
+        restored.map_err(|source| BreaksError::NotRestored {
+            file: brk.file.clone(),
+            source,
+        })?;
+        self.unchanged().await?;
         info!(outcome = ?trial.outcome, "reviewer: break done");
         Ok(trial)
     }

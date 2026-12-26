@@ -10,6 +10,10 @@ Typed wire protocol between the daemon and its clients (short-lived CLI dispatch
 - Serde derives, versioning, and forward/backward compat rules
 - Round-trip tests: message to bytes to message, byte stability
 
+## What a record.get returns
+
+`RecordResult` holds the whole record, except for a Bundle: that is `ShownBundle`, the Bundle with its `last_review`.
+
 ## Out of scope
 
 - Async I/O, socket acceptance, connection lifecycle. Those live in whoever consumes `ipc` (today that's `loopr`; later, possibly a `daemon` crate if the reactive loop grows enough to deserve one).

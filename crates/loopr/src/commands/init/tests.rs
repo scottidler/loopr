@@ -238,3 +238,15 @@ fn implementer_numbers_are_in_the_template_with_their_defaults() {
         assert!(super::CONFIG_TEMPLATE.contains(&line), "missing: {line}");
     }
 }
+
+#[test]
+fn reviewer_break_limits_are_in_the_template_with_their_defaults() {
+    let defaults = agents::AgentsConfig::default().reviewer;
+    for line in [
+        format!("#       breaks-max: {}\n", defaults.breaks_max),
+        format!("#       breaks-timeout-secs: {}\n", defaults.breaks_timeout_secs),
+    ] {
+        assert!(super::CONFIG_TEMPLATE.contains(&line), "missing: {line}");
+    }
+    assert!(super::CONFIG_TEMPLATE.contains("0 is refused at startup"));
+}

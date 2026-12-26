@@ -28,6 +28,7 @@ fn known(number: usize, status: RuleStatus, outcome: Option<BreakOutcome>) -> Ru
         outcome,
         reason: None,
         withdrawn: None,
+        blocking: false,
         checks: Vec::new(),
         output_tail: String::new(),
     });

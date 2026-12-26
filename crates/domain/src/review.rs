@@ -110,6 +110,11 @@ pub struct Review {
 }
 
 impl Review {
+    /// The newest of the reviews of one Bundle.
+    pub fn last_of(reviews: &[Review]) -> Option<&Review> {
+        reviews.iter().max_by_key(|review| (review.round, review.created_at))
+    }
+
     /// Construct a fresh `Review`: fresh `ReviewId`, `created_at ==
     /// updated_at == now`, and an **empty `criteria` Vec** (Phase 8 defines
     /// the writers; see the field docstring). Phase 11's `run_reviewer` is

@@ -13,7 +13,9 @@
 //! stale summary is a debug-time inconvenience, not a run-stopping error.
 
 pub mod bundle;
+mod markdown;
 pub mod plan;
+mod review;
 pub mod work;
 
 pub use bundle::{render_bundle, write_bundle};

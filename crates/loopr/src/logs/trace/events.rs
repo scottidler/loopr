@@ -150,6 +150,39 @@ pub(super) fn check(data: &Value) -> String {
     }
 }
 
+/// One run of the checks on code that was broken on purpose. A failed check is
+/// what a good test gives here, so only a weak test is in capital letters.
+pub(super) fn broken(data: &Value) -> (String, Vec<String>) {
+    let test = text_of(&data["test"]);
+    let file = text_of(&data["file"]);
+    let took = data["duration_ms"].as_u64().map(seconds).unwrap_or_default();
+    let what = match data["outcome"].as_str() {
+        Some("caught") => format!("break of `{file}`: `{test}` failed, as wanted  ({took})"),
+        Some("weak") => format!("break of `{file}`: WEAK TEST `{test}`, every check passed  ({took})"),
+        _ => format!(
+            "break of `{file}`: unclear for `{test}`: {}  ({took})",
+            text_of(&data["reason"])
+        ),
+    };
+    let checks = data["checks"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let under = checks
+        .iter()
+        .map(|check| {
+            let command = text_of(&check["command"]);
+            let end = match (check["environment_error"].is_null(), check["exit_code"].as_i64()) {
+                (false, _) => format!("no verdict: {}", text_of(&check["environment_error"])),
+                (true, Some(code)) => format!("exit {code}"),
+                (true, None) => "exit unknown".to_string(),
+            };
+            let file = check["output_file"]
+                .as_str()
+                .map_or_else(String::new, |f| format!(", whole output in {f}"));
+            format!("`{command}`: {end}{file}")
+        })
+        .collect();
+    (what, under)
+}
+
 /// One action of the implementer.
 pub(super) fn tool(data: &Value) -> String {
     let action = &data["action"];

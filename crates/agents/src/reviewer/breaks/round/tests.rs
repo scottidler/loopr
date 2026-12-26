@@ -24,6 +24,7 @@ fn stored(test: &str, old: &str, outcome: BreakOutcome) -> BreakResult {
         outcome,
         reason: None,
         withdrawn: None,
+        blocking: false,
         checks: Vec::new(),
         output_tail: String::new(),
     }

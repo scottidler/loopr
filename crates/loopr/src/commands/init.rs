@@ -199,8 +199,19 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #       max-result-chars: 50000
 #       max-round-chars: 100000
 #       compact-at-tokens: 150000
+#   After an accept, the reviewer breaks each new test: one edit removes the
+#   behaviour the test is about, `reviewer.check-commands` run again, and a
+#   test that stays green sends the Work back. Without check commands no break
+#   runs. `breaks-max` is the number of breaks of one review, and
+#   `breaks-timeout-secs` the time the checks may run for all of them together.
+#   What is over a limit is recorded as unclear and does not block. Both must
+#   be at least 1: 0 is refused at startup, because a model call would ask for
+#   breaks that never run.
+#
 #     reviewer:
 #       model: advisor
+#       breaks-max: 40
+#       breaks-timeout-secs: 1800
 #
 # budgets:
 #   `max-concurrent-implementers` (Phase 15) bounds how many Works may run

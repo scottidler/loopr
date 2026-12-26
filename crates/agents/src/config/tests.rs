@@ -109,3 +109,24 @@ fn numbers_of_the_tool_loop_come_from_the_kebab_case_keys() {
     assert_eq!(defaults.result_limits(), limits);
     assert_eq!((defaults.max_iterations, defaults.compact_at_tokens), (100, 150_000));
 }
+
+#[test]
+fn the_break_limits_are_the_configured_ones() {
+    let defaults = ReviewerConfig::default().break_limits();
+    assert_eq!((defaults.max, defaults.timeout.as_secs()), (40, 1800));
+    let config: ReviewerConfig = serde_yaml::from_str("breaks-max: 7\nbreaks-timeout-secs: 90\n").unwrap();
+    let limits = config.break_limits();
+    assert_eq!((limits.max, limits.timeout.as_secs()), (7, 90));
+    config.validate().expect("both are over zero");
+}
+
+#[test]
+fn a_break_limit_of_zero_is_refused_by_its_key() {
+    for (yaml, key) in [
+        ("breaks-max: 0\n", "breaks-max"),
+        ("breaks-timeout-secs: 0\n", "breaks-timeout-secs"),
+    ] {
+        let config: ReviewerConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.validate(), Err(ConfigError::ZeroBreakLimit { key }));
+    }
+}

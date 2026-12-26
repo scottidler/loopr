@@ -13,7 +13,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use domain::{Bundle, BundleId, BundleStatus, Plan, PlanId, PlanStatus, Tick, TickId, Work, WorkId, WorkStatus};
+use domain::{
+    Bundle, BundleId, BundleStatus, Plan, PlanId, PlanStatus, Review, Tick, TickId, Work, WorkId, WorkStatus,
+};
 
 /// Discriminator for `record.list` requests. The wire form is kebab-case
 /// (e.g. `"plan"`, `"work"`), not PascalCase.
@@ -153,6 +155,15 @@ pub enum RecordsResult {
 pub enum RecordResult {
     Plan(Plan),
     Work(Work),
-    Bundle(Bundle),
+    Bundle(ShownBundle),
     Tick(Tick),
+}
+
+/// A Bundle with what was last said about it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShownBundle {
+    pub bundle: Bundle,
+    /// `None` when no review of this Bundle was saved.
+    pub last_review: Option<Box<Review>>,
 }

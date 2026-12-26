@@ -237,7 +237,11 @@ where
             .await?;
         bundle.updated_at = persisted;
         let bundle_for_summary = bundle;
-        if let Err(e) = summary::write_bundle(&self.target, &bundle_for_summary) {
+        // The Review is saved before the transition that it causes.
+        let reviews = self.store.reviews().list_by_bundle(&bundle_for_summary.id).await;
+        let reviews = reviews.map_err(|e| e.to_string());
+        let last_review = reviews.as_deref().map(Review::last_of).map_err(String::as_str);
+        if let Err(e) = summary::write_bundle(&self.target, &bundle_for_summary, last_review) {
             warn!(
                 bundle_id = %bundle_for_summary.id,
                 error = %e,

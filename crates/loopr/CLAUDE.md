@@ -152,6 +152,13 @@ The newest Bundle (highest attempt number in `branch_name`):
 
 `daemon/context/completion.rs:finish_done_work` reaps the worktree, starts the dependents and completes the Plan. The integrator, the Director's `override_work` and the operator's `work.override` can all write `Integrated -> Done`. The one whose write persists must call it; a writer that gets `Stale` must not.
 
+## What a person sees of a review
+
+- `loopr show <bundle-id>` answers with `ipc::ShownBundle`: the Bundle and its last Review. When the reviews cannot be read, the request fails.
+- `summary.md` of a Bundle has the same Review (`summary/review.rs`): the breaks that blocked and those that did not, the status of each goal and non-goal, and the notes. `SummaryFanout` reads it when it writes the Bundle, and a Review is saved before the transition that it causes. A failed read is written as such, never left out.
+- **What a model or a check wrote is data.** It goes into a Bundle summary only through `summary/markdown.rs` or a fence of `context::dynamic_fence`, so that it opens no heading and closes no fence. The summaries of a Plan and of a Work do not do this yet.
+- `loopr logs trace` shows a `break` line as what it is: a failed check is wanted there, and only a weak test is in capital letters.
+
 ## Where a review's checks run
 
 `daemon/context/checkout.rs`. With checks configured: the Work's warm implementer worktree, else an ephemeral detached worktree at the Bundle's `head_commit` (its branch for a no-op Bundle). When neither can be had, the result is `ReviewerError::CheckEnvironment`: the Bundle is superseded and the Work goes `Blocked` with no Review, never a run against the target repo. With no check configured, nothing is executed and the target is returned.
@@ -201,7 +208,7 @@ Each daemon process writes `trace.jsonl` into its run directory: every model cal
 
 Per-record markdown digests live under `<target>/.loopr/records/<kind>/<id>/summary.md`. The renderers in `crates/loopr/src/summary/` are pure (input record + extra context = `String`); the writers atomic (write-to-temp + rename). Renderers covered: `render_bundle`, `render_work`, `render_plan(plan, &[Work])`. Each has a unit test asserting required sections + post-write file existence.
 
-Best-effort `write_<kind>_summary_best_effort` helpers in `crates/loopr/src/daemon/context.rs` log a `warn!` on failure and return; FSM transitions never propagate a summary error.
+A failed write logs a `warn!` in `SummaryFanout`; FSM transitions never propagate a summary error.
 
 **Wiring status:** `WorkUpdateSink` and `PlanUpdateSink` ship alongside `BundleUpdateSink`. The `SummaryFanout<S>` decorator (in `crates/loopr/src/daemon/summary_fanout.rs`) implements all three sink traits and writes the matching `summary.md` after every successful inner update. Per option (c-extended) the Work-update path also re-renders the parent Plan summary so child-Work transitions are reflected without waiting on a Plan-level FSM change. `DaemonContext` constructs the fanout in `new()` and threads `&*self.summary_fanout` into every `transition_and_persist_*` call site plus the `IntegratorDeps::bundle_sink` and `ReviewerDeps::store` injections.
 

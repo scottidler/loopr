@@ -133,6 +133,7 @@ fn breaks_survive_a_round_trip() {
         outcome: BreakOutcome::Weak,
         reason: None,
         withdrawn: Some("the loop above it skips them too".to_string()),
+        blocking: false,
         checks: vec![BreakCheck {
             command: "cargo test".to_string(),
             exit_code: Some(0),
@@ -168,6 +169,23 @@ fn a_break_from_before_the_withdrawal_loads() {
     let row = r#"{"test":"skips","behaviour":"b","file":"f","old":"o","new":"n","outcome":"weak"}"#;
     let brk: BreakResult = serde_json::from_str(row).unwrap();
     assert_eq!((brk.outcome, brk.withdrawn), (BreakOutcome::Weak, None));
+}
+
+#[test]
+fn a_break_from_before_it_could_say_that_it_blocked_loads() {
+    let row = r#"{"test":"skips","behaviour":"b","file":"f","old":"o","new":"n","outcome":"weak","withdrawn":null}"#;
+    let brk: BreakResult = serde_json::from_str(row).unwrap();
+    assert!(!brk.blocking);
+}
+
+#[test]
+fn the_last_review_is_that_of_the_highest_round() {
+    let mut second = sample();
+    second.round = 2;
+    second.created_at = 1;
+    let reviews = [second, sample()];
+    assert_eq!(Review::last_of(&reviews).map(|review| review.round), Some(2));
+    assert_eq!(Review::last_of(&[]), None);
 }
 
 // ---------------------------------------------------------------------------

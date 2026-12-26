@@ -109,6 +109,9 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 - **Tests get the limits before the rules:** an edit for a rule runs only while `has_room_beside` leaves room for the tests that are still open, and what waited runs at the end.
 - The next review keeps `not_testable` and an edit that is still caught, and asks about every other rule again.
 - The runs of the breaks are no `CheckRun` records, because `decide_accept` reads a red one as a failure.
+- `BreakResult.blocking` is set where the verdict is decided (`challenge.rs`). A reader of a Review takes it from there: the outcome alone does not say it, and the last attempt is not stored.
+- **The limits** are `reviewer.breaks-max` and `reviewer.breaks-timeout-secs`, read by `ReviewerConfig::break_limits`. `ReviewerConfig::validate` refuses 0, and the daemon calls it at its start. To run no break, leave `check-commands` empty.
+- **The trace** has one `break` line per run (`breaks/trace.rs`), with its checks. The runner writes no `check` line for them: `Breaks` calls `CheckRunner::run_untraced`, so a failed `check` line always means a red check. A `CheckRunner` that writes to the trace has to override it. A run that is dropped with its task leaves no line, and one that the time limit stops has no checks on it.
 
 - **Order of a review:** `restore_leftover` before the checks, the checks, then `Breaks::begin`, which refuses a checkout with a leftover, then the verdict, then `run` once per break. An error of `begin` counts only when there is something to break. A `BreaksError` says that the checkout cannot be trusted: no break counts and the Work is blocked.
 - **`Weak` is the one outcome that blocks,** so `judge` gives it for exit codes alone: every configured check ran and exited 0. Anything unknown is `Unclear`.

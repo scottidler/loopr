@@ -209,6 +209,7 @@ async fn every_test_with_an_answer_is_settled_in_one_call() {
         outcome: CAUGHT,
         reason: None,
         withdrawn: None,
+        blocking: false,
         checks: vec![BreakCheck {
             command: "cargo test".to_string(),
             exit_code: Some(101),

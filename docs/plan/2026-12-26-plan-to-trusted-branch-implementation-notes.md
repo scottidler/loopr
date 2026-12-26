@@ -2700,3 +2700,231 @@ This section holds the fixes of the Part 1 audit. The audit read the code and ra
   }
 ]
 ```
+
+## Phase 7: Show the breaks to me
+### Design decisions
+- `loopr show <bundle-id>` answers with `ipc::ShownBundle { bundle, last_review }` (`ipc/src/records.rs`, `loopr/src/transport/handler.rs`). The last Review is that of the highest round of this Bundle (`Review::last_of`), which the summary uses too. Reviews that cannot be read fail the request.
+- `summary.md` of a Bundle renders that Review (`loopr/src/summary/review.rs`): a count of what blocked and what did not, `Blocked` first and also when it holds nothing, then the green breaks that did not block with the reason, the unclear ones, the caught ones, the goals and non-goals, and the notes. `SummaryFanout` reads the Review when it writes the Bundle.
+- `BreakResult.blocking` is a new field, set in `reviewer/challenge.rs` where the verdict is decided. The stored outcome alone cannot say it: a first green break in the last attempt is `Weak` and does not block, and the Review does not say which attempt was the last.
+- `summary/markdown.rs` puts the text of a model or a check into a Bundle summary: prose is escaped, names are code spans, edits are fenced and split at every line ending. Claims, paths, the noop reason and the verification of the same file go through it too, because they were written raw.
+- A run on broken code goes through `CheckRunner::run_untraced`, so it writes no `check` line, and `Breaks::run` writes one `break` line with the checks (`reviewer/breaks/trace.rs`). The line is written before anything that can stop the step. `loopr watch` reads daemon events and no trace line, so only `logs/trace.rs` had to learn the new kind.
+- The keys are `agents.reviewer.breaks-max` and `breaks-timeout-secs`. 0 is refused when the daemon starts (`ReviewerConfig::validate`): the reviewer would be asked, and paid, for breaks that never run. `check-commands: []` is the way to run no break.
+- The size limit of `record.get` counts the Review with the Bundle. It is not split off.
+### Deviations
+- `Review.breaks` entries have the field `blocking`, which "Records" does not list: the reason is above.
+- The `Verification` and `Noop Reason` sections of a Bundle summary are fenced now. The test that pinned the raw noop reason, `noop_reason_renders_section`, expects the fence.
+- A sentence of `crates/loopr/CLAUDE.md` about summary helpers in `daemon/context.rs` that do not exist is corrected.
+### Tradeoffs
+- One `break` line with its checks vs a `check` line per command with a mark: a reader that selects `check` lines sees red checks only, without a change of its own. The price: a run that the time limit stops has no output of the checks that had ended, and a run that is dropped at a shutdown has no line.
+- A trait method with a default for the untraced run vs a flag on `run`: the fake runners of the tests stay as they are.
+- A lost behaviour is listed under `Blocked` with its old edit and the reason, like a weak test.
+### Open questions
+- The summaries of a Plan and of a Work write the text of a model raw. The plan asks nothing about them, and they were not changed.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "an old break without the field does not load",
+    "file": "crates/domain/src/breaks.rs",
+    "old": "    #[serde(default)]\n    pub blocking: bool,",
+    "new": "    pub blocking: bool,",
+    "run": "cargo test -p domain --lib review",
+    "tests": [
+      "a_break_from_before_it_could_say_that_it_blocked_loads"
+    ]
+  },
+  {
+    "break": "the last review is the newest by time, not by round",
+    "file": "crates/domain/src/review.rs",
+    "old": "(review.round, review.created_at)",
+    "new": "(review.created_at, review.round)",
+    "run": "cargo test -p domain --lib review",
+    "tests": [
+      "the_last_review_is_that_of_the_highest_round"
+    ]
+  },
+  {
+    "break": "the review is not sent over the socket",
+    "file": "crates/ipc/src/records.rs",
+    "old": "    pub last_review: Option<Box<Review>>,",
+    "new": "    #[serde(skip)]\n    pub last_review: Option<Box<Review>>,",
+    "run": "cargo test -p ipc --lib",
+    "tests": [
+      "record_result_bundle_carries_its_last_review"
+    ]
+  },
+  {
+    "break": "a green break counts as blocking in the last attempt",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "result.blocking = blocks(*ruling);",
+    "new": "result.blocking = *ruling != Ruling::Stands;",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "the_review_says_which_of_its_breaks_blocked"
+    ]
+  },
+  {
+    "break": "the runs on broken code write check lines",
+    "file": "crates/agents/src/check.rs",
+    "old": "Box::pin(self.run_all(checkout_path, commands, |_| {}))",
+    "new": "Box::pin(self.run_all(checkout_path, commands, record))",
+    "run": "cargo test -p agents --lib -- only_a_traced_run every_run_of_a_break",
+    "tests": [
+      "only_a_traced_run_writes_check_lines",
+      "every_run_of_a_break_writes_one_break_line_and_no_check_line"
+    ]
+  },
+  {
+    "break": "a run of a break writes no line",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "        trace::record(brk, &trial, took);\n",
+    "new": "",
+    "run": "cargo test -p loopr --test weak_tests a_review_shows",
+    "tests": [
+      "a_review_shows_every_outcome_in_the_summary_the_trace_and_loopr_show"
+    ]
+  },
+  {
+    "break": "the configured number of breaks is not read",
+    "file": "crates/agents/src/config.rs",
+    "old": "max: self.breaks_max,",
+    "new": "max: 40,",
+    "run": "cargo test -p agents --lib config::",
+    "tests": [
+      "the_break_limits_are_the_configured_ones"
+    ]
+  },
+  {
+    "break": "a limit of zero is taken",
+    "file": "crates/agents/src/config.rs",
+    "old": "return Err(ConfigError::ZeroBreakLimit { key });",
+    "new": "let _ = key;",
+    "run": "cargo test -p agents --lib config::",
+    "tests": [
+      "a_break_limit_of_zero_is_refused_by_its_key"
+    ]
+  },
+  {
+    "break": "the daemon does not check the reviewer config",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "    reviewer_config\n        .validate()\n        .map_err(|e| LooprError::DaemonStartup(format!(\"agents.reviewer config: {e}\")))?;\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib build_context_rejects_a_zero",
+    "tests": [
+      "build_context_rejects_a_zero_break_limit"
+    ]
+  },
+  {
+    "break": "the template names another default",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "#       breaks-max: 40",
+    "new": "#       breaks-max: 4",
+    "run": "cargo test -p loopr --lib reviewer_break_limits",
+    "tests": [
+      "reviewer_break_limits_are_in_the_template_with_their_defaults"
+    ]
+  },
+  {
+    "break": "the trace viewer does not know break lines",
+    "file": "crates/loopr/src/logs/trace.rs",
+    "old": "            \"break\" => events::broken(data),\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": [
+      "a_break_line_is_no_failed_check_and_a_weak_test_stands_out"
+    ]
+  },
+  {
+    "break": "the summary of a Bundle gets no review",
+    "file": "crates/loopr/src/daemon/summary_fanout.rs",
+    "old": ".map(Review::last_of)",
+    "new": ".map(|_| None)",
+    "run": "cargo test -p loopr --lib summary_fanout",
+    "tests": [
+      "a_bundle_transition_writes_its_last_review_into_the_summary"
+    ]
+  },
+  {
+    "break": "the verification is not fenced",
+    "file": "crates/loopr/src/summary/bundle.rs",
+    "old": "s.push_str(&dynamic_fence(&bundle.verification));",
+    "new": "s.push_str(&bundle.verification);",
+    "run": "cargo test -p loopr --lib summary::bundle",
+    "tests": [
+      "what_a_model_wrote_is_no_heading_and_closes_no_fence"
+    ]
+  },
+  {
+    "break": "a failed read of the reviews is silent",
+    "file": "crates/loopr/src/summary/bundle.rs",
+    "old": "let _ = writeln!(s, \"## Review\\nThe reviews could not be read: {}\\n\", inline(e));",
+    "new": "let _ = inline(e);",
+    "run": "cargo test -p loopr --lib summary::bundle",
+    "tests": [
+      "reviews_that_cannot_be_read_are_said"
+    ]
+  },
+  {
+    "break": "prose is not escaped",
+    "file": "crates/loopr/src/summary/markdown.rs",
+    "old": "if opens_a_block || \"\\\\`<[]\".contains(c) {",
+    "new": "if false && opens_a_block {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "prose_that_would_open_a_block_is_escaped",
+      "what_the_reviewer_wrote_opens_no_section_of_its_own"
+    ]
+  },
+  {
+    "break": "a code span has one backtick whatever it holds",
+    "file": "crates/loopr/src/summary/markdown.rs",
+    "old": "\"`\".repeat(longest + 1)",
+    "new": "\"`\".repeat(longest.min(1))",
+    "run": "cargo test -p loopr --lib summary::markdown",
+    "tests": [
+      "a_name_stays_inside_its_code_span"
+    ]
+  },
+  {
+    "break": "a lone carriage return starts no new line of the edit",
+    "file": "crates/loopr/src/summary/markdown.rs",
+    "old": ".flat_map(|line| line.strip_suffix('\\r').unwrap_or(line).split('\\r'))",
+    "new": ".map(|line| line.strip_suffix('\\r').unwrap_or(line))",
+    "run": "cargo test -p loopr --lib summary::markdown",
+    "tests": [
+      "an_edit_cannot_close_its_fence_or_leave_the_list_item"
+    ]
+  },
+  {
+    "break": "the blocking breaks are not listed",
+    "file": "crates/loopr/src/summary/review.rs",
+    "old": "    for brk in blocked {\n        weak(s, brk);\n    }\n",
+    "new": "    drop(blocked);\n",
+    "run": "cargo test -p loopr --lib summary::review",
+    "tests": [
+      "each_outcome_has_its_place_and_the_weak_one_its_edit"
+    ]
+  },
+  {
+    "break": "a withdrawal is not shown",
+    "file": "crates/loopr/src/summary/review.rs",
+    "old": "let _ = writeln!(s, \"  Withdrawn by the reviewer: {}\", inline(reason));",
+    "new": "let _ = reason;",
+    "run": "cargo test -p loopr --lib summary::review",
+    "tests": [
+      "a_green_break_that_did_not_block_says_why"
+    ]
+  },
+  {
+    "break": "a rule without an answer counts as tested",
+    "file": "crates/loopr/src/summary/review.rs",
+    "old": "None => \"no answer\",",
+    "new": "None => \"tested\",",
+    "run": "cargo test -p loopr --lib summary::review",
+    "tests": [
+      "every_rule_shows_its_status_and_none_of_them_blocked"
+    ]
+  }
+]
+```

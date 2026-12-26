@@ -185,6 +185,7 @@ impl<'a> Timeline<'a> {
                 (events::stage(data, took, self.unended.contains(&at)), Vec::new())
             }
             "check" => (events::check(data), Vec::new()),
+            "break" => events::broken(data),
             "tool" => (events::tool(data), Vec::new()),
             "turn" => events::turn(data),
             "attempt" => events::attempt(data),

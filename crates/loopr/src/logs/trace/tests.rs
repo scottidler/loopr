@@ -277,3 +277,34 @@ fn full_reads_as_the_conversation_when_each_call_holds_its_new_messages() {
     assert_eq!(texts, ["the brief", "a request", "a result"]);
     assert!(full.contains("messages_from: 1\n"), "{full}");
 }
+
+#[test]
+fn a_break_line_is_no_failed_check_and_a_weak_test_stands_out() {
+    let broken = |second, outcome: &str, code: i32, reason: Value| {
+        let data = json!({
+            "test": "skips", "file": "src/walk.rs", "outcome": outcome, "reason": reason, "duration_ms": 1500,
+            "checks": [{ "command": "cargo test", "exit_code": code, "output_file": "/tmp/out" }],
+        });
+        line(second, "break", Some("wk-1"), 1, data)
+    };
+    let lines = [
+        broken(1, "caught", 101, Value::Null),
+        broken(2, "weak", 0, Value::Null),
+        broken(3, "unclear", 101, json!("nothing compiled")),
+    ];
+    let shown = render(&entries(&lines), false, utc());
+    assert!(
+        shown.contains("break of `src/walk.rs`: `skips` failed, as wanted  (1.5s)\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("break of `src/walk.rs`: WEAK TEST `skips`, every check passed"),
+        "{shown}"
+    );
+    assert!(shown.contains("unclear for `skips`: nothing compiled"), "{shown}");
+    assert!(
+        shown.contains("          `cargo test`: exit 101, whole output in /tmp/out\n"),
+        "{shown}"
+    );
+    assert!(!shown.contains("CHECK FAILED"), "{shown}");
+}

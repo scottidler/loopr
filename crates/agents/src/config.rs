@@ -17,11 +17,6 @@ use crate::reviewer::breaks::Limits;
 /// Below this a result shows too little of an ordinary source file to work with.
 const MIN_RESULT_CHARS: usize = 4_000;
 
-/// Breaks that one review runs, and how long the checks may take for all of
-/// them together.
-const BREAKS_MAX: usize = 40;
-const BREAKS_TIMEOUT: Duration = Duration::from_secs(1800);
-
 /// Typed rejection for an invalid agent config value. Returned by the
 /// `validate` methods so the caller (the daemon's config-load path) can fail
 /// closed with a named cause instead of silently accepting a value that would
@@ -36,6 +31,9 @@ pub enum ConfigError {
     /// A limit for tool results that hides from the agent what it just read.
     #[error("{key} must be at least {MIN_RESULT_CHARS}, got {got}")]
     ResultCharsTooSmall { key: &'static str, got: usize },
+    /// A limit that would ask the reviewer for breaks and then run none.
+    #[error("{key} must be at least 1; to run no break, leave check-commands empty")]
+    ZeroBreakLimit { key: &'static str },
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -180,6 +178,11 @@ pub struct ReviewerConfig {
     /// Opt-in per target: the universal merge gate is the Integrator's
     /// validation (Phase 12), not these.
     pub check_commands: Vec<String>,
+    /// Breaks that one review runs. What is over it is `unclear`. At least 1.
+    pub breaks_max: usize,
+    /// How long the checks may run for all breaks of one review together.
+    /// What is over it is `unclear`. At least 1.
+    pub breaks_timeout_secs: u64,
     /// Per-role model routing (Phase 13 of
     /// `docs/design/2026-07-11-verified-swarm.md`). Same tier-name-or-
     /// literal shape, resolution seam, and literal-default rationale as
@@ -190,9 +193,21 @@ pub struct ReviewerConfig {
 impl ReviewerConfig {
     pub fn break_limits(&self) -> Limits {
         Limits {
-            max: BREAKS_MAX,
-            timeout: BREAKS_TIMEOUT,
+            max: self.breaks_max,
+            timeout: Duration::from_secs(self.breaks_timeout_secs),
         }
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        for (key, is_zero) in [
+            ("breaks-max", self.breaks_max == 0),
+            ("breaks-timeout-secs", self.breaks_timeout_secs == 0),
+        ] {
+            if is_zero {
+                return Err(ConfigError::ZeroBreakLimit { key });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -203,6 +218,8 @@ impl Default for ReviewerConfig {
             diff_byte_cap: 64 * 1024,
             noop_files_byte_cap: 64 * 1024,
             check_commands: Vec::new(),
+            breaks_max: 40,
+            breaks_timeout_secs: 1800,
             model: "claude-sonnet-4-6".to_string(),
         }
     }

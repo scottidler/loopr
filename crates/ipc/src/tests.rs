@@ -10,7 +10,7 @@ use crate::method::{
     PlanCreateResult, StatusResult,
 };
 use crate::records::{
-    BundleSummary, PlanSummary, RecordGetParams, RecordKind, RecordListParams, RecordResult, RecordsResult,
+    BundleSummary, PlanSummary, RecordGetParams, RecordKind, RecordListParams, RecordResult, RecordsResult, ShownBundle,
 };
 use crate::{IpcMessage, MAX_LINE_BYTES, PROTOCOL_VERSION};
 
@@ -621,6 +621,32 @@ fn record_result_plan_roundtrip() {
             assert_eq!(p.goal, plan.goal);
         }
         other => panic!("expected Plan, got {other:?}"),
+    }
+}
+
+#[test]
+fn record_result_bundle_carries_its_last_review() {
+    let bundle = domain::Bundle::new("wk-1".parse().unwrap(), "loopr/wk-1-1".into(), vec!["c".into()]);
+    let review = domain::Review::new(
+        bundle.id.clone(),
+        2,
+        domain::Verdict::Reject { reason: "no".into() },
+        "no".into(),
+        Vec::new(),
+        Vec::new(),
+        "m".into(),
+    );
+    let before = RecordResult::Bundle(ShownBundle {
+        bundle: bundle.clone(),
+        last_review: Some(Box::new(review.clone())),
+    });
+    let bytes = serde_json::to_vec(&before).unwrap();
+    match serde_json::from_slice(&bytes).unwrap() {
+        RecordResult::Bundle(shown) => {
+            assert_eq!(shown.bundle.id, bundle.id);
+            assert_eq!(shown.last_review.as_deref(), Some(&review));
+        }
+        other => panic!("expected Bundle, got {other:?}"),
     }
 }
 

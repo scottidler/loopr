@@ -102,13 +102,16 @@ where
         .iter()
         .filter(|r| r.status == Some(RuleStatus::Untested))
         .collect();
-    let ruled = round.finish();
+    let mut ruled = round.finish();
     let blocks = |ruling| match ruling {
         Ruling::Stands => false,
         Ruling::Weak => !deps.last_attempt,
         Ruling::StillWeak | Ruling::Lost => true,
     };
-    let weak: Vec<&(BreakResult, Ruling)> = ruled.iter().filter(|(_, ruling)| blocks(*ruling)).collect();
+    for (result, ruling) in &mut ruled {
+        result.blocking = blocks(*ruling);
+    }
+    let weak: Vec<&(BreakResult, Ruling)> = ruled.iter().filter(|(result, _)| result.blocking).collect();
     info!(
         bundle_id = %bundle.id,
         work_id = %work.id,

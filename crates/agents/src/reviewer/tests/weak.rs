@@ -689,3 +689,19 @@ async fn a_deleted_test_that_comes_back_gets_its_break_again() {
     let stored: BreakResult = case.last_review().breaks[1].clone();
     assert_eq!((stored.outcome, stored.reason), (BreakOutcome::Caught, None));
 }
+
+#[tokio::test]
+async fn the_review_says_which_of_its_breaks_blocked() {
+    let mut case = Case::new();
+    let tests = [("a_holds", "strong"), ("b_holds", "weak")];
+    let lists = || [list([brk("a_holds"), brk("b_holds")])];
+    case.review(&case.attempt(&tests), lists()).await;
+    let blocking = |case: &Case| -> Vec<bool> { case.last_review().breaks.iter().map(|b| b.blocking).collect() };
+    assert_eq!(blocking(&case), [false, true]);
+
+    case = Case::new();
+    case.last_attempt = true;
+    case.review(&case.attempt(&tests), lists()).await;
+    assert_eq!(case.breaks()[1], named("b_holds", BreakOutcome::Weak));
+    assert_eq!(blocking(&case), [false, false], "a first green in the last attempt");
+}

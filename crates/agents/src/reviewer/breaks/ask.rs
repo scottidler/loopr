@@ -256,6 +256,7 @@ impl<'a> Entry<'a> {
             outcome: BreakOutcome::Unclear,
             reason: Some("the reviewer named no break".to_string()),
             withdrawn: None,
+            blocking: false,
             checks: Vec::new(),
             output_tail: String::new(),
         }

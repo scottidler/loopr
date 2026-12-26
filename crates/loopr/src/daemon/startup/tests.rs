@@ -446,3 +446,31 @@ async fn sweep_bundles_redrives_stranded_and_counts_terminal_on_cold_boot() {
     ctx.reviewer_tasks.lock().await.shutdown().await;
     ctx.integrator_tasks.lock().await.shutdown().await;
 }
+
+#[tokio::test]
+async fn build_context_rejects_a_zero_break_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    seed_repo(&repo);
+    let mut config = crate::config::Config::default();
+    config.tools.sandbox = SandboxMode::Off;
+    config.integrator.require_validation = false;
+    config.agents.reviewer.breaks_max = 0;
+    let trace = crate::daemon::context::calls::trace_for_test(&repo);
+    let result = crate::daemon::build_context(
+        repo,
+        SessionId::parse("20261226-000000").unwrap(),
+        "-test-nobreaks".to_string(),
+        ProcessId::parse("pc-zerobk").unwrap(),
+        0,
+        ScriptedLlm::new(),
+        config,
+        false,
+        Arc::new(std::sync::Mutex::new(ProcessSnapshot::new("test-model"))),
+        trace,
+    )
+    .await;
+    let err = result.err().expect("a limit of 0 fails daemon startup").to_string();
+    assert!(err.contains("agents.reviewer config: breaks-max"), "{err}");
+}

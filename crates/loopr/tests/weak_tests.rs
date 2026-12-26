@@ -46,6 +46,10 @@ fi
 const WEAK: &str = "#[test]\nfn two_is_two() { weak }\n";
 const STRONG: &str = "#[test]\nfn two_is_two() { strong }\n";
 
+/// One test that the checks notice, one that they do not, and one whose break
+/// cannot be applied.
+const THREE: &str = "#[test]\nfn two_is_two() { strong }\n#[test]\nfn never_fails() {}\n#[test]\nfn lost_edit() {}\n";
+
 // ---------- The model ----------
 
 /// What each attempt leaves in `tests/two.rs`, and what the Reviewer answers to
@@ -390,5 +394,68 @@ async fn without_check_commands_the_accept_stands_and_the_review_says_why() {
         ["no break was applied, because `check-commands` is empty"]
     );
     assert!(daemon.model.asked.lock().unwrap().is_empty());
+    daemon.stop().await;
+}
+
+fn three_breaks() -> Value {
+    let brk = |test: &str, old: &str, new: &str| json!({ "test": test, "behaviour": format!("what {test} is about"), "file": "src/two.rs", "old": old, "new": new });
+    json!({ "breaks": [
+        brk("two_is_two", "{ 2 }", "{ 3 }"),
+        brk("never_fails", "pub fn two", "pub fn too"),
+        brk("lost_edit", "not in the file", "x"),
+    ] })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_review_shows_every_outcome_in_the_summary_the_trace_and_loopr_show() {
+    let daemon = Daemon::start(0, |_| {}).await;
+    let again = json!({ "breaks": [] });
+    let bundle = daemon.attempt(Some(THREE), [three_breaks(), again]).await;
+    assert_eq!(bundle.status, BundleStatus::Rejected);
+
+    let path = daemon
+        .dir
+        .path()
+        .join(format!(".loopr/records/bundles/{}/summary.md", bundle.id));
+    let summary = std::fs::read_to_string(path).unwrap();
+    let weak = "### Blocked\n- `never_fails` in `tests/two.rs`: what never_fails is about\n  \
+                All checks pass with this edit of `src/two.rs`:\n  ```\n  -pub fn two\n  +pub fn too\n  ```\n";
+    assert!(summary.contains("1 blocked the accept, 2 did not.\n"), "{summary}");
+    assert!(summary.contains(weak), "{summary}");
+    let unclear = "### Did not block: unclear\n- `lost_edit` in `tests/two.rs`: the edit was not applied";
+    assert!(summary.contains(unclear), "{summary}");
+    assert!(
+        summary.contains("### Did not block: caught\n- `two_is_two` in `tests/two.rs`\n"),
+        "{summary}"
+    );
+
+    let kinds: Vec<String> = std::fs::read_to_string(common::test_trace_path(daemon.dir.path()))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["kind"] == "check" || line["kind"] == "break")
+        .map(|line| {
+            format!(
+                "{} {}",
+                line["kind"].as_str().unwrap(),
+                line["data"]["outcome"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    assert_eq!(kinds, ["check ", "break caught", "break weak"]);
+
+    let mut client = IpcClient::connect(daemon.handle.socket_path(), ClientTimeouts::default())
+        .await
+        .unwrap();
+    client.handshake(None).await.unwrap();
+    let answer = client
+        .request(MethodName::RecordGet, json!({"id": bundle.id.to_string()}))
+        .await
+        .unwrap()
+        .0;
+    let record = answer.result.unwrap();
+    assert_eq!(record["record"]["bundle"]["id"], bundle.id.to_string());
+    let breaks = record["record"]["last_review"]["breaks"].as_array().unwrap();
+    assert_eq!(breaks.len(), 3, "{record}");
     daemon.stop().await;
 }

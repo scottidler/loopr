@@ -14,7 +14,7 @@ use ipc::{
     DirectorChatParams, DirectorChatResult, DirectorStatusParams, DirectorStatusResult, DirectorStatusSnapshot,
     HandshakeParams, HandshakeResult, Method, PROTOCOL_VERSION, PlanCreateParams, PlanCreateResult, PlanOverrideParams,
     PlanOverrideResult, PlanSummary, RecordGetParams, RecordKind, RecordListParams, RecordResult, RecordsResult,
-    RpcError, StatusResult, TickSummary, WorkOverrideParams, WorkOverrideResult, WorkSummary,
+    RpcError, ShownBundle, StatusResult, TickSummary, WorkOverrideParams, WorkOverrideResult, WorkSummary,
 };
 use llm::LlmClient;
 use store::{PlanUpdateError, PlanUpdateSink, StoreError};
@@ -734,7 +734,13 @@ async fn handle_record_get<L: LlmClient + Send + Sync + 'static>(
         },
         "bd" => match domain::BundleId::from_str(&params.id) {
             Ok(bid) => match ctx.store.bundles().get(&bid).await {
-                Ok(bundle) => RecordResult::Bundle(bundle),
+                Ok(bundle) => match ctx.store.reviews().list_by_bundle(&bid).await {
+                    Ok(reviews) => RecordResult::Bundle(ShownBundle {
+                        bundle,
+                        last_review: domain::Review::last_of(&reviews).cloned().map(Box::new),
+                    }),
+                    Err(e) => return store_err_response(id, e, "reviews"),
+                },
                 Err(e) => return store_err_response(id, e, "bundles"),
             },
             Err(never) => match never {},

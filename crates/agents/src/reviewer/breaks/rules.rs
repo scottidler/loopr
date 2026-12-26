@@ -98,6 +98,7 @@ impl<'a> RuleEntry<'a> {
             outcome: BreakOutcome::Unclear,
             reason: None,
             withdrawn: None,
+            blocking: false,
             checks: Vec::new(),
             output_tail: String::new(),
         };

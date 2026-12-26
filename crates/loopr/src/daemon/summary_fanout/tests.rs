@@ -252,3 +252,43 @@ async fn stalled_plan_emits_daemon_event() {
     assert_eq!(event.event, "plan.stalled");
     assert_eq!(event.data["plan_id"], plan.id.to_string());
 }
+
+#[tokio::test]
+async fn a_bundle_transition_writes_its_last_review_into_the_summary() {
+    let (dir, store) = fresh_store().await;
+    let target = dir.path().to_path_buf();
+    let work = Work::new(Plan::new("goal".to_string()).id, "the work".to_string());
+    let bundle = Bundle::new(work.id.clone(), "loopr/wk-1".to_string(), vec!["claim".to_string()]);
+    store.bundles().create(bundle.clone()).await.expect("create bundle");
+    for round in [1, 2] {
+        let review = domain::Review::new(
+            bundle.id.clone(),
+            round,
+            domain::Verdict::Reject {
+                reason: "no".to_string(),
+            },
+            format!("summary of round {round}"),
+            Vec::new(),
+            Vec::new(),
+            "m".to_string(),
+        );
+        store.reviews().create(review).await.expect("create review");
+    }
+
+    let fanout = SummaryFanout::new(Arc::clone(&store), target.clone(), Arc::clone(&store));
+    BundleUpdateSink::update(
+        &fanout,
+        bundle.clone(),
+        bundle.updated_at,
+        Role::Reactor,
+        TargetKind::Normal,
+    )
+    .await
+    .expect("update");
+
+    let body = std::fs::read_to_string(summary_path(&target, "bundles", bundle.id.as_ref())).expect("read");
+    assert!(
+        body.contains("**Verdict:** reject, round 2\n**Summary:** summary of round 2\n"),
+        "{body}"
+    );
+}

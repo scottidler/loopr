@@ -29,7 +29,12 @@ loopr -C <target> -o text logs trace | less          # the timeline through a pi
 Piped without `-o text`, it prints the lines of `trace.jsonl` unchanged, one
 JSON object each, with `ts`, `kind`, the ids (`plan`, `work`, `attempt`,
 `bundle`, `role`, `iteration`) and `data`. The kinds are `call`, `stage`,
-`check`, `tool`, `turn`, `attempt` and `lost`.
+`check`, `break`, `tool`, `turn`, `attempt` and `lost`.
+
+A `check` line is one configured check of a review. A `break` line is one run of
+the checks on code that the review broke on purpose, to see whether a new test
+fails. A failed check is the wanted result there, so it has no `check` line: its
+checks are in `data.checks`.
 
 A request line with `messages_from` belongs to a conversation with tools: every
 call of the implementer except the one for a summary. A `turn` line is one round
@@ -38,6 +43,14 @@ of it, that is one reply and the results of its tools. Its
 position of the first. To put the conversation together, go through the lines of
 one attempt: keep the messages before `messages_from`, drop the rest, add the
 line's own.
+
+**Which tests stayed green without their behaviour?**
+
+```
+loopr -C <target> logs trace \
+  | jq 'select(.kind == "break" and .data.outcome == "weak")
+        | {work, attempt, test: .data.test, file: .data.file, old: .data.old, new: .data.new}'
+```
 
 **What did the model reply when it was cut off?**
 

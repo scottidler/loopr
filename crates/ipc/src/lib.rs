@@ -49,7 +49,7 @@ pub use method::{
 };
 pub use records::{
     BundleSummary, PlanSummary, RecordGetParams, RecordKind, RecordListParams, RecordResult, RecordsResult,
-    TickSummary, WorkSummary,
+    ShownBundle, TickSummary, WorkSummary,
 };
 pub use stream::{STREAM_GAP_EVENT, STREAM_HEARTBEAT_EVENT, WatchFrame};
 
