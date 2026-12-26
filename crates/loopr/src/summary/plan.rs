@@ -75,6 +75,9 @@ pub fn render_plan(plan: &Plan, children: &[Work]) -> String {
 /// and a heading in it does not become one of the summary.
 fn push_background_item(s: &mut String, item: &BackgroundItem) {
     let _ = writeln!(s, "\n- [{}] {}", item.number, item.headings.join(" > "));
+    for text in &item.context {
+        let _ = writeln!(s, "  Under: {}", text.replace('\n', " "));
+    }
     let _ = writeln!(s, "  Reason: {}\n", item.reason);
     for line in item.text.lines() {
         let _ = writeln!(s, "  > {line}");
@@ -178,11 +181,12 @@ mod tests {
             number: 7,
             text: "| a |\n| - |".to_string(),
             headings: vec!["Alternatives".to_string(), "Option 2".to_string()],
+            context: vec!["Never build\nthese:".to_string(), "a cache".to_string()],
             reason: "not chosen".to_string(),
         }]);
         let out = render_plan(&p, &[]);
         assert!(
-            out.ends_with("\n- [7] Alternatives > Option 2\n  Reason: not chosen\n\n  > | a |\n  > | - |\n"),
+            out.ends_with("\n- [7] Alternatives > Option 2\n  Under: Never build these:\n  Under: a cache\n  Reason: not chosen\n\n  > | a |\n  > | - |\n"),
             "{out}"
         );
     }

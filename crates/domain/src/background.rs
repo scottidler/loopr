@@ -10,6 +10,10 @@ pub struct BackgroundItem {
     pub text: String,
     /// The headings above it, outermost first, without the title of the plan.
     pub headings: Vec<String>,
+    /// The lead-ins and parent bullets above it, outermost first. "a cache"
+    /// says nothing without its "Never build these:".
+    #[serde(default)]
+    pub context: Vec<String>,
     /// Why the decomposer gave it to no Work.
     pub reason: String,
 }

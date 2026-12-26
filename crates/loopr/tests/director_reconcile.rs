@@ -22,12 +22,12 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use domain::{AcceptanceCriteria, Plan, PlanStatus, Role, Work, WorkStatus};
-use llm::ScriptedLlm;
+use domain::{AcceptanceCriteria, BackgroundItem, Plan, PlanStatus, Role, Work, WorkStatus};
+use llm::{FatalReason, LlmClient, LlmError, Message, ScriptedLlm, ToolCall, ToolSchema, Turn, Usage};
 use loopr::config::Config;
 use loopr::daemon::{DaemonContext, build_context};
 use serde_json::json;
@@ -238,6 +238,154 @@ async fn convergence_retry_exhaustion_stalls_plan_and_skips_on_restart() {
     teardown(ctx).await;
 }
 
+/// Decomposes [`GOAL`], or fails. No other role gets anywhere.
+struct SecondDecomposer {
+    fails: bool,
+    /// Replaced by a directory during the decomposition, so that every later
+    /// write to it fails.
+    breaks: Option<PathBuf>,
+}
+
+const GOAL: &str = "- build it\n- it was slow";
+
+impl LlmClient for SecondDecomposer {
+    async fn complete_with_tool(
+        &self,
+        _system: &str,
+        _user: &str,
+        _tool: ToolSchema,
+        _model: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        if let Some(file) = &self.breaks {
+            std::fs::remove_file(file).unwrap();
+            std::fs::create_dir(file).unwrap();
+        }
+        if self.fails {
+            return Err(no_model());
+        }
+        let call = ToolCall {
+            tool_name: "submit_decomposition".to_string(),
+            input: json!({
+                "children": [{
+                    "title": "Build it",
+                    "content": "Build it.",
+                    "acceptance_criteria": ["it is there"],
+                    "files": ["it.txt"],
+                    "plan_requirements": [{"items": ["1"]}],
+                }],
+                "background": [{"items": ["2"], "reason": "history"}],
+            }),
+        };
+        Ok((call, Usage::default()))
+    }
+
+    async fn complete_free(
+        &self,
+        _system: &str,
+        _messages: &[Message],
+        _model: Option<&str>,
+    ) -> Result<(String, Usage), LlmError> {
+        Ok((r#"[{"action":"done","summary":"test"}]"#.to_string(), Usage::default()))
+    }
+
+    async fn converse(
+        &self,
+        _system: &str,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        Err(no_model())
+    }
+
+    fn model(&self) -> &str {
+        "second-decomposer"
+    }
+}
+
+fn no_model() -> LlmError {
+    LlmError::Fatal {
+        reason: FatalReason::BadRequest("no model".to_string()),
+    }
+}
+
+/// Start a daemon on a Plan that a crash left with a background and no Works,
+/// and wait for its decomposition. Returns the Plan and the number of its Works.
+async fn restart_after_a_lost_decomposition(fails: bool, breaks_writes: bool) -> (Plan, usize) {
+    let tempdir = TempDir::new().unwrap();
+    init_git_repo(tempdir.path());
+    let target = tempdir.path();
+    let mut plan = Plan::new(GOAL.to_string());
+    plan.background = Some(vec![BackgroundItem {
+        number: 1,
+        text: "build it".to_string(),
+        headings: Vec::new(),
+        context: Vec::new(),
+        reason: "from the lost decomposition".to_string(),
+    }]);
+    let store = Store::open(target).await.unwrap();
+    store.plans().create(plan.clone()).await.unwrap();
+    store.close().await.unwrap();
+
+    let llm = SecondDecomposer {
+        fails,
+        breaks: breaks_writes.then(|| target.join(".loopr/taskstore/plans.jsonl")),
+    };
+    let ctx = build_test_context_with_llm(target, llm).await;
+    while ctx.plan_create_tasks.lock().await.join_next().await.is_some() {}
+    let saved = ctx.store.plans().get(&plan.id).await.unwrap();
+    let work_count = ctx.store.works().list().await.unwrap().len();
+    teardown(ctx).await;
+    (saved, work_count)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_replaces_the_background_of_a_lost_decomposition() {
+    let (plan, work_count) = restart_after_a_lost_decomposition(false, false).await;
+    assert_eq!(plan.background.unwrap()[0].reason, "history");
+    assert_eq!(work_count, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_shows_no_old_background_when_the_new_one_cannot_be_saved() {
+    let (plan, work_count) = restart_after_a_lost_decomposition(false, true).await;
+    assert_eq!(work_count, 1, "the Plan goes on");
+    assert_eq!(plan.background, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_shows_no_old_background_when_the_decomposition_fails() {
+    let (plan, work_count) = restart_after_a_lost_decomposition(true, false).await;
+    assert_eq!((plan.status, work_count), (PlanStatus::Stalled, 0));
+    assert_eq!(plan.background, None);
+}
+
+/// Otherwise Works would start under a list that is not theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_waits_when_the_old_background_cannot_be_cleared() {
+    let tempdir = TempDir::new().unwrap();
+    init_git_repo(tempdir.path());
+    let target = tempdir.path();
+    let mut plan = Plan::new(GOAL.to_string());
+    plan.background = Some(Vec::new());
+    let store = Store::open(target).await.unwrap();
+    store.plans().create(plan.clone()).await.unwrap();
+    store.close().await.unwrap();
+    let file = target.join(".loopr/taskstore/plans.jsonl");
+    let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&file, permissions).unwrap();
+
+    let llm = SecondDecomposer {
+        fails: false,
+        breaks: None,
+    };
+    let ctx = build_test_context_with_llm(target, llm).await;
+    assert!(ctx.plan_create_tasks.lock().await.is_empty());
+    assert_eq!(ctx.director_tasks.lock().await.len(), 0);
+    teardown(ctx).await;
+}
+
 /// Build a `DaemonContext` against a pre-seeded target. Mirrors
 /// `common::harness::spawn_test_daemon` minus the IPC listener — these
 /// tests only exercise the reconcile path that runs inside `build_context`,
@@ -258,7 +406,10 @@ async fn build_test_context(target: &Path) -> Arc<DaemonContext<ScriptedLlm>> {
 /// `ScriptedLlm` with a specific Director response. Used by the
 /// convergence test where a single `override_work` action must trip
 /// the Layer-2 retry-budget cap.
-async fn build_test_context_with_llm(target: &Path, llm: ScriptedLlm) -> Arc<DaemonContext<ScriptedLlm>> {
+async fn build_test_context_with_llm<L>(target: &Path, llm: L) -> Arc<DaemonContext<L>>
+where
+    L: LlmClient + Send + Sync + 'static,
+{
     let session_id = SessionId::parse("20260509-000000").unwrap();
     let process_id = ProcessId::parse("pc-rec001").unwrap();
     let target_slug = "-test-reconcile".to_string();
@@ -295,7 +446,7 @@ async fn build_test_context_with_llm(target: &Path, llm: ScriptedLlm) -> Arc<Dae
 /// Tear down a context: cancel any spawned Director tasks, then unwrap
 /// the Arc and close the store. Mirrors `TestDaemon::shutdown` minus the
 /// IPC accept-loop drain.
-async fn teardown(ctx: Arc<DaemonContext<ScriptedLlm>>) {
+async fn teardown<L: LlmClient + Send + Sync + 'static>(ctx: Arc<DaemonContext<L>>) {
     ctx.shutting_down.store(true, std::sync::atomic::Ordering::Relaxed);
     ctx.shutdown_notify.notify_waiters();
     {

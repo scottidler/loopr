@@ -368,93 +368,8 @@ where
     match stage.or_panic(caught) {
         Ok(decomposer::Decomposition { works, background }) => {
             stage.output("background", &background);
-            match save_background(ctx, &plan.id, background).await {
-                Ok(current) if current.status == domain::PlanStatus::Active => plan = current,
-                Ok(current) => {
-                    info!(request_id, plan_id = %plan.id, status = %current.status, "Plan is no longer active; its Works are not saved");
-                    stage.fail(format!("the Plan is {} by now; nothing was saved", current.status));
-                    return;
-                }
-                Err(e) => {
-                    warn!(request_id, plan_id = %plan.id, error = %e, "Plan not readable after the decomposition; Plan -> Stalled");
-                    let reason = format!("the Plan could not be read after the decomposition: {e}");
-                    stage.fail(&reason);
-                    stall_plan(ctx, &mut plan, reason).await;
-                    return;
-                }
-            }
-            let count = works.len();
-            // F4: persist with collision re-minting. `create_many` now
-            // rejects an id that collides with an earlier Plan's Work; on
-            // collision we re-mint the batch (remapping the dep edges) and
-            // retry, then proceed with the (possibly re-minted) works.
-            let (works, ids) = match persist_works_with_remint(&ctx.store, works).await {
-                Ok(pair) => pair,
-                Err(e) => {
-                    warn!(
-                        request_id,
-                        plan_id = %plan.id,
-                        error = %e,
-                        "plan.create persisted Plan but works.create_many failed; Plan -> Stalled"
-                    );
-                    let reason = format!("the Works could not be saved: {e}");
-                    stage.fail(&reason);
-                    stall_plan(ctx, &mut plan, reason).await;
-                    return;
-                }
-            };
-            // Only now: saving can give the Works new ids.
-            stage.output("works", &works);
-            stage.succeed();
-            // Phase 4: the batch just persisted successfully (Works are
-            // created here, not transitioned — `transition_and_persist_work`
-            // never runs for a brand-new Work, so this is the correct seam).
-            if let Ok(mut snap) = ctx.snapshot.lock() {
-                snap.works_created += works.len() as u32;
-            } else {
-                warn!(request_id, plan_id = %plan.id, "decompose_and_dispatch: snapshot Mutex poisoned; works_created dropped");
-            }
-            // Dep gate: partition into unblocked (all deps Done or
-            // no deps) and held (at least one dep not Done). Only
-            // unblocked Works get an Implementer spawned immediately;
-            // held Works stay Pending and are promoted reactively when
-            // their deps reach Done (see promote_unblocked_siblings).
-            let graph = domain::WorkGraph::from_works(&works);
-            let done: std::collections::HashSet<domain::WorkId> = works
-                .iter()
-                .filter(|w| w.status == domain::WorkStatus::Done)
-                .map(|w| w.id.clone())
-                .collect();
-            let ready: std::collections::HashSet<domain::WorkId> = graph.ready_set(&done).into_iter().collect();
-            let (unblocked, held): (Vec<_>, Vec<_>) = works.iter().partition(|w| ready.contains(&w.id));
-            let unblocked_count = unblocked.len();
-            let held_count = held.len();
-            // Warn on any held Work whose dep ids are not in this
-            // batch - indicates a decomposer bug (unknown dep ref).
-            for w in &held {
-                for dep_id in &w.dependencies {
-                    if !works.iter().any(|s| &s.id == dep_id) {
-                        warn!(
-                            work_id = %w.id,
-                            dep_id = %dep_id,
-                            "dep_gate: unknown dep id not in decomposed batch; Work may hang Pending"
-                        );
-                    }
-                }
-            }
-            info!(
-                request_id,
-                plan_id = %plan.id,
-                work_count = count,
-                ids = ?ids,
-                unblocked = unblocked_count,
-                held = held_count,
-                "plan.create decomposed + persisted"
-            );
-            for work in unblocked {
-                ctx.spawn_implementer_registered(work.clone()).await;
-            }
-            spawn_director_for_plan(ctx, plan.id.clone()).await;
+            save_background(ctx, &plan.id, background).await;
+            save_and_start_works(ctx, plan, works, request_id, stage).await;
         }
         Err(e) => {
             warn!(
@@ -470,49 +385,180 @@ where
 }
 
 /// Save what no Work owns, unless the Plan is no longer active: the model takes
-/// long enough for the operator to abandon it. Returns the Plan as it is now,
-/// and only an active one may get Works.
+/// long enough for the operator to abandon it.
 ///
-/// A failed write does not stop the Plan. The background is then "not
+/// A failed read or write does not stop the Plan. The background is then "not
 /// recorded", and the trace has the list.
-async fn save_background<L>(
-    ctx: &DaemonContext<L>,
-    plan_id: &domain::PlanId,
-    background: Vec<domain::BackgroundItem>,
-) -> Result<domain::Plan, StoreError>
+async fn save_background<L>(ctx: &DaemonContext<L>, plan_id: &domain::PlanId, background: Vec<domain::BackgroundItem>)
 where
     L: LlmClient + Send + Sync + 'static,
 {
     loop {
-        let current = ctx.store.plans().get(plan_id).await?;
-        if current.status != domain::PlanStatus::Active {
-            return Ok(current);
-        }
-        let mut plan = current.clone();
-        plan.background = Some(background.clone());
-        let written = ctx
-            .summary_fanout
-            .update(
-                plan.clone(),
-                Vec::new(),
-                current.updated_at,
-                domain::Role::Reactor,
-                domain::TargetKind::Normal,
-            )
-            .await;
-        match written {
-            Ok(updated_at) => {
-                plan.updated_at = updated_at;
-                return Ok(plan);
+        let mut plan = match ctx.store.plans().get(plan_id).await {
+            Ok(plan) if plan.status == domain::PlanStatus::Active => plan,
+            Ok(_) => return,
+            Err(e) => {
+                warn!(plan_id = %plan_id, error = %e, "Plan not readable; background not saved");
+                return;
             }
+        };
+        plan.background = Some(background.clone());
+        match save_plan(ctx, &plan).await {
+            Ok(_) => return,
             // Somebody else wrote the Plan after the read, perhaps to end it.
             Err(PlanUpdateError::Stale { .. }) => continue,
             Err(e) => {
                 warn!(plan_id = %plan_id, error = %e, "background not saved; the Plan goes on without it");
-                return Ok(current);
+                return;
             }
         }
     }
+}
+
+/// Empty the background of a Plan without Works before it is decomposed again.
+/// It belongs to a decomposition that was lost, and would pass for the new one
+/// if that one failed or could not be saved.
+pub(crate) async fn forget_background<L>(ctx: &DaemonContext<L>, plan: &mut domain::Plan) -> Result<(), PlanUpdateError>
+where
+    L: LlmClient + Send + Sync + 'static,
+{
+    if plan.background.take().is_some() {
+        plan.updated_at = save_plan(ctx, plan).await?;
+    }
+    Ok(())
+}
+
+/// Save a change of `plan` that is not one of its status. Only for a Plan
+/// without Works: its summary then lists none.
+async fn save_plan<L>(ctx: &DaemonContext<L>, plan: &domain::Plan) -> Result<i64, PlanUpdateError>
+where
+    L: LlmClient + Send + Sync + 'static,
+{
+    let (role, kind) = (domain::Role::Reactor, domain::TargetKind::Normal);
+    ctx.summary_fanout
+        .update(plan.clone(), Vec::new(), plan.updated_at, role, kind)
+        .await
+}
+
+/// Read `plan` again, and end `stage` when it is no longer active. A Plan that
+/// cannot be read stalls, so that the operator sees it.
+async fn still_active<L>(ctx: &Arc<DaemonContext<L>>, plan: &mut domain::Plan, stage: &mut llm::StageRun) -> bool
+where
+    L: LlmClient + Send + Sync + 'static,
+{
+    match ctx.store.plans().get(&plan.id).await {
+        Ok(current) if current.status == domain::PlanStatus::Active => {
+            *plan = current;
+            true
+        }
+        Ok(current) => {
+            info!(plan_id = %plan.id, status = %current.status, "Plan is no longer active; none of its Works starts");
+            stage.fail(format!(
+                "the Plan is {} by now; none of its Works starts",
+                current.status
+            ));
+            false
+        }
+        Err(e) => {
+            warn!(plan_id = %plan.id, error = %e, "Plan not readable after the decomposition; Plan -> Stalled");
+            let reason = format!("the Plan could not be read after the decomposition: {e}");
+            stage.fail(&reason);
+            stall_plan(ctx, plan, reason).await;
+            false
+        }
+    }
+}
+
+/// Save the Works of a decomposition, and start them and the Director. The
+/// operator can end the Plan at any time, so its status is read again right
+/// before the Works are saved, and again before anything starts.
+async fn save_and_start_works<L>(
+    ctx: &Arc<DaemonContext<L>>,
+    mut plan: domain::Plan,
+    works: Vec<domain::Work>,
+    request_id: u64,
+    mut stage: llm::StageRun,
+) where
+    L: LlmClient + Send + Sync + 'static,
+{
+    if !still_active(ctx, &mut plan, &mut stage).await {
+        return;
+    }
+    let count = works.len();
+    // F4: persist with collision re-minting. `create_many` now
+    // rejects an id that collides with an earlier Plan's Work; on
+    // collision we re-mint the batch (remapping the dep edges) and
+    // retry, then proceed with the (possibly re-minted) works.
+    let (works, ids) = match persist_works_with_remint(&ctx.store, works).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            warn!(
+                request_id,
+                plan_id = %plan.id,
+                error = %e,
+                "plan.create persisted Plan but works.create_many failed; Plan -> Stalled"
+            );
+            let reason = format!("the Works could not be saved: {e}");
+            stage.fail(&reason);
+            stall_plan(ctx, &mut plan, reason).await;
+            return;
+        }
+    };
+    // Only now: saving can give the Works new ids.
+    stage.output("works", &works);
+    // Phase 4: the batch just persisted successfully (Works are
+    // created here, not transitioned — `transition_and_persist_work`
+    // never runs for a brand-new Work, so this is the correct seam).
+    if let Ok(mut snap) = ctx.snapshot.lock() {
+        snap.works_created += works.len() as u32;
+    } else {
+        warn!(request_id, plan_id = %plan.id, "decompose_and_dispatch: snapshot Mutex poisoned; works_created dropped");
+    }
+    if !still_active(ctx, &mut plan, &mut stage).await {
+        return;
+    }
+    stage.succeed();
+    // Dep gate: partition into unblocked (all deps Done or
+    // no deps) and held (at least one dep not Done). Only
+    // unblocked Works get an Implementer spawned immediately;
+    // held Works stay Pending and are promoted reactively when
+    // their deps reach Done (see promote_unblocked_siblings).
+    let graph = domain::WorkGraph::from_works(&works);
+    let done: std::collections::HashSet<domain::WorkId> = works
+        .iter()
+        .filter(|w| w.status == domain::WorkStatus::Done)
+        .map(|w| w.id.clone())
+        .collect();
+    let ready: std::collections::HashSet<domain::WorkId> = graph.ready_set(&done).into_iter().collect();
+    let (unblocked, held): (Vec<_>, Vec<_>) = works.iter().partition(|w| ready.contains(&w.id));
+    let unblocked_count = unblocked.len();
+    let held_count = held.len();
+    // Warn on any held Work whose dep ids are not in this
+    // batch - indicates a decomposer bug (unknown dep ref).
+    for w in &held {
+        for dep_id in &w.dependencies {
+            if !works.iter().any(|s| &s.id == dep_id) {
+                warn!(
+                    work_id = %w.id,
+                    dep_id = %dep_id,
+                    "dep_gate: unknown dep id not in decomposed batch; Work may hang Pending"
+                );
+            }
+        }
+    }
+    info!(
+        request_id,
+        plan_id = %plan.id,
+        work_count = count,
+        ids = ?ids,
+        unblocked = unblocked_count,
+        held = held_count,
+        "plan.create decomposed + persisted"
+    );
+    for work in unblocked {
+        ctx.spawn_implementer_registered(work.clone()).await;
+    }
+    spawn_director_for_plan(ctx, plan.id.clone()).await;
 }
 
 /// Persist a decomposed Work batch, re-minting ids on collision (F4).

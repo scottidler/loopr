@@ -33,6 +33,7 @@ fn slow_item() -> BackgroundItem {
         number: 2,
         text: "it was slow".to_string(),
         headings: Vec::new(),
+        context: Vec::new(),
         reason: "history".to_string(),
     }
 }
@@ -174,4 +175,62 @@ async fn an_operator_stall_does_not_replace_the_reason_of_an_earlier_one() {
     ctx.store.plans().create(plan.clone()).await.unwrap();
     let answer = override_plan(&ctx, &plan, "stalled").await;
     assert_eq!(answer.stalled_reason.as_deref(), Some("no reply"));
+}
+
+fn one_work(plan: &Plan) -> Vec<domain::Work> {
+    let mut work = domain::Work::new(plan.id.clone(), "Build it".to_string());
+    work.acceptance_criteria = domain::AcceptanceCriteria::from_texts(vec!["it is there".to_string()]);
+    vec![work]
+}
+
+async fn nothing_runs<L: LlmClient + Send + Sync + 'static>(ctx: &DaemonContext<L>) -> bool {
+    ctx.implementer_tasks.lock().await.is_empty() && directors(ctx).await == 0
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plan_abandoned_after_its_background_is_saved_gets_no_works() {
+    let (_td, ctx, plan) = ctx_with_plan().await;
+    save_background(&ctx, &plan.id, vec![slow_item()]).await;
+    override_plan(&ctx, &plan, "abandoned").await;
+    let stage = llm::StageRun::new(ctx.decomposer_call(&plan.id), "decompose");
+    save_and_start_works(&ctx, plan.clone(), one_work(&plan), 1, stage).await;
+
+    let saved = ctx.store.plans().get(&plan.id).await.unwrap();
+    assert_eq!(saved.background, Some(vec![slow_item()]), "abandoned after this write");
+    assert!(ctx.store.works().list().await.unwrap().is_empty());
+    assert!(nothing_runs(&ctx).await);
+}
+
+/// The Works count themselves in the snapshot between their write and their
+/// start, so whoever holds its lock holds them there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plan_abandoned_after_its_works_are_saved_starts_none() {
+    let (_td, ctx, plan) = ctx_with_plan().await;
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let snapshot = Arc::clone(&ctx.snapshot);
+    let holder = std::thread::spawn(move || {
+        let _guard = snapshot.lock().unwrap();
+        hold.send(()).unwrap();
+        // An error is a failed test, which has to end as well.
+        let _ = released.recv();
+    });
+    held.recv().unwrap();
+
+    let decomposition = tokio::spawn({
+        let (ctx, plan) = (Arc::clone(&ctx), plan.clone());
+        async move { decompose_and_dispatch(&ctx, plan, 1).await }
+    });
+    let start = std::time::Instant::now();
+    while ctx.store.works().list().await.unwrap().is_empty() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "no Works");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    override_plan(&ctx, &plan, "abandoned").await;
+    release.send(()).unwrap();
+    decomposition.await.unwrap();
+    holder.join().unwrap();
+
+    assert_eq!(ctx.store.works().list().await.unwrap().len(), 1);
+    assert!(nothing_runs(&ctx).await);
 }

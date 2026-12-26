@@ -78,7 +78,8 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 
 ## Background and stalled reason of a Plan
 
-- `transport/handler.rs:decompose_and_dispatch` reads the Plan again after the decomposition. When it is no longer active, nothing is saved. Else the background is saved first and then the Works, because a Plan without Works is decomposed again at start.
+- `transport/handler.rs:decompose_and_dispatch` reads the Plan again after the decomposition. When it is no longer active, nothing is saved. Else the background is saved first and then the Works, because a Plan without Works is decomposed again at start. `save_and_start_works` reads the status again right before the Works are saved, and again before the first one starts.
+- A second decomposition begins without a background: the revival of a Plan without Works empties it, and `daemon/startup.rs` does so through `forget_background`. When that write fails at start, the Plan waits for the next start.
 - When only the background cannot be saved, the Plan goes on. The list is in the output of the `decompose` stage in the trace.
 - Three steps stall a Plan, and each leaves a reason through `Plan::stall`: a failed decomposition, the Director, and `plan override --to stalled`. A new one needs `daemon/context/transition.rs:stall_and_persist_plan`.
 - The Director writes through `SummaryFanout` as well (`DirectorStore`), so its stall reaches `summary.md` and the event bus.

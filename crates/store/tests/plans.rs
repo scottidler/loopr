@@ -371,6 +371,7 @@ async fn background_and_stalled_reason_survive_a_reopened_store() {
         number: 7,
         text: "| a |\n| - |".to_string(),
         headings: vec!["Alternatives".to_string()],
+        context: vec!["Never build these:".to_string()],
         reason: "not chosen".to_string(),
     }]);
     plan.stall("line 1\nline 2".to_string(), Role::Reactor).expect("stall");

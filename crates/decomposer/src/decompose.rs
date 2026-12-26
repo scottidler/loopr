@@ -373,6 +373,7 @@ fn parse_and_validate(
                 .iter()
                 .map(|h| h.text.clone())
                 .collect(),
+            context: item.context.clone(),
             reason,
         }
     });

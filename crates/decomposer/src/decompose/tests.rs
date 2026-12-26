@@ -803,9 +803,35 @@ async fn plan_items_that_nobody_owns_are_returned_with_place_and_reason() {
         number: 5,
         text: "It was slow in the past.".to_string(),
         headings: vec!["Background".to_string()],
+        context: Vec::new(),
         reason: "history".to_string(),
     };
     assert_eq!(decomposition.background, [expected]);
+}
+
+#[tokio::test]
+async fn plan_items_that_nobody_owns_keep_their_lead_in_and_parent() {
+    let goal = "- walk\n\nRejected ideas, never build these:\n\n- a cache\n  - on disk";
+    let reply = json!({
+        "children": [{
+            "title": "Walker",
+            "content": "Build the walker.",
+            "acceptance_criteria": ["it walks"],
+            "files": ["src/walker.rs"],
+            "plan_requirements": [{"items": ["1"]}]
+        }],
+        "background": [{"items": ["2-3"], "reason": "rejected"}]
+    });
+    let dir = TempDir::new().expect("tempdir");
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(ok(tool_call(reply)));
+    let background = super::decompose(&fresh_plan(goal), dir.path(), &llm, &DecomposerConfig::default())
+        .await
+        .expect("ok")
+        .background;
+    let lead_in = "Rejected ideas, never build these:";
+    assert_eq!(background[0].context, [lead_in]);
+    assert_eq!(background[1].context, [lead_in, "a cache"]);
 }
 
 #[tokio::test]

@@ -3075,3 +3075,353 @@ None.
   }
 ]
 ```
+
+## Phase 4: Show the background and the reason of a stall, corrected after the implementation audit
+
+### Design decisions
+
+- A restart empties the background of an active Plan without Works before it decomposes it again: `crates/loopr/src/daemon/startup.rs:startup_reconcile_directors`, through `handler.rs:forget_background`. So a failed write of the new list, or a failed decomposition, leaves "not recorded".
+- When the old list cannot be cleared, the daemon warns and does not decompose the Plan until the next start. If it went on, Works would start under a list that is not theirs.
+- `BackgroundItem.context` has the lead-ins and parent bullets: `crates/domain/src/background.rs`. `show` prints the field, and `summary.md` prints one "Under:" line each.
+- `crates/loopr/src/transport/handler.rs:save_and_start_works` reads the status of the Plan right before the Works are saved, and again before anything starts. When the Plan is not active, the stage in the trace ends with an error that names the status.
+
+### Deviations
+
+- M2 of the audit, not disclosed before: after a restart, the background of a lost decomposition could pass for the current one. Only the revival cleared it. The doc says that a failed write looks like "not recorded".
+- C2 of the audit, not disclosed before: a background item had its headings and not its lead-in or parent bullets. "a cache" under "Rejected ideas, never build these:" was shown as "a cache". The doc names only the headings for this list, and says elsewhere that every item keeps its context.
+- D3 of the audit: a Plan that was abandoned between the write of the background and that of the Works still got its Works, and they started. The earlier section gave the write of the background as the limit.
+
+### What is left of the window
+
+- **Between the last read and the start:** a Plan that is ended after the second read still starts its first Works and its Director. In between there are only the partition of the Works and the locks of the task pools, and no model call.
+- **After the start:** ending a Plan stops neither its Implementers nor its Director. That is older than this doc and an open question of the earlier section.
+- **Between the first read and the write of the Works:** the Works of an ended Plan can be saved. The second read finds that, and they stay `Pending`.
+- A Plan that the operator stalls in that last gap has saved Works that never started. After a revival nothing starts them by itself: the Director is asked, and can order it with `assign_work`. A restart of the daemon starts them as well.
+
+### Tradeoffs
+
+- `context` of a background item has a default in serde, so that a store of an earlier build of this branch loads. No release has written such a row.
+- The second read is tested by holding the lock of the process snapshot, which the code takes between the two steps. The first one is tested through `save_and_start_works`, because nothing can be held between the two writes.
+
+### Open questions
+
+None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the reason stays when the Plan is active again",
+    "file": "crates/domain/src/plan.rs",
+    "old": "if target == PlanStatus::Active {",
+    "new": "if target == PlanStatus::Pending {",
+    "run": "cargo test -p domain --test plan",
+    "tests": [
+      "plan_loses_its_stalled_reason_only_when_it_is_active_again"
+    ]
+  },
+  {
+    "break": "a second stall replaces the reason",
+    "file": "crates/domain/src/plan.rs",
+    "old": "if result != Transition::Unchanged {\n            self.stalled_reason",
+    "new": "if result != Transition::Override {\n            self.stalled_reason",
+    "run": "cargo test -p domain --test plan",
+    "tests": [
+      "plan_stall_keeps_the_first_reason"
+    ]
+  },
+  {
+    "break": "a refused stall leaves its reason",
+    "file": "crates/domain/src/plan.rs",
+    "old": "let result = self.transition(PlanStatus::Stalled, role)?;",
+    "new": "self.stalled_reason = Some(reason.clone());\n        let result = self.transition(PlanStatus::Stalled, role)?;",
+    "run": "cargo test -p domain --test plan",
+    "tests": [
+      "plan_stall_that_is_refused_leaves_no_reason"
+    ]
+  },
+  {
+    "break": "a row has to have the reason",
+    "file": "crates/domain/src/plan.rs",
+    "old": "#[serde(default)]\n    pub stalled_reason",
+    "new": "#[serde(deserialize_with = \"Deserialize::deserialize\")]\n    pub stalled_reason",
+    "run": "cargo test -p domain --test plan",
+    "tests": [
+      "plan_row_without_background_and_reason_loads"
+    ]
+  },
+  {
+    "break": "the store cannot read an old row",
+    "file": "crates/domain/src/plan.rs",
+    "old": "#[serde(default)]\n    pub stalled_reason",
+    "new": "#[serde(deserialize_with = \"Deserialize::deserialize\")]\n    pub stalled_reason",
+    "run": "cargo test -p store --test plans",
+    "tests": [
+      "an_old_row_without_background_and_stalled_reason_loads"
+    ]
+  },
+  {
+    "break": "the background is not written",
+    "file": "crates/domain/src/plan.rs",
+    "old": "#[serde(default)]\n    pub background",
+    "new": "#[serde(default, skip_serializing)]\n    pub background",
+    "run": "cargo test -p store --test plans",
+    "tests": [
+      "background_and_stalled_reason_survive_a_reopened_store"
+    ]
+  },
+  {
+    "break": "the decomposer keeps the background to itself",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "background: background.collect(),",
+    "new": "background: background.take(0).collect(),",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_nobody_owns_are_returned_with_place_and_reason"
+    ]
+  },
+  {
+    "break": "a goal with one item is its own background",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "background: background.collect(),",
+    "new": "background: background\n            .chain(items.is_empty().then(|| BackgroundItem {\n                number: 1,\n                text: plan.goal.clone(),\n                headings: Vec::new(),\n                context: Vec::new(),\n                reason: String::new(),\n            }))\n            .collect(),",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_leave_no_background_when_there_is_one"
+    ]
+  },
+  {
+    "break": "the summary shows \"not recorded\" as none",
+    "file": "crates/loopr/src/summary/plan.rs",
+    "old": "None => s.push_str(\"Not recorded.\\n\"),",
+    "new": "None => s.push_str(\"None. Every item of the plan has a Work.\\n\"),",
+    "run": "cargo test -p loopr --lib summary::plan",
+    "tests": [
+      "render_plan_tells_no_background_from_one_that_is_not_recorded"
+    ]
+  },
+  {
+    "break": "the text of a background item is not quoted",
+    "file": "crates/loopr/src/summary/plan.rs",
+    "old": "\"  > {line}\"",
+    "new": "\"  {line}\"",
+    "run": "cargo test -p loopr --lib summary::plan",
+    "tests": [
+      "render_plan_lists_the_background_with_place_and_reason"
+    ]
+  },
+  {
+    "break": "a stall without a reason is not mentioned",
+    "file": "crates/loopr/src/summary/plan.rs",
+    "old": "(None, PlanStatus::Stalled) => Some(\"Not recorded.\"),",
+    "new": "(None, PlanStatus::Stalled) => None,",
+    "run": "cargo test -p loopr --lib summary::plan",
+    "tests": [
+      "render_plan_says_why_it_stalled"
+    ]
+  },
+  {
+    "break": "the background is dropped before the write",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "plan.background = Some(background.clone());",
+    "new": "plan.background = Some(background.clone()).filter(|_| false);",
+    "run": "cargo test -p loopr --lib background",
+    "tests": [
+      "the_background_is_saved_with_the_works",
+      "works_that_cannot_be_saved_stall_a_plan_that_has_its_background"
+    ]
+  },
+  {
+    "break": "an abandoned Plan still gets its background",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "Ok(plan) if plan.status == domain::PlanStatus::Active => plan,",
+    "new": "Ok(plan) if plan.status != domain::PlanStatus::Draft => plan,",
+    "run": "cargo test -p loopr --lib background",
+    "tests": [
+      "a_plan_abandoned_during_the_decomposition_gets_nothing"
+    ]
+  },
+  {
+    "break": "an abandoned Plan still gets its Works",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "Ok(current) if current.status == domain::PlanStatus::Active => {",
+    "new": "Ok(current) if current.status != domain::PlanStatus::Draft => {",
+    "run": "cargo test -p loopr --lib background",
+    "tests": [
+      "a_plan_abandoned_during_the_decomposition_gets_nothing"
+    ]
+  },
+  {
+    "break": "a background that cannot be saved stops the Plan",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "the Plan goes on without it\");\n                return;",
+    "new": "the Plan goes on without it\");\n                ctx.shutting_down.store(true, std::sync::atomic::Ordering::Relaxed);\n                return;",
+    "run": "cargo test -p loopr --lib background",
+    "tests": [
+      "a_plan_whose_background_cannot_be_saved_still_starts"
+    ]
+  },
+  {
+    "break": "the trace does not have the background",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "stage.output(\"background\", &background);",
+    "new": "stage.output(\"other\", &background);",
+    "run": "cargo test -p loopr --lib background",
+    "tests": [
+      "a_plan_whose_background_cannot_be_saved_still_starts"
+    ]
+  },
+  {
+    "break": "a revived Plan shows the background of the lost decomposition",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "        plan.background = None;",
+    "new": "        plan.background = plan.background.take();",
+    "run": "cargo test -p loopr --lib background",
+    "tests": [
+      "works_that_cannot_be_saved_stall_a_plan_that_has_its_background"
+    ]
+  },
+  {
+    "break": "a stall by the operator has no reason",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "let persisted = if target_status == domain::PlanStatus::Stalled {",
+    "new": "let persisted = if target_status == domain::PlanStatus::Draft {",
+    "run": "cargo test -p loopr --lib background",
+    "tests": [
+      "a_stall_by_the_operator_has_a_reason_until_the_plan_is_active_again"
+    ]
+  },
+  {
+    "break": "the operator's stall replaces an earlier reason",
+    "file": "crates/domain/src/plan.rs",
+    "old": "if result != Transition::Unchanged {\n            self.stalled_reason",
+    "new": "if result != Transition::Override {\n            self.stalled_reason",
+    "run": "cargo test -p loopr --lib background",
+    "tests": [
+      "an_operator_stall_does_not_replace_the_reason_of_an_earlier_one"
+    ]
+  },
+  {
+    "break": "a failed decomposition leaves no error",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "format!(\"the decomposition failed: {e}\")",
+    "new": "\"the decomposition failed\".to_string()",
+    "run": "cargo test -p loopr --test plan_background",
+    "tests": [
+      "the_operator_reads_why_a_plan_stalled_and_what_is_background"
+    ]
+  },
+  {
+    "break": "the Director's stall does not reach the summary",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "store: Arc::clone(&ctx.summary_fanout),",
+    "new": "store: Arc::clone(&ctx.store),",
+    "run": "cargo test -p loopr --test plan_background",
+    "tests": [
+      "the_operator_reads_why_a_plan_stalled_and_what_is_background"
+    ]
+  },
+  {
+    "break": "the Director leaves no reason",
+    "file": "crates/agents/src/director.rs",
+    "old": "format!(\"the Director stopped: {reason}\")",
+    "new": "String::new()",
+    "run": "cargo test -p agents --lib run_director_need_help",
+    "tests": [
+      "run_director_need_help_exits_immediately"
+    ]
+  },
+  {
+    "break": "plan create does not name the show command",
+    "file": "crates/loopr/src/lib.rs",
+    "old": "`loopr show {}` lists",
+    "new": "`loopr plans {}` lists",
+    "run": "cargo test -p loopr --test smoke plan_on_tempdir_creates_and_prints_plan",
+    "tests": [
+      "plan_on_tempdir_creates_and_prints_plan"
+    ]
+  },
+  {
+    "break": "a Plan whose background was saved is not read again before its Works are",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "    if !still_active(ctx, &mut plan, &mut stage).await {\n        return;\n    }\n    let count",
+    "new": "    let count",
+    "run": "cargo test -p loopr --lib background",
+    "tests": [
+      "a_plan_abandoned_after_its_background_is_saved_gets_no_works"
+    ]
+  },
+  {
+    "break": "a Plan whose Works were saved is not read again before they start",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "    if !still_active(ctx, &mut plan, &mut stage).await {\n        return;\n    }\n    stage.succeed();",
+    "new": "    stage.succeed();",
+    "run": "cargo test -p loopr --lib background",
+    "tests": [
+      "a_plan_abandoned_after_its_works_are_saved_starts_none"
+    ]
+  },
+  {
+    "break": "a restart keeps the background of the lost decomposition",
+    "file": "crates/loopr/src/daemon/startup.rs",
+    "old": "crate::transport::handler::forget_background(ctx, &mut plan).await",
+    "new": "Ok::<(), String>(())",
+    "run": "cargo test -p loopr --test director_reconcile restart_",
+    "tests": [
+      "restart_shows_no_old_background_when_the_new_one_cannot_be_saved",
+      "restart_shows_no_old_background_when_the_decomposition_fails"
+    ]
+  },
+  {
+    "break": "a restart goes on when the old background cannot be cleared",
+    "file": "crates/loopr/src/daemon/startup.rs",
+    "old": "the Plan waits for the next start\");\n                continue;",
+    "new": "the Plan waits for the next start\");",
+    "run": "cargo test -p loopr --test director_reconcile restart_",
+    "tests": [
+      "restart_waits_when_the_old_background_cannot_be_cleared"
+    ]
+  },
+  {
+    "break": "the second decomposition does not save its background",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "plan.background = Some(background.clone());",
+    "new": "plan.background = Some(background.clone()).filter(|_| false);",
+    "run": "cargo test -p loopr --test director_reconcile restart_",
+    "tests": [
+      "restart_replaces_the_background_of_a_lost_decomposition"
+    ]
+  },
+  {
+    "break": "the decomposer drops the lead-in of a background item",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "context: item.context.clone(),",
+    "new": "context: Vec::new(),",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_nobody_owns_keep_their_lead_in_and_parent"
+    ]
+  },
+  {
+    "break": "the summary does not show the lead-in",
+    "file": "crates/loopr/src/summary/plan.rs",
+    "old": "for text in &item.context {",
+    "new": "for text in item.context.iter().take(0) {",
+    "run": "cargo test -p loopr --lib summary::plan",
+    "tests": [
+      "render_plan_lists_the_background_with_place_and_reason"
+    ]
+  },
+  {
+    "break": "the lead-in is not written",
+    "file": "crates/domain/src/background.rs",
+    "old": "#[serde(default)]",
+    "new": "#[serde(default, skip_serializing)]",
+    "run": "cargo test -p store --test plans",
+    "tests": [
+      "background_and_stalled_reason_survive_a_reopened_store"
+    ]
+  }
+]
+```

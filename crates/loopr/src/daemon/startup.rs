@@ -468,7 +468,7 @@ where
         plan_count = active.len(),
         "startup_reconcile_directors: scanning Active Plans"
     );
-    for plan in active {
+    for mut plan in active {
         let plan_id = plan.id.clone();
         // Bullet 13: an Active Plan with zero Works was stalled during or
         // before decomposition — a shutdown/drain that skipped
@@ -481,6 +481,10 @@ where
         let zero_works = matches!(ctx.store.works().list_by_parent_id(&plan_id).await, Ok(w) if w.is_empty());
         if zero_works {
             tracing::info!(plan_id = %plan_id, "startup_reconcile_directors: Active Plan with zero Works; re-decomposing");
+            if let Err(e) = crate::transport::handler::forget_background(ctx, &mut plan).await {
+                tracing::warn!(plan_id = %plan_id, error = %e, "background of the lost decomposition not cleared; the Plan waits for the next start");
+                continue;
+            }
             let task_ctx = Arc::clone(ctx);
             ctx.plan_create_tasks.lock().await.spawn(async move {
                 if task_ctx.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
