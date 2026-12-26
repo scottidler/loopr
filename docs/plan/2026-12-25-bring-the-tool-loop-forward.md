@@ -285,12 +285,10 @@ Added by Claude, not asked for. Run 3 stopped on cost, and these two are why. Th
 Steps without code, after the implementation audit. `plan-gate` checks only headings that start with "Phase", so it does not see these two.
 
 #### Step A: Install
-Approved by author: remove the `agents:` block from `loopr.yml` in dotfiles, and install the new loopr from `main` after the audit (2026-12-25)
 - On the author's yes: `cargo install --path crates/loopr --locked` from `main`.
 - On the author's yes, before it: in the `dotfiles` repo, `HOME/.config/loopr/loopr.yml` loses its `agents:` block, which holds only `latest-turn-chars` and `older-turns-chars`. With them, the new loopr warns and ignores the whole file.
 
 #### Step B: One paid `whitespace` run
-Approved by author: one paid `whitespace` run, driver stop at $18 (2026-12-25)
 - On the author's yes: one run as in the comparison doc, Phases 1 to 4. Same goal, base, answer key and decision rules. The driver stops at $18, now at list prices.
 - The implementer's first call settles whether the API accepts our tool schemas. If not, it answers 400, and the run ends early. Only the decomposer and the Director have cost something by then.
 
