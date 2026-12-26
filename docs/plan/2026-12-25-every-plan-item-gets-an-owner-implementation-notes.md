@@ -2295,7 +2295,16 @@ None.
     "new": "rest.iter().chain(&criteria).any(|i| work.owns(i.number))",
     "run": "cargo test -p decomposer --lib plan_items",
     "tests": [
-      "plan_items_that_are_criteria_of_a_phase_are_rejected_at_other_works_alone",
+      "plan_items_that_are_criteria_of_a_phase_are_rejected_at_other_works_alone"
+    ]
+  },
+  {
+    "break": "a phase that no Work builds is checked as well",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "(misplaced.is_empty(), builders.is_empty(), phase.last())",
+    "new": "(misplaced.is_empty(), misplaced.is_empty(), phase.last())",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
       "plan_items_of_a_phase_that_has_only_criteria_can_be_split"
     ]
   },
