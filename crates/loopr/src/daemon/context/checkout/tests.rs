@@ -83,6 +83,68 @@ async fn noop_bundle_is_recreated_from_its_branch() {
     assert!(!path.exists(), "the guard reaps the checkout");
 }
 
+/// What a killed daemon leaves: a registered checkout, or a folder that git does
+/// not know because the kill came while it was made.
+#[tokio::test]
+async fn the_checkout_of_a_killed_review_is_made_again() {
+    let td = repo();
+    std::fs::write(td.path().join("a.txt"), "a").unwrap();
+    git(td.path(), &["add", "-A"]);
+    git(td.path(), &["commit", "-q", "-m", "a"]);
+    let b = bundle(&WorkId::new(), None);
+    git(td.path(), &["branch", &b.branch_name]);
+    let (path, _, guard) = resolve_review_checkout(td.path(), &checks(), &b).await.unwrap();
+    std::mem::forget(guard);
+    std::fs::write(path.join("a.txt"), "broken").unwrap();
+
+    let (again, ephemeral, guard) = resolve_review_checkout(td.path(), &checks(), &b).await.unwrap();
+    assert_eq!((&again, ephemeral), (&path, true));
+    assert_eq!(std::fs::read_to_string(path.join("a.txt")).unwrap(), "a");
+    drop(guard);
+
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("half.txt"), "half").unwrap();
+    let (_, _, _guard) = resolve_review_checkout(td.path(), &checks(), &b).await.unwrap();
+    assert!(!path.join("half.txt").exists());
+}
+
+/// The commands can go from the config between the kill and the next start.
+#[tokio::test]
+async fn a_leftover_is_restored_without_check_commands_too() {
+    let td = repo();
+    std::fs::create_dir(td.path().join("src")).unwrap();
+    std::fs::write(td.path().join("src/a.rs"), "whole").unwrap();
+    git(td.path(), &["add", "-A"]);
+    git(td.path(), &["commit", "-q", "-m", "a"]);
+    let work_id = WorkId::new();
+    let b = bundle(&work_id, None);
+    let warm = td.path().join(format!(".loopr/worktrees/{work_id}-1"));
+    git(
+        td.path(),
+        &["worktree", "add", "-q", "-b", &b.branch_name, warm.to_str().unwrap()],
+    );
+    let output = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(&warm).args(args).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let stored = serde_json::json!({
+        "commit": output(&["rev-parse", "HEAD"]),
+        "file": "src/a.rs",
+        "temporary": ".a.rs.loopr-break-0198a7a4-0000-7000-8000-000000000000",
+        "mode": 0o100_644,
+        "original": "whole",
+        "broken": "broken",
+    });
+    let store = Path::new(&output(&["rev-parse", "--absolute-git-dir"])).join("loopr-break.json");
+    std::fs::write(&store, stored.to_string()).unwrap();
+    std::fs::write(warm.join("src/a.rs"), "broken").unwrap();
+
+    let (path, ..) = resolve_review_checkout(td.path(), &[], &b).await.unwrap();
+    assert_eq!(path, td.path());
+    assert_eq!(std::fs::read_to_string(warm.join("src/a.rs")).unwrap(), "whole");
+    assert!(!store.exists());
+}
+
 #[tokio::test]
 async fn noop_bundle_uses_its_warm_worktree() {
     let td = repo();

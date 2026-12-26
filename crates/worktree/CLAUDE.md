@@ -18,6 +18,7 @@ Every Work attempt gets a fresh worktree at `<target>/.loopr/worktrees/<work-id>
 - `worktree::delete_branch(repo_path, branch)` — integrator calls this after a Tick publishes; idempotent.
 - `worktree::list(repo_path, worktree_root)` — parses `git worktree list --porcelain`, filtered to paths under `worktree_root`.
 - `worktree::cleanup_at(repo_path, path)` — free function for reconcile when no handle exists.
+- `review_checkout`, `remove_review_checkout(s)` (`review.rs`): the detached `<work-id>-<attempt>-review` that a review makes when the worktree of the attempt is gone. `list` does not show it.
 - `worktree::parse_branch(branch) -> Option<(WorkId, u32)>`: strict parser for `loopr/wk-<work-id>-<attempt>`. `attempt_number(branch)` is its second half.
 - `is_current_attempt(work, bundle)`: whether the Bundle is from the attempt that the Work is on, and that attempt has not ended. `newest_bundle(bundles)`: the one of the highest attempt.
 - `worktree::ensure_loopr_excludes(repo_path)` — idempotent append to `.git/info/exclude` with `# loopr-managed` marker. It also hides `.taskstore/.gitignore` and `.taskstore/.version`, which the hooks of `loopr init` (`taskstore sync`) make in every new worktree, so that no `git status` takes them for the agent's.

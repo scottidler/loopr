@@ -163,6 +163,9 @@ The newest Bundle (highest attempt number in `branch_name`):
 
 `daemon/context/checkout.rs`. With checks configured: the Work's warm implementer worktree, else an ephemeral detached worktree at the Bundle's `head_commit` (its branch for a no-op Bundle). When neither can be had, the result is `ReviewerError::CheckEnvironment`: the Bundle is superseded and the Work goes `Blocked` with no Review, never a run against the target repo. With no check configured, nothing is executed and the target is returned.
 
+- **One review at a time per checkout** (`daemon/context/owner.rs`). `spawn_reviewer_for_bundle` claims the branch of the attempt before anything else, reads the Bundle again, and holds the claim until the Bundle is saved. A second review of the same Bundle ends at once: the first one finishes the Bundle, or the Director's sweep orders another.
+- **After a kill,** the start of the daemon removes every `-review` checkout, and `resolve_review_checkout` replaces one that is still there. The break in a warm worktree is undone by the next review, also when the check commands are gone from the config.
+
 ## Operator intervention (Director Phase 2)
 
 `docs/design/2026-05-09-director-phase-2.md` wires three operator-facing mechanisms:

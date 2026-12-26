@@ -117,6 +117,26 @@ async fn reconcile_cleans_terminal_done_worktree_and_deletes_branch() {
     );
 }
 
+/// A killed review cannot remove its own checkout, and it has no branch by which
+/// the sweep could find it.
+#[tokio::test]
+async fn reconcile_removes_the_checkout_of_a_killed_review() {
+    let (_tmp, repo, store) = setup().await;
+    let root = repo.join(".loopr").join("worktrees");
+    let detached = |name: String| {
+        let path = root.join(name);
+        let args = ["worktree", "add", "-q", "--detach", path.to_str().unwrap()];
+        let out = std::process::Command::new("git").current_dir(&repo).args(args).output();
+        assert!(out.unwrap().status.success());
+        path
+    };
+    let killed = detached(format!("{}-1-review", WorkId::new()));
+    let mine = detached("my-review".to_string());
+    sweep_worktrees(&repo, &store).await.unwrap();
+    assert!(!killed.exists());
+    assert!(mine.exists(), "it does not belong to an attempt");
+}
+
 /// Phase 19 (`docs/design/2026-07-11-verified-swarm.md`): break-to-prove
 /// the "not only Done" extension. Before this phase, `sweep_worktrees`
 /// removed the worktree dir for ANY terminal status but only deleted the

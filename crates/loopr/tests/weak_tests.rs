@@ -459,3 +459,111 @@ async fn a_review_shows_every_outcome_in_the_summary_the_trace_and_loopr_show() 
     assert_eq!(breaks.len(), 3, "{record}");
     daemon.stop().await;
 }
+
+/// The check waits in its first run on broken code, until `go` is there.
+struct Gate(TempDir);
+
+impl Gate {
+    fn new() -> Self {
+        let dir = TempDir::new().unwrap();
+        let at = dir.path().display();
+        let script = format!(
+            "if ! grep -q '{{ 2 }}' src/two.rs && mkdir {at}/began 2>/dev/null; then\n  i=0\n  \
+             while [ ! -e {at}/go ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i+1)); done\nfi\nsh check.sh\n"
+        );
+        std::fs::write(dir.path().join("check.sh"), script).unwrap();
+        Self(dir)
+    }
+
+    fn command(&self) -> String {
+        format!("sh {}/check.sh", self.0.path().display())
+    }
+
+    async fn began(&self) {
+        let start = Instant::now();
+        while !self.0.path().join("began").exists() {
+            assert!(start.elapsed() < LONG_ENOUGH, "no break was applied");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn open(&self) {
+        std::fs::write(self.0.path().join("go"), "").unwrap();
+    }
+}
+
+impl Daemon {
+    /// One more review of the only Bundle, as the Director's sweep starts it.
+    async fn review_again(&self) -> (Bundle, JoinHandle<()>) {
+        let mut bundles = self.ctx.store.bundles().list_by_work_id(&self.work_id).await.unwrap();
+        let bundle = bundles.pop().unwrap();
+        let review = Arc::clone(&self.ctx).spawn_reviewer_for_bundle(bundle.clone());
+        (bundle, tokio::spawn(review))
+    }
+
+    async fn no_reviewer_is_left(&self) {
+        let start = Instant::now();
+        while !self.ctx.reviewer_bundle_ids.read().unwrap().is_empty() {
+            assert!(start.elapsed() < LONG_ENOUGH, "a reviewer is still there");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+async fn ended(task: JoinHandle<()>) {
+    let _ = tokio::time::timeout(LONG_ENOUGH, task).await.expect("the review ends");
+}
+
+/// The first one has its break in place when the second one begins. Without an
+/// owner, the second one takes that break for the leftover of a killed review.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_reviews_of_one_bundle_never_share_its_checkout() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Cancelled {
+        None,
+        First,
+        Second,
+    }
+    for cancelled in [Cancelled::None, Cancelled::First, Cancelled::Second] {
+        let gate = Gate::new();
+        let daemon = Daemon::start(0, |c| c.agents.reviewer.check_commands = vec![gate.command()]).await;
+        let lists = match cancelled {
+            // The review that takes over asks for its own list.
+            Cancelled::First => vec![the_break(), the_break()],
+            _ => vec![the_break()],
+        };
+        let reviews = daemon.attempt(Some(STRONG), lists);
+        let orders = async {
+            gate.began().await;
+            let (stale, second) = daemon.review_again().await;
+            assert_eq!(stale.status, BundleStatus::Triaged);
+            if cancelled == Cancelled::Second {
+                second.abort();
+            }
+            ended(second).await;
+            assert!(
+                daemon.reviews().await.is_empty(),
+                "{cancelled:?}: the second one waits for nothing"
+            );
+            if cancelled == Cancelled::First {
+                daemon.ctx.reviewer_tasks.lock().await.abort_all();
+                daemon.no_reviewer_is_left().await;
+                let checkout = daemon.dir.path().join(format!(".loopr/worktrees/{}-1", daemon.work_id));
+                assert_eq!(std::fs::read_to_string(checkout.join("src/two.rs")).unwrap(), CODE);
+                ended(daemon.review_again().await.1).await;
+            }
+            gate.open();
+            stale
+        };
+        let (bundle, stale) = tokio::join!(reviews, orders);
+        assert_eq!(bundle.status, BundleStatus::Reviewed, "{cancelled:?}");
+        daemon.no_reviewer_is_left().await;
+
+        // An order from before the end of the review, which starts only now.
+        ended(tokio::spawn(Arc::clone(&daemon.ctx).spawn_reviewer_for_bundle(stale))).await;
+        let reviews = daemon.reviews().await;
+        assert_eq!(reviews.len(), 1, "{cancelled:?}");
+        assert_eq!(reviews[0].breaks[0].outcome, BreakOutcome::Caught, "{cancelled:?}");
+        daemon.stop().await;
+    }
+}

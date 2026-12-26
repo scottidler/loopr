@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 
 use tokio::process::Command;
 use tools::env::scrubbed;
-use tracing::{instrument, warn};
+use tracing::{error, instrument, warn};
 
 use agents::ReviewerError;
+use agents::breaks::restore_leftover;
 use domain::Bundle;
 
 /// Returns `(checkout_path, ephemeral, guard)`:
@@ -17,6 +18,10 @@ use domain::Bundle;
 ///   (`ephemeral = true`, the guard reaps it on drop);
 /// - the target when no check is configured, so nothing is executed in it.
 ///
+/// Only the owner of the checkout may call it (`owner.rs`), because it repairs what
+/// a killed review left: an ephemeral checkout is made again, and without checks
+/// a break in the warm one is undone here. With checks `run_reviewer` does that.
+///
 /// A Bundle checkout that cannot be recreated is
 /// `ReviewerError::CheckEnvironment`: a check that runs against other code can
 /// pass for the wrong reason.
@@ -26,30 +31,40 @@ pub(super) async fn resolve_review_checkout(
     check_commands: &[String],
     bundle: &Bundle,
 ) -> Result<(PathBuf, bool, Option<EphemeralCheckout>), ReviewerError> {
+    let worktree_root = target.join(".loopr").join("worktrees");
+    let attempt = worktree::parse_branch(&bundle.branch_name);
+    let warm = attempt
+        .as_ref()
+        .map(|(id, seq)| worktree_root.join(format!("{id}-{seq}")));
+    let warm = warm.filter(|path| path.is_dir());
     if check_commands.is_empty() {
+        if let Some(warm) = warm {
+            // Such a review reads commits, so it does not depend on this.
+            if let Err(e) = restore_leftover(&warm).await {
+                error!(worktree = %warm.display(), error = %e, "the break of a killed review is still in place");
+            }
+        }
         return Ok((target.to_path_buf(), false, None));
     }
     let unavailable = |detail: String| ReviewerError::CheckEnvironment {
         command: check_commands.join(", "),
         detail: format!("cannot recreate the Bundle's checkout: {detail}"),
     };
-    let worktree_root = target.join(".loopr").join("worktrees");
-    let Some((work_id, seq)) = worktree::parse_branch(&bundle.branch_name) else {
+    let Some((work_id, seq)) = attempt else {
         return Err(unavailable(format!(
             "unparseable bundle branch {:?}",
             bundle.branch_name
         )));
     };
-    let warm = worktree_root.join(format!("{work_id}-{seq}"));
-    if warm.is_dir() {
+    if let Some(warm) = warm {
         return Ok((warm, false, None));
     }
     warn!(
         work_id = %work_id,
-        worktree = %warm.display(),
+        attempt = seq,
         "reviewer checkout: warm worktree missing; recreating ephemeral from bundle branch"
     );
-    let ephemeral = worktree_root.join(format!("{work_id}-{seq}-review"));
+    let ephemeral = worktree::review_checkout(&worktree_root, &work_id, seq);
     let reference = bundle.head_commit.as_deref().unwrap_or(&bundle.branch_name);
     create_ephemeral_checkout(target, &ephemeral, reference)
         .await
@@ -62,9 +77,17 @@ pub(super) async fn resolve_review_checkout(
 }
 
 /// Create an ephemeral, detached worktree at `path` checked out at
-/// `reference`. Prunes stale registrations first so a crashed worktree's
-/// leftover metadata doesn't block `git worktree add`.
+/// `reference`. Removes the one of a killed review and prunes stale
+/// registrations first, because both block `git worktree add`.
 async fn create_ephemeral_checkout(target: &Path, path: &Path, reference: &str) -> Result<(), String> {
+    if path.exists() {
+        warn!(path = %path.display(), "reviewer checkout: replacing the one of a killed review");
+        let (repo, path) = (target.to_path_buf(), path.to_path_buf());
+        tokio::task::spawn_blocking(move || worktree::remove_review_checkout(&repo, &path))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+    }
     let _ = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(target)

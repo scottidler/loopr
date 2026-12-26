@@ -289,6 +289,8 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     pub implementer_abort_handles: Arc<StdMutex<HashMap<WorkId, Vec<AbortHandle>>>>,
     /// Phase 2 sidecar map: live Reviewer tasks indexed by `BundleId`.
     pub reviewer_bundle_ids: LiveIds<BundleId>,
+    /// The branches whose checkout a review owns. See `context/owner.rs`.
+    review_owners: owner::Owners,
     /// Phase 2 sidecar map: live Integrator tasks indexed by `BundleId`.
     pub integrator_bundle_ids: LiveIds<BundleId>,
     /// Phase 9 (Director Phase 2): per-Plan operator-note wake-up
@@ -424,6 +426,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             implementer_work_ids: Arc::new(StdRwLock::new(HashMap::new())),
             implementer_abort_handles: Arc::new(StdMutex::new(HashMap::new())),
             reviewer_bundle_ids: Arc::new(StdRwLock::new(HashMap::new())),
+            review_owners: owner::Owners::default(),
             integrator_bundle_ids: Arc::new(StdRwLock::new(HashMap::new())),
             operator_notifies: Arc::new(RwLock::new(HashMap::new())),
             director_statuses: Arc::new(StdRwLock::new(HashMap::new())),
@@ -932,6 +935,27 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             return;
         }
 
+        // Held to the end, over the repair of what a killed review left and until
+        // the Review and the Bundle are saved. The Bundle is read again, because
+        // another review can have finished since this one was ordered.
+        let Some(_owner) = owner::claim(&self.review_owners, &bundle.branch_name) else {
+            info!("another review owns the checkout; skipping");
+            return;
+        };
+        match self.store.bundles().get(&bundle.id).await {
+            Ok(current) if matches!(current.status, BundleStatus::Proposed | BundleStatus::Triaged) => {
+                bundle = current;
+            }
+            Ok(current) => {
+                info!(status = ?current.status, "the Bundle was reviewed already; skipping");
+                return;
+            }
+            Err(e) => {
+                error!(error = %e, "bundle lookup failed during review; skipping");
+                return;
+            }
+        }
+
         // Step 1: load Work. A Bundle that is not from its current attempt is
         // refused before anything is written, because step 3 would pull a
         // running newer attempt into `InReview`.
@@ -1223,6 +1247,8 @@ mod retry;
 use retry::unfinished_attempt;
 
 mod checkout;
+
+mod owner;
 
 pub(crate) mod calls;
 

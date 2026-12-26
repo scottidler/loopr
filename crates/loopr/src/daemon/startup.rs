@@ -23,6 +23,7 @@
 //!    `Abandoned` — Phase 19 of `docs/design/2026-07-11-verified-swarm.md`
 //!    extended this off the `Done`-only gate), as belt-and-suspenders
 //!    behind the live reap in `daemon::context::reap`.
+//!    Before that, remove every checkout that a killed review made for itself.
 //! 5. Otherwise: log "surviving attempt" and leave alone — the next reactor
 //!    session (Stage 7) will deal with it.
 //!
@@ -224,6 +225,10 @@ pub async fn sweep_worktrees(target: &Path, store: &Store) -> Result<ReconcileRe
         return Ok(report);
     }
 
+    // The next review of the same attempt tries again.
+    if let Err(e) = worktree::remove_review_checkouts(target, &worktree_root) {
+        tracing::warn!(error = %e, "the checkout of a killed review could not be removed");
+    }
     let infos = worktree::list(target, &worktree_root)
         .map_err(|e| LooprError::DaemonStartup(format!("worktree::list: {e}")))?;
     for info in infos {
