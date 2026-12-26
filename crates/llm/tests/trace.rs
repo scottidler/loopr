@@ -147,7 +147,7 @@ async fn cut_off_reply_keeps_its_text_in_the_trace() {
 
     let (_, reply) = rig.exchange();
     assert_eq!(reply["stop_reason"], "max_tokens");
-    assert_eq!(reply["outcome"], "fatal");
+    assert_eq!(reply["outcome"], "truncated");
     assert_eq!(reply["body"]["content"][0]["text"], "half an act");
 }
 

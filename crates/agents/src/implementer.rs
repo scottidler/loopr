@@ -15,6 +15,7 @@
 //!   travels only via `TurnLog`, which `context` renders within the
 //!   `HistoryLimits` of the config.
 
+mod spend;
 pub(crate) mod turns;
 
 use std::path::Path;
@@ -25,9 +26,10 @@ use tracing::{debug, info, instrument, warn};
 
 use context::{ContextBuilder, StateSummary};
 use domain::{Bundle, BundleId, Work};
-use llm::{CallContext, LlmClient, Message};
+use llm::{CallContext, LlmClient};
 use worktree::Worktree;
 
+use self::spend::Spend;
 use self::turns::TurnLog;
 use crate::action::AgentAction;
 use crate::attempt::AttemptFiles;
@@ -35,8 +37,8 @@ use crate::config::ImplementerConfig;
 use crate::dispatch::{ActionResult, CommitContext, DispatchError, ToolExecutor, dispatch_action};
 use crate::evidence::{RunLog, ScopeSnapshot};
 use crate::lifeguard::{Decision, Lifeguard};
-use crate::parse::{DropReport, parse_actions, parse_one};
-use crate::retry::{RetryPolicy, with_llm_retry};
+use crate::parse::{DropReport, ParseError, Parsed, parse_actions, parse_cut_off_actions, parse_one};
+use crate::reply::{Reply, ask_again, cut_off};
 
 /// Render a multi-line LLM-visible note when the partition filter
 /// dropped paths from a commit / propose. The note restates the Work's
@@ -123,6 +125,28 @@ fn format_drop_note(dropped: &DropReport) -> String {
         dropped.arrays + 1,
         dropped.actions,
         dropped.kinds.join(", "),
+    )
+}
+
+/// Tell the model how much of a cut-off reply was carried out. `ran` counts the
+/// actions that were dispatched: a correction that failed ends the list early.
+fn format_cut_off_note(limit: u32, ran: usize) -> String {
+    let ran = match ran {
+        0 => "Nothing in it ran".to_string(),
+        n => format!("Its first {n} action(s) ran, and nothing after them did"),
+    };
+    format!(
+        "note: {}. {ran}. Send fewer or smaller actions per reply.",
+        cut_off(limit)
+    )
+}
+
+/// The request after a cut-off reply of which nothing ran.
+fn cut_off_request(limit: u32, error: &ParseError) -> String {
+    format!(
+        "{}, and nothing in it ran: {error}. Return one JSON array with fewer or smaller actions. \
+Split a big file over several actions: `write` the first part, then add the rest with `edit`.",
+        cut_off(limit),
     )
 }
 
@@ -261,7 +285,9 @@ where
     S: BundleSink,
     C: ContextBuilder,
 {
-    let result = run_turns(work, worktree, deps, files).await;
+    // Boxed, because the futures below are nested so deep that rustc reaches its
+    // recursion limit when it computes the layout of a caller.
+    let result = Box::pin(run_turns(work, worktree, deps, files)).await;
     files.end_turn().await;
     result
 }
@@ -284,19 +310,7 @@ where
 
     let commit_ctx = commit_context(work, deps);
 
-    // Concrete model the provider echoed on the most recent LLM call.
-    // Stamped onto the produced Bundle at propose/done time so records
-    // carry the model that actually ran (the model-pinning detector,
-    // Phase 6 finding 1). Stays `None` for stub-backed runs.
-    let mut last_response_model: Option<String> = None;
-
-    // Per-Work LLM usage accumulators (Phase 6 finding 3). Summed across
-    // every iteration's calls; `work_cost_micros` gates the per-Work cost
-    // cap, the token totals give a running per-Work usage signal.
-    let mut work_input_tokens: u64 = 0;
-    let mut work_output_tokens: u64 = 0;
-    let mut work_cost_micros: u64 = 0;
-
+    let mut spend = Spend::default();
     let mut run_log = RunLog::default();
 
     for iteration in 1..=deps.config.max_iterations {
@@ -325,39 +339,31 @@ where
         // this iteration's retries). A dedicated counter, reset each
         // outer iteration, counts exactly THIS iteration's parse retries.
         let mut requeries_used: u32 = 0;
-        let (actions, dropped) = loop {
-            let (raw, usage) = with_llm_retry(&RetryPolicy::default(), || {
-                deps.llm
-                    .complete_free(&assembled.system_prompt, &messages, Some(deps.config.model.as_str()))
-            })
-            .await?;
-            if usage.model.is_some() {
-                last_response_model = usage.model.clone();
-            }
-            work_input_tokens = work_input_tokens.saturating_add(usage.input_tokens);
-            work_output_tokens = work_output_tokens.saturating_add(usage.output_tokens);
-            work_cost_micros = work_cost_micros.saturating_add(telemetry::digest::cost::cost_micros(
-                last_response_model.as_deref().unwrap_or("unknown"),
-                usage.input_tokens,
-                usage.output_tokens,
-                usage.cache_creation_input_tokens,
-                usage.cache_read_input_tokens,
-            ));
-            tracing::debug!(
-                work_id = %work.id,
-                iteration,
-                work_input_tokens,
-                work_output_tokens,
-                work_cost_usd = work_cost_micros as f64 / 1_000_000.0,
-                "implementer: per-work usage"
-            );
-            if let Some(reason) = over_work_budget(deps.config.per_work_cost_cap_usd, work_cost_micros) {
-                warn!(work_id = %work.id, iteration, %reason, "per-work budget exceeded; escalating");
-                return Err(ImplementerError::EscalationNeeded(reason));
-            }
-            match parse_actions(&raw) {
+        let (actions, dropped, cut_off_at) = loop {
+            let reply = spend
+                .call(&deps.llm, &deps.config, &assembled.system_prompt, &messages)
+                .await?;
+            let (parsed, cut_off_at) = match &reply {
+                Reply::Whole(raw) => (parse_actions(raw), None),
+                Reply::CutOff { text, limit } => {
+                    let parsed = parse_cut_off_actions(text).map(|actions| Parsed {
+                        actions,
+                        dropped: DropReport::default(),
+                    });
+                    (parsed, Some(*limit))
+                }
+            };
+            match parsed {
                 Ok(parsed) => {
                     lifeguard.reset_parse_failures();
+                    if let Some(limit) = cut_off_at {
+                        warn!(
+                            iteration,
+                            limit,
+                            complete_actions = parsed.actions.len(),
+                            "implementer: reply cut off; running its complete actions"
+                        );
+                    }
                     if !parsed.dropped.is_empty() {
                         warn!(
                             iteration,
@@ -367,20 +373,21 @@ where
                             "implementer: later action arrays in reply were not executed"
                         );
                     }
-                    break (parsed.actions, parsed.dropped);
+                    break (parsed.actions, parsed.dropped, cut_off_at);
                 }
                 Err(e) => {
-                    warn!(iteration, error = %e, "parse failure in sub-loop");
-                    messages.push(Message::assistant(raw));
-                    messages.push(Message::user(format!(
-                        "parse failed: {e}. Return one JSON array of actions."
-                    )));
+                    warn!(iteration, error = %e, ?cut_off_at, "parse failure in sub-loop");
+                    let request = match cut_off_at {
+                        Some(limit) => cut_off_request(limit, &e),
+                        None => format!("parse failed: {e}. Return one JSON array of actions."),
+                    };
+                    ask_again(&mut messages, reply, request);
                     requeries_used += 1;
                     if requeries_used >= deps.config.max_requeries {
                         if let Decision::Escalate(reason) = lifeguard.record_parse_failure() {
                             return Err(ImplementerError::EscalationNeeded(reason));
                         }
-                        break (Vec::new(), DropReport::default());
+                        break (Vec::new(), DropReport::default(), cut_off_at);
                     }
                 }
             }
@@ -388,6 +395,9 @@ where
 
         if actions.is_empty() {
             log.note("(all parse attempts failed this iteration)".to_string());
+            if let Some(limit) = cut_off_at {
+                log.note(format_cut_off_note(limit, 0));
+            }
             continue;
         }
 
@@ -397,15 +407,17 @@ where
             log.note(format_drop_note(&dropped));
         }
         let mut broke_loop = false;
+        let mut ran = 0;
         for action in actions {
             if let Decision::Escalate(reason) = lifeguard.check_action(&action) {
                 return Err(ImplementerError::EscalationNeeded(reason));
             }
             let result =
                 dispatch_observed(&action, work, worktree, &deps.tools, &commit_ctx, &mut run_log, files).await?;
+            ran += 1;
             match result {
                 ActionResult::BundleCreated { mut bundle, dropped } => {
-                    bundle.model = last_response_model.clone();
+                    bundle.model = spend.model.clone();
                     bundle.recorded_runs = run_log.into_recorded();
                     log.note("propose_bundle (id pending persistence)".to_string());
                     let note = format_dropped_note("propose_bundle", &dropped, &work.files);
@@ -417,7 +429,7 @@ where
                     return Ok(bundle);
                 }
                 ActionResult::Done(mut bundle) => {
-                    bundle.model = last_response_model.clone();
+                    bundle.model = spend.model.clone();
                     bundle.recorded_runs = run_log.into_recorded();
                     log.note("done".to_string());
                     let id = deps.bundles.persist(bundle.clone()).await?;
@@ -450,34 +462,22 @@ where
                 ActionResult::Error(err_msg) => {
                     warn!(iteration, error = %err_msg, "correctable tool error; re-prompting");
                     let old_text_note = format_old_text_note(&log.outdated_in_prompt().await);
-                    messages.push(Message::assistant(
-                        serde_json::to_string(&action).unwrap_or_else(|_| "{}".into()),
-                    ));
-                    messages.push(Message::user(format!(
-                        "action failed: {err_msg}. {old_text_note}Return one corrected JSON action (single object, not array)."
-                    )));
-                    let (corrected_raw, usage) = with_llm_retry(&RetryPolicy::default(), || {
-                        deps.llm
-                            .complete_free(&assembled.system_prompt, &messages, Some(deps.config.model.as_str()))
-                    })
-                    .await?;
-                    if usage.model.is_some() {
-                        last_response_model = usage.model.clone();
-                    }
-                    work_input_tokens = work_input_tokens.saturating_add(usage.input_tokens);
-                    work_output_tokens = work_output_tokens.saturating_add(usage.output_tokens);
-                    work_cost_micros = work_cost_micros.saturating_add(telemetry::digest::cost::cost_micros(
-                        last_response_model.as_deref().unwrap_or("unknown"),
-                        usage.input_tokens,
-                        usage.output_tokens,
-                        usage.cache_creation_input_tokens,
-                        usage.cache_read_input_tokens,
-                    ));
-                    if let Some(reason) = over_work_budget(deps.config.per_work_cost_cap_usd, work_cost_micros) {
-                        warn!(work_id = %work.id, iteration, %reason, "per-work budget exceeded; escalating");
-                        return Err(ImplementerError::EscalationNeeded(reason));
-                    }
-                    match parse_one(&corrected_raw) {
+                    let failed = serde_json::to_string(&action).unwrap_or_else(|_| "{}".into());
+                    ask_again(
+                        &mut messages,
+                        Reply::Whole(failed),
+                        format!(
+                            "action failed: {err_msg}. {old_text_note}Return one corrected JSON action (single object, not array)."
+                        ),
+                    );
+                    let reply = spend
+                        .call(&deps.llm, &deps.config, &assembled.system_prompt, &messages)
+                        .await?;
+                    let corrected = match &reply {
+                        Reply::Whole(raw) => parse_one(raw).map_err(|e| e.to_string()),
+                        Reply::CutOff { limit, .. } => Err(cut_off(*limit)),
+                    };
+                    match corrected {
                         Ok(corrected) => {
                             let corrected_result = dispatch_observed(
                                 &corrected,
@@ -491,7 +491,7 @@ where
                             .await?;
                             match corrected_result {
                                 ActionResult::BundleCreated { mut bundle, dropped } => {
-                                    bundle.model = last_response_model.clone();
+                                    bundle.model = spend.model.clone();
                                     bundle.recorded_runs = run_log.into_recorded();
                                     log.note("corrected -> propose_bundle".to_string());
                                     let note = format_dropped_note("propose_bundle", &dropped, &work.files);
@@ -503,7 +503,7 @@ where
                                     return Ok(bundle);
                                 }
                                 ActionResult::Done(mut bundle) => {
-                                    bundle.model = last_response_model.clone();
+                                    bundle.model = spend.model.clone();
                                     bundle.recorded_runs = run_log.into_recorded();
                                     log.note("corrected -> done".to_string());
                                     let id = deps.bundles.persist(bundle.clone()).await?;
@@ -553,6 +553,9 @@ where
             }
         }
 
+        if let Some(limit) = cut_off_at {
+            log.note(format_cut_off_note(limit, ran));
+        }
         if broke_loop {
             debug!(iteration, "action loop broke out; continuing outer loop");
         }

@@ -46,7 +46,7 @@ use store::{BundleUpdateError, BundleUpdateSink, CheckRunSink, ReviewSink};
 
 use crate::check::{CheckOutcome, CheckRunner};
 use crate::config::ReviewerConfig;
-use crate::retry::{RetryPolicy, with_llm_retry};
+use crate::reply::{self, Reply, ask_again, cut_off};
 
 mod citation;
 mod redact;
@@ -130,6 +130,9 @@ pub enum ParseError {
     Unparseable(String),
     #[error("JSON did not match the Verdict schema: {0}")]
     Schema(String),
+    /// Not from `parse_verdict`: a cut-off reply is never parsed.
+    #[error("{0}")]
+    CutOff(String),
 }
 
 // ---------------------------------------------------------------------------
@@ -275,8 +278,8 @@ where
     let (reply, model) =
         call_llm_with_retry(&deps.llm, &deps.config, &assembled.system_prompt, &user_text, gate).await?;
     let verdict = match reply {
-        Reply::Verdict(verdict) => verdict,
-        Reply::UnprovenAccept { summary, gaps } => convert_unproven_accept(&summary, &gaps, work, bundle),
+        Outcome::Verdict(verdict) => verdict,
+        Outcome::UnprovenAccept { summary, gaps } => convert_unproven_accept(&summary, &gaps, work, bundle),
     };
 
     // Phase 10 code-gate: an LLM `Accept` while ANY check is red is overridden
@@ -598,7 +601,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 /// What the re-prompt loop ended with.
-enum Reply<'a> {
+enum Outcome<'a> {
     Verdict(Verdict),
     /// The budget ran out and at least one reply was an accept whose evidence
     /// did not hold. Holds the latest such accept.
@@ -628,7 +631,7 @@ async fn call_llm_with_retry<'a, L>(
     system_prompt: &str,
     user_message: &str,
     gate: Option<&Citable<'a>>,
-) -> Result<(Reply<'a>, Option<String>), ReviewerError>
+) -> Result<(Outcome<'a>, Option<String>), ReviewerError>
 where
     L: LlmClient,
 {
@@ -636,28 +639,29 @@ where
     let mut requeries: u32 = 0;
     let mut unproven = None;
     loop {
-        let (raw, usage) = with_llm_retry(&RetryPolicy::default(), || {
-            llm.complete_free(system_prompt, &messages, Some(config.model.as_str()))
-        })
-        .await?;
+        let (reply, usage) = reply::call(llm, system_prompt, &messages, config.model.as_str()).await?;
         requeries += 1;
-        let (problem, correction) = match (parse_verdict(&raw), gate) {
+        let parsed = match &reply {
+            Reply::Whole(raw) => parse_verdict(raw),
+            Reply::CutOff { limit, .. } => Err(ParseError::CutOff(cut_off(*limit))),
+        };
+        let (problem, correction) = match (parsed, gate) {
             (Ok(Verdict::Accept { summary, evidence }), Some(citable)) => {
                 let gaps = citable.gaps(&evidence);
                 if gaps.is_empty() {
                     debug!(requeries = requeries - 1, "reviewer accept cites valid evidence");
-                    return Ok((Reply::Verdict(Verdict::Accept { summary, evidence }), usage.model));
+                    return Ok((Outcome::Verdict(Verdict::Accept { summary, evidence }), usage.model));
                 }
                 warn!(requeries, gaps = %citation::bullets(&gaps), "reviewer: accept without valid evidence");
                 let correction = citable.requery(&gaps);
-                unproven = Some((Reply::UnprovenAccept { summary, gaps }, usage.model));
+                unproven = Some((Outcome::UnprovenAccept { summary, gaps }, usage.model));
                 ("accept without valid evidence".to_string(), correction)
             }
             (Ok(v), _) => {
                 debug!(requeries = requeries - 1, "reviewer verdict parsed");
                 // The concrete model the provider echoed on the successful
                 // call is persisted on the Review record (pinning audit).
-                return Ok((Reply::Verdict(v), usage.model));
+                return Ok((Outcome::Verdict(v), usage.model));
             }
             (Err(e), _) => {
                 warn!(requeries, error = %e, "reviewer parse failure");
@@ -670,8 +674,7 @@ where
                 ReviewerError::EscalationNeeded(format!("parse-retry exhausted after {requeries} attempts: {problem}"))
             });
         }
-        messages.push(Message::assistant(raw));
-        messages.push(Message::user(correction));
+        ask_again(&mut messages, reply, correction);
     }
 }
 
@@ -681,6 +684,9 @@ fn malformed_hint(error: &ParseError) -> &'static str {
             "Response was not parseable JSON. Return exactly one JSON object \
              matching the Verdict schema: {\"kind\":\"accept|change_requested|reject\",...}. \
              No markdown fences, no prose."
+        }
+        ParseError::CutOff(_) => {
+            "Return exactly one JSON object matching the Verdict schema, and keep its texts short."
         }
         ParseError::Schema(_) => {
             "JSON did not match the Verdict schema. Return one object with the \

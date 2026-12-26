@@ -47,8 +47,8 @@ const BASE_TIMEOUT_SECS: u64 = 60;
 const TIMEOUT_OUTPUT_TOKENS_PER_SEC: u64 = 40;
 
 /// Wall-clock ceiling for a single Anthropic call, scaled by the
-/// configured `max_tokens`: `BASE + max_tokens / RATE`. Sonnet at 8192
-/// max_tokens → 60 + 205 ≈ 265s; a 1024-token call → 60 + 25 ≈ 85s.
+/// configured `max_tokens`: `BASE + max_tokens / RATE`. The default of
+/// 20,000 gives 60 + 500 = 560s; a 1024-token call → 60 + 25 = 85s.
 fn scaled_timeout_secs(max_tokens: u32) -> u64 {
     BASE_TIMEOUT_SECS + (max_tokens as u64) / TIMEOUT_OUTPUT_TOKENS_PER_SEC
 }
@@ -292,6 +292,10 @@ impl LlmClient for AnthropicClient {
                 span.record("outcome", "fatal");
                 warn!(reason = ?reason, "llm.anthropic call failed (fatal)");
             }
+            Err(e @ LlmError::Truncated { .. }) => {
+                span.record("outcome", "truncated");
+                warn!(error = %e, "llm.anthropic reply cut off");
+            }
         }
         result
     }
@@ -363,6 +367,10 @@ impl LlmClient for AnthropicClient {
             Err(LlmError::Fatal { reason }) => {
                 span.record("outcome", "fatal");
                 warn!(reason = ?reason, "llm.anthropic.free call failed (fatal)");
+            }
+            Err(e @ LlmError::Truncated { .. }) => {
+                span.record("outcome", "truncated");
+                warn!(error = %e, "llm.anthropic.free reply cut off");
             }
         }
         result
@@ -673,25 +681,34 @@ fn extract_usage(response: &Value) -> Usage {
     usage
 }
 
+/// The error for a reply that reached the output limit, `None` for any other.
+/// The provider billed it, so the usage rides along for the cost counters.
+fn cut_off(response: &Value, max_tokens: u32) -> Option<LlmError> {
+    if response.get("stop_reason").and_then(Value::as_str) != Some("max_tokens") {
+        return None;
+    }
+    let blocks = response.get("content").and_then(Value::as_array);
+    let text = blocks
+        .into_iter()
+        .flatten()
+        .find(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+        .and_then(|block| block.get("text").and_then(Value::as_str))
+        .unwrap_or_default();
+    Some(LlmError::Truncated {
+        text: text.to_string(),
+        limit: max_tokens,
+        usage: extract_usage(response),
+    })
+}
+
 /// Extract the first `{"type": "text"}` content block from a
 /// Messages-API response. Thinking blocks (`{"type": "thinking"}`)
 /// are skipped at debug level; they appear when the model's
 /// extended-thinking mode is enabled upstream and we do not surface
 /// that content to the Implementer.
 fn extract_text_block(response: &Value, max_tokens: u32) -> Result<(String, Usage), LlmError> {
-    if response.get("stop_reason").and_then(Value::as_str) == Some("max_tokens") {
-        // The provider billed the full truncated response; carry the
-        // usage on the error so the metered client records the cost of
-        // this expensive failure on its error path (Phase 1 remediation).
-        let usage = extract_usage(response);
-        let used = usage.output_tokens.min(u32::MAX as u64) as u32;
-        return Err(LlmError::Fatal {
-            reason: FatalReason::ContextExhausted {
-                used,
-                limit: max_tokens,
-                usage,
-            },
-        });
+    if let Some(cut_off) = cut_off(response, max_tokens) {
+        return Err(cut_off);
     }
 
     let usage = extract_usage(response);
@@ -742,19 +759,8 @@ fn extract_tool_call(
     expected_tool_name: &str,
     max_tokens: u32,
 ) -> Result<(ToolCall, Usage), LlmError> {
-    if response.get("stop_reason").and_then(Value::as_str) == Some("max_tokens") {
-        // The provider billed the full truncated response; carry the
-        // usage on the error so the metered client records the cost of
-        // this expensive failure on its error path (Phase 1 remediation).
-        let usage = extract_usage(response);
-        let used = usage.output_tokens.min(u32::MAX as u64) as u32;
-        return Err(LlmError::Fatal {
-            reason: FatalReason::ContextExhausted {
-                used,
-                limit: max_tokens,
-                usage,
-            },
-        });
+    if let Some(cut_off) = cut_off(response, max_tokens) {
+        return Err(cut_off);
     }
 
     let usage = extract_usage(response);

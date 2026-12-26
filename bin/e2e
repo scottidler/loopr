@@ -1014,8 +1014,7 @@ esac
 
 # Top-level Config is deny_unknown_fields + serde(default), so a partial
 # config.yml carrying only an integrator: block is valid (every other section
-# falls back to its Default -- a partial llm: block would NOT be, since
-# LlmConfig lacks per-field deserializer defaults). Phase 12 made
+# falls back to its Default). Phase 12 made
 # integrator.require-validation default true, so we MUST write
 # validation-commands or the daemon refuses to start. Values are quoted: an
 # unquoted `false` would parse as a YAML bool and fail Vec<String> deser.

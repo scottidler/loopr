@@ -863,3 +863,240 @@ Planning doc: `docs/plan/2026-12-25-full-visibility-and-reply-limit.md`
   }
 ]
 ```
+
+## Phase 5: A cut-off reply does not end the attempt
+
+### Design decisions
+- All three loops call the model through one function that returns a cut-off reply as a value, `Reply::Whole` or `Reply::CutOff`: `crates/agents/src/reply.rs:call`. An error could end an attempt again through `?`.
+- `LlmError` has its own `Debug`, which prints the size of the text: `crates/llm/src/error.rs`. `DirectorError`, `DecomposerError` and `ImplementerError` hold an `LlmError`, so they are covered too.
+- `Truncated.text` is the first text block, the one that a complete reply is read from. It is empty for a cut-off tool call.
+- The `outcome` of such a call is `truncated`, in the reply line of the trace and on the call's span. `loopr logs trace` keys on `stop_reason`, so its words are the same.
+- The usage of the implementer's calls and the cost check are in one place: `crates/agents/src/implementer/spend.rs:Spend::call`. It returns the reply only after the check.
+- The count in the note goes up when an action was dispatched, also when it then failed. Its result in the same prompt says that it failed.
+- When all tries of a turn fail and the last one was cut off, the next prompt says that too: `run_turns`.
+- `max-tokens` is checked in `Config::load`, after all layers are merged: `LlmConfig::validate`. The message reaches the terminal of `loopr daemon start`.
+
+### Deviations
+- The usage of a cut-off call is in `Truncated.usage` only. The old `used` field repeated its output tokens.
+- `missing_required_field_fails_loudly` pinned that a partial `llm:` block is refused. It became `missing_fields_take_their_defaults`.
+
+### Tradeoffs
+- `run_implementer` boxes the future of its turns vs a higher `recursion_limit`: the extra async functions made rustc stop at its limit in the tests. One allocation per attempt.
+- The Director's lifeguard still escalates after `max_parse_failures` turns in which every try failed, and that restarts it, as for malformed replies. One cut-off reply never does.
+- A serde error in the request to try again can quote a value of an invalid action, as it does for a complete reply. The reply itself is not sent back.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "Debug prints the reply",
+    "file": "crates/llm/src/error.rs",
+    "old": ".field(\"text_bytes\", &text.len())",
+    "new": ".field(\"text\", text)",
+    "run": "cargo test -p llm --lib error::",
+    "tests": ["truncated_never_prints_the_reply"]
+  },
+  {
+    "break": "the default is the old one",
+    "file": "crates/llm/src/config.rs",
+    "old": "max_tokens: 20_000,",
+    "new": "max_tokens: 8192,",
+    "run": "cargo test -p llm --lib config::",
+    "tests": ["default_values"]
+  },
+  {
+    "break": "a partial block is refused",
+    "file": "crates/llm/src/config.rs",
+    "old": "deny_unknown_fields, default)]",
+    "new": "deny_unknown_fields)]",
+    "run": "cargo test -p llm --lib config::",
+    "tests": ["missing_fields_take_their_defaults"]
+  },
+  {
+    "break": "the limit itself is refused",
+    "file": "crates/llm/src/config.rs",
+    "old": "if got > MAX_REPLY_TOKENS {",
+    "new": "if got >= MAX_REPLY_TOKENS {",
+    "run": "cargo test -p llm --lib config::",
+    "tests": ["max_tokens_is_valid_from_1_to_the_limit"]
+  },
+  {
+    "break": "the timeout does not follow from the limit",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "const TIMEOUT_OUTPUT_TOKENS_PER_SEC: u64 = 40;",
+    "new": "const TIMEOUT_OUTPUT_TOKENS_PER_SEC: u64 = 80;",
+    "run": "cargo test -p llm --lib anthropic::tests",
+    "tests": ["scaled_timeout_grows_with_max_tokens"]
+  },
+  {
+    "break": "the tokens of a cut-off reply are not counted",
+    "file": "crates/llm/src/error.rs",
+    "old": "LlmError::Truncated { usage, .. } => Some(usage),",
+    "new": "LlmError::Truncated { .. } => None,",
+    "run": "cargo test -p llm --features stub --lib metered::",
+    "tests": ["error_path_records_billed_usage"]
+  },
+  {
+    "break": "the text of a cut-off reply is lost",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "        text: text.to_string(),\n        limit: max_tokens,",
+    "new": "        text: text.get(..0).unwrap_or_default().to_string(),\n        limit: max_tokens,",
+    "run": "cargo test -p llm --test free",
+    "tests": ["free_max_tokens_maps_to_truncated"]
+  },
+  {
+    "break": "a cut-off tool call passes for a whole one",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "!= Some(\"max_tokens\")",
+    "new": "!= Some(\"length\")",
+    "run": "cargo test -p llm --test anthropic",
+    "tests": ["stop_reason_max_tokens_maps_to_truncated"]
+  },
+  {
+    "break": "the trace calls a cut-off reply fatal",
+    "file": "crates/llm/src/anthropic/exchange.rs",
+    "old": "=> \"truncated\"",
+    "new": "=> \"fatal\"",
+    "run": "cargo test -p llm --test trace",
+    "tests": ["cut_off_reply_keeps_its_text_in_the_trace"]
+  },
+  {
+    "break": "the config is not checked when it is loaded",
+    "file": "crates/loopr/src/config.rs",
+    "old": "config.llm.validate().map_err(LooprError::DaemonStartup)?;",
+    "new": "",
+    "run": "cargo test -p loopr --lib config::",
+    "tests": ["llm_max_tokens_out_of_range_is_refused_with_the_key_and_the_reason"]
+  },
+  {
+    "break": "a user file with only max-tokens is skipped",
+    "file": "crates/llm/src/config.rs",
+    "old": "deny_unknown_fields, default)]",
+    "new": "deny_unknown_fields)]",
+    "run": "cargo test -p loopr --lib config::",
+    "tests": ["llm_block_with_only_max_tokens_loads"]
+  },
+  {
+    "break": "the template names another default",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "max-tokens: 20000",
+    "new": "max-tokens: 8192",
+    "run": "cargo test -p loopr --lib config::",
+    "tests": ["template_names_the_default_and_the_limit_of_max_tokens"]
+  },
+  {
+    "break": "arrays inside the unfinished action are tried",
+    "file": "crates/agents/src/parse.rs",
+    "old": "        return Err(ParseError::NoCompleteAction);",
+    "new": "        return parse_actions(raw).map(|p| p.actions).map_err(|_| ParseError::NoCompleteAction);",
+    "run": "cargo test -p agents --lib cut_off_reply",
+    "tests": [
+      "cut_off_reply_never_yields_an_array_inside_the_unfinished_action",
+      "cut_off_reply_without_a_complete_action_is_asked_again_in_the_turn"
+    ]
+  },
+  {
+    "break": "the end of the text counts as invalid",
+    "file": "crates/agents/src/parse.rs",
+    "old": "if !e.is_eof() =>",
+    "new": "if e.is_eof() =>",
+    "run": "cargo test -p agents --lib cut_off_reply",
+    "tests": [
+      "cut_off_reply_yields_its_complete_actions_wherever_it_ends",
+      "cut_off_reply_without_an_array_or_a_complete_action_is_an_error",
+      "cut_off_reply_with_anything_invalid_yields_nothing",
+      "cut_off_reply_runs_exactly_its_complete_actions"
+    ]
+  },
+  {
+    "break": "the old key is not renamed",
+    "file": "crates/agents/src/parse.rs",
+    "old": "        rename_top_level_action_keys(&mut object);\n",
+    "new": "        let _ = &mut object;\n",
+    "run": "cargo test -p agents --lib cut_off_reply",
+    "tests": ["cut_off_reply_renames_the_old_key_of_an_action_and_nothing_below"]
+  },
+  {
+    "break": "the request becomes a second user message",
+    "file": "crates/agents/src/reply.rs",
+    "old": "filter(|m| matches!(m.role, MessageRole::User))",
+    "new": "filter(|m| matches!(m.role, MessageRole::Assistant))",
+    "run": "cargo test -p agents --lib cut_off_reply",
+    "tests": [
+      "cut_off_reply_adds_the_request_to_the_last_user_message",
+      "cut_off_reply_makes_the_reviewer_ask_again",
+      "cut_off_reply_makes_the_director_ask_again_without_a_restart"
+    ]
+  },
+  {
+    "break": "a whole reply does not go back",
+    "file": "crates/agents/src/reply.rs",
+    "old": "messages.push(Message::assistant(text));",
+    "new": "drop(text);",
+    "run": "cargo test -p agents --lib reply::tests",
+    "tests": ["whole_reply_goes_back_with_the_request"]
+  },
+  {
+    "break": "the note is not written",
+    "file": "crates/agents/src/implementer.rs",
+    "old": "log.note(format_cut_off_note(limit, ran));",
+    "new": "let _ = (limit, ran);",
+    "run": "cargo test -p agents --lib cut_off_reply",
+    "tests": [
+      "cut_off_reply_runs_exactly_its_complete_actions",
+      "cut_off_reply_after_a_complete_array_runs_it_and_says_so",
+      "cut_off_reply_note_counts_what_ran_when_a_correction_ends_the_list"
+    ]
+  },
+  {
+    "break": "a turn in which every reply was cut off does not say so",
+    "file": "crates/agents/src/implementer.rs",
+    "old": "log.note(format_cut_off_note(limit, 0));",
+    "new": "let _ = limit;",
+    "run": "cargo test -p agents --lib cut_off_reply",
+    "tests": ["cut_off_reply_uses_up_the_requeries_and_counts_for_the_lifeguard"]
+  },
+  {
+    "break": "the usage of a cut-off reply is dropped",
+    "file": "crates/agents/src/reply.rs",
+    "old": "Ok((Reply::CutOff { text, limit }, usage))",
+    "new": "Ok((Reply::CutOff { text, limit }, Usage { output_tokens: 0, ..usage }))",
+    "run": "cargo test -p agents --lib cut_off_reply",
+    "tests": ["cut_off_reply_costs_count_toward_the_cap_of_the_work"]
+  },
+  {
+    "break": "a cut-off verdict ends the review",
+    "file": "crates/agents/src/reviewer.rs",
+    "old": "Err(ParseError::CutOff(cut_off(*limit)))",
+    "new": "return Err(ReviewerError::EscalationNeeded(format!(\"limit {limit}\")))",
+    "run": "cargo test -p agents --lib cut_off_reply",
+    "tests": [
+      "cut_off_reply_makes_the_reviewer_ask_again",
+      "cut_off_reply_uses_up_the_requeries_of_the_reviewer"
+    ]
+  },
+  {
+    "break": "a cut-off reply of the Director is an error of the session",
+    "file": "crates/agents/src/director.rs",
+    "old": "Err(DirectorError::Parse(cut_off(*limit)))",
+    "new": "return Err(DirectorError::Parse(cut_off(*limit)))",
+    "run": "cargo test -p agents --lib cut_off_reply",
+    "tests": [
+      "cut_off_reply_makes_the_director_ask_again_without_a_restart",
+      "cut_off_reply_stays_out_of_the_history_of_the_director"
+    ]
+  },
+  {
+    "break": "the message of the error is not the sentence",
+    "file": "crates/llm/src/error.rs",
+    "old": "#[error(\"the reply was cut off at the limit of {limit} output tokens\")]",
+    "new": "#[error(\"truncated: {text} {limit}\")]",
+    "run": "cargo test -p decomposer --lib cut_off_reply",
+    "tests": ["cut_off_reply_is_named_in_the_retry_without_its_text"]
+  }
+]
+```

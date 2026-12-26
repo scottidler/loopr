@@ -16,6 +16,9 @@
 //! counted into a [`DropReport`] and never executed: a model can write
 //! an invented tool result between two arrays, and the actions after it
 //! rest on output no tool produced.
+//!
+//! A reply that was cut off at the output limit goes to
+//! `parse_cut_off_actions` instead.
 
 use serde::de::DeserializeOwned;
 use tracing::{debug, instrument};
@@ -30,6 +33,8 @@ pub enum ParseError {
     EmptyArray,
     #[error("JSON deserialization failed: {0}")]
     Serde(String),
+    #[error("the first action was not complete")]
+    NoCompleteAction,
 }
 
 /// The accepted actions of a reply, plus what the reply held beyond them.
@@ -123,6 +128,47 @@ pub fn parse_actions(raw: &str) -> Result<Parsed<AgentAction>, ParseError> {
     }
 
     Err(ParseError::NoArrayFound)
+}
+
+/// The complete actions at the start of a reply that was cut off, never an empty
+/// list. All or nothing: a complete object that is no action, or anything but a
+/// comma between two objects, is an error, as in a complete reply.
+///
+/// Only the first `[` that is followed by `{` is taken. `parse_actions` tries
+/// every `[`, and here it could find a smaller array inside the unfinished
+/// action, for example in the content of a file.
+#[instrument(level = "debug", skip_all, fields(raw_chars = raw.len()), err)]
+pub(crate) fn parse_cut_off_actions(raw: &str) -> Result<Vec<AgentAction>, ParseError> {
+    let mut rest = bracket_start_positions(raw)
+        .map(|at| raw[at + 1..].trim_start())
+        .find(|after| after.starts_with('{'))
+        .ok_or(ParseError::NoArrayFound)?;
+    let mut actions = Vec::new();
+    while rest.starts_with('{') {
+        let mut objects = serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>();
+        let mut object = match objects.next() {
+            Some(Ok(object)) => object,
+            Some(Err(e)) if !e.is_eof() => return Err(ParseError::Serde(e.to_string())),
+            _ => break,
+        };
+        rename_top_level_action_keys(&mut object);
+        actions.push(serde_json::from_value(object).map_err(|e| ParseError::Serde(e.to_string()))?);
+
+        let after = rest[objects.byte_offset()..].trim_start();
+        if after.is_empty() || after.starts_with(']') {
+            break;
+        }
+        rest = after
+            .strip_prefix(',')
+            .map(str::trim_start)
+            .filter(|next| next.is_empty() || next.starts_with('{'))
+            .ok_or_else(|| ParseError::Serde("expected `,` and an object, or `]`, after an action".to_string()))?;
+    }
+    if actions.is_empty() {
+        return Err(ParseError::NoCompleteAction);
+    }
+    debug!(action_count = actions.len(), "parse: actions of a cut-off reply parsed");
+    Ok(actions)
 }
 
 pub(crate) fn bracket_start_positions(input: &str) -> impl Iterator<Item = usize> + '_ {

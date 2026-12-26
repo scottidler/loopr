@@ -561,3 +561,24 @@ async fn every_work_has_parent_id_equal_to_plan_id() {
         assert_eq!(w.status, domain::WorkStatus::Pending);
     }
 }
+
+#[tokio::test]
+async fn cut_off_reply_is_named_in_the_retry_without_its_text() {
+    let dir = TempDir::new().expect("tempdir");
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(Err(LlmError::Truncated {
+        text: "half a plan".to_string(),
+        limit: 20_000,
+        usage: llm::Usage::default(),
+    }));
+    llm.queue_tool_keyed("half a plan", retryable_err("the text was sent back"));
+    // Taken only by a prompt that holds the sentence.
+    llm.queue_tool_keyed(
+        "the reply was cut off at the limit of 20000 output tokens",
+        ok(child_with_content("aaa")),
+    );
+    let works = super::decompose(&fresh_plan("g"), dir.path(), &llm, &DecomposerConfig::default())
+        .await
+        .expect("ok after retry");
+    assert_eq!(works.len(), 1);
+}

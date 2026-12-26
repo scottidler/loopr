@@ -6,6 +6,7 @@ fn scaled_timeout_grows_with_max_tokens() {
     assert_eq!(scaled_timeout_secs(0), 60);
     assert_eq!(scaled_timeout_secs(1024), 60 + 25);
     assert_eq!(scaled_timeout_secs(8192), 60 + 204);
+    assert_eq!(scaled_timeout_secs(20_000), 560);
     // Monotonic: a larger token budget never shrinks the ceiling.
     assert!(scaled_timeout_secs(16384) > scaled_timeout_secs(8192));
 }

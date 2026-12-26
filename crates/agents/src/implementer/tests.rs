@@ -20,6 +20,8 @@ use crate::dispatch::{DispatchError, RealTools, ToolExecutor};
 // Test scaffolding
 // ---------------------------------------------------------------------------
 
+mod cutoff;
+
 struct FakeLlm {
     responses: Mutex<Vec<String>>,
     /// If true, loop the final response forever once the queue is empty.

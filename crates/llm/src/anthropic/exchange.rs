@@ -146,6 +146,7 @@ fn err_outcome(e: &LlmError) -> &'static str {
     match e {
         LlmError::Retryable { .. } => "retryable",
         LlmError::Fatal { .. } => "fatal",
+        LlmError::Truncated { .. } => "truncated",
     }
 }
 

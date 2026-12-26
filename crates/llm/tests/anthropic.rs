@@ -245,7 +245,7 @@ async fn http_500_maps_to_retryable() {
 }
 
 #[tokio::test]
-async fn stop_reason_max_tokens_maps_to_context_exhausted() {
+async fn stop_reason_max_tokens_maps_to_truncated() {
     let server = MockServer::start().await;
     let body = json!({
         "id": "msg_01",
@@ -268,15 +268,11 @@ async fn stop_reason_max_tokens_maps_to_context_exhausted() {
         .await
         .unwrap_err();
     match err {
-        LlmError::Fatal {
-            reason: FatalReason::ContextExhausted { used, limit, usage },
-        } => {
-            assert_eq!(used, 8192);
+        LlmError::Truncated { limit, usage, .. } => {
             assert_eq!(limit, 8192);
-            // Phase 1 remediation: billed usage rides on the error.
             assert_eq!(usage.output_tokens, 8192);
         }
-        other => panic!("expected ContextExhausted, got: {other:?}"),
+        other => panic!("expected Truncated, got: {other:?}"),
     }
 }
 

@@ -3,10 +3,10 @@
 use super::*;
 
 #[test]
-fn default_values_match_scope_memo() {
+fn default_values() {
     let cfg = LlmConfig::default();
     assert_eq!(cfg.model, "claude-sonnet-4-6");
-    assert_eq!(cfg.max_tokens, 8192);
+    assert_eq!(cfg.max_tokens, 20_000);
     assert_eq!(cfg.temperature, None);
     assert_eq!(cfg.api_key_env, "ANTHROPIC_API_KEY");
     assert_eq!(cfg.api_base_url, "https://api.anthropic.com");
@@ -61,19 +61,27 @@ max-token: 1
 }
 
 #[test]
-fn missing_required_field_fails_loudly() {
-    let yaml = "\
-max-tokens: 8192
-temperature: 0.3
-api-key-env: ANTHROPIC_API_KEY
-api-base-url: https://api.anthropic.com
-";
-    let err = serde_yaml::from_str::<LlmConfig>(yaml).unwrap_err();
-    let msg = err.to_string();
-    assert!(
-        msg.contains("model"),
-        "expected missing-field error to mention `model`: {msg}"
-    );
+fn missing_fields_take_their_defaults() {
+    let cfg: LlmConfig = serde_yaml::from_str("max-tokens: 1000\n").unwrap();
+    assert_eq!(cfg.max_tokens, 1000);
+    assert_eq!(cfg.model, LlmConfig::default().model);
+    assert_eq!(cfg.api_key_env, LlmConfig::default().api_key_env);
+    assert_eq!(cfg.api_base_url, LlmConfig::default().api_base_url);
+}
+
+#[test]
+fn max_tokens_is_valid_from_1_to_the_limit() {
+    let with = |max_tokens| LlmConfig {
+        max_tokens,
+        ..LlmConfig::default()
+    };
+    for max_tokens in [1, 20_000, MAX_REPLY_TOKENS] {
+        assert_eq!(with(max_tokens).validate(), Ok(()));
+    }
+    for (max_tokens, why) in [(0, "at least 1"), (MAX_REPLY_TOKENS + 1, "does not stream")] {
+        let err = with(max_tokens).validate().unwrap_err();
+        assert!(err.contains("llm.max-tokens") && err.contains(why), "{err}");
+    }
 }
 
 #[test]

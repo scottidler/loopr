@@ -22,6 +22,7 @@ use super::{
 use crate::check::{CheckOutcome, CheckRunner, ProductionCheckRunner};
 use crate::config::ReviewerConfig;
 
+mod cutoff;
 mod evidence;
 
 /// An accept that cites the run `triaged_bundle` records for `sample_work`'s

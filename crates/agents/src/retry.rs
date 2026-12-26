@@ -82,7 +82,7 @@ impl RetryPolicy {
 
 /// Run `op` under the bounded retry `policy`. `op` is re-invoked (producing a
 /// fresh future each attempt) on `LlmError::Retryable`, with a backoff sleep
-/// between attempts; `Ok` and `LlmError::Fatal` return immediately. After
+/// between attempts; everything else returns immediately. After
 /// `policy.max_attempts` retryable failures the last error is surfaced.
 ///
 /// The caller supplies the identical call each time (same prompt, same

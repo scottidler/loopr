@@ -56,6 +56,15 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 - A note stays in every later prompt and no limit cuts it. A path list in one goes through `list_paths`.
 - The uncut actions and their results are in the `tool` lines of the trace.
 
+## A reply that was cut off
+
+`reply::call` is how all three loops call the model. A reply that hit `llm.max-tokens` comes back as `Reply::CutOff`, not as an error, so `?` cannot end an attempt with it.
+
+- The Implementer runs the complete actions at its start, all or nothing (`parse::parse_cut_off_actions`), and a note says how many were dispatched. Never give such text to `parse_actions` or `parse_one`: they could take a smaller array inside the unfinished action.
+- Without a complete action it is a malformed reply. It uses up `max_requeries` and counts for the Lifeguard. The Reviewer and the Director treat every cut-off reply so.
+- `ask_again` adds the request to the last user message and does not send the text back.
+- `Spend::call` adds the usage and checks the cost cap of the Work before the caller sees the reply.
+
 ## Files and the edits of a failed attempt
 
 `attempt.rs` writes the `tool`, `turn` and `attempt` lines of the trace. `AttemptFiles` compares snapshots of the worktree (`changes.rs`), so what `bash` changed is listed too. The daemon owns the end of an attempt: `finish_attempt` runs on every way out, and without a Bundle it commits the edits in the Work's scope to the attempt's branch (`attempt/keep.rs`). `need_help` commits nothing by itself.

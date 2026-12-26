@@ -284,7 +284,8 @@ impl Config {
     /// XDG and target are deep-merged as YAML `Value`s (serde has no native
     /// deep-merge), so a key set only in the XDG layer survives a target
     /// file that omits it. Missing files at every layer yield
-    /// `Default::default()`. Parse / deserialize errors surface as
+    /// `Default::default()`. Parse / deserialize errors and an `llm:` block
+    /// that `LlmConfig::validate` refuses surface as
     /// `LooprError::DaemonStartup`.
     pub fn load(target: &Path) -> Result<Self, LooprError> {
         let mut merged = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
@@ -344,6 +345,7 @@ impl Config {
             config.worktree.cleanup_policy = parsed;
         }
 
+        config.llm.validate().map_err(LooprError::DaemonStartup)?;
         config.resolve_model_tiers()?;
         Ok(config)
     }

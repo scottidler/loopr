@@ -62,7 +62,7 @@ fn two_works() -> Vec<String> {
     vec![
         request(1, "wk-a", 1, 1),
         request(2, "wk-b", 1, 2),
-        reply(3, "wk-a", 1, 1, "max_tokens", "fatal"),
+        reply(3, "wk-a", 1, 1, "max_tokens", "truncated"),
         line(
             4,
             "turn",

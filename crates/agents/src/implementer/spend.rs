@@ -1,0 +1,62 @@
+//! `Spend`: the model calls of one attempt, and what they cost.
+
+use tracing::{debug, warn};
+
+use llm::{LlmClient, Message, Usage};
+
+use super::{ImplementerError, MICROS_PER_USD, over_work_budget};
+use crate::config::ImplementerConfig;
+use crate::reply::{self, Reply};
+
+#[derive(Default)]
+pub(super) struct Spend {
+    input_tokens: u64,
+    output_tokens: u64,
+    cost_micros: u64,
+    /// Concrete model the provider echoed on the most recent call. Stamped onto
+    /// the Bundle, so that records carry the model that actually ran. Stays
+    /// `None` for stub-backed runs.
+    pub(super) model: Option<String>,
+}
+
+impl Spend {
+    /// Send `messages`. The usage of every reply is added and checked against
+    /// the cost cap of the Work before the caller sees it, also when the reply
+    /// was cut off.
+    pub(super) async fn call<L: LlmClient>(
+        &mut self,
+        llm: &L,
+        config: &ImplementerConfig,
+        system: &str,
+        messages: &[Message],
+    ) -> Result<Reply, ImplementerError> {
+        let (reply, usage) = reply::call(llm, system, messages, config.model.as_str()).await?;
+        self.add(usage);
+        if let Some(reason) = over_work_budget(config.per_work_cost_cap_usd, self.cost_micros) {
+            warn!(%reason, "per-work budget exceeded; escalating");
+            return Err(ImplementerError::EscalationNeeded(reason));
+        }
+        Ok(reply)
+    }
+
+    fn add(&mut self, usage: Usage) {
+        if usage.model.is_some() {
+            self.model = usage.model;
+        }
+        self.input_tokens = self.input_tokens.saturating_add(usage.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(usage.output_tokens);
+        self.cost_micros = self.cost_micros.saturating_add(telemetry::digest::cost::cost_micros(
+            self.model.as_deref().unwrap_or("unknown"),
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_creation_input_tokens,
+            usage.cache_read_input_tokens,
+        ));
+        debug!(
+            work_input_tokens = self.input_tokens,
+            work_output_tokens = self.output_tokens,
+            work_cost_usd = self.cost_micros as f64 / MICROS_PER_USD,
+            "implementer: per-work usage"
+        );
+    }
+}

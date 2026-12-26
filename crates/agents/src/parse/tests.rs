@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use super::{DropReport, ParseError, parse_actions, parse_one};
+use super::{DropReport, ParseError, parse_actions, parse_cut_off_actions, parse_one};
 use crate::action::AgentAction;
 
 #[test]
@@ -264,4 +264,87 @@ fn later_array_with_legacy_action_key_is_counted() {
     let input = r#"[{"action":"done","message":"a"}]
 [{"action":"done","message":"b"}]"#;
     assert_eq!(parse_actions(input).unwrap().dropped.arrays, 1);
+}
+
+const DONE: &str = r#"{"type":"done","message":"a"}"#;
+const COMMIT: &str = r#"{"type":"commit_changes","message":"b"}"#;
+
+fn kinds(raw: &str) -> Vec<&'static str> {
+    let actions = parse_cut_off_actions(raw).unwrap_or_else(|e| panic!("{e}: {raw}"));
+    actions.iter().map(AgentAction::kind).collect()
+}
+
+#[test]
+fn cut_off_reply_yields_its_complete_actions_wherever_it_ends() {
+    let both = ["done", "commit_changes"];
+    for rest in [
+        "",
+        " ",
+        ",",
+        ",\n ",
+        ",{",
+        r#",{"type":"done","mess"#,
+        r#",{"type":"done","message":"a\"#,
+        r#",{"type":"done","message":"\ud83"#,
+        r#",{"type":"run_tool","input":{"limit":1"#,
+        r#",{"type":"run_tool","input":{"all":tr"#,
+        "]",
+        "]\n```",
+        "] and then I will [{\"type\":\"done\"",
+    ] {
+        assert_eq!(kinds(&format!("[{DONE},{COMMIT}{rest}")), both, "{rest}");
+        assert_eq!(
+            kinds(&format!("See [1].\n```json\n[ \n{DONE} , {COMMIT}{rest}")),
+            both,
+            "{rest}"
+        );
+    }
+}
+
+#[test]
+fn cut_off_reply_never_yields_an_array_inside_the_unfinished_action() {
+    let hidden = format!(r#"[{{"type":"propose_bundle","claims":["x"],"more":[{DONE}],"text":"[half"#);
+    assert_eq!(parse_actions(&hidden).unwrap().actions.len(), 1, "the trap");
+    let err = parse_cut_off_actions(&hidden).unwrap_err();
+    assert!(matches!(err, ParseError::NoCompleteAction), "{err}");
+    assert_eq!(kinds(&format!("[{COMMIT},{}", &hidden[1..])), ["commit_changes"]);
+}
+
+#[test]
+fn cut_off_reply_without_an_array_or_a_complete_action_is_an_error() {
+    for raw in ["", "I will start by", "[", "[1, 2]", "[\"a\", "] {
+        let err = parse_cut_off_actions(raw).unwrap_err();
+        assert!(matches!(err, ParseError::NoArrayFound), "{raw}: {err}");
+    }
+    for raw in ["[{", r#"[{"type":"done","message":"a""#] {
+        let err = parse_cut_off_actions(raw).unwrap_err();
+        assert!(matches!(err, ParseError::NoCompleteAction), "{raw}: {err}");
+    }
+}
+
+#[test]
+fn cut_off_reply_with_anything_invalid_yields_nothing() {
+    for rest in [
+        r#",{"type":"frobnicate"},"#.to_string(),
+        r#",{"type":"commit_changes"},"#.to_string(),
+        format!(" {COMMIT},"),
+        format!(";{COMMIT},"),
+        format!(",,{COMMIT}"),
+        ",]".to_string(),
+        ", and".to_string(),
+        r#",{type:"done"}"#.to_string(),
+    ] {
+        let err = parse_cut_off_actions(&format!("[{DONE}{rest}")).unwrap_err();
+        assert!(matches!(err, ParseError::Serde(_)), "{rest}: {err}");
+    }
+}
+
+#[test]
+fn cut_off_reply_renames_the_old_key_of_an_action_and_nothing_below() {
+    let raw = r#"[{"action":"run_tool","tool":"t","input":{"action":"keep"}},{"action":"done","#;
+    let actions = parse_cut_off_actions(raw).unwrap();
+    match actions.as_slice() {
+        [AgentAction::RunTool { input, .. }] => assert_eq!(input["action"], "keep"),
+        other => panic!("{other:?}"),
+    }
 }

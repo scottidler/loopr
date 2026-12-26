@@ -58,7 +58,7 @@ use crate::parse::{
     DropReport, Parsed, bracket_start_positions, count_later_arrays, extract_array_substring_from,
     strip_markdown_fences,
 };
-use crate::retry::{RetryPolicy, with_llm_retry};
+use crate::reply::{self, Reply, ask_again, cut_off};
 
 /// LLM-emitted instruction. Serialized as `{"action": "<kind>", ...}`.
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -993,20 +993,21 @@ impl DirectorSession {
         // binding) and counts only THIS iteration's parse-retry turns.
         let mut requeries_used: u32 = 0;
         let actions: Vec<DirectorAction> = loop {
-            let (raw, _usage) = with_llm_retry(&RetryPolicy::default(), || {
-                deps.llm
-                    .complete_free(&assembled.system_prompt, &messages, Some(deps.config.model.as_str()))
-            })
-            .await?;
-            match parse_director_actions(&raw) {
-                Ok(parsed) => {
+            let model = deps.config.model.as_str();
+            let (reply, _usage) = reply::call(&deps.llm, &assembled.system_prompt, &messages, model).await?;
+            let parsed = match &reply {
+                Reply::Whole(raw) => parse_director_actions(raw).map(|parsed| (parsed, raw)),
+                Reply::CutOff { limit, .. } => Err(DirectorError::Parse(cut_off(*limit))),
+            };
+            match parsed {
+                Ok((parsed, raw)) => {
                     self.lifeguard.reset_parse_failures();
                     // Append the successful turn (state user msg + assistant)
                     // to cross-iteration history before breaking.
                     if let Some(last) = assembled.messages.last() {
                         self.history.push(last.clone());
                     }
-                    self.history.push(Message::assistant(raw));
+                    self.history.push(Message::assistant(raw.as_str()));
                     // Bound in-memory history (bullet 16): build_for_director
                     // trims by token budget for the PROMPT, but self.history
                     // itself grew unbounded across a long-lived Plan. Keep
@@ -1049,11 +1050,11 @@ impl DirectorSession {
                 }
                 Err(e) => {
                     warn!(iteration, error = %e, "director parse failure in sub-loop");
-                    messages.push(Message::assistant(raw));
-                    messages.push(Message::user(format!(
+                    let request = format!(
                         "ERROR: Could not parse response as a JSON array of action objects. {e}\n\
                          Respond with ONLY a valid JSON array of action objects."
-                    )));
+                    );
+                    ask_again(&mut messages, reply, request);
                     requeries_used += 1;
                     if requeries_used >= deps.config.max_requeries {
                         if let Decision::Escalate(reason) = self.lifeguard.record_parse_failure() {

@@ -1,6 +1,6 @@
 //! Typed errors surfaced by `LlmClient` implementations.
 //!
-//! The Retryable / Fatal split encodes *invariants*, not *policy*:
+//! The split into variants encodes *invariants*, not *policy*:
 //! "retrying this same call with this same config will almost certainly
 //! fail" is an invariant the caller cannot learn by inspecting
 //! `stop_reason` or scraping error body strings. Retry counts and
@@ -10,8 +10,8 @@
 
 use crate::usage::Usage;
 
-/// Errors returned by `LlmClient::complete_with_tool`.
-#[derive(Debug, thiserror::Error)]
+/// Errors returned by the calls of `LlmClient`.
+#[derive(thiserror::Error)]
 pub enum LlmError {
     /// Transient condition. The caller's retry policy may re-issue the
     /// same call and reasonably expect a different result. The typed
@@ -23,9 +23,33 @@ pub enum LlmError {
 
     /// Permanent condition for this call shape. Retrying identically
     /// will fail identically. The caller must either change inputs
-    /// (larger `max_tokens`, different schema) or abort.
+    /// (e.g. a different schema) or abort.
     #[error("fatal LLM call failure: {reason:?}")]
     Fatal { reason: FatalReason },
+
+    /// The reply reached `max_tokens` (`limit`) before it was finished. The
+    /// same call would be cut off again, so it is not `Retryable`. The caller
+    /// can go on with what `text` holds, or ask for less, so it is not `Fatal`.
+    /// `text` is the first text block as far as it got, empty when there is
+    /// none. Errors end up in prompts, logs and records, so neither `Display`
+    /// nor `Debug` prints it. The trace holds the whole body.
+    #[error("the reply was cut off at the limit of {limit} output tokens")]
+    Truncated { text: String, limit: u32, usage: Usage },
+}
+
+impl std::fmt::Debug for LlmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LlmError::Retryable { reason } => f.debug_struct("Retryable").field("reason", reason).finish(),
+            LlmError::Fatal { reason } => f.debug_struct("Fatal").field("reason", reason).finish(),
+            LlmError::Truncated { text, limit, usage } => f
+                .debug_struct("Truncated")
+                .field("text_bytes", &text.len())
+                .field("limit", limit)
+                .field("usage", usage)
+                .finish(),
+        }
+    }
 }
 
 /// Typed causes for `LlmError::Retryable`. Replaces the bare string so a
@@ -67,19 +91,18 @@ impl std::fmt::Display for RetryableReason {
 
 impl LlmError {
     /// Token usage the provider billed on an error-classified 200
-    /// response. `max_tokens` truncation (`ContextExhausted`) and a
-    /// tool-contract refusal / malformed-content body
-    /// (`SchemaValidation`) are HTTP 200s that cost tokens but
+    /// response. A cut-off reply (`Truncated`) and a tool-contract refusal /
+    /// malformed-content body (`SchemaValidation`) are HTTP 200s that cost tokens but
     /// short-circuit before the success path's metering. The metered
     /// client records this on the error path so the cost counters see
     /// the expensive failures (Phase 1 of the code-review remediation).
     pub fn billed_usage(&self) -> Option<&Usage> {
         match self {
             LlmError::Fatal { reason } => match reason {
-                FatalReason::ContextExhausted { usage, .. } => Some(usage),
                 FatalReason::SchemaValidation { usage, .. } => Some(usage),
                 _ => None,
             },
+            LlmError::Truncated { usage, .. } => Some(usage),
             LlmError::Retryable { .. } => None,
         }
     }
@@ -117,15 +140,6 @@ pub enum FatalReason {
     /// `SchemaMalformed` (Retryable, unparseable JSON) then.
     SchemaValidation { message: String, usage: Usage },
 
-    /// The model's response was truncated at `max_tokens` before
-    /// producing a complete tool-input payload. `used` is
-    /// `usage.output_tokens` from the Anthropic response; `limit` is
-    /// the `max_tokens` value the caller configured. Marked Fatal (not
-    /// Retryable) because retrying with the SAME config will fail
-    /// identically. A caller that chooses to retry with a LARGER
-    /// `max_tokens` can do so explicitly.
-    ContextExhausted { used: u32, limit: u32, usage: Usage },
-
     /// Config was missing the API key, or the key env var was unset,
     /// or the base URL was malformed.
     ConfigInvalid(String),
@@ -136,3 +150,6 @@ pub enum FatalReason {
     /// Researcher ships. Encountering this is always a caller error.
     NotImplemented { feature: String },
 }
+
+#[cfg(test)]
+mod tests;

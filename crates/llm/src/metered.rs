@@ -270,33 +270,29 @@ mod tests {
 
     #[tokio::test]
     async fn error_path_records_billed_usage() {
-        // Phase 1 remediation: an error-classified 200 (max_tokens
-        // truncation) bills tokens but returns Err. The metered client
+        // An error-classified 200 (max_tokens truncation) bills tokens but returns Err. The metered client
         // must still record the usage so the expensive failure reaches
         // the cost counters.
-        use crate::error::{FatalReason, LlmError};
+        use crate::error::LlmError;
         use crate::usage::Usage;
 
         let snapshot = fresh_snapshot();
         let stub = ScriptedLlm::new();
-        stub.queue_free(Err(LlmError::Fatal {
-            reason: FatalReason::ContextExhausted {
-                used: 8192,
-                limit: 8192,
-                usage: Usage {
-                    input_tokens: 100,
-                    output_tokens: 8192,
-                    cache_creation_input_tokens: 0,
-                    cache_read_input_tokens: 0,
-                    model: None,
-                },
+        stub.queue_free(Err(LlmError::Truncated {
+            text: "half an act".to_string(),
+            limit: 8192,
+            usage: Usage {
+                input_tokens: 100,
+                output_tokens: 8192,
+                ..Usage::default()
             },
         }));
         let metered = MeteredLlmClient::new(stub, Arc::clone(&snapshot));
         let err = metered.complete_free("s", &[], None).await.unwrap_err();
-        assert!(matches!(err, LlmError::Fatal { .. }));
+        assert!(matches!(err, LlmError::Truncated { .. }));
         let snap = snapshot.lock().unwrap();
         assert_eq!(snap.llm_calls, 1, "the failed-but-billed call must be counted");
+        assert_eq!(snap.llm_output_tokens, 8192);
     }
 
     #[tokio::test]

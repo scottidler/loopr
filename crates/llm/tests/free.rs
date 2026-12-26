@@ -156,7 +156,7 @@ async fn free_no_text_block_maps_to_schema_validation() {
 }
 
 #[tokio::test]
-async fn free_max_tokens_maps_to_context_exhausted() {
+async fn free_max_tokens_maps_to_truncated() {
     let server = MockServer::start().await;
     let body = json!({
         "id": "msg_01",
@@ -179,17 +179,15 @@ async fn free_max_tokens_maps_to_context_exhausted() {
         .await
         .unwrap_err();
     match err {
-        LlmError::Fatal {
-            reason: FatalReason::ContextExhausted { used, limit, usage },
-        } => {
-            assert_eq!(used, 8192);
+        LlmError::Truncated { text, limit, usage } => {
+            assert_eq!(text, "partial...");
             assert_eq!(limit, 8192);
-            // Phase 1 remediation: the billed usage rides on the error so
-            // the metered client can charge this max_tokens failure.
+            // The billed usage rides on the error so the metered client can
+            // charge the call.
             assert_eq!(usage.output_tokens, 8192);
             assert_eq!(usage.input_tokens, 100);
         }
-        other => panic!("expected ContextExhausted, got {other:?}"),
+        other => panic!("expected Truncated, got {other:?}"),
     }
 }
 

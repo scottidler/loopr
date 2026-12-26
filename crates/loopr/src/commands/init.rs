@@ -154,6 +154,15 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #
 #     require-validation: false
 #
+# llm:
+#   `max-tokens` is the longest reply of the model, in output tokens, for
+#   every role. A longer reply is cut off: the implementer's complete actions
+#   at its start still run, and the other roles are asked again. Valid: 1 to
+#   21333, because loopr does not stream replies and a call must stay under
+#   10 minutes. The default:
+#
+#     max-tokens: 20000
+#
 # agents:
 #   Per-role model routing (Phase 13). Each of `implementer.model` and
 #   `reviewer.model` accepts a tier name (`primary` / `lightweight` /

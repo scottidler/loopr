@@ -1300,6 +1300,7 @@ mod operator;
 
 // Phase 2 restart-budget-reset regression lives in its own submodule,
 // same reason (keeps this file under the bloat-task cap).
+mod cutoff;
 mod restart;
 
 // `reconcile_director` sweep tests (goal-complete detection + Phase 3
