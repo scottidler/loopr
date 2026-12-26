@@ -536,6 +536,34 @@ fn plan_items_that_no_work_can_show_are_accepted_as_background() {
 }
 
 #[test]
+fn plan_items_that_only_mention_an_operator_step_are_rejected_as_background() {
+    let plan = "\
+# Planning Doc: The walk
+
+## Tasks
+- walk
+
+## Acceptance Criteria
+- [ ] The CLI refuses an operator step between two phases:
+  - it prints the reason
+- [ ] An operator step 0 is refused
+- [ ] Operator steps are numbered from 1
+- [ ] All operator steps pass
+- [ ] **Operator step 2** passes, and:
+  - its result is in this doc
+";
+    for criterion in [
+        "it prints the reason",
+        "An operator step 0 is refused",
+        "Operator steps are numbered from 1",
+    ] {
+        assert!(background_error(plan, &[criterion]).is_some(), "{criterion}");
+    }
+    let beyond = ["All operator steps pass", "its result is in this doc"];
+    assert_eq!(background_error(plan, &beyond), None);
+}
+
+#[test]
 fn plan_items_that_are_acceptance_criteria_of_a_phase_count_as_its_success_criteria() {
     // The plan puts Phase 2 elsewhere, so nobody builds it.
     let plan = "\

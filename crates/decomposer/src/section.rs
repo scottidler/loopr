@@ -106,13 +106,25 @@ pub(crate) fn section_of(item: &PlanItem, items: &[PlanItem]) -> Option<(Section
 
 /// Whether an item under acceptance criteria may be background: it says what was
 /// seen before the work, or what only a person or time can show, after the
-/// branch is done.
+/// branch is done. What stands below such an item may too.
 pub(crate) fn is_beyond_a_work(criterion: &PlanItem) -> bool {
     criterion
         .context
         .iter()
         .chain([&criterion.text])
-        .any(|text| is_observation(text) || is_for_later(text))
+        .any(|text| is_observation(text) || is_for_later(text) || is_about_an_operator_step(text))
+}
+
+/// "Operator steps 1, 2 and 4 pass", "All operator steps pass". A criterion of
+/// the program can have the words too: "It refuses an operator step in between".
+fn is_about_an_operator_step(text: &str) -> bool {
+    let words = words(text);
+    let mut words = words.iter().map(String::as_str);
+    let first = words.find(|word| !matches!(*word, "all" | "each" | "every" | "of" | "the"));
+    let (step, next) = (words.next(), words.next());
+    first == Some("operator")
+        && matches!(step, Some("step" | "steps"))
+        && next.is_some_and(|word| word.starts_with(|c: char| c.is_ascii_digit()) || matches!(word, "pass" | "passes"))
 }
 
 /// "Observed on main: 3 tests fail."
@@ -123,14 +135,13 @@ fn is_observation(text: &str) -> bool {
 
 fn is_for_later(text: &str) -> bool {
     let words = words(text);
-    let is_operator_step = |two: &[String]| two[0] == "operator" && matches!(two[1].as_str(), "step" | "steps");
     let comes_after = |at: usize| {
         let mut rest = words[at + 1..].iter().map(String::as_str);
         let next = rest.next().filter(|w| !matches!(*w, "a" | "an" | "each" | "the"));
         next.or_else(|| rest.next())
             .is_some_and(|w| AFTER_THE_BRANCH.contains(&w))
     };
-    words.windows(2).any(is_operator_step) || (0..words.len()).any(|at| words[at] == "after" && comes_after(at))
+    (0..words.len()).any(|at| words[at] == "after" && comes_after(at))
 }
 
 fn words(text: &str) -> Vec<String> {
