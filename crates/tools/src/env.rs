@@ -42,7 +42,9 @@ const DENY_PREFIXES: &[&str] = &[
 /// leading underscore included so `FOOAUTH` does not match `_AUTH`.
 const DENY_SUFFIXES: &[&str] = &["_API_KEY", "_SECRET", "_TOKEN", "_PASSWORD", "_CREDENTIALS", "_AUTH"];
 
-pub(crate) fn is_denied(var_name: &str) -> bool {
+/// True when a subprocess must not get the variable `var_name`. Whoever starts
+/// target commands without the `LaneRouter` applies this rule itself.
+pub fn is_denied(var_name: &str) -> bool {
     for p in DENY_PREFIXES {
         if var_name.starts_with(p) {
             return true;

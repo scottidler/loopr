@@ -157,6 +157,7 @@ fn deps_for<'a>(store: &'a Store, target: &Path) -> IntegratorDeps<&'a Store, &'
         config: IntegratorConfig::default(),
         target: target.to_path_buf(),
         git_lock: Arc::new(AsyncMutex::new(())),
+        removed_env: Vec::new(),
     }
 }
 
@@ -801,6 +802,7 @@ async fn dirty_tree_from_operator_work_still_refused_in_no_branch_mode() {
         },
         target: repo.clone(),
         git_lock: Arc::new(AsyncMutex::new(())),
+        removed_env: Vec::new(),
     };
 
     let result = integrate(std::slice::from_ref(&bundle), &plan, &deps).await;
@@ -950,6 +952,7 @@ async fn validation_failure_after_adopt_is_non_terminal_and_preserves_merge() {
         },
         target: repo.clone(),
         git_lock: Arc::new(AsyncMutex::new(())),
+        removed_env: Vec::new(),
     };
 
     let result = integrate(std::slice::from_ref(&bundle), &plan, &deps).await;
@@ -1156,6 +1159,7 @@ async fn multi_bundle_partial_crash_reentry_finishes_remaining_merged() {
         },
         target: repo.clone(),
         git_lock: Arc::new(AsyncMutex::new(())),
+        removed_env: Vec::new(),
     };
     let tick = integrate(&[bundle1.clone(), bundle2.clone()], &plan, &deps)
         .await
@@ -1212,6 +1216,7 @@ async fn validation_failure_rolls_back_and_marks_bundle_integration_failed() {
         },
         target: repo.clone(),
         git_lock: Arc::new(AsyncMutex::new(())),
+        removed_env: Vec::new(),
     };
 
     let result = integrate(std::slice::from_ref(&bundle), &plan, &deps).await;

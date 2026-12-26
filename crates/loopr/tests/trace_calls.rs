@@ -72,7 +72,8 @@ fn calls(target: &Path) -> Vec<Value> {
     std::fs::read_to_string(test_trace_path(target))
         .unwrap_or_default()
         .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|l| l["kind"] == "call")
         .collect()
 }
 

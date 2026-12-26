@@ -25,6 +25,7 @@ use std::path::Path;
 
 use domain::{Bundle, Work};
 use llm::Message;
+use serde::Serialize;
 use tools::ToolSchema;
 
 /// Wrap `content` in a code fence whose backtick run is one longer than the
@@ -96,7 +97,7 @@ impl AssembledContext {
 /// Cross-iteration state the Implementer carries. Populated by the
 /// reactor on a retry from the Work's newest Bundle; both fields are
 /// `None` on a first attempt.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct StateSummary {
     /// Why the newest Bundle did not become a Tick.
     pub rejected_bundle_reason: Option<String>,
@@ -105,13 +106,14 @@ pub struct StateSummary {
 }
 
 /// The newest Bundle's changes, as the retry's worktree holds them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PriorWork {
     pub bundle_id: String,
     pub state: PriorWorkState,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PriorWorkState {
     /// The changes are in the worktree, uncommitted. Paths are repo-relative
     /// and include deleted files.
@@ -141,7 +143,7 @@ pub enum ContextError {
 /// plain strings so `context` does not need to import domain FSM
 /// types. The caller (`agents::run_director`) converts domain records
 /// to this display-oriented shape before calling in.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct DirectorState {
     pub plan_id: String,
     pub works: Vec<WorkLine>,
@@ -173,7 +175,7 @@ pub struct DirectorState {
 }
 
 /// One Work row in a `DirectorState`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct WorkLine {
     pub id: String,
     pub title: String,
@@ -184,7 +186,7 @@ pub struct WorkLine {
 }
 
 /// One Bundle row in a `DirectorState`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct BundleLine {
     pub id: String,
     pub work_id: String,

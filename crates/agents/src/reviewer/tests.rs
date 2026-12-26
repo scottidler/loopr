@@ -1154,6 +1154,7 @@ fn check_evidence_numbers_every_check_and_names_a_missing_verdict() {
         command: command.to_string(),
         exit_code,
         combined_output: String::new(),
+        persisted_output_path: None,
         duration_ms: 1,
         environment_error: environment_error.map(str::to_string),
     };

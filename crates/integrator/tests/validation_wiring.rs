@@ -142,6 +142,7 @@ fn deps_with_validation<'a>(
         },
         target: target.to_path_buf(),
         git_lock: Arc::new(AsyncMutex::new(())),
+        removed_env: Vec::new(),
     }
 }
 
@@ -286,4 +287,32 @@ async fn second_command_failure_rolls_back() {
     assert_eq!(by_command, vec![("false", 1), ("true", 0)]);
 
     store.close().await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Environment of the validation commands
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn validation_env_lacks_the_removed_variables_and_keeps_the_others() {
+    // SAFETY: no other test of this binary reads or writes this variable.
+    unsafe { std::env::set_var("ANTHROPIC_API_KEY", "not-a-key") };
+    let plan = Plan::new("ship".to_string());
+    let (_dir, store, repo) = setup(&plan).await;
+    store.plans().create(plan.clone()).await.unwrap();
+    let work = sample_work(&plan);
+    store.works().create(work.clone()).await.unwrap();
+    let branch = format!("loopr/wk-{}", work.id);
+    let head = create_bundle_branch(&repo, &plan, &branch, "feature.rs", "pub fn f() {}\n");
+    let bundle = persist_accepted_bundle(&store, &work, &branch, &head).await;
+
+    // Names only: the other values are the ones of whoever runs the test.
+    let mut deps = deps_with_validation(&store, &repo, vec!["env | cut -d= -f1".to_string()]);
+    deps.removed_env = vec!["ANTHROPIC_API_KEY".to_string()];
+    integrate(std::slice::from_ref(&bundle), &plan, &deps).await.unwrap();
+
+    let runs = store.check_runs().list_by_bundle(&bundle.id).await.unwrap();
+    let names: Vec<&str> = runs[0].output_excerpt.lines().collect();
+    assert!(names.contains(&"PATH"), "{names:?}");
+    assert!(!names.contains(&"ANTHROPIC_API_KEY"), "{names:?}");
 }

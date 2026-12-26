@@ -20,6 +20,7 @@
 //! telemetry-init block and crash on `AlreadyInitialized`.
 
 pub mod context;
+pub(crate) mod env;
 pub(crate) mod fork;
 pub(crate) mod git;
 pub mod handle;
@@ -827,6 +828,10 @@ where
         server_timeouts,
         config.budgets.per_run_cost_usd,
         config.budgets.max_concurrent_implementers,
+        env::removed_from_validation(
+            std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()),
+            &config.llm.api_key_env,
+        ),
     ));
 
     tracing::info!(

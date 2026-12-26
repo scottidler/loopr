@@ -22,6 +22,7 @@ fn check(command: &str, exit_code: i32, environment_error: Option<&str>) -> Chec
         command: command.to_string(),
         exit_code,
         combined_output: String::new(),
+        persisted_output_path: None,
         duration_ms: 1,
         environment_error: environment_error.map(str::to_string),
     }

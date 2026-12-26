@@ -201,6 +201,7 @@ async fn integrator_happy_path_phases_visible() {
         config: IntegratorConfig::default(),
         target: repo.clone(),
         git_lock: Arc::new(AsyncMutex::new(())),
+        removed_env: Vec::new(),
     };
 
     {

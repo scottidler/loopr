@@ -33,6 +33,8 @@ use futures_util::FutureExt;
 use integrator::IntegratorConfig;
 use ipc::DaemonEvent;
 use llm::LlmClient;
+pub(crate) use llm::panic_message;
+use llm::{CallContext, StageRun};
 use store::Store;
 use telemetry::digest::process::ProcessSnapshot;
 use telemetry::{ProcessId, SessionId, Trace};
@@ -61,21 +63,6 @@ pub const INTEGRATOR_BACKOFF: &[Duration] = &[
 /// surfaces a typed gap marker rather than silently losing events. Bumped
 /// from the v4 value of 64.
 pub const EVENTS_CAPACITY: usize = 1024;
-
-/// Extract a human-readable message from a caught panic payload. The
-/// standard library boxes panic payloads as `&str` (the common
-/// `panic!("...")` / `unwrap` case) or `String`; anything else
-/// (`panic_any`) is opaque. Used by the daemon's `catch_unwind` panic
-/// posture to log + record what failed without re-panicking.
-pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "<non-string panic payload>".to_string()
-    }
-}
 
 /// Phase 2 sidecar-map presence guard. Inserts `key` into `map` on
 /// construction; removes on `Drop` so `panic!` or normal exit both clean
@@ -341,6 +328,9 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     /// `budgets.max-concurrent-implementers`
     /// (`config::DEFAULT_MAX_CONCURRENT_IMPLEMENTERS` when unset).
     implementer_semaphore: Semaphore,
+    /// Environment variables that validation commands do not get. Copied into
+    /// every `IntegratorDeps`; see `daemon/env.rs`.
+    removed_env: Vec<String>,
 }
 
 impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
@@ -377,6 +367,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         server_timeouts: crate::transport::ServerTimeouts,
         per_run_cost_usd: Option<f64>,
         max_concurrent_implementers: usize,
+        removed_env: Vec<String>,
     ) -> Self {
         let (events, _) = broadcast::channel(EVENTS_CAPACITY);
         let store = Arc::new(store);
@@ -429,6 +420,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             per_run_cost_usd,
             budget_event_sent: AtomicBool::new(false),
             implementer_semaphore: Semaphore::new(max_concurrent_implementers),
+            removed_env,
         }
     }
 
@@ -647,19 +639,27 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             return;
         }
 
+        // From here on every way out leaves the stage's two trace lines.
+        let mut stage = StageRun::new(self.unnumbered_implementer_call(&work), "implement");
+        stage.input("work", &work);
+
         let sha = match rev_parse_head(&self.target).await {
             Ok(sha) => sha,
             Err(e) => {
                 error!(error = %e, "sha lookup failed; Work remains InProgress");
+                stage.fail(format!("sha lookup failed: {e}"));
                 return;
             }
         };
+
+        stage.input("base_commit", &sha);
 
         let worktree_root = self.target.join(".loopr").join("worktrees");
         let persist_base = match telemetry::session_run_dir(&self.session_id, &self.target_slug, &self.process_id) {
             Ok(run_dir) => run_dir.join("work").join(work.id.as_ref()),
             Err(e) => {
                 error!(error = %e, "session_run_dir failed; Work remains InProgress");
+                stage.fail(format!("no run directory: {e}"));
                 return;
             }
         };
@@ -673,6 +673,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             Ok(Ok(wt)) => wt,
             Ok(Err(e)) => {
                 error!(error = %e, "Worktree::create failed");
+                stage.fail(format!("the worktree could not be created: {e}"));
                 let _ = transition_and_persist_work(
                     &*self.summary_fanout,
                     &mut work,
@@ -687,13 +688,21 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             }
             Err(e) => {
                 error!(error = %e, "spawn_blocking join error on Worktree::create");
+                stage.fail(format!("creating the worktree broke off: {e}"));
                 return;
             }
         };
 
+        stage.context = self.implementer_call(&work, &worktree);
+        stage.input("branch", worktree.branch());
+
         // A retry learns from the Work's newest Bundle: why it did not pass,
         // and its changes. A first attempt has neither.
-        let prepared = match self.retry_plan(&work.id).await {
+        let retry_plan = self.retry_plan(&work.id).await;
+        if let Ok(plan) = &retry_plan {
+            stage.input("feedback", &plan.as_ref().and_then(|p| p.feedback.as_ref()));
+        }
+        let prepared = match retry_plan {
             Ok(None) => Ok((worktree, StateSummary::default())),
             Ok(Some(plan)) => self
                 .carry_prior_work(worktree, &plan)
@@ -716,6 +725,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             Ok(prepared) => prepared,
             Err(reason) => {
                 error!(%reason, "retry cannot start; marking Work Blocked");
+                stage.fail(&reason);
                 work.failure_reason = Some(FailureReason::Other(reason.clone()));
                 work.blocked_reason = Some(reason);
                 let _ = transition_and_persist_work(
@@ -731,6 +741,9 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 return;
             }
         };
+
+        stage.input("prior_work", &state.prior_work);
+        stage.start();
 
         let tools = RealTools::new(
             self.router.clone(),
@@ -761,9 +774,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         // fall through to the same cleanup tail as every other arm.
         // Cost attribution: install the per-call context so the metered
         // client's costs.jsonl lines carry this Plan/Work/role.
-        let call_ctx = self.implementer_call(&work, &worktree);
-        let result = std::panic::AssertUnwindSafe(llm::CallContext::scope(
-            call_ctx,
+        let result = std::panic::AssertUnwindSafe(CallContext::scope(
+            stage.context.clone(),
             // Boxed: the spawn chain nests implementer, reviewer and integrator
             // futures, and rustc's layout query overflows its depth limit on
             // them. A warm incremental cache hides that error.
@@ -771,6 +783,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         ))
         .catch_unwind()
         .await;
+        stage.finish("bundle", &result);
 
         // Phase 15: release the implementer permit the instant the
         // implementer run returns (or panics) — BEFORE routing the
@@ -1034,13 +1047,22 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         // ReviewerDeps. `_ephemeral_guard` reaps a recreated checkout when the
         // review arm ends. A checkout that cannot be recreated takes the same
         // route as a check without a verdict.
+        let mut stage = StageRun::new(self.reviewer_call(&work, &bundle), "review");
+        stage.input("bundle", &bundle);
+        stage.input("work", &work);
+        stage.input("check_commands", &self.reviewer_config.check_commands);
         let checkout =
             checkout::resolve_review_checkout(&self.target, &self.reviewer_config.check_commands, &bundle).await;
         let reviewer_result = match checkout {
             Err(e) => Ok(Err(e)),
             Ok((checkout_path, ephemeral_checkout, _ephemeral_guard)) => {
-                let check_runner: Arc<dyn CheckRunner> =
-                    Arc::new(ProductionCheckRunner::new(self.router.clone(), None));
+                stage.input("checkout_path", &checkout_path.display().to_string());
+                stage.input("ephemeral_checkout", &ephemeral_checkout);
+                stage.start();
+                let check_runner: Arc<dyn CheckRunner> = Arc::new(ProductionCheckRunner::new(
+                    self.router.clone(),
+                    self.check_output_dir(&bundle),
+                ));
 
                 // Phase 6: pass the SummaryFanout decorator as the BundleUpdateSink
                 // so per-Bundle summaries land transactionally with the OCC
@@ -1066,12 +1088,15 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 // JoinSet would otherwise swallow it). The Bundle stays Triaged
                 // and is superseded by the next recovery sweep's Work-Blocked
                 // entry guard.
-                let call_ctx = self.reviewer_call(&work, &bundle);
-                std::panic::AssertUnwindSafe(llm::CallContext::scope(call_ctx, run_reviewer(&bundle, &work, &deps)))
-                    .catch_unwind()
-                    .await
+                std::panic::AssertUnwindSafe(CallContext::scope(
+                    stage.context.clone(),
+                    run_reviewer(&bundle, &work, &deps),
+                ))
+                .catch_unwind()
+                .await
             }
         };
+        stage.finish("verdict", &reviewer_result);
         let verdict = match reviewer_result {
             Err(panic) => {
                 let msg = panic_message(&*panic);
@@ -1308,6 +1333,8 @@ mod retry;
 mod checkout;
 
 pub(crate) mod calls;
+
+mod stages;
 
 mod completion;
 pub(crate) use completion::{complete_plan_if_finished, finish_done_work};

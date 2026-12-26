@@ -49,7 +49,7 @@ use domain::{
     Bundle, BundleId, BundleStatus, CheckRun, NoteId, OperatorNote, Plan, PlanId, PlanStatus, Review, Role, Work,
     WorkId, WorkStatus, decide_accept, now_millis,
 };
-use llm::{CallContext, LlmClient, Message};
+use llm::{LlmClient, Message, StageRun};
 use store::StoreError;
 
 use crate::config::DirectorConfig;
@@ -61,7 +61,7 @@ use crate::parse::{
 use crate::retry::{RetryPolicy, with_llm_retry};
 
 /// LLM-emitted instruction. Serialized as `{"action": "<kind>", ...}`.
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum DirectorAction {
     /// Accept a Reviewed Bundle; spawn Integrator.
@@ -868,15 +868,12 @@ impl DirectorSession {
         self.iteration
     }
 
-    /// One iteration of the Director loop, without the sleep/shutdown
-    /// trailing `select!`. Mutates session state (iteration counter,
-    /// pattern tracker, mode, grace counter, history, lifeguard). The
-    /// outer caller is responsible for either sleeping + waiting on
-    /// shutdown (the production loop) or exiting (tests asserting on
-    /// a single iteration's side-effects).
-    pub async fn run_once<L, S, C, P>(
+    /// The body of [`run_once`](Self::run_once). `stage` collects the state it
+    /// works on and the actions it takes.
+    async fn iterate<L, S, C, P>(
         &mut self,
         deps: &DirectorDeps<L, S, C, P>,
+        stage: &mut StageRun,
     ) -> Result<DirectorIterOutcome, DirectorError>
     where
         L: LlmClient,
@@ -890,12 +887,11 @@ impl DirectorSession {
         let goal_done = reconcile_director(plan_id, &deps.store, &deps.spawner, self.grace_ms).await?;
         if goal_done {
             info!(plan_id = %plan_id, "director: goal complete; exiting");
+            stage.output("goal_done", &true);
             return Ok(DirectorIterOutcome::GoalDone);
         }
 
-        self.iteration += 1;
         let iteration = self.iteration;
-        CallContext::begin_iteration(iteration);
         tracing::Span::current().record("iteration", iteration);
         info!(iteration, plan_id = %plan_id, "director iteration start");
 
@@ -975,6 +971,9 @@ impl DirectorSession {
                 );
             }
         }
+
+        stage.input("state", &state);
+        stage.start();
 
         // 3. Context + LLM.
         let assembled = deps
@@ -1067,6 +1066,8 @@ impl DirectorSession {
                 }
             }
         };
+
+        stage.output("actions", &actions);
 
         // 5. Execute parsed actions.
         let mut took_action = false;
@@ -1434,6 +1435,7 @@ fn pattern_observation_trigger(obs: &PatternObservation) -> &'static str {
 pub mod mode;
 pub mod pattern;
 pub mod reconcile;
+mod stage;
 pub use mode::{DirectorMode, next_mode};
 pub use pattern::{ActionFingerprint, DirectorPatternTracker, PatternConfig, PatternObservation, compute_state_hash};
 pub use reconcile::reconcile_director;

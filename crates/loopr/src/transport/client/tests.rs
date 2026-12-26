@@ -73,6 +73,7 @@ async fn ctx_for_test(target: PathBuf) -> Arc<DaemonContext<AnthropicClient>> {
         crate::transport::ServerTimeouts::default(),
         None,
         4,
+        Vec::new(),
     ))
 }
 

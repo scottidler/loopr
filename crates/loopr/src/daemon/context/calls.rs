@@ -19,20 +19,36 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         self.call("director", plan_id)
     }
 
-    pub(super) fn implementer_call(&self, work: &Work, worktree: &Worktree) -> CallContext {
+    /// The implementer before it has a worktree, which gives the attempt its
+    /// number.
+    pub(super) fn unnumbered_implementer_call(&self, work: &Work) -> CallContext {
         CallContext {
             work_id: Some(work.id.to_string()),
-            attempt: Some(worktree.seq()),
             ..self.call("implementer", &work.parent_id)
         }
     }
 
+    pub(super) fn implementer_call(&self, work: &Work, worktree: &Worktree) -> CallContext {
+        CallContext {
+            attempt: Some(worktree.seq()),
+            ..self.unnumbered_implementer_call(work)
+        }
+    }
+
     pub(super) fn reviewer_call(&self, work: &Work, bundle: &Bundle) -> CallContext {
+        self.bundle_call("reviewer", work, bundle)
+    }
+
+    pub(super) fn integrator_call(&self, work: &Work, bundle: &Bundle) -> CallContext {
+        self.bundle_call("integrator", work, bundle)
+    }
+
+    fn bundle_call(&self, role: &str, work: &Work, bundle: &Bundle) -> CallContext {
         CallContext {
             work_id: Some(work.id.to_string()),
             bundle_id: Some(bundle.id.to_string()),
             attempt: worktree::parse_branch(&bundle.branch_name).map(|(_, seq)| seq),
-            ..self.call("reviewer", &work.parent_id)
+            ..self.call(role, &work.parent_id)
         }
     }
 

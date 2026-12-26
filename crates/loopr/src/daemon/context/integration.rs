@@ -73,6 +73,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             config: self.integrator_config.clone(),
             target: self.target.clone(),
             git_lock: Arc::clone(&self.git_lock),
+            removed_env: self.removed_env.clone(),
         };
 
         // Retry loop with circuit breaker. `attempt` is 0-indexed into
@@ -80,7 +81,10 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         // the corresponding backoff then tries again.
         let outcome: Result<domain::Tick, IntegrationError> = 'retry: {
             for (attempt, &backoff) in INTEGRATOR_BACKOFF.iter().enumerate() {
-                match integrate(std::slice::from_ref(&bundle), &plan, &deps).await {
+                let integration = self.start_integration_try(&work, &bundle, attempt as u32 + 1);
+                // Boxed for the same reason as `run_implementer`.
+                let result = llm::catch_panic(Box::pin(integrate(std::slice::from_ref(&bundle), &plan, &deps))).await;
+                match self.end_integration_try(integration, &bundle, result).await {
                     Ok(tick) => break 'retry Ok(tick),
                     Err(IntegrationError::Update(BundleUpdateError::Stale { .. }))
                     | Err(IntegrationError::Store(_))

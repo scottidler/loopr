@@ -173,6 +173,7 @@ impl CheckRunner for StoredCheck {
             command: self.0.command.clone(),
             exit_code: self.0.exit_code,
             combined_output: self.0.output.clone(),
+            persisted_output_path: None,
             duration_ms: self.0.duration_ms,
             environment_error: None,
         };

@@ -31,10 +31,15 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use serde_json::json;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+use llm::CallContext;
 use tools::{Lane, LaneRouter, PersistConfig};
+
+/// Kind of the trace line of one executed check.
+const CHECK_KIND: &str = "check";
 
 /// One executed (or attempted) check command and its outcome.
 ///
@@ -53,6 +58,8 @@ pub struct CheckOutcome {
     /// `MAX_INLINE_OUTPUT`. Empty if the process never spawned; partial if it
     /// timed out.
     pub combined_output: String,
+    /// The file with the whole output, when `combined_output` was cut.
+    pub persisted_output_path: Option<PathBuf>,
     /// Wall-clock duration in milliseconds.
     pub duration_ms: u64,
     /// `Some(detail)` iff the check gave no verdict: the spawn failed, or the
@@ -102,11 +109,28 @@ impl CheckRunner for ProductionCheckRunner {
         Box::pin(async move {
             let mut outcomes = Vec::with_capacity(commands.len());
             for command in commands {
-                outcomes.push(self.run_one(checkout_path, command).await);
+                let outcome = self.run_one(checkout_path, command).await;
+                record(&outcome);
+                outcomes.push(outcome);
             }
             outcomes
         })
     }
+}
+
+/// Write one check to the trace, as soon as it ended: a later one can hang.
+fn record(outcome: &CheckOutcome) {
+    CallContext::current().record(
+        CHECK_KIND,
+        json!({
+            "command": outcome.command,
+            "exit_code": outcome.exit_code,
+            "duration_ms": outcome.duration_ms,
+            "output": outcome.combined_output,
+            "output_file": outcome.persisted_output_path.as_ref().map(|p| p.display().to_string()),
+            "environment_error": outcome.environment_error,
+        }),
+    );
 }
 
 impl ProductionCheckRunner {
@@ -122,6 +146,7 @@ impl ProductionCheckRunner {
                 command: command.to_string(),
                 exit_code: -1,
                 combined_output: String::new(),
+                persisted_output_path: None,
                 duration_ms: 0,
                 environment_error: Some("empty check command".to_string()),
             };
@@ -148,6 +173,7 @@ impl ProductionCheckRunner {
                     command: command.to_string(),
                     exit_code: result.exit_code,
                     combined_output: result.combined_output,
+                    persisted_output_path: result.persisted_output_path,
                     duration_ms: result.duration_ms,
                     environment_error,
                 }
@@ -161,6 +187,7 @@ impl ProductionCheckRunner {
                     command: command.to_string(),
                     exit_code: -1,
                     combined_output: String::new(),
+                    persisted_output_path: None,
                     duration_ms: 0,
                     environment_error: Some(format!("could not be spawned: {e}")),
                 }

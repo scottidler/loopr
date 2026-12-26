@@ -356,12 +356,16 @@ pub(crate) async fn decompose_and_dispatch<L>(ctx: &Arc<DaemonContext<L>>, mut p
 where
     L: LlmClient + Send + Sync + 'static,
 {
-    match llm::CallContext::scope(
-        ctx.decomposer_call(&plan.id),
+    let mut stage = llm::StageRun::new(ctx.decomposer_call(&plan.id), "decompose");
+    stage.input("plan", &plan);
+    stage.input("config", &ctx.decomposer_config);
+    stage.start();
+    let caught = llm::catch_panic(llm::CallContext::scope(
+        stage.context.clone(),
         decomposer::decompose(&plan, &ctx.target, &*ctx.llm, &ctx.decomposer_config),
-    )
-    .await
-    {
+    ))
+    .await;
+    match stage.or_panic(caught) {
         Ok(works) => {
             let count = works.len();
             // F4: persist with collision re-minting. `create_many` now
@@ -377,10 +381,14 @@ where
                         error = %e,
                         "plan.create persisted Plan but works.create_many failed; Plan -> Stalled"
                     );
+                    stage.fail(format!("the Works could not be saved: {e}"));
                     stall_plan_after_decompose_failure(ctx, &mut plan).await;
                     return;
                 }
             };
+            // Only now: saving can give the Works new ids.
+            stage.output("works", &works);
+            stage.succeed();
             // Phase 4: the batch just persisted successfully (Works are
             // created here, not transitioned — `transition_and_persist_work`
             // never runs for a brand-new Work, so this is the correct seam).
@@ -438,6 +446,7 @@ where
                 error = %e,
                 "plan.create persisted Plan but decomposer failed; Plan -> Stalled"
             );
+            stage.fail(&e);
             stall_plan_after_decompose_failure(ctx, &mut plan).await;
         }
     }
