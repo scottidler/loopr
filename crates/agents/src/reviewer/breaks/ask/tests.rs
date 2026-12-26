@@ -8,8 +8,9 @@ use std::sync::atomic::Ordering;
 use context::{BreaksRequest, ContextBuilder, InlineContextBuilder};
 use llm::{Message, ToolCall, Usage};
 
-use super::super::Limits;
+use super::super::added::NewTests;
 use super::super::tests::{GREEN, LIMITS, NO_BUILD, Repo, check, runner};
+use super::super::{Earlier, Limits};
 use super::*;
 
 const CODE: &str = "\
@@ -147,7 +148,10 @@ async fn ask_with(model: Model, tests: &NewTests, config: &ReviewerConfig, limit
     let runner = runner(checks);
     let mut breaks = repo.begin(&runner, limits).await.unwrap();
     let mut asker = Asker::new(&model, config, request);
-    let results = break_tests(&mut asker, &mut breaks, tests).await;
+    let earlier = Earlier::default();
+    let mut round = Round::start(tests, &earlier, &mut breaks).await.unwrap();
+    let results = break_tests(&mut asker, &mut breaks, &mut round).await;
+    let results = results.map(|()| round.finish().into_iter().map(|(result, _)| result).collect());
     assert_eq!(
         std::fs::read_to_string(repo.path().join("src/abc.rs")).unwrap(),
         CODE,
@@ -189,6 +193,7 @@ async fn every_test_with_an_answer_is_settled_in_one_call() {
         new: "{ 9 }".to_string(),
         outcome: CAUGHT,
         reason: None,
+        withdrawn: None,
         checks: vec![BreakCheck {
             command: "cargo test".to_string(),
             exit_code: Some(101),
@@ -407,6 +412,7 @@ fn a_test_is_found_by_every_name_that_fits_only_one() {
         ("tests::skips_more", Match::None),
         ("", Match::None),
     ] {
-        assert_eq!(find(&entries, asked), expected, "{asked}");
+        let names: Vec<Name<'_>> = entries.iter().map(|entry| entry.name(true)).collect();
+        assert_eq!(find(&names, asked), expected, "{asked}");
     }
 }

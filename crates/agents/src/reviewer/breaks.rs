@@ -9,6 +9,8 @@
 //!
 //! - `added.rs` lists the tests that a Bundle adds.
 //! - `shown.rs` reads the source files for a Bundle that changes no code.
+//! - `round.rs` runs the breaks of the Work's last review again, and holds what
+//!   is still to be asked.
 //! - `ask.rs` asks the reviewer for the breaks, runs them here, and asks once
 //!   more for what has no answer.
 //! - `edit.rs` decides whether an edit may be applied, `source.rs` reads the
@@ -41,12 +43,14 @@ mod ask;
 mod edit;
 mod naming;
 mod paths;
+mod round;
 mod shown;
 mod source;
 
 pub use added::{NewTest, NewTests, new_tests};
 pub use applied::restore_leftover;
 pub use ask::{AskError, Asker, break_tests};
+pub use round::{Earlier, Round, Ruling};
 pub use shown::{Sources, sources};
 
 /// An edit that should make one test fail.

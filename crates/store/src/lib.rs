@@ -5,6 +5,7 @@
 mod bundles;
 mod checks;
 mod error;
+mod history;
 mod notes;
 mod plans;
 mod reviews;
@@ -15,6 +16,7 @@ mod works;
 pub use bundles::{BundleUpdateError, BundleUpdateSink, BundlesStore};
 pub use checks::{CheckRunSink, CheckRunsStore};
 pub use error::StoreError;
+pub use history::WorkHistory;
 pub use notes::NotesStore;
 pub use plans::{PlanUpdateError, PlanUpdateSink, PlansStore};
 pub use reviews::{ReviewSink, ReviewsStore};

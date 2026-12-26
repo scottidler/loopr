@@ -134,6 +134,7 @@ async fn reviewer_emits_per_ac_events_on_accept() {
             std::sync::Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap()),
             None,
         )),
+        last_attempt: false,
         path_deny_patterns: Vec::new(),
     };
 
@@ -256,6 +257,7 @@ async fn reviewer_marks_all_criteria_unmet_on_change_requested() {
             std::sync::Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap()),
             None,
         )),
+        last_attempt: false,
         path_deny_patterns: Vec::new(),
     };
 

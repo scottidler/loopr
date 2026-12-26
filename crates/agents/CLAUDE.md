@@ -99,15 +99,21 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 
 ## Can a test fail
 
-`reviewer/breaks.rs` applies one edit that removes a test's behaviour to the checkout, runs the checks and puts the file back. `run_reviewer` calls none of this yet.
+`reviewer/breaks.rs` applies one edit that removes a test's behaviour to the checkout, runs the checks and puts the file back. `run_reviewer` does it for every accept that is left after the citations and the red checks (`reviewer/challenge.rs`).
 
-- **Order of a review:** `restore_leftover` before the checks, the checks, then `Breaks::begin`, which refuses a checkout with a leftover, then `run` once per break. A `BreaksError` says that the checkout cannot be trusted: no break counts and the Work is blocked.
+- **The step only turns an accept into `ChangeRequested`.** No accept is saved without it. Without a commit, a base commit or `check-commands`, or with nothing to break, it runs nothing, and `Review.breaks_notes` says which.
+- **What an earlier review left** (`breaks/round.rs`): `Earlier` holds the breaks of the Work's last review that has any. `Round::start` runs them again, the weak ones first, and the reviewer is asked only for new tests and for edits that fit no longer. A weak test that is gone is `Lost` until an entry with an edit names it in `replaces`.
+- **"Another attempt" means another Bundle, never another review.** The same edit was `Weak` on another Bundle of the Work: only then may the reviewer withdraw it, and only then does it block in the last attempt too. A review of the same Bundle is a repetition after a crash.
+- `ReviewerDeps.last_attempt` comes from the daemon. A break that is green for the first time there does not block, and the accept names it.
+- The runs of the breaks are no `CheckRun` records, because `decide_accept` reads a red one as a failure.
+
+- **Order of a review:** `restore_leftover` before the checks, the checks, then `Breaks::begin`, which refuses a checkout with a leftover, then the verdict, then `run` once per break. An error of `begin` counts only when there is something to break. A `BreaksError` says that the checkout cannot be trusted: no break counts and the Work is blocked.
 - **`Weak` is the one outcome that blocks,** so `judge` gives it for exit codes alone: every configured check ran and exited 0. Anything unknown is `Unclear`.
 - **The original bytes** are in the checkout's own git directory (`loopr-break.json`) before the edit is written. `Applied` restores them on drop too, after the run was dropped with its processes. Never add an await point between the two writes, and never apply a break in another way.
 - Each write moves the file's time by a full second. Without it cargo and Python test the old build.
 - `new_tests` compares the blobs of the Bundle's two commits, never the diff in the prompt. A test that is gone in one place and there in another moved, so a new one with the name of a removed one is missed. A wrong find sends good work back, so in doubt a definition is no test. A language that `added/find.rs` does not read, or a computed title, goes to `unlisted`, and `NewTests::note` says so for `Review.breaks_notes`.
 - `sources` returns nothing when the Bundle changes code. A change in Rust test items or comments only is none.
-- **`break_tests`** asks for one break per new test, runs them, and asks once more for a test that has no break or an unclear one. The first `Weak` or `Caught` is final. Replies that cannot be read spend `max-requeries`, over both requests together. A break for a test that is not on the list counts only when there is an `unlisted` file.
+- **`break_tests`** asks for one break per open test of a `Round`, runs them, and asks once more for a test that has no break or an unclear one. The first `Weak` or `Caught` is final. Replies that cannot be read spend `max-requeries`, over both requests together. A break for a test that is not on the list counts only when there is an `unlisted` file.
 - A manifest or lock file is refused as `file`: the checks could rewrite the tracked lock file, and that blocks the Work.
 - `source.rs` refuses an edit that changes only comments or white space. In doubt it refuses: the other way a changed comment brands a good test as weak.
 - `naming.rs` reads the output for `Caught` only. A new test runner needs its failure line there and in its test.
@@ -115,7 +121,7 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 
 ## The paid tests of the Reviewer
 
-`tests/live_reviewer_brief.rs` and `tests/live_reviewer_plan_text.rs` replay a saved Bundle through `run_reviewer`, both with `tests/common/replay.rs`. A judge reads the word order of a refusal, because the reviewer's text is free: `judge/words.rs` is shared, `judge/symlink.rs` belongs to the second test. `judge/` is not part of the library. It lies outside `tests/`, so that `plan-bite` can break it.
+`tests/live_reviewer_brief.rs` and `tests/live_reviewer_plan_text.rs` replay a saved Bundle through `run_reviewer`, both with `tests/common/replay.rs`. A replay answers the request for breaks itself, with an empty list. A judge reads the word order of a refusal, because the reviewer's text is free: `judge/words.rs` is shared, `judge/symlink.rs` belongs to the second test. `judge/` is not part of the library. It lies outside `tests/`, so that `plan-bite` can break it.
 
 ## System-prompt cache locality
 

@@ -1025,6 +1025,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                     checkout_path,
                     ephemeral_checkout,
                     check_runner,
+                    last_attempt: work.attempt_count
+                        >= self.director_config.max_work_attempts.min(MAX_WORK_ATTEMPTS_HARD_CAP),
                     path_deny_patterns: self.path_deny_patterns.clone(),
                 };
 

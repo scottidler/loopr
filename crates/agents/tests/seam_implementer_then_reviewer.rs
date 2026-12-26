@@ -150,6 +150,7 @@ async fn implementer_writes_bundle_then_reviewer_accepts_it() {
             std::sync::Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap()),
             None,
         )),
+        last_attempt: false,
         path_deny_patterns: Vec::new(),
     };
     let verdict = run_reviewer(&triaged_bundle, &work, &rev_deps).await.unwrap();

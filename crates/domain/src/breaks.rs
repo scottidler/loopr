@@ -24,9 +24,13 @@ pub struct BreakResult {
     #[serde(default)]
     pub new: String,
     pub outcome: BreakOutcome,
-    /// Why the outcome is `Unclear`.
+    /// Why the outcome is `Unclear`, or why a `Weak` was not run again.
     #[serde(default)]
     pub reason: Option<String>,
+    /// Why the reviewer withdrew it: no test can catch this edit, because the
+    /// code that it removes does nothing. Only a `Weak` one has it.
+    #[serde(default)]
+    pub withdrawn: Option<String>,
     /// Empty when nothing ran.
     #[serde(default)]
     pub checks: Vec<BreakCheck>,

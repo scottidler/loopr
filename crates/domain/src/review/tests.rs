@@ -128,6 +128,7 @@ fn breaks_survive_a_round_trip() {
         new: "return true;".to_string(),
         outcome: BreakOutcome::Weak,
         reason: None,
+        withdrawn: Some("the loop above it skips them too".to_string()),
         checks: vec![BreakCheck {
             command: "cargo test".to_string(),
             exit_code: Some(0),
@@ -138,6 +139,13 @@ fn breaks_survive_a_round_trip() {
     let row = serde_json::to_string(&review).unwrap();
     assert!(row.contains(r#""outcome":"weak""#), "{row}");
     assert_eq!(serde_json::from_str::<Review>(&row).unwrap(), review);
+}
+
+#[test]
+fn a_break_from_before_the_withdrawal_loads() {
+    let row = r#"{"test":"skips","behaviour":"b","file":"f","old":"o","new":"n","outcome":"weak"}"#;
+    let brk: BreakResult = serde_json::from_str(row).unwrap();
+    assert_eq!((brk.outcome, brk.withdrawn), (BreakOutcome::Weak, None));
 }
 
 // ---------------------------------------------------------------------------

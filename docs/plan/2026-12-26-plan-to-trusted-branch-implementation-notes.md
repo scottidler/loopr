@@ -1450,3 +1450,353 @@ None of the bugs had been reproduced before. Each break takes one fix out again.
   }
 ]
 ```
+
+## Phase 5: Turn a weak test into a change request
+### Design decisions
+- The step is `reviewer/challenge.rs`, called by `run_reviewer` after the citations and the red-check gate and before the criteria and the Review. It takes the verdict and gives one back. Only an accept goes in, and only an accept or a `ChangeRequested` comes out.
+- `breaks/round.rs` holds what one review still has to ask. `Round::start` runs the breaks of the Work's last review that has any, the weak ones first, because the limits can stop the rest. When all of them settle and no test is new, there is no model call.
+- "A later Bundle" is decided without a new field: the same edit (file, `old`, `new`) was `Weak` in a review of another Bundle of this Work. A review of the same Bundle is a repetition after a crash, so it offers no withdrawal, and its green break still counts as the first one in the last attempt.
+- The name of the test is not part of that. The same edit under a renamed test was already answered once.
+- A lost behaviour (its weak test was deleted or renamed) is asked for with a field `replaces` in the entry, and a withdrawal comes in a list `withdrawn` with test and reason. Both are in the schema only when the round has something for them, so a first review sends the measured schema.
+- A lost behaviour that no entry with an edit takes over blocks, in the last attempt too, and stays on the Review with its edit. When the test comes back, its break runs again.
+- A test that moved to another file keeps its break when no other new test has its name.
+- `ReviewerDeps.last_attempt` is set by the daemon, from `Work.attempt_count`, `max-work-attempts` and the hard cap. The reviewer has no attempt counting of its own.
+- `store::WorkHistory` is a new read-only trait for the earlier reviews of a Work and the Works of its Plan. When they cannot be read the review fails: without them a weak test would be forgotten.
+- The issue shows whole lines with the line number, from the checkout after the restore. It also tells the author to say so in a claim when no test can notice the edit, because the withdrawal is decided from the claims.
+- `ReviewerConfig::break_limits` holds the two defaults (40 and 1800 seconds). Phase 7 puts the config keys there.
+### Deviations
+- A Bundle with a commit and no `base_commit` (a row from before that field) runs nothing either, and the Review says so. The plan names only a missing commit. Without the base there is no list of new tests.
+- A lost behaviour whose new break is `unclear` twice does not block. The plan asks for "a test with a break", and also says that `unclear` never blocks because the author cannot fix it. The accept counts it as unclear.
+- The two texts for a reply in the paid tests stay as they are, but `tests/common/replay.rs` answers the request for breaks itself, with an empty list. Those tests measure the verdict, and their saved checks would call every test weak. Phase 8 has its own test.
+### Tradeoffs
+- `Breaks::begin` runs right after the checks and before the model call vs. only for an accept: it hashes the tracked files also for a review that ends in a refusal, but it notices what changed in the checkout during the call. Its error is ignored when nothing is to be broken.
+- A withdrawn break is run again in each later review and stays withdrawn while it is green vs. asking again: the demands do not change from review to review.
+- An edit in an issue is cut at 4096 bytes, and the Review has all of it.
+### Open questions
+- A stored weak break whose edit fits no longer, and for which the reviewer finds no new one in two tries, becomes `unclear` and stops blocking. This follows the rule for `unclear`. Should a known weak test keep blocking there?
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a weak test does not block",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "Ruling::Weak => !deps.last_attempt,",
+    "new": "Ruling::Weak => false,",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "a_weak_test_turns_the_accept_into_a_change_request"
+    ]
+  },
+  {
+    "break": "the same through the daemon",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "Ruling::Weak => !deps.last_attempt,",
+    "new": "Ruling::Weak => false,",
+    "run": "cargo test -p loopr --test weak_tests",
+    "tests": [
+      "a_weak_test_goes_back_with_the_edit_and_the_fixed_one_is_accepted"
+    ]
+  },
+  {
+    "break": "a first green break blocks in the last attempt",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "Ruling::Weak => !deps.last_attempt,",
+    "new": "Ruling::Weak => true,",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "a_first_green_break_in_the_last_attempt_is_named_and_does_not_block"
+    ]
+  },
+  {
+    "break": "the daemon never says that an attempt is the last",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "self.director_config.max_work_attempts.min(MAX_WORK_ATTEMPTS_HARD_CAP)",
+    "new": "MAX_WORK_ATTEMPTS_HARD_CAP",
+    "run": "cargo test -p loopr --test weak_tests",
+    "tests": [
+      "only_the_attempt_that_max_work_attempts_ends_with_may_have_a_new_green_break"
+    ]
+  },
+  {
+    "break": "the runs of the breaks become CheckRun records",
+    "file": "crates/agents/src/reviewer.rs",
+    "old": "    } = challenge::challenge(deps, bundle, work, &user_text, breaks, verdict).await?;",
+    "new": "    } = challenge::challenge(deps, bundle, work, &user_text, breaks, verdict).await?;\n    for check in breaks.iter().flat_map(|brk| &brk.checks) {\n        let run = CheckRun::new(\n            bundle.id.clone(),\n            work.id.clone(),\n            check.command.clone(),\n            check.exit_code.unwrap_or(-1),\n            String::new(),\n            String::new(),\n            Role::Reviewer,\n            0,\n        );\n        let _ = deps.store.create_check_run(run).await;\n    }",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "the_runs_of_the_breaks_are_no_check_runs"
+    ]
+  },
+  {
+    "break": "the step turns a change request into an accept",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "return Ok(Challenged::unchallenged(verdict, None));",
+    "new": "let verdict = Verdict::Accept {\n            summary: String::new(),\n            evidence: Vec::new(),\n        };\n        return Ok(Challenged::unchallenged(verdict, None));",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "a_change_request_of_the_reviewer_stays_one_and_runs_no_break"
+    ]
+  },
+  {
+    "break": "the accept hides unclear breaks",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "if unclear > 0 {",
+    "new": "if unclear > 9 {",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "an_accept_names_how_many_breaks_are_unclear"
+    ]
+  },
+  {
+    "break": "the request has no code of the done Works",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "sources: &sources.others,",
+    "new": "sources: &[],",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "a_bundle_of_tests_only_gets_the_code_of_the_done_works"
+    ]
+  },
+  {
+    "break": "the Review does not say why nothing ran",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "why.map(|why| format!(",
+    "new": "why.filter(|_| false).map(|why| format!(",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "without_something_to_break_the_accept_stands_and_the_review_says_why"
+    ]
+  },
+  {
+    "break": "the same through the daemon",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "why.map(|why| format!(",
+    "new": "why.filter(|_| false).map(|why| format!(",
+    "run": "cargo test -p loopr --test weak_tests",
+    "tests": [
+      "without_check_commands_the_accept_stands_and_the_review_says_why"
+    ]
+  },
+  {
+    "break": "an unreadable list does not escalate",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "ReviewerError::EscalationNeeded(unreadable.to_string())",
+    "new": "ReviewerError::Git(unreadable.to_string())",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "a_checkout_that_cannot_be_trusted_or_a_reply_that_cannot_be_read_saves_no_review"
+    ]
+  },
+  {
+    "break": "a leftover is not restored before the checks",
+    "file": "crates/agents/src/reviewer.rs",
+    "old": "breaks::restore_leftover(&deps.checkout_path).await?;",
+    "new": "",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "a_review_that_is_stopped_or_killed_in_a_break_is_repeated_on_whole_code"
+    ]
+  },
+  {
+    "break": "only the very last review counts, also when it has no breaks",
+    "file": "crates/agents/src/reviewer/breaks/round.rs",
+    "old": "reviews.iter().rev().find(|review| !review.breaks.is_empty())",
+    "new": "reviews.last()",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "the_next_review_runs_the_stored_breaks_and_asks_nothing"
+    ]
+  },
+  {
+    "break": "stored breaks are not run again",
+    "file": "crates/agents/src/reviewer/breaks/round.rs",
+    "old": "Some(at) if has_edit => stored[at].push(brk),",
+    "new": "Some(_) if has_edit => {}",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "only_a_new_test_is_asked_for"
+    ]
+  },
+  {
+    "break": "the request does not say what the old break was",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "misfits: &round.misfits(),",
+    "new": "misfits: &[],",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "a_break_that_does_not_fit_any_more_is_asked_for_again"
+    ]
+  },
+  {
+    "break": "a withdrawal is not stored",
+    "file": "crates/agents/src/reviewer/breaks/round.rs",
+    "old": "result.withdrawn = Some(reason);",
+    "new": "let _ = (result, reason);",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "a_break_that_is_green_again_can_be_withdrawn_with_a_reason"
+    ]
+  },
+  {
+    "break": "a withdrawal needs no reason",
+    "file": "crates/agents/src/reviewer/breaks/round.rs",
+    "old": "Match::One(at) if !reason.is_empty() => green[at],",
+    "new": "Match::One(at) => green[at],",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "a_break_that_is_green_again_blocks_without_a_reason"
+    ]
+  },
+  {
+    "break": "the first green can be withdrawn",
+    "file": "crates/agents/src/reviewer/breaks/round.rs",
+    "old": ".is_some_and(|result| self.ruling(result) == Ruling::StillWeak)",
+    "new": ".is_some_and(|result| self.ruling(result) != Ruling::Stands)",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "the_first_green_cannot_be_withdrawn"
+    ]
+  },
+  {
+    "break": "a repeated review counts as a later attempt",
+    "file": "crates/agents/src/reviewer/breaks/round.rs",
+    "old": "filter(|review| review.bundle_id != *bundle)",
+    "new": "filter(|review| review.bundle_id != *bundle || true)",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "a_repeated_review_of_the_same_bundle_is_no_later_attempt"
+    ]
+  },
+  {
+    "break": "a deleted weak test is forgotten",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "Ruling::StillWeak | Ruling::Lost => true,",
+    "new": "Ruling::StillWeak => true,\n        Ruling::Lost => false,",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "deleting_a_weak_test_is_not_accepted"
+    ]
+  },
+  {
+    "break": "the same through the daemon",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "Ruling::StillWeak | Ruling::Lost => true,",
+    "new": "Ruling::StillWeak => true,\n        Ruling::Lost => false,",
+    "run": "cargo test -p loopr --test weak_tests",
+    "tests": [
+      "a_deleted_weak_test_is_not_accepted_and_a_withdrawn_break_is_kept_with_its_reason"
+    ]
+  },
+  {
+    "break": "the test in `replaces` does not answer for the old one",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "round.lost.remove(lost);",
+    "new": "let _ = lost;",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "a_renamed_test_answers_for_the_old_one_only_when_it_can_fail"
+    ]
+  },
+  {
+    "break": "the Review does not keep a lost behaviour",
+    "file": "crates/agents/src/reviewer/breaks/round.rs",
+    "old": "results.chain(lost).collect()",
+    "new": "drop(lost);\n        results.collect()",
+    "run": "cargo test -p agents --lib reviewer::tests::weak",
+    "tests": [
+      "a_deleted_test_that_comes_back_gets_its_break_again"
+    ]
+  },
+  {
+    "break": "twenty issues and one more that says how many are left",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "REJECTION_REASONS_CAP - 1",
+    "new": "REJECTION_REASONS_CAP",
+    "run": "cargo test -p agents --lib reviewer::challenge",
+    "tests": [
+      "the_last_issue_says_how_many_do_not_fit"
+    ]
+  },
+  {
+    "break": "the diff shows parts of lines",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "code[..at].rfind('\\n').map_or(0, |newline| newline + 1)",
+    "new": "at",
+    "run": "cargo test -p agents --lib reviewer::challenge",
+    "tests": [
+      "an_edit_is_shown_in_whole_lines_with_its_place"
+    ]
+  },
+  {
+    "break": "the fallback swaps old and new",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "None => (None, brk.old.as_str(), brk.new.as_str()),",
+    "new": "None => (None, brk.new.as_str(), brk.old.as_str()),",
+    "run": "cargo test -p agents --lib reviewer::challenge",
+    "tests": [
+      "an_edit_without_a_place_in_the_code_is_shown_alone"
+    ]
+  },
+  {
+    "break": "the behaviour keeps its line breaks",
+    "file": "crates/agents/src/reviewer/challenge.rs",
+    "old": "let behaviour = one_line(&brk.behaviour);",
+    "new": "let behaviour = brk.behaviour.clone();",
+    "run": "cargo test -p agents --lib reviewer::challenge",
+    "tests": [
+      "what_the_reviewer_wrote_cannot_leave_its_place_in_an_issue"
+    ]
+  },
+  {
+    "break": "the weak breaks run last",
+    "file": "crates/agents/src/reviewer/breaks/round.rs",
+    "old": "again.sort_by_key(|(_, brk)| brk.outcome != BreakOutcome::Weak);",
+    "new": "again.sort_by_key(|(_, brk)| brk.outcome == BreakOutcome::Weak);",
+    "run": "cargo test -p agents --lib reviewer::breaks::round",
+    "tests": [
+      "the_weak_breaks_run_before_a_limit_stops_the_rest"
+    ]
+  },
+  {
+    "break": "a moved test loses its break",
+    "file": "crates/agents/src/reviewer/breaks/round.rs",
+    "old": "same.next().filter(|_| same.next().is_none())",
+    "new": "same.next().filter(|_| false)",
+    "run": "cargo test -p agents --lib reviewer::breaks::round",
+    "tests": [
+      "a_test_that_moved_keeps_its_break_and_one_of_an_unread_language_does_too"
+    ]
+  },
+  {
+    "break": "the request leaves out what is still green",
+    "file": "crates/context/src/breaks.rs",
+    "old": "green: earlier(request.green),",
+    "new": "green: Vec::new(),",
+    "run": "cargo test -p context --lib breaks",
+    "tests": [
+      "what_an_earlier_review_left_has_its_own_sections"
+    ]
+  },
+  {
+    "break": "the reviews come newest first",
+    "file": "crates/store/src/history.rs",
+    "old": "(review.created_at, review.round)",
+    "new": "(-review.created_at, review.round)",
+    "run": "cargo test -p store --lib history",
+    "tests": [
+      "the_history_of_a_work_has_only_its_own_reviews_and_the_works_of_its_plan"
+    ]
+  },
+  {
+    "break": "an old break without the new field does not load",
+    "file": "crates/domain/src/breaks.rs",
+    "old": "    #[serde(default)]\n    pub withdrawn",
+    "new": "    #[serde(deserialize_with = \"Option::<String>::deserialize\")]\n    pub withdrawn",
+    "run": "cargo test -p domain --lib review",
+    "tests": [
+      "a_break_from_before_the_withdrawal_loads"
+    ]
+  }
+]
+```

@@ -229,6 +229,16 @@ pub struct BundleLine {
     pub evidence: String,
 }
 
+/// A break that an earlier review of the same Work applied.
+#[derive(Debug, Clone, Default)]
+pub struct EarlierBreak {
+    /// The line of its test.
+    pub test: String,
+    pub behaviour: String,
+    /// The edit, and what is known about it, with every foreign text in a fence.
+    pub detail: String,
+}
+
 /// What `build_for_breaks` adds to the message of a review.
 #[derive(Debug, Clone, Default)]
 pub struct BreaksRequest<'a> {
@@ -244,6 +254,14 @@ pub struct BreaksRequest<'a> {
     pub own_sources: &'a [(String, String)],
     /// Files that belong to `sources` or `own_sources` and did not fit.
     pub left_out: &'a [String],
+    /// Breaks for tests in `tests` that give no answer any more.
+    pub misfits: &'a [EarlierBreak],
+    /// Breaks that no test caught, and whose test is not there any more.
+    pub lost: &'a [EarlierBreak],
+    /// Breaks that no test catches after another attempt either.
+    pub green: &'a [EarlierBreak],
+    /// Other new tests have an answer, and are not in `tests`.
+    pub others_settled: bool,
 }
 
 /// Query passed to `build_for_researcher`.

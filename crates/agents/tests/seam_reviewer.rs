@@ -109,6 +109,7 @@ async fn full_roundtrip_accept_verdict_persists_reviewed_bundle() {
             std::sync::Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap()),
             None,
         )),
+        last_attempt: false,
         path_deny_patterns: Vec::new(),
     };
 
@@ -176,6 +177,7 @@ async fn change_requested_verdict_persists_rejected_bundle() {
             std::sync::Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap()),
             None,
         )),
+        last_attempt: false,
         path_deny_patterns: Vec::new(),
     };
 

@@ -20,8 +20,10 @@ The tests exercise this code, which another Work built.
 Source files that are not shown, because they did not fit:
 {{left_out}}
 {{/if}}
+{{#if new_tests}}
 ## New tests
 
+{{/if}}
 {{#if tests}}
 The harness compared the files before and after the change. These tests are new:
 {{tests}}
@@ -30,4 +32,50 @@ Name one break for each, and copy its line into `test`.
 {{#if unlisted}}
 The harness cannot list the tests in these files. Find the ones that this change adds, and name one break for each:
 {{unlisted}}
+{{/if}}
+{{#if misfits}}
+## Breaks that no longer work
+
+An earlier version of this change was reviewed before. The breaks which that review applied for these new tests give no answer on this version. Name a new one, for the same behaviour.
+
+{{#each misfits}}
+test:
+{{test}}
+behaviour:
+{{behaviour}}
+{{detail}}
+{{/each}}
+{{/if}}
+{{#if lost}}
+## Behaviours that lost their test
+
+On an earlier version of this change, all checks passed with each of these edits applied: the test was too weak. That test is not among the new ones any more. It was removed, renamed or moved into an older test. The behaviour still needs a test.
+
+For each, find the test that protects the behaviour now. Add an entry to `breaks` with that test in `test`, the behaviour, an edit that removes it from the code as it is now, and the line of the old test in `replaces`. If no test protects it, leave it out: the harness sends the change back.
+
+{{#each lost}}
+old test:
+{{test}}
+behaviour:
+{{behaviour}}
+{{detail}}
+{{/each}}
+{{/if}}
+{{#if green}}
+## Breaks that are still green
+
+The author got these edits and had another try. All checks still pass with each of them applied. That usually means that the test is still weak, and you do nothing: the harness sends the change back.
+
+Withdraw a break only when no test could ever notice it, because the code that it removes changes nothing anyone can observe. The author may say so in the claims: check it against the code. It is no reason that the test does not reach this code, because that is what makes a test weak. To withdraw one, add an entry to `withdrawn` with the line of its test and the reason.
+
+{{#each green}}
+test:
+{{test}}
+behaviour:
+{{behaviour}}
+{{detail}}
+{{/each}}
+{{/if}}
+{{#if others_settled}}
+Every new test that is not named above is settled: an entry for it is ignored. When nothing needs a break, submit an empty `breaks`.
 {{/if}}

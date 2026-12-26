@@ -1,5 +1,5 @@
-//! Asks the reviewer for one break per new test, runs them, and asks once more
-//! for the tests that have no answer after that.
+//! Asks the reviewer for one break per test of a round that has no answer yet,
+//! runs them, and asks once more for the tests that have none after that.
 
 use std::fmt::Write;
 
@@ -7,10 +7,12 @@ use context::{AssembledContext, dynamic_fence, one_line};
 use domain::{BreakCheck, BreakOutcome, BreakResult};
 use llm::{FatalReason, LlmClient, LlmError, ToolSchema};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tracing::{debug, instrument, warn};
 
-use super::added::{NewTest, NewTests};
+use super::added::NewTest;
+use super::round::Round;
 use super::{Break, Breaks, BreaksError, Outcome, Trial, naming};
 use crate::check::CheckOutcome;
 use crate::config::ReviewerConfig;
@@ -33,16 +35,19 @@ pub enum AskError {
 }
 
 /// One entry of the reviewer's list.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct Named {
-    test: String,
-    behaviour: String,
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub(super) struct Named {
+    pub(super) test: String,
+    pub(super) behaviour: String,
     #[serde(default)]
-    file: String,
+    pub(super) file: String,
     #[serde(default)]
-    old: String,
+    pub(super) old: String,
     #[serde(default)]
-    new: String,
+    pub(super) new: String,
+    /// The test of an earlier version that `test` takes the place of.
+    #[serde(default)]
+    pub(super) replaces: String,
 }
 
 impl Named {
@@ -52,38 +57,69 @@ impl Named {
     }
 }
 
-fn schema() -> ToolSchema {
-    let fields = ["test", "behaviour", "file", "old", "new"];
-    let properties: serde_json::Map<String, Value> = fields
-        .iter()
-        .map(|field| (field.to_string(), json!({ "type": "string" })))
-        .collect();
+/// A break that the reviewer takes back.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Withdrawal {
+    test: String,
+    reason: String,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Reply {
+    breaks: Vec<Named>,
+    withdrawn: Vec<Withdrawal>,
+}
+
+/// The measured schema. It has the fields for an earlier review only when the
+/// round has something of one.
+fn schema(replaces: bool, withdrawn: bool) -> ToolSchema {
+    let strings = |fields: &[&str]| -> serde_json::Map<String, Value> {
+        let properties = fields
+            .iter()
+            .map(|field| (field.to_string(), json!({ "type": "string" })));
+        properties.collect()
+    };
+    let array = |required: &[&str], optional: &[&str]| {
+        let properties = strings(&[required, optional].concat());
+        json!({
+            "type": "array",
+            "items": { "type": "object", "required": required, "properties": properties },
+        })
+    };
+    let optional: &[&str] = if replaces { &["replaces"] } else { &[] };
+    let mut properties = serde_json::Map::new();
+    properties.insert(
+        "breaks".to_string(),
+        array(&["test", "behaviour", "file", "old", "new"], optional),
+    );
+    if withdrawn {
+        properties.insert("withdrawn".to_string(), array(&["test", "reason"], &[]));
+    }
     ToolSchema {
         name: "submit_breaks".to_string(),
         description: "Submit one break per added test.".to_string(),
-        input_schema: json!({
-            "type": "object",
-            "required": ["breaks"],
-            "properties": {
-                "breaks": {
-                    "type": "array",
-                    "items": { "type": "object", "required": fields, "properties": properties },
-                },
-            },
-        }),
+        input_schema: json!({ "type": "object", "required": ["breaks"], "properties": properties }),
     }
 }
 
+fn read(mut input: Value) -> Result<Reply, String> {
+    Ok(Reply {
+        breaks: read_list(&mut input, "breaks")?.ok_or("it has no `breaks`")?,
+        withdrawn: read_list(&mut input, "withdrawn")?.unwrap_or_default(),
+    })
+}
+
 /// The model has been seen to send the array as a string.
-fn read(mut input: Value) -> Result<Vec<Named>, String> {
-    let mut breaks = match input.get_mut("breaks") {
-        Some(breaks) => breaks.take(),
-        None => return Err("it has no `breaks`".to_string()),
+fn read_list<T: DeserializeOwned>(input: &mut Value, field: &str) -> Result<Option<Vec<T>>, String> {
+    let mut list = match input.get_mut(field) {
+        Some(list) => list.take(),
+        None => return Ok(None),
     };
-    if let Value::String(text) = &breaks {
-        breaks = serde_json::from_str(text).map_err(|e| format!("`breaks` is a string and not valid JSON: {e}"))?;
+    if let Value::String(text) = &list {
+        list = serde_json::from_str(text).map_err(|e| format!("`{field}` is a string and not valid JSON: {e}"))?;
     }
-    serde_json::from_value(breaks).map_err(|e| format!("`breaks` does not fit the schema: {e}"))
+    let list = serde_json::from_value(list).map_err(|e| format!("`{field}` does not fit the schema: {e}"))?;
+    Ok(Some(list))
 }
 
 /// The calls for the breaks of one review.
@@ -96,7 +132,7 @@ pub struct Asker<'a, L> {
     requeries_left: u32,
 }
 
-impl<'a, L: LlmClient + Sync> Asker<'a, L> {
+impl<'a, L: LlmClient> Asker<'a, L> {
     pub fn new(llm: &'a L, config: &'a ReviewerConfig, request: AssembledContext) -> Self {
         Self {
             llm,
@@ -108,22 +144,27 @@ impl<'a, L: LlmClient + Sync> Asker<'a, L> {
     }
 
     /// One readable reply to the request with `addition` at its end.
-    async fn ask(&mut self, addition: &str) -> Result<Vec<Named>, AskError> {
+    async fn ask(&mut self, tool: ToolSchema, addition: &str) -> Result<Reply, AskError> {
         let request = format!("{}{addition}", self.message);
         let mut message = request.clone();
         let mut calls = 0;
         loop {
             let sent = with_llm_retry(&RetryPolicy::default(), || {
                 self.llm
-                    .complete_with_tool(&self.system, &message, schema(), Some(self.model))
+                    .complete_with_tool(&self.system, &message, tool.clone(), Some(self.model))
             })
             .await;
             calls += 1;
             let problem = match sent {
                 Ok((call, _)) => match read(call.input) {
-                    Ok(named) => {
-                        debug!(calls, breaks = named.len(), "breaks: list received");
-                        return Ok(named);
+                    Ok(reply) => {
+                        debug!(
+                            calls,
+                            breaks = reply.breaks.len(),
+                            withdrawn = reply.withdrawn.len(),
+                            "breaks: list received"
+                        );
+                        return Ok(reply);
                     }
                     Err(problem) => format!("it could not be read: {problem}"),
                 },
@@ -150,18 +191,18 @@ impl<'a, L: LlmClient + Sync> Asker<'a, L> {
 }
 
 /// A test and what is known of it so far.
-struct Entry<'a> {
+pub(super) struct Entry<'a> {
     /// `None` for a test that only the reviewer named.
     listed: Option<&'a NewTest>,
     /// How the reviewer sees it.
-    label: String,
-    result: Option<BreakResult>,
-    /// What the second request says about it. `None` when it is settled.
-    open: Option<String>,
+    pub(super) label: String,
+    pub(super) result: Option<BreakResult>,
+    /// What the next request says about it. `None` when it is settled.
+    pub(super) open: Option<String>,
 }
 
 impl<'a> Entry<'a> {
-    fn listed(test: &'a NewTest) -> Self {
+    pub(super) fn listed(test: &'a NewTest) -> Self {
         Self {
             listed: Some(test),
             label: test.label(),
@@ -170,10 +211,10 @@ impl<'a> Entry<'a> {
         }
     }
 
-    fn only_named(named: &Named) -> Self {
+    pub(super) fn only_named(test: &str) -> Self {
         Self {
             listed: None,
-            label: one_line(named.test.trim()),
+            label: one_line(test.trim()),
             result: None,
             open: Some(String::new()),
         }
@@ -194,12 +235,18 @@ impl<'a> Entry<'a> {
             new: String::new(),
             outcome: BreakOutcome::Unclear,
             reason: Some("the reviewer named no break".to_string()),
+            withdrawn: None,
             checks: Vec::new(),
             output_tail: String::new(),
         }
     }
 
-    async fn try_break(&mut self, named: Named, breaks: &mut Breaks<'_>) -> Result<(), BreaksError> {
+    pub(super) fn into_result(mut self) -> BreakResult {
+        let result = self.result.take();
+        result.unwrap_or_else(|| self.blank())
+    }
+
+    pub(super) async fn try_break(&mut self, named: Named, breaks: &mut Breaks<'_>) -> Result<(), BreaksError> {
         if !named.has_edit() {
             // A break that ran says more than this.
             if self.result.is_none() {
@@ -279,102 +326,156 @@ fn unanswered(brk: &Break, trial: &Trial, why: &str) -> String {
     text
 }
 
-/// One result per test of `tests`, in their order, then those for tests that
-/// only the reviewer named. A first `Weak` is final: the reviewer is asked
-/// again only for a test without a break and for one that gave no answer.
-#[instrument(level = "debug", skip_all, fields(tests = tests.tests.len(), unlisted = tests.unlisted.len()), err)]
-pub async fn break_tests<L: LlmClient + Sync>(
+/// Give every open test of `round` an answer. A first `Weak` is final: the
+/// reviewer is asked again only for a test without a break, for one that gave no
+/// answer, and for a lost behaviour that no test took over.
+#[instrument(level = "debug", skip_all, err)]
+pub async fn break_tests<L: LlmClient>(
     asker: &mut Asker<'_, L>,
     breaks: &mut Breaks<'_>,
-    tests: &NewTests,
-) -> Result<Vec<BreakResult>, AskError> {
-    let mut entries: Vec<Entry<'_>> = tests.tests.iter().map(Entry::listed).collect();
-    let mut tried = vec![false; entries.len()];
-    for named in asker.ask("").await? {
-        let at = match find(&entries, &named.test) {
-            Match::One(at) => at,
-            Match::None if !tests.unlisted.is_empty() => {
-                entries.push(Entry::only_named(&named));
-                tried.push(false);
-                entries.len() - 1
-            }
-            _ => {
-                warn!(test = %named.test, "breaks: ignored a break for a test that is not new, or could be several");
-                continue;
-            }
-        };
-        if !std::mem::replace(&mut tried[at], true) {
-            entries[at].try_break(named, breaks).await?;
-        }
+    round: &mut Round<'_>,
+) -> Result<(), AskError> {
+    let tool = schema(!round.lost.is_empty(), round.has_green());
+    let reply = asker.ask(tool, "").await?;
+    for Withdrawal { test, reason } in reply.withdrawn {
+        round.withdraw(&test, &reason);
     }
+    take(reply.breaks, breaks, round, !round.unlisted.is_empty()).await?;
 
-    if entries.iter().any(|entry| entry.open.is_some()) {
-        let again = match asker.ask(&second_request(&entries)).await {
-            Ok(again) => again,
+    if round.entries.iter().any(|entry| entry.open.is_some()) || !round.lost.is_empty() {
+        let tool = schema(!round.lost.is_empty(), false);
+        match asker.ask(tool, &second_request(round)).await {
+            Ok(again) => take(again.breaks, breaks, round, false).await?,
             // The first list was usable, and an unclear break does not block.
             Err(AskError::Unreadable { calls, problem }) => {
                 warn!(calls, problem = %problem, "breaks: no second list, what is unclear stays unclear");
-                Vec::new()
             }
             Err(e) => return Err(e),
-        };
-        let mut wanted: Vec<bool> = entries.iter().map(|entry| entry.open.is_some()).collect();
-        for named in again {
-            if let Match::One(at) = find(&entries, &named.test)
-                && std::mem::take(&mut wanted[at])
-            {
-                entries[at].try_break(named, breaks).await?;
-            }
         }
     }
-
-    let results = entries.into_iter().map(|mut entry| {
-        let result = entry.result.take();
-        result.unwrap_or_else(|| entry.blank())
-    });
-    Ok(results.collect())
+    Ok(())
 }
 
-fn second_request(entries: &[Entry<'_>]) -> String {
+/// Run what the reviewer named for the open tests, the first entry for each.
+/// `admits_others`: a test that is not in the round joins it.
+async fn take(
+    named: Vec<Named>,
+    breaks: &mut Breaks<'_>,
+    round: &mut Round<'_>,
+    admits_others: bool,
+) -> Result<(), BreaksError> {
+    let mut asked: Vec<bool> = round.entries.iter().map(|entry| entry.open.is_some()).collect();
+    for named in named {
+        let lost: Vec<Name<'_>> = round.lost.iter().map(|lost| lost.name()).collect();
+        let replaced = match find(&lost, &named.replaces) {
+            Match::One(at) if named.has_edit() => Some(at),
+            _ => None,
+        };
+        let names: Vec<Name<'_>> = round
+            .entries
+            .iter()
+            .zip(&asked)
+            .map(|(e, asked)| e.name(*asked))
+            .collect();
+        let found = find(&names, &named.test);
+        let at = match found {
+            Match::One(at) if asked[at] => at,
+            // The behaviour of the lost test is one more break for this one.
+            Match::One(at) if replaced.is_some() => {
+                let more = Entry {
+                    result: None,
+                    open: None,
+                    label: round.entries[at].label.clone(),
+                    listed: round.entries[at].listed,
+                };
+                round.entries.push(more);
+                round.entries.len() - 1
+            }
+            Match::None if (replaced.is_some() || admits_others) && !named.test.trim().is_empty() => {
+                round.entries.push(Entry::only_named(&named.test));
+                round.entries.len() - 1
+            }
+            _ => {
+                warn!(test = %named.test, "breaks: ignored a break for a test that needs none, or could be several");
+                continue;
+            }
+        };
+        asked.resize(round.entries.len(), false);
+        asked[at] = false;
+        if let Some(lost) = replaced {
+            round.lost.remove(lost);
+        }
+        round.entries[at].try_break(named, breaks).await?;
+    }
+    Ok(())
+}
+
+fn second_request(round: &Round<'_>) -> String {
     let mut text = "\n\n## Submit again, for these tests only\n\nThe harness ran your breaks. The tests below still \
                     need one. Every other test is settled: an entry for it is ignored.\n"
         .to_string();
-    for entry in entries {
+    for entry in &round.entries {
         if let Some(open) = &entry.open {
             let _ = write!(text, "\ntest:\n{}{open}\n", dynamic_fence(&entry.label));
         }
     }
+    for lost in &round.lost {
+        let _ = write!(
+            text,
+            "\nold test:\n{}No entry with an edit has it in `replaces`.\n",
+            dynamic_fence(&lost.label)
+        );
+    }
     text
 }
 
+/// What a test can be found by.
+#[derive(Clone, Copy)]
+pub(super) struct Name<'a> {
+    pub(super) label: &'a str,
+    pub(super) test: &'a str,
+    /// Of several with the same label, an open one is meant.
+    pub(super) open: bool,
+}
+
+impl Entry<'_> {
+    pub(super) fn name(&self, open: bool) -> Name<'_> {
+        Name {
+            label: &self.label,
+            test: self.test(),
+            open,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
-enum Match {
+pub(super) enum Match {
     One(usize),
     Several,
     None,
 }
 
-/// Which entry the reviewer means: by its whole label, else by its name with
-/// the modules or suites, else by its bare name.
-fn find(entries: &[Entry<'_>], test: &str) -> Match {
+/// Which one the reviewer means: by its whole label, else by its name with the
+/// modules or suites, else by its bare name.
+pub(super) fn find(names: &[Name<'_>], test: &str) -> Match {
     let test = one_line(test.trim());
-    let ends_with_name = |entry: &Entry<'_>| {
-        test.strip_suffix(entry.test())
+    let ends_with_name = |name: &Name<'_>| {
+        test.strip_suffix(name.test)
             .is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
     };
-    let has_bare_name = |entry: &Entry<'_>| {
+    let has_bare_name = |name: &Name<'_>| {
         [naming::bare_name, naming::title]
             .iter()
-            .any(|short| !test.is_empty() && short(&test) == short(entry.test()))
+            .any(|short| !test.is_empty() && short(&test) == short(name.test))
     };
-    let ways: [&dyn Fn(&Entry<'_>) -> bool; 3] = [&|entry| entry.label == test, &ends_with_name, &has_bare_name];
+    let ways: [&dyn Fn(&Name<'_>) -> bool; 3] = [&|name| name.label == test, &ends_with_name, &has_bare_name];
     for fits in ways {
-        let mut found = entries.iter().enumerate().filter(|(_, entry)| fits(entry));
-        match (found.next(), found.next()) {
-            (Some((at, _)), None) => return Match::One(at),
-            (Some(_), Some(_)) => return Match::Several,
-            (None, _) => {}
+        let found: Vec<usize> = (0..names.len()).filter(|at| fits(&names[*at])).collect();
+        let Some(first) = found.first() else { continue };
+        if found.iter().any(|at| names[*at].label != names[*first].label) {
+            return Match::Several;
         }
+        return Match::One(*found.iter().find(|at| names[**at].open).unwrap_or(first));
     }
     Match::None
 }

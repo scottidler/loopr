@@ -35,7 +35,6 @@ pub use implementer::{BundleSink, BundleSinkError, Deps, ImplementerError, list_
 pub use lifeguard::{Decision, Lifeguard, ParseFailures, canonical_hash};
 pub use parse::{DropReport, Parsed};
 pub use retry::{RETRY_BASE_DELAY_MS, RETRY_MAX_ATTEMPTS, RETRY_MAX_DELAY_MS, RetryPolicy, with_llm_retry};
-/// Not used by `run_reviewer` yet.
 pub use reviewer::breaks;
 pub use reviewer::{
     ParseError as ReviewerParseError, REJECTION_REASONS_CAP, ReviewerDeps, ReviewerError, VERIFICATION_CAP, git_show,

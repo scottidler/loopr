@@ -33,7 +33,7 @@ use domain::{
 use ipc::DaemonEvent;
 use store::{
     BundleUpdateError, BundleUpdateSink, CheckRunSink, PlanUpdateError, PlanUpdateSink, ReviewSink, Store, StoreError,
-    WorkUpdateError, WorkUpdateSink,
+    WorkHistory, WorkUpdateError, WorkUpdateSink,
 };
 use tokio::sync::broadcast;
 use tracing::{debug, warn};
@@ -278,6 +278,19 @@ where
 
     async fn list_reviews_by_bundle(&self, bundle_id: &BundleId) -> Result<Vec<Review>, StoreError> {
         self.store.reviews().list_by_bundle(bundle_id).await
+    }
+}
+
+impl<S> WorkHistory for SummaryFanout<S>
+where
+    S: Send + Sync,
+{
+    async fn list_reviews_by_work(&self, work_id: &WorkId) -> Result<Vec<Review>, StoreError> {
+        self.store.list_reviews_by_work(work_id).await
+    }
+
+    async fn list_works_by_plan(&self, plan_id: &PlanId) -> Result<Vec<Work>, StoreError> {
+        self.store.list_works_by_plan(plan_id).await
     }
 }
 

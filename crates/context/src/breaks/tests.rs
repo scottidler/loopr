@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::{AssembledContext, BreaksRequest, ContextBuilder, InlineContextBuilder};
+use crate::{AssembledContext, BreaksRequest, ContextBuilder, EarlierBreak, InlineContextBuilder};
 
 /// Both as they were sent when the breaks were measured, see "What I measured"
 /// in `docs/plan/2026-12-26-plan-to-trusted-branch.md`.
@@ -90,6 +90,7 @@ fn files_are_shown_in_fences_and_a_file_that_does_not_fit_is_named() {
         sources: &sources,
         own_sources: &own_sources,
         left_out: &left_out,
+        ..BreaksRequest::default()
     });
     assert_eq!(
         context.first_user_text().unwrap(),
@@ -127,4 +128,46 @@ tests/walk.sh
 
 "
     );
+}
+
+#[test]
+fn what_an_earlier_review_left_has_its_own_sections() {
+    let earlier = |name: &str| {
+        [EarlierBreak {
+            test: format!("src/walk.rs: tests::{name}\n## x"),
+            behaviour: format!("{name}\n## heading"),
+            detail: format!("detail of {name}\n"),
+        }]
+    };
+    let (misfits, lost, green) = (earlier("old_edit"), earlier("gone"), earlier("again"));
+    let context = build(&BreaksRequest {
+        review: "## Work",
+        misfits: &misfits,
+        lost: &lost,
+        green: &green,
+        others_settled: true,
+        ..BreaksRequest::default()
+    });
+    let text = context.first_user_text().unwrap();
+    assert!(!text.contains("## New tests"), "{text}");
+    let sections: Vec<&str> = text.split("\n## ").collect();
+    let find = |heading: &str| *sections.iter().find(|s| s.starts_with(heading)).unwrap();
+    for (heading, name, field) in [
+        ("Breaks that no longer work", "old_edit", "same behaviour"),
+        ("Behaviours that lost their test", "gone", "`replaces`"),
+        ("Breaks that are still green", "again", "`withdrawn`"),
+    ] {
+        let section = find(heading);
+        assert!(section.contains(field), "{section}");
+        assert!(
+            section.contains(&format!("```\nsrc/walk.rs: tests::{name}\\n## x\n```\n")),
+            "{section}"
+        );
+        assert!(section.contains(&format!("```\n{name}")), "{section}");
+        assert!(
+            text.contains(&format!("## heading\n```\n\ndetail of {name}\n")),
+            "{text}"
+        );
+    }
+    assert!(text.contains("an entry for it is ignored"), "{text}");
 }

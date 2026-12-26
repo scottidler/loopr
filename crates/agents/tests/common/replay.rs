@@ -87,7 +87,8 @@ pub struct Call {
 }
 
 /// Keeps each prompt and each raw reply. The verdict that `run_reviewer`
-/// returns is not always the one the model wrote.
+/// returns is not always the one the model wrote. A replay is about the verdict,
+/// so the request for breaks gets an empty list and is not paid for.
 struct Recording<L> {
     inner: L,
     calls: Arc<Mutex<Vec<Call>>>,
@@ -96,12 +97,18 @@ struct Recording<L> {
 impl<L: LlmClient + Send + Sync> LlmClient for Recording<L> {
     async fn complete_with_tool(
         &self,
-        system: &str,
-        user: &str,
+        _system: &str,
+        _user: &str,
         tool: ToolSchema,
-        model: Option<&str>,
+        _model: Option<&str>,
     ) -> Result<(ToolCall, Usage), LlmError> {
-        self.inner.complete_with_tool(system, user, tool, model).await
+        Ok((
+            ToolCall {
+                tool_name: tool.name,
+                input: serde_json::json!({ "breaks": [] }),
+            },
+            Usage::default(),
+        ))
     }
 
     async fn complete_free(
@@ -288,6 +295,7 @@ pub async fn review<L: LlmClient + Send + Sync>(submission: Submission<'_>, clie
         checkout_path: repo,
         ephemeral_checkout: false,
         check_runner: Arc::new(StoredChecks(saved.checks)),
+        last_attempt: false,
         path_deny_patterns: Vec::new(),
     };
     let harness = run_reviewer(&bundle, &work, &deps).await.map_err(|e| e.to_string());

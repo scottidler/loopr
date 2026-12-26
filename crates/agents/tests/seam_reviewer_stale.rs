@@ -137,6 +137,7 @@ async fn reviewer_propagates_store_stale() {
             std::sync::Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap()),
             None,
         )),
+        last_attempt: false,
         path_deny_patterns: Vec::new(),
     };
 

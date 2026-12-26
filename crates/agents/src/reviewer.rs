@@ -27,6 +27,8 @@
 //! - An `accept` stands only when it cites executed evidence that exists and
 //!   passed for every criterion (`citation`). Otherwise it is re-prompted
 //!   within the same budget, and then converted to `ChangeRequested`.
+//! - What is left as an `accept` then has to show that the tests of the Bundle
+//!   can fail (`challenge`). That step never makes an accept.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -43,16 +45,19 @@ use domain::{
     TargetKind, Verdict, Work, verdict_kind,
 };
 use llm::{CallContext, LlmClient, Message};
-use store::{BundleUpdateError, BundleUpdateSink, CheckRunSink, ReviewSink};
+use store::{BundleUpdateError, BundleUpdateSink, CheckRunSink, ReviewSink, StoreError, WorkHistory};
 
 use crate::check::{CheckOutcome, CheckRunner};
 use crate::config::ReviewerConfig;
 use crate::reply::{self, Reply, ask_again, cut_off};
 
 pub mod breaks;
+mod challenge;
 mod citation;
 mod redact;
 
+use breaks::{Breaks, BreaksError};
+use challenge::Challenged;
 use citation::Citable;
 
 /// Bytes of combined check output retained as the persisted `CheckRun`
@@ -99,6 +104,12 @@ pub enum ReviewerError {
     /// Persisting the `Review` record failed (Phase 11).
     #[error("review persist failed: {0}")]
     ReviewPersist(String),
+    /// The Work is blocked for it, as for `CheckEnvironment`.
+    #[error("cannot tell whether the new tests can fail: {0}")]
+    Breaks(#[from] BreaksError),
+    /// Without the earlier reviews a weak test would be forgotten.
+    #[error("the earlier reviews or the other Works could not be read: {0}")]
+    History(#[source] StoreError),
 }
 
 /// The one-line human summary carried on the persisted `Review` (mirrors the
@@ -144,7 +155,7 @@ pub enum ParseError {
 pub struct ReviewerDeps<L, S, C>
 where
     L: LlmClient,
-    S: BundleUpdateSink + CheckRunSink + ReviewSink,
+    S: BundleUpdateSink + CheckRunSink + ReviewSink + WorkHistory,
     C: ContextBuilder,
 {
     pub llm: L,
@@ -170,6 +181,9 @@ where
     /// design doc's API Design; runs `config.check_commands` in
     /// `checkout_path` before the LLM turn.
     pub check_runner: Arc<dyn CheckRunner>,
+    /// `max-work-attempts` allows no attempt after this one, so nobody could
+    /// answer a new weak test.
+    pub last_attempt: bool,
     /// Path-deny patterns applied to per-AC `evidence` fields before
     /// emitting `reviewer.ac` events. Mirrors the implementer
     /// dispatcher's redaction surface so caller-supplied sensitive
@@ -204,7 +218,7 @@ pub async fn run_reviewer<L, S, C>(
 ) -> Result<Verdict, ReviewerError>
 where
     L: LlmClient,
-    S: BundleUpdateSink + CheckRunSink + ReviewSink,
+    S: BundleUpdateSink + CheckRunSink + ReviewSink + WorkHistory,
     C: ContextBuilder,
 {
     info!(
@@ -221,6 +235,11 @@ where
         return Err(ReviewerError::Mismatch(bundle.work_id.to_string(), work.id.to_string()));
     }
 
+    let has_checks = !deps.config.check_commands.is_empty();
+    if has_checks {
+        breaks::restore_leftover(&deps.checkout_path).await?;
+    }
+
     // Phase 10: executed checks run BEFORE the LLM turn. A spawn-level failure
     // aborts here (env problem -> Blocked, no LLM). Otherwise every command's
     // outcome is persisted as a `CheckRun` and the red set is carried to the
@@ -230,6 +249,21 @@ where
         red: red_checks,
         run_ids: check_run_ids,
     } = run_bundle_checks(deps, bundle, work).await?;
+    // Now, because the run above is the baseline of the breaks. An error counts
+    // only when there is something to break.
+    let breaks = match bundle.head_commit.as_deref() {
+        Some(head) if has_checks && red_checks.is_empty() => Some(
+            Breaks::begin(
+                &deps.checkout_path,
+                head,
+                &*deps.check_runner,
+                &deps.config.check_commands,
+                deps.config.break_limits(),
+            )
+            .await,
+        ),
+        _ => None,
+    };
     let check_evidence = render_check_evidence(&check_outcomes, deps.ephemeral_checkout);
 
     let (diff, noop_files) = match bundle.head_commit.as_deref() {
@@ -289,6 +323,11 @@ where
     // `ReviewIssue` naming each red command. The LLM never gets the final word
     // over an exit code.
     let verdict = apply_code_gate(verdict, &red_checks);
+    let Challenged {
+        verdict,
+        breaks,
+        notes: breaks_notes,
+    } = challenge::challenge(deps, bundle, work, &user_text, breaks, verdict).await?;
 
     // Phase 8: synthesize one `CriterionResult` per acceptance criterion
     // from the (post-code-gate) Verdict, keyed on the criterion's stable id,
@@ -319,6 +358,8 @@ where
         model.unwrap_or_default(),
     );
     review.criteria = criteria_results;
+    review.breaks = breaks;
+    review.breaks_notes = breaks_notes;
     let review_id = deps
         .store
         .create_review(review)
@@ -394,7 +435,7 @@ async fn run_bundle_checks<L, S, C>(
 ) -> Result<ExecutedChecks, ReviewerError>
 where
     L: LlmClient,
-    S: BundleUpdateSink + CheckRunSink + ReviewSink,
+    S: BundleUpdateSink + CheckRunSink + ReviewSink + WorkHistory,
     C: ContextBuilder,
 {
     if deps.config.check_commands.is_empty() {

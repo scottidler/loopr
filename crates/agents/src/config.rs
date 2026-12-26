@@ -6,13 +6,21 @@
 //! `#[serde(rename_all = "kebab-case")]`) per the project naming
 //! convention; Rust field names remain snake_case.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::ResultLimits;
 use crate::director::PatternConfig;
+use crate::reviewer::breaks::Limits;
 
 /// Below this a result shows too little of an ordinary source file to work with.
 const MIN_RESULT_CHARS: usize = 4_000;
+
+/// Breaks that one review runs, and how long the checks may take for all of
+/// them together.
+const BREAKS_MAX: usize = 40;
+const BREAKS_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// Typed rejection for an invalid agent config value. Returned by the
 /// `validate` methods so the caller (the daemon's config-load path) can fail
@@ -177,6 +185,15 @@ pub struct ReviewerConfig {
     /// literal shape, resolution seam, and literal-default rationale as
     /// `ImplementerConfig::model`.
     pub model: String,
+}
+
+impl ReviewerConfig {
+    pub fn break_limits(&self) -> Limits {
+        Limits {
+            max: BREAKS_MAX,
+            timeout: BREAKS_TIMEOUT,
+        }
+    }
 }
 
 impl Default for ReviewerConfig {

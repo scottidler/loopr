@@ -13,7 +13,7 @@ use domain::{
 };
 use llm::{LlmClient, LlmError, Message, ToolCall, ToolSchema as LlmToolSchema, Usage};
 
-use store::{BundleUpdateError, BundleUpdateSink, CheckRunSink, ReviewSink, StoreError};
+use store::{BundleUpdateError, BundleUpdateSink, CheckRunSink, ReviewSink, StoreError, WorkHistory};
 use tools::{LaneRouter, SandboxMode};
 
 use super::{
@@ -24,6 +24,7 @@ use crate::config::ReviewerConfig;
 
 mod cutoff;
 mod evidence;
+mod weak;
 
 /// An accept that cites the run `triaged_bundle` records for `sample_work`'s
 /// one criterion.
@@ -179,6 +180,7 @@ struct CollectingSink {
     stale_once: Mutex<bool>,
     check_runs: Mutex<Vec<CheckRun>>,
     reviews: Mutex<Vec<Review>>,
+    works: Mutex<Vec<Work>>,
 }
 
 impl CheckRunSink for CollectingSink {
@@ -205,6 +207,17 @@ impl ReviewSink for CollectingSink {
             .filter(|r| &r.bundle_id == bundle_id)
             .cloned()
             .collect())
+    }
+}
+
+/// The tests have one Work each.
+impl WorkHistory for CollectingSink {
+    async fn list_reviews_by_work(&self, _: &WorkId) -> Result<Vec<Review>, StoreError> {
+        Ok(self.reviews.lock().unwrap().clone())
+    }
+
+    async fn list_works_by_plan(&self, _: &PlanId) -> Result<Vec<Work>, StoreError> {
+        Ok(self.works.lock().unwrap().clone())
     }
 }
 
@@ -283,7 +296,7 @@ fn triaged_bundle(work_id: WorkId, head_commit: Option<&str>, paths: Vec<String>
     b
 }
 
-fn make_deps<L: LlmClient, S: BundleUpdateSink + CheckRunSink + ReviewSink>(
+fn make_deps<L: LlmClient, S: BundleUpdateSink + CheckRunSink + ReviewSink + WorkHistory>(
     llm: L,
     store: S,
     target: PathBuf,
@@ -301,13 +314,14 @@ fn make_deps<L: LlmClient, S: BundleUpdateSink + CheckRunSink + ReviewSink>(
         checkout_path,
         ephemeral_checkout: false,
         check_runner: Arc::new(NoopCheckRunner),
+        last_attempt: false,
         path_deny_patterns: Vec::new(),
     }
 }
 
 /// Build deps with an explicit checkout path and real check runner for the
 /// Phase 10 executed-check tests.
-fn make_checked_deps<L: LlmClient, S: BundleUpdateSink + CheckRunSink + ReviewSink>(
+fn make_checked_deps<L: LlmClient, S: BundleUpdateSink + CheckRunSink + ReviewSink + WorkHistory>(
     llm: L,
     store: S,
     target: PathBuf,
@@ -324,6 +338,7 @@ fn make_checked_deps<L: LlmClient, S: BundleUpdateSink + CheckRunSink + ReviewSi
         checkout_path,
         ephemeral_checkout: false,
         check_runner,
+        last_attempt: false,
         path_deny_patterns: Vec::new(),
     }
 }
@@ -741,7 +756,7 @@ fn parse_verdict_rejects_empty_reasons_change_requested_as_schema() {
 #[tokio::test]
 async fn accept_over_red_check_is_overridden_to_change_requested() {
     let (_dir, repo, sha) = init_repo_with_commit();
-    let checkout = TempDir::new().unwrap();
+    let (checkout, _, _) = init_repo_with_commit();
     let work = sample_work();
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
 
@@ -791,7 +806,7 @@ async fn accept_over_red_check_is_overridden_to_change_requested() {
 #[tokio::test]
 async fn accept_over_green_check_stays_reviewed() {
     let (_dir, repo, sha) = init_repo_with_commit();
-    let checkout = TempDir::new().unwrap();
+    let (checkout, _, _) = init_repo_with_commit();
     let work = sample_work();
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
 
@@ -831,7 +846,7 @@ async fn accept_over_green_check_stays_reviewed() {
 #[tokio::test]
 async fn spawn_level_check_failure_blocks_without_llm_call() {
     let (_dir, repo, sha) = init_repo_with_commit();
-    let checkout = TempDir::new().unwrap();
+    let (checkout, _, _) = init_repo_with_commit();
     let work = sample_work();
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
 
@@ -974,7 +989,7 @@ async fn change_requested_review_persists_structured_reasons() {
 #[tokio::test]
 async fn code_gated_accept_persists_change_requested_review_linking_check_runs() {
     let (_dir, repo, sha) = init_repo_with_commit();
-    let checkout = TempDir::new().unwrap();
+    let (checkout, _, _) = init_repo_with_commit();
     let work = sample_work();
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
 
