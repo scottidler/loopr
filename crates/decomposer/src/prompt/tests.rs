@@ -119,6 +119,8 @@ fn system_prompt_says_who_owns_an_item() {
          a reply that puts an item under such a heading in `background` is rejected.",
         "Background is history, recorded observations, \
          alternatives that were not chosen, and work that the Plan puts elsewhere.",
+        "Decide for each goal, non-goal and decision which Work changes the code that it is about.",
+        "An item that says again what another one says is not background.",
     ] {
         assert!(s.contains(text), "missing: {text}");
     }

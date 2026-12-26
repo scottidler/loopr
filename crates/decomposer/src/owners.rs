@@ -149,20 +149,38 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
         .collect();
 
     // The missing numbers come first: the end of a long error is cut off.
-    let mut faults = Vec::new();
-    let mut add = |numbers: &BTreeSet<usize>, text: &str| {
+    let mut faults: Vec<String> = Vec::new();
+    let add = |faults: &mut Vec<String>, numbers: &BTreeSet<usize>, text: &str| {
         if !numbers.is_empty() {
             faults.push(format!("{text}: {}.", as_ranges(numbers)));
         }
     };
-    add(&missing, "Items with neither a Work nor a `background` entry");
     add(
+        &mut faults,
+        &missing,
+        "Items with neither a Work nor a `background` entry",
+    );
+    add(
+        &mut faults,
         &wrongly_background,
         "Goals, non-goals and decisions in `background`, which belong to a Work",
     );
-    add(&doubled, "Items that a Work owns and that `background` lists as well");
-    add(&without_reason, "Items in `background` with a blank `reason`");
+    if let Some(fault) = faults.last_mut().filter(|_| !wrongly_background.is_empty()) {
+        // Without this the model moved all of them into its last Work.
+        fault.push_str(" Decide for each one: it goes to the Works that change the code it is about.");
+    }
     add(
+        &mut faults,
+        &doubled,
+        "Items that a Work owns and that `background` lists as well",
+    );
+    add(
+        &mut faults,
+        &without_reason,
+        "Items in `background` with a blank `reason`",
+    );
+    add(
+        &mut faults,
         &blocks,
         "Tables, quotes and fenced blocks in `plan_criteria`, which can only be requirements",
     );
@@ -174,6 +192,7 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
             .map(|(number, _)| *number)
             .collect();
         add(
+            &mut faults,
             &without_part,
             &format!(
                 "Items with several owners, where {:?} does not say its `part`",

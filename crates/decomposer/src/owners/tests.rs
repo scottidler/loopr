@@ -223,7 +223,8 @@ Decisions: we wrote them down.
     let error = assign_items(&items, &response).expect_err("rejected").to_string();
     let number = |text| items.iter().find(|i| i.text == text).expect("item").number;
     let expected = format!(
-        "Goals, non-goals and decisions in `background`, which belong to a Work: {}, {}, {}.",
+        "Goals, non-goals and decisions in `background`, which belong to a Work: {}, {}, {}. \
+         Decide for each one: it goes to the Works that change the code it is about.",
         number("fly"),
         number("walk"),
         number("by foot")

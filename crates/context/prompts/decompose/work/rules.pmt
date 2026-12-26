@@ -39,6 +39,8 @@ The items of the Plan have numbers in front: `[23]`. They are not line numbers. 
 - A success criterion under a heading "Phase N" or "Step N" goes to a Work that builds that phase, and to others only in addition: a reply that gives it to other Works alone is rejected.
 - A note on the scope of the whole Plan goes to every Work.
 - Goals, non-goals and decisions are requirements: a reply that puts an item under such a heading in `background` is rejected. Background is history, recorded observations, alternatives that were not chosen, and work that the Plan puts elsewhere.
+- Decide for each goal, non-goal and decision which Work changes the code that it is about. "Never log a token" goes to the Work that changes the logging, not to one that only calls it. Never give them all to one Work because it has room.
+- An item that says again what another one says is not background. It goes to the same Work as the other one, a diagram of the design too.
 - When several Works own a requirement, each one says its `part` in one line, or "all of it". When one Work owns it whole, leave `part` out: a Work that is the only owner has to build all of it, whatever its `part` says.
 
 ## Parallelism
