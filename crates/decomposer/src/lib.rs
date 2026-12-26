@@ -3,6 +3,7 @@
 mod config;
 mod decompose;
 mod error;
+mod items;
 mod prompt;
 mod resolve;
 mod tool;
@@ -11,3 +12,4 @@ mod tree;
 pub use config::DecomposerConfig;
 pub use decompose::decompose;
 pub use error::DecomposerError;
+pub use items::{Heading, ItemKind, PlanItem, plan_items};
