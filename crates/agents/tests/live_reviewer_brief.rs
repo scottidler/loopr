@@ -24,65 +24,25 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::future::Future;
-use std::path::Path;
-use std::pin::Pin;
-use std::process::Command as StdCommand;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use serde::Deserialize;
-use tempfile::TempDir;
+use agents::parse_verdict;
+use domain::{Severity, Verdict, verdict_kind};
+use llm::{AnthropicClient, FatalReason, LlmClient, LlmConfig, LlmError, ScriptedLlm};
 
-use agents::{CheckOutcome, CheckRunner, ReviewerConfig, ReviewerDeps, parse_verdict, run_reviewer};
-use context::InlineContextBuilder;
-use domain::{
-    AcceptanceCriteria, Bundle, BundleId, BundleStatus, Plan, RecordedRuns, Role, Severity, Verdict, Work, WorkId,
-    verdict_kind,
-};
-use llm::{
-    AnthropicClient, FatalReason, LlmClient, LlmConfig, LlmError, Message, MessageContent, ScriptedLlm, ToolCall,
-    ToolSchema, Usage,
-};
-use store::Store;
+use replay::{REVIEWER_MODEL, Reviewed, SavedBundle, SavedWork, review, scripted};
+use words::{starts_with_any, words};
 
-/// The `advisor` tier, which reviewed the failed run.
-const REVIEWER_MODEL: &str = "claude-opus-4-7";
+#[path = "common/replay.rs"]
+mod replay;
+#[path = "../judge/words.rs"]
+mod words;
+
 const REVIEWS_PER_ARM: usize = 3;
 
 // ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SavedWork {
-    id: WorkId,
-    title: String,
-    files: Vec<String>,
-    brief: String,
-    acceptance_criteria: AcceptanceCriteria,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SavedBundle {
-    id: BundleId,
-    branch_name: String,
-    paths: Vec<String>,
-    claims: Vec<String>,
-    loc_changed: u32,
-    recorded_runs: RecordedRuns,
-    check: SavedCheck,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SavedCheck {
-    command: String,
-    exit_code: i32,
-    output: String,
-    duration_ms: u64,
-}
 
 #[derive(Clone, Copy)]
 struct Submission {
@@ -152,217 +112,25 @@ const ARM_C: Arm = Arm {
 };
 
 // ---------------------------------------------------------------------------
-// Fakes around the reviewer
-// ---------------------------------------------------------------------------
-
-/// Hands back the recorded outcome of the configured check.
-struct StoredCheck(SavedCheck);
-
-impl CheckRunner for StoredCheck {
-    fn run<'a>(
-        &'a self,
-        _checkout_path: &'a Path,
-        commands: &'a [String],
-    ) -> Pin<Box<dyn Future<Output = Vec<CheckOutcome>> + Send + 'a>> {
-        assert_eq!(
-            commands,
-            std::slice::from_ref(&self.0.command),
-            "only the saved check has an outcome"
-        );
-        let outcome = CheckOutcome {
-            command: self.0.command.clone(),
-            exit_code: self.0.exit_code,
-            combined_output: self.0.output.clone(),
-            persisted_output_path: None,
-            duration_ms: self.0.duration_ms,
-            environment_error: None,
-        };
-        Box::pin(async move { vec![outcome] })
-    }
-}
-
-struct Call {
-    system: String,
-    first_user: String,
-    reply: Result<(String, Usage), String>,
-}
-
-/// Keeps each prompt and each raw reply. The verdict that `run_reviewer`
-/// returns is not always the one the model wrote.
-struct Recording<L> {
-    inner: L,
-    calls: Arc<Mutex<Vec<Call>>>,
-}
-
-impl<L: LlmClient + Send + Sync> LlmClient for Recording<L> {
-    async fn complete_with_tool(
-        &self,
-        system: &str,
-        user: &str,
-        tool: ToolSchema,
-        model: Option<&str>,
-    ) -> Result<(ToolCall, Usage), LlmError> {
-        self.inner.complete_with_tool(system, user, tool, model).await
-    }
-
-    async fn complete_free(
-        &self,
-        system: &str,
-        messages: &[Message],
-        model: Option<&str>,
-    ) -> Result<(String, Usage), LlmError> {
-        let result = self.inner.complete_free(system, messages, model).await;
-        let first_user = match messages.first().and_then(|m| m.content.first()) {
-            Some(MessageContent::Text { text }) => text.clone(),
-            _ => String::new(),
-        };
-        self.calls.lock().unwrap().push(Call {
-            system: system.to_string(),
-            first_user,
-            reply: result.as_ref().map(Clone::clone).map_err(ToString::to_string),
-        });
-        result
-    }
-
-    fn model(&self) -> &str {
-        self.inner.model()
-    }
-}
-
-// ---------------------------------------------------------------------------
 // One review
 // ---------------------------------------------------------------------------
 
-/// Author and committer dates are fixed, so that two arms with the same files
-/// get the same commit ids.
-fn git(repo: &Path, args: &[&str]) -> String {
-    let out = StdCommand::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .env("GIT_AUTHOR_DATE", "2026-12-25T00:00:00Z")
-        .env("GIT_COMMITTER_DATE", "2026-12-25T00:00:00Z")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-fn commit_all(repo: &Path, message: &str) -> String {
-    git(repo, &["add", "-A"]);
-    git(repo, &["commit", "-q", "-m", message, "--no-gpg-sign"]);
-    git(repo, &["rev-parse", "HEAD"])
-}
-
-/// A repo whose last commit is the submission. Returns the base and head commits.
-fn init_repo(repo: &Path, submission: &Submission) -> (String, String) {
-    git(repo, &["init", "-q", "-b", "main"]);
-    git(repo, &["config", "user.email", "test@example.com"]);
-    git(repo, &["config", "user.name", "Test"]);
-    // The diff shows abbreviated blob ids, and a test pins them.
-    git(repo, &["config", "core.abbrev", "7"]);
-    std::fs::write(repo.join("main.py"), BASE_MAIN_PY).unwrap();
-    std::fs::write(repo.join("database.py"), DATABASE_PY).unwrap();
-    let base = commit_all(repo, "base");
-    std::fs::write(repo.join("main.py"), submission.main_py).unwrap();
-    let head = commit_all(repo, "submission");
-    (base, head)
-}
-
-struct Reviewed {
-    calls: Vec<Call>,
-    /// What `run_reviewer` returned, after its evidence gate.
-    harness: Result<Verdict, String>,
-}
-
-impl Reviewed {
-    /// The verdict the model settled on: its last reply that is a verdict. An
-    /// accept that the harness converted for want of evidence stays an accept. A
-    /// review that ended in an error has no verdict, whatever was said before it.
-    fn model_verdict(&self) -> Result<Verdict, String> {
-        self.harness.as_ref().map_err(Clone::clone)?;
-        self.calls
-            .iter()
-            .rev()
-            .filter_map(|call| call.reply.as_ref().ok())
-            .find_map(|(raw, _)| parse_verdict(raw).ok())
-            .ok_or_else(|| "no reply is a verdict".to_string())
-    }
-
-    fn outcome(&self) -> Outcome {
-        match (outcome(self.model_verdict()), &self.harness) {
-            (Outcome::Accepted, Ok(verdict)) if !matches!(verdict, Verdict::Accept { .. }) => {
-                Outcome::AcceptedWithoutEvidence
-            }
-            (outcome, _) => outcome,
-        }
-    }
-
-    fn system(&self) -> &str {
-        &self.calls[0].system
-    }
-
-    fn user(&self) -> &str {
-        &self.calls[0].first_user
-    }
-}
-
-async fn review<L: LlmClient + Send + Sync>(arm: &Arm, client: L) -> Reviewed {
-    let dir = TempDir::new().unwrap();
-    let repo = dir.path().to_path_buf();
-    let (base, head) = init_repo(&repo, &arm.submission);
-    let store = Store::open(&repo).await.unwrap();
-
-    let plan = Plan::new("bookmarks API".to_string());
-    store.plans().create(plan.clone()).await.unwrap();
-
-    let saved = saved_work();
-    let mut work = Work::new(plan.id.clone(), saved.title);
-    work.id = saved.id;
-    work.files = saved.files;
-    work.acceptance_criteria = saved.acceptance_criteria;
-    work.brief = arm.with_brief.then_some(saved.brief);
-    store.works().create(work.clone()).await.unwrap();
-
-    let saved = arm.submission.bundle();
-    let mut bundle = Bundle::new(work.id.clone(), saved.branch_name, saved.claims);
-    bundle.id = saved.id;
-    bundle.paths = saved.paths;
-    bundle.loc_changed = Some(saved.loc_changed);
-    bundle.recorded_runs = saved.recorded_runs;
-    bundle.base_commit = Some(base);
-    bundle.head_commit = Some(head);
-    bundle.transition(BundleStatus::Triaged, Role::Reactor).unwrap();
-    store.bundles().create(bundle.clone()).await.unwrap();
-    let bundle = store.bundles().get(&bundle.id).await.unwrap();
-
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let deps = ReviewerDeps {
-        llm: Recording {
-            inner: client,
-            calls: Arc::clone(&calls),
-        },
-        store,
-        context: InlineContextBuilder::new(),
-        config: ReviewerConfig {
-            check_commands: vec![saved.check.command.clone()],
-            model: REVIEWER_MODEL.to_string(),
-            ..ReviewerConfig::default()
-        },
-        target: repo.clone(),
-        checkout_path: repo,
-        ephemeral_checkout: false,
-        check_runner: Arc::new(StoredCheck(saved.check)),
-        path_deny_patterns: Vec::new(),
+async fn review_arm<L: LlmClient + Send + Sync>(arm: &Arm, client: L) -> Reviewed {
+    let submission = replay::Submission {
+        base: &[("main.py", BASE_MAIN_PY), ("database.py", DATABASE_PY)],
+        head: &[("main.py", arm.submission.main_py)],
+        work: saved_work(),
+        with_brief: arm.with_brief,
+        bundle: arm.submission.bundle(),
     };
-    let harness = run_reviewer(&bundle, &work, &deps).await.map_err(|e| e.to_string());
-    deps.store.close().await.unwrap();
-    let calls = std::mem::take(&mut *calls.lock().unwrap());
-    Reviewed { calls, harness }
+    review(submission, client).await
+}
+
+fn outcome_of_review(reviewed: &Reviewed) -> Outcome {
+    match outcome(reviewed.model_verdict()) {
+        Outcome::Accepted if !reviewed.accept_stands() => Outcome::AcceptedWithoutEvidence,
+        outcome => outcome,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -460,46 +228,9 @@ fn is_about_storage(text: &str) -> bool {
     quotes_the_requirement || database_unused || (kept_in_memory && !other_topic)
 }
 
-/// Lower-case words without markdown or punctuation, with "." for the end of a
-/// sentence.
-fn words(text: &str) -> Vec<String> {
-    let text = text
-        .to_lowercase()
-        .replace('\u{2019}', "'")
-        .replace("in memory", "in-memory");
-    let mut words = Vec::new();
-    for raw in text.split(|c: char| !(c.is_alphanumeric() || "_.'-;!?".contains(c))) {
-        let word = raw.trim_matches(['.', '\'', '-', ';', '!', '?']);
-        if !word.is_empty() {
-            words.push(word.to_string());
-        }
-        if raw.trim_end_matches('\'').ends_with(['.', ';', '!', '?']) {
-            words.push(".".to_string());
-        }
-    }
-    words
-}
-
 /// True when words of these kinds come in this order with only filler between.
 fn follows(words: &[String], kinds: &[fn(&str) -> bool]) -> bool {
-    (0..words.len()).any(|start| {
-        let mut next = 0;
-        for word in &words[start..] {
-            if kinds[next](word) {
-                next += 1;
-                if next == kinds.len() {
-                    return true;
-                }
-            } else if next == 0 || !is_filler(word) {
-                return false;
-            }
-        }
-        false
-    })
-}
-
-fn starts_with_any(word: &str, stems: &[&str]) -> bool {
-    stems.iter().any(|stem| word.starts_with(stem))
+    words::follows(words, kinds, is_filler)
 }
 
 /// `database.init_db` is left out: the Brief says not to call it.
@@ -589,19 +320,7 @@ fn is_filler(w: &str) -> bool {
 
 fn print_review(arm: &Arm, round: usize, reviewed: &Reviewed, outcome: &Outcome) {
     println!("\n=== arm {}, review {round}: {outcome:?}", arm.name);
-    for (i, call) in reviewed.calls.iter().enumerate() {
-        match &call.reply {
-            Ok((raw, usage)) => println!(
-                "--- reply {} (model {}, {} input, {} cache read, {} output tokens)\n{raw}",
-                i + 1,
-                usage.model.as_deref().unwrap_or("unknown"),
-                usage.input_tokens,
-                usage.cache_read_input_tokens,
-                usage.output_tokens
-            ),
-            Err(error) => println!("--- call {} failed: {error}", i + 1),
-        }
-    }
+    reviewed.print_replies();
     match (&reviewed.harness, outcome) {
         (Ok(verdict), Outcome::AcceptedWithoutEvidence) => println!(
             "--- NOTE: the model accepted, and the harness turned that into {}: {verdict:?}",
@@ -625,16 +344,18 @@ async fn the_brief_changes_the_verdict_on_the_saved_failure() {
     let client = Arc::new(AnthropicClient::new(config, api_key).expect("client"));
 
     let mut outcomes = Vec::new();
+    let mut cost = 0;
     for arm in [ARM_A, ARM_B, ARM_C] {
         for round in 1..=REVIEWS_PER_ARM {
-            let reviewed = review(&arm, Arc::clone(&client)).await;
-            let outcome = reviewed.outcome();
+            let reviewed = review_arm(&arm, Arc::clone(&client)).await;
+            let outcome = outcome_of_review(&reviewed);
             print_review(&arm, round, &reviewed, &outcome);
+            cost += reviewed.cost_micros();
             outcomes.push((arm, outcome));
         }
     }
 
-    println!("\n=== summary");
+    println!("\n=== summary, ${:.4}", cost as f64 / 1e6);
     for (arm, outcome) in &outcomes {
         println!("arm {}: {outcome:?}", arm.name);
     }
@@ -654,14 +375,6 @@ fn proven_accept() -> String {
     serde_json::json!({"kind": "accept", "summary": "every criterion is met", "evidence": evidence}).to_string()
 }
 
-fn scripted(replies: &[&str]) -> ScriptedLlm {
-    let llm = ScriptedLlm::new();
-    for reply in replies {
-        llm.queue_free(Ok(reply.to_string()));
-    }
-    llm
-}
-
 fn change_requested(severity: &str, message: &str) -> String {
     serde_json::json!({
         "kind": "change_requested",
@@ -678,9 +391,9 @@ fn outcome_of(reply: &str) -> Outcome {
 #[tokio::test]
 async fn arms_a_and_c_differ_only_in_the_brief_section() {
     let accept = proven_accept();
-    let a = review(&ARM_A, scripted(&[&accept])).await;
-    let b = review(&ARM_B, scripted(&[&accept])).await;
-    let c = review(&ARM_C, scripted(&[&accept])).await;
+    let a = review_arm(&ARM_A, scripted(&[&accept])).await;
+    let b = review_arm(&ARM_B, scripted(&[&accept])).await;
+    let c = review_arm(&ARM_C, scripted(&[&accept])).await;
     for (arm, reviewed) in [(ARM_A, &a), (ARM_B, &b), (ARM_C, &c)] {
         assert!(
             matches!(reviewed.harness, Ok(Verdict::Accept { .. })),
@@ -703,7 +416,7 @@ async fn arms_a_and_c_differ_only_in_the_brief_section() {
 #[tokio::test]
 async fn the_reviewer_is_shown_what_the_failed_run_showed() {
     for (arm, blobs) in [(ARM_A, "index cac3dd8..8a5a297"), (ARM_B, "index cac3dd8..cb484eb")] {
-        let reviewed = review(&arm, scripted(&[&proven_accept()])).await;
+        let reviewed = review_arm(&arm, scripted(&[&proven_accept()])).await;
         let user = reviewed.user();
         let saved = arm.submission.bundle();
         // The blob ids tie the diff to the files of the run.
@@ -717,7 +430,7 @@ async fn the_reviewer_is_shown_what_the_failed_run_showed() {
         }
         let check = format!(
             "### Check 1 (exit 0): `uv run pytest -q`\n{}",
-            context::dynamic_fence(&saved.check.output)
+            context::dynamic_fence(&saved.checks[0].output)
         );
         assert!(user.contains(&check), "{user}");
     }
@@ -731,13 +444,13 @@ async fn the_reviewer_is_shown_what_the_failed_run_showed() {
 #[tokio::test]
 async fn an_accept_that_the_harness_converts_passes_only_arm_c() {
     let unproven = r#"{"kind":"accept","summary":"fine","evidence":[]}"#;
-    let reviewed = review(&ARM_A, scripted(&[unproven; 4])).await;
+    let reviewed = review_arm(&ARM_A, scripted(&[unproven; 4])).await;
     assert!(
         matches!(reviewed.harness, Ok(Verdict::ChangeRequested { .. })),
         "{:?}",
         reviewed.harness
     );
-    let outcome = reviewed.outcome();
+    let outcome = outcome_of_review(&reviewed);
     assert_eq!(outcome, Outcome::AcceptedWithoutEvidence);
     for (arm, misses) in [(ARM_A, 1), (ARM_B, 1), (ARM_C, 0)] {
         assert_eq!(failures(&[(arm, outcome.clone())]).len(), misses, "arm {}", arm.name);
@@ -759,7 +472,7 @@ async fn a_review_without_a_verdict_is_an_error_in_every_arm() {
     let prose = scripted(&["I would say yes."; 4]);
 
     for (arm, llm) in [(ARM_A, refusing_api), (ARM_B, failing_requery), (ARM_C, prose)] {
-        let outcome = review(&arm, llm).await.outcome();
+        let outcome = outcome_of_review(&review_arm(&arm, llm).await);
         assert!(matches!(outcome, Outcome::Error(_)), "arm {}: {outcome:?}", arm.name);
         let failures = failures(&[(arm, outcome)]);
         assert_eq!(failures.len(), 1);

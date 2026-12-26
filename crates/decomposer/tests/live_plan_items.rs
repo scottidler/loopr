@@ -1,0 +1,659 @@
+//! Does a live model give every item of a plan to the right Work? Three
+//! decompositions of `fixtures/whitespace-goal.md`, the plan of the fourth
+//! `whitespace` run, scored against `judge/owners.rs`.
+//!
+//! The live test calls a paid API (three decompositions, up to six calls) and is
+//! ignored by default:
+//!
+//! ```text
+//! cargo test -p decomposer --test live_plan_items -- --ignored --nocapture
+//! ```
+//!
+//! It ends in PASS, or fails with FAIL or ERROR and what caused it. The offline
+//! tests run the same steps with `ScriptedLlm`.
+
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::Command as StdCommand;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use decomposer::{DecomposerConfig, DecomposerError, Decomposition, PlanItem, decompose, plan_items};
+use domain::Plan;
+use llm::{
+    AnthropicClient, FatalReason, LlmClient, LlmConfig, LlmError, Message, ScriptedLlm, ToolCall, ToolSchema, Usage,
+};
+use telemetry::digest::cost::cost_micros;
+use tools::env::scrubbed;
+
+use owners::{Assignment, EXPECTED, OTTO_CI_LINE, Run, SUBSET_LINE, expected, score, verdict};
+
+#[path = "../judge/owners.rs"]
+mod owners;
+
+/// The model that decomposed the plan in the fourth run.
+const DECOMPOSER_MODEL: &str = "claude-sonnet-4-6";
+const RUNS: usize = 3;
+const PLAN: &str = include_str!("fixtures/whitespace-goal.md");
+
+/// The files of the target at the start of that run. The model sees their names.
+const WORKSPACE: &[&str] = &[
+    ".github/CODEOWNERS",
+    ".github/workflows/ci.yml",
+    ".github/workflows/mutants.yml",
+    ".github/workflows/release.yml",
+    ".github/workflows/sast.yml",
+    ".gitignore",
+    ".otto.yml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "Dockerfile",
+    "LICENSE",
+    "README.md",
+    "build.rs",
+    "deny.toml",
+    "docs/architecture.md",
+    "docs/design/2026-06-17-publish-container-image-implementation-notes.md",
+    "docs/design/2026-06-17-publish-container-image.md",
+    "docs/publish-container-image.md",
+    "rust-toolchain.toml",
+    "rustfmt.toml",
+    "src/cli.rs",
+    "src/config.rs",
+    "src/engine.rs",
+    "src/lib.rs",
+    "src/main.rs",
+    "src/ports/fs.rs",
+    "src/ports/mod.rs",
+    "src/processor.rs",
+    "src/walker.rs",
+    "tests/check.rs",
+    "tests/version.rs",
+    "whitespace.yml",
+];
+
+// ---------------------------------------------------------------------------
+// One decomposition
+// ---------------------------------------------------------------------------
+
+struct Call {
+    system: String,
+    user: String,
+    reply: Result<Value, String>,
+    /// Also for a reply that was billed and could not be used.
+    usage: Option<Usage>,
+}
+
+impl Call {
+    fn cost_micros(&self) -> u64 {
+        self.usage.as_ref().map_or(0, |u| {
+            cost_micros(
+                DECOMPOSER_MODEL,
+                u.input_tokens,
+                u.output_tokens,
+                u.cache_creation_input_tokens,
+                u.cache_read_input_tokens,
+            )
+        })
+    }
+}
+
+struct Recording<L> {
+    inner: L,
+    calls: Mutex<Vec<Call>>,
+}
+
+impl<L: LlmClient + Send + Sync> LlmClient for Recording<L> {
+    async fn complete_with_tool(
+        &self,
+        system: &str,
+        user: &str,
+        tool: ToolSchema,
+        model: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        let result = self.inner.complete_with_tool(system, user, tool, model).await;
+        self.calls.lock().unwrap().push(Call {
+            system: system.to_string(),
+            user: user.to_string(),
+            reply: result
+                .as_ref()
+                .map(|(call, _)| call.input.clone())
+                .map_err(ToString::to_string),
+            usage: match &result {
+                Ok((_, usage)) => Some(usage.clone()),
+                Err(error) => error.billed_usage().cloned(),
+            },
+        });
+        result
+    }
+
+    async fn complete_free(
+        &self,
+        system: &str,
+        messages: &[Message],
+        model: Option<&str>,
+    ) -> Result<(String, Usage), LlmError> {
+        self.inner.complete_free(system, messages, model).await
+    }
+}
+
+struct Decomposed {
+    items: Vec<PlanItem>,
+    calls: Vec<Call>,
+    result: Result<Decomposition, DecomposerError>,
+}
+
+impl Decomposed {
+    fn judge(&self) -> Run {
+        match &self.result {
+            Ok(decomposition) => Run::Decomposed(score(&self.items, &Assignment::of(decomposition))),
+            // A reply that was billed is the model's, however unusable it is.
+            Err(DecomposerError::LlmFailed(error)) if error.billed_usage().is_none() => {
+                Run::ApiError(error.to_string())
+            }
+            Err(error) => Run::Rejected(error.to_string()),
+        }
+    }
+
+    /// What was wrong with the first try. `None` when it passed.
+    fn first_try_error(&self) -> Option<String> {
+        let first = self.calls.first()?;
+        if let Err(error) = &first.reply {
+            return Some(error.clone());
+        }
+        let Some(retry) = self.calls.get(1) else {
+            return self.result.as_ref().err().map(ToString::to_string);
+        };
+        // Only the prompt of the retry holds the reason.
+        let (_, reason) = retry.user.rsplit_once("It was rejected:").unwrap();
+        let reason = reason
+            .rsplit_once("Keep what is right")
+            .map_or(reason, |(reason, _)| reason);
+        Some(reason.trim().to_string())
+    }
+
+    /// Everything a person needs to check the judge by hand.
+    fn report(&self) -> String {
+        let mut out = String::new();
+        let mut line = |text: String| {
+            out.push_str(&text);
+            out.push('\n');
+        };
+        for (index, call) in self.calls.iter().enumerate() {
+            let usage = call.usage.clone().unwrap_or_default();
+            line(format!(
+                "--- call {} (model {}): {} input, {} cache write, {} cache read, {} output tokens, ${:.4}",
+                index + 1,
+                usage.model.as_deref().unwrap_or("unknown"),
+                usage.input_tokens,
+                usage.cache_creation_input_tokens,
+                usage.cache_read_input_tokens,
+                usage.output_tokens,
+                call.cost_micros() as f64 / 1e6
+            ));
+            match &call.reply {
+                Ok(input) => line(format!("{input:#}")),
+                Err(error) => line(format!("failed: {error}")),
+            }
+        }
+        match self.first_try_error() {
+            None => line("--- first try: passed".to_string()),
+            Some(error) => line(format!("--- first try: did not pass: {error}")),
+        }
+
+        let decomposition = match &self.result {
+            Ok(decomposition) => decomposition,
+            Err(error) => {
+                line(format!("--- no Works: {error}"));
+                return out;
+            }
+        };
+        let assignment = Assignment::of(decomposition);
+        let score = score(&self.items, &assignment);
+        line("--- Works".to_string());
+        for work in &assignment.works {
+            line(format!("{}", json!(work.title)));
+            line(format!("  files:        {}", work.files.join(", ")));
+            line(format!("  requirements: {}", ranges(&work.requirements)));
+            line(format!("  criteria:     {}", ranges(&work.criteria)));
+        }
+        let mut list = |name: &str, entries: &[String]| {
+            line(format!("--- {name}: {}", entries.len()));
+            for entry in entries {
+                line(format!("  {entry}"));
+            }
+        };
+        list(
+            &format!("lines {SUBSET_LINE} and {OTTO_CI_LINE} misplaced"),
+            &score.misplaced,
+        );
+        let item = |number: usize| {
+            let item = &self.items[number - 1];
+            let text = item.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            format!("[{number}] line {}: {text}", item.lines.start())
+        };
+        let called_background: Vec<String> = score
+            .called_background
+            .iter()
+            .map(|n| format!("{}\n    reason: {}", item(*n), assignment.background[n]))
+            .collect();
+        list("requirements called background", &called_background);
+        list("missing owners", &score.missing_owners);
+        list("owners too many", &score.too_many_owners);
+        let everywhere = if score.all_to_every_work { "yes" } else { "no" };
+        list(&format!("every item to every Work ({everywhere})"), &[]);
+        let background: Vec<String> = assignment
+            .background
+            .iter()
+            .map(|(n, reason)| {
+                let expected = expected(&self.items[n - 1]).unwrap();
+                format!("{}\n    reason: {reason}\n    expected: {expected:?}", item(*n))
+            })
+            .collect();
+        list("background, all of it", &background);
+        out
+    }
+}
+
+/// `1, 3-5`, the notation of the reply.
+fn ranges(numbers: &BTreeSet<usize>) -> String {
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for &number in numbers {
+        match ranges.last_mut() {
+            Some((_, last)) if *last + 1 == number => *last = number,
+            _ => ranges.push((number, number)),
+        }
+    }
+    let ranges = ranges.iter().map(|(first, last)| match first == last {
+        true => first.to_string(),
+        false => format!("{first}-{last}"),
+    });
+    ranges.collect::<Vec<_>>().join(", ")
+}
+
+fn git(repo: &Path, args: &[&str]) {
+    let out = scrubbed(StdCommand::new("git"))
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+async fn decompose_the_plan<L: LlmClient + Send + Sync>(client: L) -> Decomposed {
+    let dir = TempDir::new().unwrap();
+    for file in WORKSPACE {
+        let path = dir.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    git(dir.path(), &["init", "-q", "-b", "main"]);
+    git(dir.path(), &["add", "-f", "-A"]);
+
+    let llm = Recording {
+        inner: client,
+        calls: Mutex::new(Vec::new()),
+    };
+    let plan = Plan::new(PLAN.to_string());
+    let result = decompose(&plan, dir.path(), &llm, &DecomposerConfig::default()).await;
+    Decomposed {
+        items: plan_items(PLAN),
+        calls: llm.calls.into_inner().unwrap(),
+        result,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Live test
+// ---------------------------------------------------------------------------
+
+/// Every run is printed as it ends, and nothing is asserted before the last.
+#[tokio::test]
+#[ignore = "requires ANTHROPIC_API_KEY and pays for three decompositions; opt-in only"]
+async fn a_live_model_gives_every_item_to_the_right_work() {
+    let api_key = std::env::var("ANTHROPIC_API_KEY").expect("ANTHROPIC_API_KEY must be set for this test");
+    let config = LlmConfig {
+        model: DECOMPOSER_MODEL.to_string(),
+        ..LlmConfig::default()
+    };
+    let client = Arc::new(AnthropicClient::new(config, api_key).expect("client"));
+
+    let mut runs = Vec::new();
+    let mut summary = Vec::new();
+    let mut cost = 0;
+    for number in 1..=RUNS {
+        println!("\n=== run {number}");
+        let decomposed = decompose_the_plan(Arc::clone(&client)).await;
+        print!("{}", decomposed.report());
+        let run = decomposed.judge();
+        cost += decomposed.calls.iter().map(Call::cost_micros).sum::<u64>();
+        summary.push(format!(
+            "run {number}: first try {}, {}",
+            match decomposed.first_try_error() {
+                None => "passed",
+                Some(_) => "did not pass",
+            },
+            match &run {
+                Run::Decomposed(score) => format!(
+                    "{} requirements called background, {} missing owners, {} owners too many, {} failures",
+                    score.called_background.len(),
+                    score.missing_owners.len(),
+                    score.too_many_owners.len(),
+                    score.failures().len()
+                ),
+                Run::Rejected(_) => "no usable reply".to_string(),
+                Run::ApiError(_) => "no reply".to_string(),
+            }
+        ));
+        runs.push(run);
+    }
+
+    println!("\n=== summary, ${:.4}\n{}", cost as f64 / 1e6, summary.join("\n"));
+    match verdict(&runs) {
+        Ok(pass) => println!("RESULT: {pass}"),
+        Err(result) => panic!("RESULT: {result}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Offline tests
+// ---------------------------------------------------------------------------
+
+/// The reply that the list asks for, by item number.
+fn expected_reply() -> Value {
+    json!({
+        "children": [
+            {
+                "title": "Walker",
+                "content": "Swap the walker.",
+                "files": ["Cargo.toml", "Cargo.lock", "src/cli.rs", "src/config.rs", "src/walker.rs", "src/lib.rs"],
+                "acceptance_criteria": [],
+                "plan_requirements": [
+                    {"items": ["2"], "part": "all of it"},
+                    {"items": ["13-21", "23-34", "36-40", "42-56", "79-85", "114"]},
+                    {"items": ["115"], "part": "the unit tests of the walker"}
+                ],
+                "plan_criteria": ["58", "59", "75"]
+            },
+            {
+                "title": "End to end",
+                "content": "Test the binary.",
+                "files": ["tests/gitignore.rs", ".otto.yml", ".github/workflows/ci.yml", "docs/architecture.md"],
+                "dependencies": ["Walker"],
+                "acceptance_criteria": [],
+                "plan_requirements": [
+                    {"items": ["2"], "part": "all of it"},
+                    {"items": ["115"], "part": "the exit codes end to end"},
+                    {"items": ["61-71", "87"]}
+                ],
+                "plan_criteria": ["73", "74", "77"]
+            }
+        ],
+        "background": [
+            {"items": ["1", "3-12"], "reason": "history"},
+            {"items": ["22", "86", "88", "109-112"], "reason": "done elsewhere"},
+            {"items": ["35", "41", "57", "60", "72", "76", "78", "105-108", "113", "116", "117"], "reason": "a note"},
+            {"items": ["89-104"], "reason": "not chosen"}
+        ]
+    })
+}
+
+/// `expected_reply` with the values at some JSON pointers replaced.
+fn changed(changes: &[(&str, Value)]) -> Value {
+    let mut reply = expected_reply();
+    for (pointer, value) in changes {
+        *reply.pointer_mut(pointer).unwrap() = value.clone();
+    }
+    reply
+}
+
+const WALKER_ITEMS: &str = "/children/0/plan_requirements/1/items";
+const WALKER_CRITERIA: &str = "/children/0/plan_criteria";
+const END_TO_END_ITEMS: &str = "/children/1/plan_requirements/2/items";
+const NOTES: &str = "/background/2/items";
+
+fn scripted(replies: &[Value]) -> ScriptedLlm {
+    let llm = ScriptedLlm::new();
+    llm.set_usage(Usage {
+        input_tokens: 10_000,
+        output_tokens: 2_000,
+        ..Usage::default()
+    });
+    for input in replies {
+        llm.queue_tool(Ok(ToolCall {
+            tool_name: "submit_decomposition".to_string(),
+            input: input.clone(),
+        }));
+    }
+    llm
+}
+
+async fn judged(reply: Value) -> owners::Score {
+    let decomposed = decompose_the_plan(scripted(&[reply])).await;
+    match decomposed.judge() {
+        Run::Decomposed(score) => score,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_list_judges_every_item_once() {
+    let items = plan_items(PLAN);
+    for item in &items {
+        let matching = EXPECTED
+            .iter()
+            .filter(|(lines, _)| lines.contains(item.lines.start()))
+            .count();
+        assert_eq!(matching, 1, "{item:?}");
+        assert!(expected(item).is_some());
+    }
+    for (lines, _) in EXPECTED {
+        assert!(items.iter().any(|i| lines.contains(i.lines.start())), "{lines:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_expected_owners_pass_without_a_remark() {
+    let decomposed = decompose_the_plan(scripted(&[expected_reply()])).await;
+    assert_eq!(decomposed.first_try_error(), None);
+    let run = decomposed.judge();
+    let Run::Decomposed(score) = &run else {
+        panic!("{run:?}");
+    };
+    assert_eq!(*score, owners::Score::default());
+    assert_eq!(verdict(&[run]), Ok("PASS in all 1 runs".to_string()));
+
+    // `agents/tests/live_reviewer_plan_text.rs` gives the reviewer this line.
+    let brief = decomposed.result.unwrap().works[0].brief.clone().unwrap();
+    let line = "- [15] Never scan or rewrite a file that today's walk skips (subset)\n";
+    assert!(brief.contains(line), "{brief}");
+}
+
+#[tokio::test]
+async fn the_model_sees_the_plan_and_the_files_of_the_run() {
+    let decomposed = decompose_the_plan(scripted(&[expected_reply()])).await;
+    let call = &decomposed.calls[0];
+    assert!(
+        call.system.contains(&format!("\n{}\n", WORKSPACE.join("\n"))),
+        "{}",
+        call.system
+    );
+    assert!(call.user.contains("[15] - Never scan or rewrite"), "{}", call.user);
+}
+
+#[tokio::test]
+async fn a_misplaced_line_38_or_138_fails() {
+    let without_15 = json!(["13-14", "16-21", "23-34", "36-40", "42-56", "79-85", "114"]);
+    let subset = "line 38 is not a requirement of the walker Work";
+    let otto_ci = "line 138 is not a criterion of the walker Work";
+    let cases = [
+        // Line 38 as a criterion, and at the wrong Work.
+        (
+            changed(&[
+                (WALKER_ITEMS, without_15.clone()),
+                (WALKER_CRITERIA, json!(["15", "58", "59", "75"])),
+            ]),
+            subset,
+        ),
+        (
+            changed(&[
+                (WALKER_ITEMS, without_15),
+                (END_TO_END_ITEMS, json!(["15", "61-71", "87"])),
+            ]),
+            subset,
+        ),
+        // Line 138 as a requirement, and at the wrong Work.
+        (
+            changed(&[
+                (
+                    WALKER_ITEMS,
+                    json!(["13-21", "23-34", "36-40", "42-56", "59", "79-85", "114"]),
+                ),
+                (WALKER_CRITERIA, json!(["58", "75"])),
+            ]),
+            otto_ci,
+        ),
+        (
+            changed(&[
+                (WALKER_CRITERIA, json!(["58", "75"])),
+                ("/children/1/plan_criteria", json!(["59", "73", "74", "77"])),
+            ]),
+            otto_ci,
+        ),
+    ];
+    for (reply, expected) in cases {
+        assert_eq!(judged(reply).await.failures(), [expected]);
+    }
+}
+
+#[tokio::test]
+async fn a_requirement_in_the_background_fails() {
+    // Item 20 is the non-goal in line 46.
+    let reply = changed(&[
+        (
+            WALKER_ITEMS,
+            json!(["13-19", "21", "23-34", "36-40", "42-56", "79-85", "114"]),
+        ),
+        (
+            NOTES,
+            json!([
+                "20", "35", "41", "57", "60", "72", "76", "78", "105-108", "113", "116", "117"
+            ]),
+        ),
+    ]);
+    let score = judged(reply).await;
+    assert_eq!(score.called_background, [20]);
+    assert_eq!(score.failures().len(), 1, "{score:?}");
+}
+
+#[tokio::test]
+async fn every_item_at_every_work_fails() {
+    let mut reply = expected_reply();
+    for child in reply["children"].as_array_mut().unwrap() {
+        child["plan_requirements"] = json!([{"items": ["1-58", "60-117"], "part": "all of it"}]);
+        child["plan_criteria"] = json!(["59"]);
+    }
+    reply["background"] = json!([]);
+    let score = judged(reply.clone()).await;
+    assert!(score.all_to_every_work);
+    assert_eq!(score.failures(), ["every Work got every item"]);
+
+    // A background of one item does not mean that the rest was sorted.
+    for child in reply["children"].as_array_mut().unwrap() {
+        child["plan_requirements"] = json!([{"items": ["1-58", "60-116"], "part": "all of it"}]);
+    }
+    reply["background"] = json!([{"items": ["117"], "reason": "says nothing"}]);
+    assert!(judged(reply).await.all_to_every_work);
+}
+
+#[tokio::test]
+async fn an_owner_too_few_or_too_many_is_reported_and_does_not_fail() {
+    // The scope (item 2) at the walker only, the walker's item 42 at both, and
+    // an alternative (item 89) at a Work.
+    let reply = changed(&[
+        ("/children/1/plan_requirements/0/items", json!(["42"])),
+        (
+            WALKER_ITEMS,
+            json!(["13-21", "23-34", "36-40", "43-56", "79-85", "89", "114"]),
+        ),
+        ("/children/0/plan_requirements/0/items", json!(["2", "42"])),
+        ("/background/3/items", json!(["90-104"])),
+    ]);
+    let score = judged(reply).await;
+    assert_eq!(score.missing_owners, [r#"[2] line 8: not at "End to end""#]);
+    assert_eq!(
+        score.too_many_owners,
+        [
+            r#"[42] line 121: also at "End to end""#,
+            r#"[89] line 179: also at "Walker""#
+        ]
+    );
+    assert_eq!(score.failures(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_first_try_that_was_rejected_is_reported() {
+    let incomplete = changed(&[(
+        WALKER_ITEMS,
+        json!(["13-14", "16-21", "23-34", "36-40", "42-56", "79-85", "114"]),
+    )]);
+    let decomposed = decompose_the_plan(scripted(&[incomplete.clone(), expected_reply()])).await;
+    let error = decomposed.first_try_error().unwrap();
+    assert!(error.contains("15"), "{error}");
+    assert!(!error.contains("Keep what is right"), "{error}");
+    assert!(verdict(&[decomposed.judge()]).is_ok());
+
+    let decomposed = decompose_the_plan(scripted(&[incomplete.clone(), incomplete])).await;
+    let result = verdict(&[decomposed.judge()]).unwrap_err();
+    assert!(result.starts_with("FAIL\nrun 1: the Plan would stall"), "{result}");
+}
+
+#[tokio::test]
+async fn an_api_error_is_no_result_and_a_failed_run_outweighs_it() {
+    let refusing_api = ScriptedLlm::new();
+    for _ in 0..2 {
+        refusing_api.queue_tool(Err(LlmError::Fatal {
+            reason: FatalReason::Auth("bad key".to_string()),
+        }));
+    }
+    let error = decompose_the_plan(refusing_api).await.judge();
+    let good = decompose_the_plan(scripted(&[expected_reply()])).await.judge();
+    let bad = changed(&[
+        (WALKER_CRITERIA, json!(["58", "75"])),
+        (END_TO_END_ITEMS, json!(["59", "61-71", "87"])),
+    ]);
+    let bad = decompose_the_plan(scripted(&[bad])).await.judge();
+
+    let runs = [good, error];
+    let result = verdict(&runs).unwrap_err();
+    assert!(result.starts_with("ERROR, not a result\nrun 2:"), "{result}");
+    let [good, error] = runs;
+    let result = verdict(&[good, error, bad]).unwrap_err();
+    assert!(result.starts_with("FAIL\nrun 3:"), "{result}");
+}
+
+#[tokio::test]
+async fn the_report_has_the_background_the_cost_and_the_reply() {
+    let report = decompose_the_plan(scripted(&[expected_reply()])).await.report();
+    for expected in [
+        // $3 for a million tokens of input, $15 for output.
+        "10000 input, 0 cache write, 0 cache read, 2000 output tokens, $0.0600",
+        "\"title\": \"End to end\"",
+        "--- first try: passed",
+        "  requirements: 2, 13-21, 23-34, 36-40, 42-56, 79-85, 114-115\n  criteria:     58-59, 75",
+        "--- requirements called background: 0",
+        "--- background, all of it: 48",
+        "[89] line 179: **Description:** one more glob in the dotfiles config\n    reason: not chosen",
+    ] {
+        assert!(report.contains(expected), "{expected:?} in {report}");
+    }
+}

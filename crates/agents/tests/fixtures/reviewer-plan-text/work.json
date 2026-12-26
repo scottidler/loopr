@@ -1,0 +1,55 @@
+{
+  "id": "wk-wc3te",
+  "title": "Phase 1: Gitignore-aware walker with tracked-file add-back",
+  "files": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "src/cli.rs",
+    "src/config.rs",
+    "src/walker.rs",
+    "src/lib.rs"
+  ],
+  "brief": "## Overview\n\nReplace the `walkdir`-based file walk in `src/walker.rs` with one built on the `ignore` crate, adding back tracked-but-gitignored files via `git ls-files`, while preserving all existing behaviour behind a new `--no-gitignore` flag.\n\n## Cargo changes\n\nIn `Cargo.toml`, add `ignore = \"0.4\"` as a dependency. Remove the direct `walkdir` dependency from `Cargo.toml` **only if** nothing else in `src/` imports it after the rewrite (the `ignore` crate re-exports `walkdir` transitively; the crate itself is still available but need not be a direct dep if unused).\n\n## `src/cli.rs`\n\nAdd a new boolean flag to the `Cli` struct:\n\n```rust\n/// Skip gitignore rules (scan every file, as before this feature)\n#[arg(long, default_value_t = false)]\npub no_gitignore: bool,\n```\n\nEvery place in `src/cli.rs` that constructs a literal `Cli` for unit tests must include `no_gitignore: false`.\n\n## `src/config.rs`\n\nAdd `gitignore: bool` to `RuntimeConfig`. It is set from the CLI: `gitignore: !cli.no_gitignore`. Every literal `Cli` construction inside `src/config.rs` tests must add `no_gitignore: false`.\n\n## `src/walker.rs` — full rewrite of `collect_files_counted`\n\n### New fields and constructor\n\n```rust\npub struct FileWalker<F: FileSystem> {\n    config: Arc<Config>,\n    fs: Arc<F>,\n    gitignore: bool,   // new; default true\n}\n\nimpl<F: FileSystem> FileWalker<F> {\n    pub fn new(config: Arc<Config>, fs: Arc<F>) -> Self {\n        Self { config, fs, gitignore: true }\n    }\n    pub fn with_gitignore(self, gitignore: bool) -> Self {\n        Self { gitignore, ..self }\n    }\n}\n```\n\n### Free helper: `is_excluded_path`\n\nExtract (or keep) the exclude-path matching logic as a free function so the `WalkBuilder::filter_entry` closure (which requires `'static`) can capture an `Arc<Config>` clone:\n\n```rust\nfn is_excluded_path(exclude_paths: &[String], path: &Path) -> bool;\n```\n\n`should_process_file` continues to call it via the same logic.\n\n### `collect_files_counted` logic\n\n1. **Root exclusion check (depth-0 gap fix).** Before building the walker, call `is_excluded_path(&config.exclude_paths, root)`. If true, return `Ok((vec![], 0))`.\n\n2. **`-` root fix.** If `root == Path::new(\"-\")`, rewrite it to `Path::new(\"./-\")` before passing it to `WalkBuilder`.\n\n3. **Build `WalkBuilder`** with these settings:\n\n   | Setting | When `gitignore = true` | When `gitignore = false` |\n   |---|---|---|\n   | `git_ignore` | `true` | `false` |\n   | `git_exclude` | `true` | `false` |\n   | `git_global` | `true` | `false` |\n   | `parents` | `true` | `false` |\n   | `require_git` | `true` (default) | `true` |\n   | `ignore` (`.ignore` files) | `false` | `false` |\n   | `hidden` | `false` | `false` |\n   | `follow_links` | `false` | `false` |\n   | `max_depth` | `Some(1)` when not recursive | `Some(1)` when not recursive |\n\n4. **`filter_entry` closure.** Captures `Arc<Config>` clone. At depth > 0, prunes entries where `is_excluded_path` returns true (same semantics as today).\n\n5. **Walk loop.** For each `entry` from `walk.build()`:\n   - On `Err(e)`: log `warn!`, increment error counter, `continue`.\n   - On `Ok(entry)`: check `entry.error()` first — if present, log `warn!`, increment error counter. Then proceed.\n   - Skip directories (same as today).\n   - Apply `should_process_file` filter.\n   - Collect `PathBuf`.\n\n6. **Tracked add-back** (only when `self.gitignore == true`).\n   - Detect whether `root` is inside a git work tree: look for a `.git` directory or file at `root` or any ancestor.\n   - If inside a work tree: run `git -C <root> ls-files -z -c -i --exclude-standard -- .`\n     - On non-zero exit or missing `git` binary: return `Err(...)` (fail closed — do not silently skip).\n     - Parse the NUL-delimited output into `Vec<PathBuf>` relative to `root`.\n     - If `recursive == false`: keep only paths with no `/` separator (top-level only).\n     - For each candidate path:\n       - If not already in the walk result set, apply `is_excluded_path` and `should_process_file` checks.\n       - If it passes, add to results.\n   - Deduplicate the final list.\n   - If not inside a work tree: skip the `git` call entirely.\n\n7. Return `(files, error_count)`.\n\n### Unit tests in `src/walker.rs`\n\nAll tests use `tempfile::TempDir` and run `git init` (and configure `user.email` / `user.name` for commits). Every test sets `HOME` and git config env vars to point at the temp dir so global excludes don't interfere. Fixture directory / file names avoid common global-exclude patterns — use `gen/` instead of `target/`, `keep.txt` instead of `*.log`.\n\nRequired tests (one assertion guard each so a failure names the specific broken guarantee):\n\n- **`gitignored_dir_is_skipped`**: create `gen/dirty.txt` (trailing space), add `gen/` to `.gitignore`, assert file is NOT returned.\n- **`no_gitignore_scans_ignored_dir`**: same setup, call with `gitignore = false`, assert file IS returned.\n- **`tracked_ignored_file_is_still_found`**: `git add` and `git commit` `gen/keep.txt`, then add `gen/` to `.gitignore`, assert `gen/keep.txt` IS returned.\n- **`tracked_dotfile_still_found`**: commit `.hidden`, add `.hidden` to `.gitignore`, assert returned.\n- **`non_git_dir_scans_everything`**: temp dir with no `.git`, create `gen/dirty.txt`, assert returned.\n- **`excluded_root_yields_nothing`**: create a subdir with a dirty file, call `collect_files_counted` with the subdir as root and that subdir in `exclude_paths`, assert empty result.\n- **`dash_root_is_a_path_not_stdin`**: create a dir literally named `-` containing a file, call with that path as root, assert the file is returned (not stdin).\n- **`malformed_child_gitignore_counts_an_error`**: create `sub/.gitignore` with content `a[` (bad glob), call recursively, assert error count > 0.\n- **`subdir_root_honors_repo_gitignore`**: repo root has `.gitignore` ignoring `gen/`, call with a subdir of the repo as root with `parents = true`, assert `gen/dirty.txt` is not returned.\n\nAll nine tests must pass. Existing walker tests must remain green.\n\n## `src/lib.rs`\n\nIn `process_directory` (or wherever `FileWalker` is constructed), pass `runtime_config.gitignore` via `.with_gitignore(runtime_config.gitignore)`.\n\n## Success criteria (Phase 1)\n\n- `cargo test --lib walker` passes, including all nine new tests.\n- `cargo test --lib` passes (all existing lib tests green).\n- `target/release/whitespace --help` (after `cargo build --release`) contains `--no-gitignore`.\n- `cargo build` produces no new compiler warnings.\n",
+  "acceptance_criteria": [
+    {
+      "id": 1,
+      "text": "assert `cargo test --lib walker` exits 0 and reports all nine new tests (gitignored_dir_is_skipped, no_gitignore_scans_ignored_dir, tracked_ignored_file_is_still_found, tracked_dotfile_still_found, non_git_dir_scans_everything, excluded_root_yields_nothing, dash_root_is_a_path_not_stdin, malformed_child_gitignore_counts_an_error, subdir_root_honors_repo_gitignore) as passed"
+    },
+    {
+      "id": 2,
+      "text": "assert `cargo test --lib` exits 0 (all pre-existing lib tests still pass)"
+    },
+    {
+      "id": 3,
+      "text": "assert `cargo build --release` exits 0"
+    },
+    {
+      "id": 4,
+      "text": "assert running `./target/release/whitespace --help` and grepping for `--no-gitignore` produces at least one match (flag is documented in help output)"
+    },
+    {
+      "id": 5,
+      "text": "assert `FileWalker::new(...).gitignore == true` (default is on)"
+    },
+    {
+      "id": 6,
+      "text": "assert `FileWalker::new(...).with_gitignore(false).gitignore == false`"
+    },
+    {
+      "id": 7,
+      "text": "assert `RuntimeConfig` built from a `Cli` with `no_gitignore: false` has `gitignore == true`"
+    },
+    {
+      "id": 8,
+      "text": "assert `RuntimeConfig` built from a `Cli` with `no_gitignore: true` has `gitignore == false`"
+    },
+    {
+      "id": 9,
+      "text": "assert that in the `tracked_ignored_file_is_still_found` test, calling `git ls-files -c -i --exclude-standard` in the temp repo lists the committed file (proving the add-back reads the actual git index, not an in-memory list)"
+    },
+    {
+      "id": 10,
+      "text": "assert `cargo build` emits zero new compiler warnings compared to main"
+    }
+  ]
+}

@@ -52,10 +52,12 @@
     ],
     "dropped": 0
   },
-  "check": {
-    "command": "uv run pytest -q",
-    "exit_code": 0,
-    "output": "Using CPython 3.13.17\nCreating virtual environment at: .venv\nwarning: Failed to hardlink files; falling back to full copy. This may lead to degraded performance.\n         If the cache and target directories are on different filesystems, hardlinking may not be supported.\n         If this is intentional, set `export UV_LINK_MODE=copy` or use `--link-mode=copy` to suppress this warning.\nInstalled 28 packages in 36ms\n.                                                                        [100%]\n1 passed in 0.00s\n",
-    "duration_ms": 413
-  }
+  "checks": [
+    {
+      "command": "uv run pytest -q",
+      "exit_code": 0,
+      "output": "Using CPython 3.13.17\nCreating virtual environment at: .venv\nwarning: Failed to hardlink files; falling back to full copy. This may lead to degraded performance.\n         If the cache and target directories are on different filesystems, hardlinking may not be supported.\n         If this is intentional, set `export UV_LINK_MODE=copy` or use `--link-mode=copy` to suppress this warning.\nInstalled 28 packages in 36ms\n.                                                                        [100%]\n1 passed in 0.00s\n",
+      "duration_ms": 413
+    }
+  ]
 }

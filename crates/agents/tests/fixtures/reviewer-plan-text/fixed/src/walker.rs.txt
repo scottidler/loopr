@@ -1,0 +1,826 @@
+use crate::config::Config;
+use crate::ports::fs::FileSystem;
+use eyre::{Result, eyre};
+use ignore::WalkBuilder;
+use log::{debug, warn};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub struct FileWalker<F: FileSystem> {
+    config: Arc<Config>,
+    fs: Arc<F>,
+    pub gitignore: bool,
+}
+
+impl<F: FileSystem> FileWalker<F> {
+    pub fn new(config: Arc<Config>, fs: Arc<F>) -> Self {
+        Self { config, fs, gitignore: true }
+    }
+
+    pub fn with_gitignore(self, gitignore: bool) -> Self {
+        Self { gitignore, ..self }
+    }
+
+    pub fn collect_files(&self, root: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
+        Ok(self.collect_files_counted(root, recursive)?.0)
+    }
+
+    /// Like `collect_files`, plus the count of entries the walk could not
+    /// read: a descendant it could not open, or an eligible file whose
+    /// metadata failed. Deliberate filters (exclusions, binary extensions,
+    /// size) are not counted. `--check` fails on a non-zero count.
+    pub fn collect_files_counted(&self, root: &Path, recursive: bool) -> Result<(Vec<PathBuf>, usize)> {
+        debug!("Starting file collection from: {}", root.display());
+
+        let config = Arc::clone(&self.config);
+
+        // 1. Root exclusion check (depth-0 gap fix).
+        if is_excluded_path(&config.exclude_paths, root) {
+            debug!("Root path excluded: {}", root.display());
+            return Ok((vec![], 0));
+        }
+
+        // 2. `-` root fix: rewrite `Path::new("-")` to `Path::new("./-")`
+        let dash_root_buf;
+        let effective_root: &Path = if root == Path::new("-") {
+            dash_root_buf = PathBuf::from("./-");
+            &dash_root_buf
+        } else {
+            root
+        };
+
+        // 3. Build WalkBuilder
+        let mut builder = WalkBuilder::new(effective_root);
+        builder
+            .git_ignore(self.gitignore)
+            .git_exclude(self.gitignore)
+            .git_global(self.gitignore)
+            .parents(self.gitignore)
+            .require_git(true)
+            .ignore(false)
+            .hidden(false)
+            .follow_links(false);
+
+        if !recursive {
+            builder.max_depth(Some(1));
+        }
+
+        // 4. filter_entry closure — prune excluded directories at depth > 0
+        let config_for_filter = Arc::clone(&config);
+        builder.filter_entry(move |entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            !is_excluded_path(&config_for_filter.exclude_paths, entry.path())
+        });
+
+        let walk = builder.build();
+
+        let mut files: Vec<PathBuf> = Vec::new();
+        let mut errors: usize = 0;
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+
+        // 5. Walk loop
+        for result in walk {
+            match result {
+                Err(e) => {
+                    warn!("Error accessing path during walk: {}", e);
+                    errors += 1;
+                    continue;
+                }
+                Ok(entry) => {
+                    // Check entry.error() first
+                    if let Some(err) = entry.error() {
+                        warn!("Walk entry error: {}", err);
+                        errors += 1;
+                    }
+
+                    let path = entry.path();
+
+                    // Skip directories
+                    if self.fs.is_dir(path) {
+                        continue;
+                    }
+
+                    // Skip symlinks
+                    if self.fs.is_symlink(path) {
+                        debug!("Skipping symlink: {}", path.display());
+                        continue;
+                    }
+
+                    match self.should_process_file(path) {
+                        Some(true) => {
+                            debug!("Adding file for processing: {}", path.display());
+                            let pb = path.to_path_buf();
+                            seen.insert(pb.clone());
+                            files.push(pb);
+                        }
+                        Some(false) => debug!("Filtering out file: {}", path.display()),
+                        None => errors += 1,
+                    }
+                }
+            }
+        }
+
+        // 6. Tracked add-back (only when gitignore == true)
+        if self.gitignore {
+            // Detect whether root is inside a git work tree
+            let git_root = find_git_root(effective_root);
+            if let Some(_git_dir) = git_root {
+                // Run: git -C <root> ls-files -z -c -i --exclude-standard -- .
+                let output = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(effective_root)
+                    .arg("ls-files")
+                    .arg("-z")
+                    .arg("-c")
+                    .arg("-i")
+                    .arg("--exclude-standard")
+                    .arg("--")
+                    .arg(".")
+                    .output();
+
+                match output {
+                    Err(e) => {
+                        return Err(eyre!("Failed to run git ls-files: {}", e));
+                    }
+                    Ok(out) => {
+                        if !out.status.success() {
+                            return Err(eyre!(
+                                "git ls-files failed with status {}: {}",
+                                out.status,
+                                String::from_utf8_lossy(&out.stderr)
+                            ));
+                        }
+
+                        // Parse NUL-delimited output
+                        let stdout = out.stdout;
+                        let tracked_ignored: Vec<PathBuf> = stdout
+                            .split(|&b| b == 0)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| {
+                                let rel = std::str::from_utf8(s).unwrap_or("").trim_end_matches('\0');
+                                effective_root.join(rel)
+                            })
+                            .collect();
+
+                        for candidate in tracked_ignored {
+                            // If not recursive, keep only top-level (no path separator in relative part)
+                            if !recursive {
+                                // candidate is effective_root/something
+                                // Check if the relative part has a directory separator
+                                if let Ok(rel) = candidate.strip_prefix(effective_root) {
+                                    let rel_str = rel.to_string_lossy();
+                                    if rel_str.contains('/') || rel_str.contains(std::path::MAIN_SEPARATOR) {
+                                        continue;
+                                    }
+                                }
+                            }
+
+                            // Canonicalize for dedup comparison
+                            let canonical = candidate.clone();
+
+                            // Skip if already in the walk result set
+                            if seen.contains(&canonical) {
+                                continue;
+                            }
+
+                            // Apply is_excluded_path and should_process_file checks
+                            if is_excluded_path(&config.exclude_paths, &candidate) {
+                                continue;
+                            }
+
+                            // The walk never descends into a symlinked directory,
+                            // so a file behind one is not a candidate either
+                            if self.is_behind_symlink(effective_root, &candidate) {
+                                debug!("Skipping file behind a symlink: {}", candidate.display());
+                                continue;
+                            }
+
+                            // Skip directories
+                            if self.fs.is_dir(&candidate) {
+                                continue;
+                            }
+
+                            // Skip symlinks
+                            if self.fs.is_symlink(&candidate) {
+                                continue;
+                            }
+
+                            match self.should_process_file(&candidate) {
+                                Some(true) => {
+                                    debug!("Adding tracked-ignored file: {}", candidate.display());
+                                    seen.insert(canonical);
+                                    files.push(candidate);
+                                }
+                                Some(false) => {}
+                                None => errors += 1,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7. Deduplicate (the seen set already prevents duplicates from add-back,
+        // but the initial walk could yield duplicates in edge cases)
+        files.dedup();
+
+        debug!("Collected {} files for processing, {} walk errors", files.len(), errors);
+        Ok((files, errors))
+    }
+
+    /// True when a directory between `root` and `path` is a symlink.
+    fn is_behind_symlink(&self, root: &Path, path: &Path) -> bool {
+        path.ancestors()
+            .skip(1)
+            .take_while(|dir| *dir != root)
+            .any(|dir| self.fs.is_symlink(dir))
+    }
+
+    /// `Some(true)` to process, `Some(false)` for a deliberate filter, `None`
+    /// when the file's metadata could not be read.
+    fn should_process_file(&self, path: &Path) -> Option<bool> {
+        // Check if path matches exclusion patterns
+        if is_excluded_path(&self.config.exclude_paths, path) {
+            debug!("Path excluded by exclude-paths pattern: {}", path.display());
+            return Some(false);
+        }
+
+        // Check if filename matches exclusion patterns
+        if self.is_excluded_file(path) {
+            debug!("File excluded by exclude-files pattern: {}", path.display());
+            return Some(false);
+        }
+
+        // Check if file has binary extension
+        if self.has_binary_extension(path) {
+            debug!("File excluded by binary extension: {}", path.display());
+            return Some(false);
+        }
+
+        // Check file size using FileSystem trait
+        match self.fs.metadata(path) {
+            Ok(metadata) => {
+                if metadata.len > self.config.processing.max_file_size {
+                    debug!("File too large ({}): {}", metadata.len, path.display());
+                    return Some(false);
+                }
+            }
+            Err(_) => {
+                warn!("Could not read metadata for: {}", path.display());
+                return None;
+            }
+        }
+
+        Some(true)
+    }
+
+    fn is_excluded_file(&self, path: &Path) -> bool {
+        if let Some(filename) = path.file_name() {
+            let filename_str = filename.to_string_lossy();
+
+            for pattern in &self.config.exclude_files {
+                if let Ok(glob_pattern) = glob::Pattern::new(pattern)
+                    && glob_pattern.matches(&filename_str)
+                {
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+
+    fn has_binary_extension(&self, path: &Path) -> bool {
+        if let Some(filename) = path.file_name() {
+            let filename_str = filename.to_string_lossy();
+
+            for pattern in &self.config.exclude_binary_extensions {
+                if let Ok(glob_pattern) = glob::Pattern::new(pattern)
+                    && glob_pattern.matches(&filename_str)
+                {
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+}
+
+/// Free function: check whether `path` matches any of the exclude patterns.
+/// Extracted so it can be used in `WalkBuilder::filter_entry` closures that
+/// require `'static` captures (via `Arc<Config>` clone).
+pub fn is_excluded_path(exclude_paths: &[String], path: &Path) -> bool {
+    let path_str = path.to_string_lossy();
+
+    for pattern in exclude_paths {
+        if let Ok(glob_pattern) = glob::Pattern::new(pattern)
+            && glob_pattern.matches(&path_str)
+        {
+            return true;
+        }
+
+        // Also check if any parent directory matches the pattern
+        for ancestor in path.ancestors() {
+            let ancestor_str = ancestor.to_string_lossy();
+            if let Ok(glob_pattern) = glob::Pattern::new(pattern)
+                && glob_pattern.matches(&ancestor_str)
+            {
+                return true;
+            }
+
+            // Special handling for patterns like ".git/**"
+            if pattern.ends_with("/**") {
+                let base_pattern = &pattern[..pattern.len() - 3]; // Remove "/**"
+                if ancestor.file_name().is_some_and(|name| {
+                    glob::Pattern::new(base_pattern)
+                        .is_ok_and(|base_glob| base_glob.matches(&name.to_string_lossy()))
+                }) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}
+
+/// Find the git root by walking up from `start`, looking for a `.git` dir or file
+/// that belongs to a valid git repository.
+/// Returns `Some(git_dir_path)` if found, `None` otherwise.
+fn find_git_root(start: &Path) -> Option<PathBuf> {
+    let canonical = start.canonicalize().ok()?;
+    let mut current = canonical.as_path();
+    loop {
+        let git_path = current.join(".git");
+        if git_path.exists() {
+            // For a directory-style .git, require a HEAD file (basic sanity check).
+            // For a file-style .git (worktrees), just require the file exists.
+            let is_valid = if git_path.is_dir() {
+                git_path.join("HEAD").exists()
+            } else {
+                true // .git file (worktree case)
+            };
+            if is_valid {
+                return Some(git_path);
+            }
+        }
+        current = current.parent()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::fs::RealFs;
+    use std::fs;
+    use std::process::Command;
+    use tempfile::TempDir;
+
+    fn create_test_config() -> Arc<Config> {
+        Arc::new(Config::default())
+    }
+
+    /// RealFs for everything except `metadata`, which always fails.
+    struct NoMetaFs;
+
+    impl FileSystem for NoMetaFs {
+        fn read(&self, path: &Path) -> Result<Vec<u8>> {
+            RealFs.read(path)
+        }
+        fn write(&self, path: &Path, content: &[u8]) -> Result<()> {
+            RealFs.write(path, content)
+        }
+        fn metadata(&self, path: &Path) -> Result<crate::ports::fs::FsMetadata> {
+            Err(eyre::eyre!("no metadata: {}", path.display()))
+        }
+        fn is_dir(&self, path: &Path) -> bool {
+            RealFs.is_dir(path)
+        }
+        fn is_file(&self, path: &Path) -> bool {
+            RealFs.is_file(path)
+        }
+        fn is_symlink(&self, path: &Path) -> bool {
+            RealFs.is_symlink(path)
+        }
+        fn exists(&self, path: &Path) -> bool {
+            RealFs.exists(path)
+        }
+    }
+
+    /// Initialize a git repo in a temp dir, with a fake HOME to avoid global excludes.
+    fn git_init(dir: &Path) {
+        // Set minimal git identity so commits work
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .arg("init")
+            .env("HOME", dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@test.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@test.com")
+            .output()
+            .expect("git init failed");
+        assert!(status.status.success(), "git init failed: {:?}", status);
+
+        // Configure user in local repo
+        Command::new("git")
+            .args(["-C", dir.to_str().unwrap(), "config", "user.email", "test@test.com"])
+            .env("HOME", dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git config email failed");
+        Command::new("git")
+            .args(["-C", dir.to_str().unwrap(), "config", "user.name", "Test"])
+            .env("HOME", dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git config name failed");
+    }
+
+    fn git_add(dir: &Path, path: &str) {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .arg("add")
+            .arg(path)
+            .env("HOME", dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git add failed");
+        assert!(status.status.success(), "git add failed: {:?}", status);
+    }
+
+    fn git_commit(dir: &Path) {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["commit", "-m", "test commit"])
+            .env("HOME", dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@test.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@test.com")
+            .output()
+            .expect("git commit failed");
+        assert!(status.status.success(), "git commit failed: {:?}", status);
+    }
+
+    fn walker_with_gitignore(config: Arc<Config>, gitignore: bool) -> FileWalker<RealFs> {
+        FileWalker::new(config, Arc::new(RealFs)).with_gitignore(gitignore)
+    }
+
+    // ── existing tests ────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_metadata_failure_is_counted_not_filtered() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path();
+        fs::write(root.join("a.txt"), "content").unwrap();
+        fs::write(root.join("b.txt"), "content").unwrap();
+        fs::write(root.join("skip.png"), "content").unwrap();
+
+        let walker = FileWalker::new(create_test_config(), Arc::new(NoMetaFs));
+        let (files, errors) = walker.collect_files_counted(root, true).unwrap();
+        assert!(files.is_empty());
+        assert_eq!(
+            errors, 2,
+            "the two eligible files fail; the binary extension is a filter"
+        );
+    }
+
+    #[test]
+    fn test_clean_walk_counts_no_errors() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("a.txt"), "content").unwrap();
+        let walker = FileWalker::new(create_test_config(), Arc::new(RealFs));
+        let (files, errors) = walker.collect_files_counted(temp_dir.path(), true).unwrap();
+        assert_eq!((files.len(), errors), (1, 0));
+    }
+
+    #[test]
+    fn test_collect_files_recursive() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path();
+
+        // Create test files
+        fs::write(root.join("test.txt"), "content").unwrap();
+        fs::create_dir(root.join("subdir")).unwrap();
+        fs::write(root.join("subdir").join("nested.rs"), "content").unwrap();
+
+        let config = create_test_config();
+        let real_fs = Arc::new(RealFs);
+        let walker = FileWalker::new(config, real_fs);
+
+        let files = walker.collect_files(root, true).unwrap();
+        assert_eq!(files.len(), 2);
+
+        let filenames: Vec<String> = files
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+
+        assert!(filenames.contains(&"test.txt".to_string()));
+        assert!(filenames.contains(&"nested.rs".to_string()));
+    }
+
+    #[test]
+    fn test_collect_files_non_recursive() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path();
+
+        // Create test files
+        fs::write(root.join("test.txt"), "content").unwrap();
+        fs::create_dir(root.join("subdir")).unwrap();
+        fs::write(root.join("subdir").join("nested.rs"), "content").unwrap();
+
+        let config = create_test_config();
+        let real_fs = Arc::new(RealFs);
+        let walker = FileWalker::new(config, real_fs);
+
+        let files = walker.collect_files(root, false).unwrap();
+        assert_eq!(files.len(), 1);
+
+        let filename = files[0].file_name().unwrap().to_string_lossy();
+        assert_eq!(filename, "test.txt");
+    }
+
+    #[test]
+    fn test_binary_extension_filtering() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path();
+
+        // Create test files
+        fs::write(root.join("test.txt"), "content").unwrap();
+        fs::write(root.join("binary.exe"), "binary").unwrap();
+        fs::write(root.join("library.so"), "binary").unwrap();
+
+        let config = create_test_config();
+        let real_fs = Arc::new(RealFs);
+        let walker = FileWalker::new(config, real_fs);
+
+        let files = walker.collect_files(root, false).unwrap();
+        assert_eq!(files.len(), 1);
+
+        let filename = files[0].file_name().unwrap().to_string_lossy();
+        assert_eq!(filename, "test.txt");
+    }
+
+    #[test]
+    fn test_exclude_paths_filtering() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path();
+
+        // Create test files
+        fs::write(root.join("test.txt"), "content").unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git").join("config"), "git config").unwrap();
+
+        let config = create_test_config();
+        let real_fs = Arc::new(RealFs);
+        let walker = FileWalker::new(config, real_fs);
+
+        let files = walker.collect_files(root, true).unwrap();
+        assert_eq!(files.len(), 1);
+
+        let filename = files[0].file_name().unwrap().to_string_lossy();
+        assert_eq!(filename, "test.txt");
+    }
+
+    // ── new gitignore tests ───────────────────────────────────────────────────
+
+    /// gitignored_dir_is_skipped: gen/dirty.txt is ignored via .gitignore and NOT returned.
+    #[test]
+    fn gitignored_dir_is_skipped() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        git_init(root);
+
+        fs::create_dir(root.join("gen")).unwrap();
+        fs::write(root.join("gen").join("dirty.txt"), "content ").unwrap();
+        fs::write(root.join(".gitignore"), "gen/\n").unwrap();
+
+        let walker = walker_with_gitignore(create_test_config(), true);
+        let (files, _) = walker.collect_files_counted(root, true).unwrap();
+        let names: Vec<_> = files.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        assert!(
+            !names.iter().any(|n| n.contains("dirty.txt")),
+            "dirty.txt should be excluded by gitignore, got: {:?}",
+            names
+        );
+    }
+
+    /// no_gitignore_scans_ignored_dir: same setup, gitignore=false → file IS returned.
+    #[test]
+    fn no_gitignore_scans_ignored_dir() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        git_init(root);
+
+        fs::create_dir(root.join("gen")).unwrap();
+        fs::write(root.join("gen").join("dirty.txt"), "content ").unwrap();
+        fs::write(root.join(".gitignore"), "gen/\n").unwrap();
+
+        let walker = walker_with_gitignore(create_test_config(), false);
+        let (files, _) = walker.collect_files_counted(root, true).unwrap();
+        let names: Vec<_> = files.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        assert!(
+            names.iter().any(|n| n.contains("dirty.txt")),
+            "dirty.txt should be found with gitignore=false, got: {:?}",
+            names
+        );
+    }
+
+    /// tracked_ignored_file_is_still_found: committed file added to .gitignore is still returned.
+    #[test]
+    fn tracked_ignored_file_is_still_found() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        git_init(root);
+
+        fs::create_dir(root.join("gen")).unwrap();
+        fs::write(root.join("gen").join("keep.txt"), "content ").unwrap();
+
+        // Commit the file first
+        git_add(root, "gen/keep.txt");
+        git_commit(root);
+
+        // Now add gen/ to .gitignore
+        fs::write(root.join(".gitignore"), "gen/\n").unwrap();
+
+        // Verify git ls-files reports gen/keep.txt as tracked-but-ignored
+        // (criterion 9: proves add-back reads the actual git index)
+        let ls_output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["ls-files", "-c", "-i", "--exclude-standard"])
+            .env("HOME", root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        let ls_stdout = String::from_utf8_lossy(&ls_output.stdout);
+        assert!(
+            ls_stdout.contains("gen/keep.txt"),
+            "git ls-files should list gen/keep.txt as tracked-but-ignored, got: {}",
+            ls_stdout
+        );
+
+        let walker = walker_with_gitignore(create_test_config(), true);
+        let (files, _) = walker.collect_files_counted(root, true).unwrap();
+        let names: Vec<_> = files.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        assert!(
+            names.iter().any(|n| n.contains("keep.txt")),
+            "tracked gen/keep.txt should be returned even though gen/ is gitignored, got: {:?}",
+            names
+        );
+    }
+
+    /// tracked_dotfile_still_found: committed .hidden added to .gitignore is still returned.
+    #[test]
+    fn tracked_dotfile_still_found() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        git_init(root);
+
+        fs::write(root.join(".hidden"), "content ").unwrap();
+        git_add(root, ".hidden");
+        git_commit(root);
+
+        fs::write(root.join(".gitignore"), ".hidden\n").unwrap();
+
+        let walker = walker_with_gitignore(create_test_config(), true);
+        let (files, _) = walker.collect_files_counted(root, true).unwrap();
+        let names: Vec<_> = files.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        assert!(
+            names.iter().any(|n| n.contains(".hidden")),
+            "tracked .hidden should be returned even though it is gitignored, got: {:?}",
+            names
+        );
+    }
+
+    /// non_git_dir_scans_everything: temp dir with no .git → file is returned.
+    #[test]
+    fn non_git_dir_scans_everything() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+
+        // No git init — plain directory
+        fs::create_dir(root.join("gen")).unwrap();
+        fs::write(root.join("gen").join("dirty.txt"), "content ").unwrap();
+
+        let walker = walker_with_gitignore(create_test_config(), true);
+        let (files, _) = walker.collect_files_counted(root, true).unwrap();
+        let names: Vec<_> = files.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        assert!(
+            names.iter().any(|n| n.contains("dirty.txt")),
+            "dirty.txt should be found in non-git dir, got: {:?}",
+            names
+        );
+    }
+
+    /// excluded_root_yields_nothing: subdir is in exclude_paths → empty result.
+    #[test]
+    fn excluded_root_yields_nothing() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+
+        let subdir = root.join("gen");
+        fs::create_dir(&subdir).unwrap();
+        fs::write(subdir.join("dirty.txt"), "content ").unwrap();
+
+        // Build a config that excludes gen/
+        let mut config = Config::default();
+        config.exclude_paths.push("gen".to_string());
+        config.exclude_paths.push("gen/**".to_string());
+        let config = Arc::new(config);
+
+        let walker = walker_with_gitignore(config, false);
+        let (files, _) = walker.collect_files_counted(&subdir, true).unwrap();
+        assert!(
+            files.is_empty(),
+            "excluded root should yield no files, got: {:?}",
+            files
+        );
+    }
+
+    /// dash_root_is_a_path_not_stdin: a dir literally named `-` → file inside returned.
+    #[test]
+    fn dash_root_is_a_path_not_stdin() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+
+        // Create a directory literally named `-`
+        let dash_dir = root.join("-");
+        fs::create_dir(&dash_dir).unwrap();
+        fs::write(dash_dir.join("file.txt"), "content ").unwrap();
+
+        let walker = walker_with_gitignore(create_test_config(), false);
+        let (files, _) = walker.collect_files_counted(&dash_dir, true).unwrap();
+        let names: Vec<_> = files.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        assert!(
+            names.iter().any(|n| n.contains("file.txt")),
+            "file.txt inside `-` dir should be returned, got: {:?}",
+            names
+        );
+    }
+
+    /// malformed_child_gitignore_counts_an_error: bad glob `[z-a]` in sub/.gitignore → error_count > 0.
+    #[test]
+    fn malformed_child_gitignore_counts_an_error() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        git_init(root);
+
+        fs::create_dir(root.join("sub")).unwrap();
+        // [z-a] is an invalid character range that the ignore crate reports as an error
+        fs::write(root.join("sub").join(".gitignore"), "[z-a]\n").unwrap();
+        fs::write(root.join("sub").join("file.txt"), "content ").unwrap();
+
+        let walker = walker_with_gitignore(create_test_config(), true);
+        let (_, errors) = walker.collect_files_counted(root, true).unwrap();
+        assert!(
+            errors > 0,
+            "malformed .gitignore should produce at least one error, got errors={}",
+            errors
+        );
+    }
+
+    /// subdir_root_honors_repo_gitignore: repo .gitignore ignoring gen/ applies to subdir walk.
+    #[test]
+    fn subdir_root_honors_repo_gitignore() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        git_init(root);
+
+        // Create gen/dirty.txt at repo root level
+        fs::create_dir(root.join("gen")).unwrap();
+        fs::write(root.join("gen").join("dirty.txt"), "content ").unwrap();
+
+        // Create a subdir for the walk root
+        fs::create_dir(root.join("work")).unwrap();
+        fs::write(root.join("work").join("ok.txt"), "content").unwrap();
+
+        // Also put gen/ inside work/ so we can test it's excluded
+        fs::create_dir(root.join("work").join("gen")).unwrap();
+        fs::write(root.join("work").join("gen").join("dirty.txt"), "content ").unwrap();
+
+        // Repo root .gitignore ignoring gen/
+        fs::write(root.join(".gitignore"), "gen/\n").unwrap();
+
+        // Walk from work/ subdir — parents=true means repo root .gitignore applies
+        let walker = walker_with_gitignore(create_test_config(), true);
+        let (files, _) = walker.collect_files_counted(&root.join("work"), true).unwrap();
+        let names: Vec<_> = files.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        assert!(
+            !names.iter().any(|n| n.contains("dirty.txt")),
+            "gen/dirty.txt inside work/ should be excluded by parent repo .gitignore, got: {:?}",
+            names
+        );
+    }
+}

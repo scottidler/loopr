@@ -97,6 +97,10 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 - `decide_accept` (`domain`) does not repeat this check. Never add a bypass for a test: give the fixture a recorded run or a configured check.
 - **Limit:** this proves that a cited run exists and passed, not that it is relevant to the criterion. A fake test suite is a green run too. Relevance is the reviewer's judgment.
 
+## The paid tests of the Reviewer
+
+`tests/live_reviewer_brief.rs` and `tests/live_reviewer_plan_text.rs` replay a saved Bundle through `run_reviewer`, both with `tests/common/replay.rs`. A judge reads the word order of a refusal, because the reviewer's text is free: `judge/words.rs` is shared, `judge/symlink.rs` belongs to the second test. `judge/` is not part of the library. It lies outside `tests/`, so that `plan-bite` can break it.
+
 ## System-prompt cache locality
 
 The Anthropic prompt-cache (Phase 4 of `docs/design/2026-04-25-tier1-cleanup.md`) attaches `cache_control: { "type": "ephemeral" }` to the system block at every LLM call. The cache hits when the system prompt is **byte-stable** across calls, so:

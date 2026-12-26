@@ -14,6 +14,7 @@ Goal into validated Plan into Spec/Phase/Work DAG. The middle-end of the pipelin
 - The copies (`copy.rs`): a Work's requirements go behind the model's text in `brief`, as the section "From the Plan", and its plan criteria behind the model's own. Each keeps its number, headings and context. `This Work's part` is shown only when several Works own the item: a sole owner builds all of it.
 - The one retry shows the model its rejected reply and every fault at once. The error names the missing numbers first, because it is cut at `RETRY_ERROR_MAX_BYTES`.
 - The decomposer's prompts, `decompose/work/rules.pmt` and `plan.pmt`. The files live in `context`; `prompt.rs` renders them.
+- `judge/owners.rs`: the list of expected owners for the paid test `tests/live_plan_items.rs`, and its judge. Not part of the library. It was written before the first paid run, so never change it to fit a result.
 - This crate's own `Config` struct
 
 ## Out of scope

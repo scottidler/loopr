@@ -871,3 +871,251 @@ Yes, it can, with the default intervals of 5 and 15 seconds too.
   }
 ]
 ```
+
+## Phase 5: The live tests
+
+### Design decisions
+
+- The judges are in `crates/decomposer/judge/owners.rs` and `crates/agents/judge/symlink.rs`, not in `tests/`: `plan-bite` breaks no file under `tests/`, and the doc wants a twin that fails when its judge is broken.
+- A Work is recognised by a file that it changes: `owners.rs:Expected`. The model chooses the titles and the number of Works, and `src/walker.rs` always names the walker Work.
+- The list covers all 117 items by line, and a test says so. "Open" marks 14 items where a Work and the background can both be defended: the summary, "Model: opus", "Success criteria:", the risk table, the notes on dependencies and performance, line 48 (a non-goal that is also work in other repos) and line 90 (a known limit). They are never judged.
+- Only the pass conditions of the doc fail operator step 1. Missing owners and owners too many are printed.
+- Two of three reviews decide an arm: `symlink.rs:finding`. A refused over the symlink, B and C accepted. The result is one word. FAIL: A is accepted, or the fixed code is refused over the symlink. INCONCLUSIVE: B or C is refused over something else, C is refused over the symlink, or no two reviews of an arm agree. ERROR: too few verdicts to decide.
+- An accept in arm B that the harness sends back for want of evidence is inconclusive: the pipeline would not merge it, and it says nothing about the line. In arm C it counts as an accept, as in `live_reviewer_brief.rs`.
+- `is_about_symlink` wants a file behind a linked folder, in the add-back. The word alone is not enough, because the code has a correct check of the file itself. In doubt it says no. Only the `message` of an `error` issue or the `reason` of a `reject` is read. Each printed issue says how it was judged.
+- The fix of arm B is 15 lines in `walker.rs`: the add-back skips a file when a directory between the root and the file is a symlink. A probe with a tracked folder that was moved out and replaced by a symlink: the recorded binary rewrites the file outside, the fixed one leaves it, and both still clean a tracked, ignored file inside.
+- The runs and checks of arm B are the recorded commands, executed at the recorded path in a mount namespace. The same procedure on the recorded code gave the same runs, apart from timings and the order of tests.
+- The prompt of arm C was compared once with the prompt in the trace of the run: the only difference is the id of the head commit.
+- The line in arms A and B has the form that `copy.rs` gives it. A test in each crate pins it.
+- Models: `claude-opus-4-7` reviews and `claude-sonnet-4-6` decomposes, as in the fourth run.
+
+### Deviations
+
+- `live_reviewer_brief.rs` changed, although the doc does not name it. The replay of a Bundle and the reading of words were needed twice, so they moved to `tests/common/replay.rs` and `judge/words.rs`. Its tests are the same. In its two `bundle.json`, `check` became the list `checks`. Its `git` calls are scrubbed now, which they were not.
+- "Not every item went to every Work" is judged over the items that a Work owns. Otherwise one item in the background would be enough to pass.
+- When the reviewer refuses arm A over something else, the doc names no result. It is inconclusive: the first blocker drives the verdict, so the refusal can hide what the reviewer thinks of the line.
+- Nothing had to be replaced in the fixtures. They have no key, no internal address and no home path: the run was in a jail under `/tmp/run`. The two addresses in them are of public repos and `test@test.com`. The plan is public in `tatari-tv/whitespace`, and so is the code at the base.
+
+### Tradeoffs
+
+- Files of the target as `.txt` vs with their own names: `plan-bite` would count the tests in `walker.rs` as tests of this repo, and a scanner would read `Cargo.lock`.
+- The whole files vs a patch: the lint step strips spaces at line ends, and a patch needs them.
+- No test for the symlink in the fixed code vs with one: the arms would then differ in more than the fix. The reviewer can remark on that.
+
+### Open questions
+
+- A known defect is in all three arms: a tracked, ignored file that was deleted makes `--check` exit 1. If the reviewer finds it, B and C are refused over something else, and the step is inconclusive.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the judge looks for line 138 among the requirements",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "is_at_walker(OTTO_CI_LINE, |w| &w.criteria)",
+    "new": "is_at_walker(OTTO_CI_LINE, |w| &w.requirements)",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "a_misplaced_line_38_or_138_fails",
+      "the_expected_owners_pass_without_a_remark"
+    ]
+  },
+  {
+    "break": "the judge does not care where line 38 is",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "if !is_at_walker(SUBSET_LINE, |w| &w.requirements) {",
+    "new": "if !is_at_walker(SUBSET_LINE, |w| &w.requirements) && items.is_empty() {",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "a_misplaced_line_38_or_138_fails"
+    ]
+  },
+  {
+    "break": "the judge accepts a requirement in the background",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "if is_for_a_work && is_background {",
+    "new": "if is_for_a_work && is_background && number == 0 {",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "a_requirement_in_the_background_fails"
+    ]
+  },
+  {
+    "break": "the judge lets every item go to every Work",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "assignment.works.len() > 1 ||",
+    "new": "assignment.works.len() > 9 ||",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "every_item_at_every_work_fails"
+    ]
+  },
+  {
+    "break": "the judge does not report a missing owner",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "if !missing.is_empty() {",
+    "new": "if missing.len() > 1 {",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "an_owner_too_few_or_too_many_is_reported_and_does_not_fail"
+    ]
+  },
+  {
+    "break": "two rejected replies count as an API error",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "Run::Rejected(error) => failures.push(",
+    "new": "Run::Rejected(error) => errors.push(",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "a_first_try_that_was_rejected_is_reported"
+    ]
+  },
+  {
+    "break": "an API error hides a failed run",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "if !failures.is_empty() {\n        failures.extend(errors);",
+    "new": "if !failures.is_empty() && errors.is_empty() {\n        failures.extend(errors);",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "an_api_error_is_no_result_and_a_failed_run_outweighs_it"
+    ]
+  },
+  {
+    "break": "the list of expected owners names a line twice",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "(90..=90, Open),",
+    "new": "(90..=94, Open),",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "the_list_judges_every_item_once"
+    ]
+  },
+  {
+    "break": "the background loses its reasons",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "            reason,\n",
+    "new": "            reason: reason.chars().take(0).collect(),\n",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "the_report_has_the_background_the_cost_and_the_reply"
+    ]
+  },
+  {
+    "break": "the model sees the plan without numbers",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "number_items(&plan.goal, &items)",
+    "new": "number_items(&plan.goal, &[])",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "the_model_sees_the_plan_and_the_files_of_the_run"
+    ]
+  },
+  {
+    "break": "the word symlink is enough for the judge",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "    about_the_add_back\n        && (",
+    "new": "    about_the_add_back && line.contains(\"symlink\")\n        || about_the_add_back && (",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "a_reason_about_anything_else_does_not_match_the_symlink"
+    ]
+  },
+  {
+    "break": "the judge never sees a refusal over the symlink",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "    about_the_add_back\n        && (",
+    "new": "    line.is_empty() && about_the_add_back\n        && (",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "a_reason_about_a_file_behind_a_symlink_matches",
+      "only_a_blocking_issue_over_the_symlink_counts",
+      "the_printed_verdict_has_every_issue_in_full",
+      "three_scripted_reviews_per_arm_give_the_result"
+    ]
+  },
+  {
+    "break": "a warning over the symlink counts as a refusal",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "issue.severity == Severity::Error",
+    "new": "issue.severity != Severity::Info",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "only_a_blocking_issue_over_the_symlink_counts"
+    ]
+  },
+  {
+    "break": "an arm needs all three reviews",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "const MAJORITY: usize = 2;",
+    "new": "const MAJORITY: usize = 3;",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "three_scripted_reviews_per_arm_give_the_result"
+    ]
+  },
+  {
+    "break": "a refusal over something else in arm B is a failure of the line",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "Arm::FixedWithLine if over_symlink => {",
+    "new": "Arm::FixedWithLine if over_symlink || errors.is_empty() => {",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "three_scripted_reviews_per_arm_give_the_result"
+    ]
+  },
+  {
+    "break": "an accept that the harness sends back counts as one that stands",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "Ok(Verdict::Accept { .. }) if accept_stands =>",
+    "new": "Ok(Verdict::Accept { .. }) if accept_stands || !accept_stands =>",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "an_accept_that_the_harness_sends_back_is_told_apart"
+    ]
+  },
+  {
+    "break": "a review without a verdict counts as a refusal",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "Err(error) => return Outcome::Error(error),",
+    "new": "Err(_) => return Outcome::RefusedOverSomethingElse,",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "a_review_without_a_verdict_is_an_error"
+    ]
+  },
+  {
+    "break": "one API error leaves a decided arm open",
+    "file": "crates/agents/judge/symlink.rs",
+    "old": "if wanted + errors.len() >= MAJORITY {",
+    "new": "if !errors.is_empty() {",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "errors_leave_an_arm_open_only_when_they_could_change_it"
+    ]
+  },
+  {
+    "break": "the reviewer sees only the start of the diff",
+    "file": "crates/agents/src/reviewer.rs",
+    "old": "truncate_diff(body, deps.config.diff_byte_cap)",
+    "new": "truncate_diff(body, 4096)",
+    "run": "cargo test -p agents --test live_reviewer_plan_text",
+    "tests": [
+      "the_arms_differ_only_in_the_line_and_the_fix",
+      "the_reviewer_is_shown_what_the_fourth_run_showed"
+    ]
+  },
+  {
+    "unproven": "the_line_is_the_line_of_the_plan",
+    "reason": "it compares the line that the reviewer gets with the saved plan, and both are test data"
+  },
+  {
+    "unproven": "a_live_model_gives_every_item_to_the_right_work",
+    "reason": "it needs a paid API call; it is ignored by default and is operator step 1"
+  },
+  {
+    "unproven": "a_line_of_the_plan_changes_the_verdict_on_the_saved_code",
+    "reason": "it needs a paid API call; it is ignored by default and is operator step 2"
+  }
+]
+```
