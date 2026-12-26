@@ -356,23 +356,6 @@ pub(crate) async fn merge_in_progress(target: &Path, git_timeout: Duration) -> R
     Ok(in_progress)
 }
 
-/// Best-effort `git clean -fd`, scoped to exclude `.loopr/`. Removes
-/// untracked files and directories left by validation commands that
-/// `git reset --hard` cannot restore. Errors are swallowed; the rollback
-/// continues regardless.
-///
-/// `.loopr/` is excluded via the same pathspec as `working_tree_dirty`:
-/// `.loopr/taskstore/` is untracked in every real target (nothing commits
-/// it yet; it is deliberately NOT in `worktree::ensure_loopr_excludes`
-/// because per vision TaskStore is committed), so a bare `git clean -fd`
-/// deletes the Store's JSONL truth files — the full Bundle/Review/Work
-/// history — on every clean, and the post-clean writes recreate them with
-/// only the surviving rows. The `-- .` positive pathspec is required for
-/// the trailing exclude to apply (an exclude-only pathspec matches nothing).
-pub(crate) async fn clean_fd(target: &Path, git_timeout: Duration) {
-    let _ = run_git(target, &["clean", "-fd", "--", ".", ":(exclude).loopr/"], git_timeout).await;
-}
-
 /// Reset the current branch hard to the given SHA. A failure here is
 /// fatal: rollback could not restore the integration branch, and the
 /// daemon's worktree-crash-recovery pass at restart owns the repair.
@@ -393,13 +376,17 @@ pub(crate) async fn reset_hard(target: &Path, sha: &str, git_timeout: Duration) 
 // Private subprocess wrapper
 // ---------------------------------------------------------------------------
 
-struct CapturedOutput {
-    status: std::process::ExitStatus,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub(crate) struct CapturedOutput {
+    pub(crate) status: std::process::ExitStatus,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
 }
 
-async fn run_git(target: &Path, args: &[&str], git_timeout: Duration) -> Result<CapturedOutput, IntegrationError> {
+pub(crate) async fn run_git(
+    target: &Path,
+    args: &[&str],
+    git_timeout: Duration,
+) -> Result<CapturedOutput, IntegrationError> {
     run_git_with_env(target, args, &[], git_timeout).await
 }
 

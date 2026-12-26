@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 
-use super::{cap_head_tail, run_validation};
+use super::{NO_EXIT_CODE, cap_head_tail, run_validation};
 
 fn temp_dir() -> TempDir {
     tempfile::tempdir().unwrap()
@@ -100,10 +100,10 @@ async fn timeout_returns_error_with_no_exit_code() {
         "log was: {}",
         failure.error.log
     );
-    // A timeout never reaches an exit code: no CommandOutcome evidence,
-    // matching the Reviewer's spawn-error precedent (environment problem,
-    // not a check outcome).
-    assert!(failure.outcomes.is_empty());
+    // On record, or an older green run would still be the newest one.
+    assert_eq!(failure.outcomes.len(), 1);
+    assert_eq!(failure.outcomes[0].exit_code, NO_EXIT_CODE);
+    assert!(failure.outcomes[0].output_excerpt.contains("timed out"));
 }
 
 #[tokio::test]

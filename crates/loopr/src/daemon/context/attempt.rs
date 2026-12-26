@@ -11,7 +11,7 @@ use std::sync::Arc;
 use domain::{
     Bundle, BundleId, BundleStatus, CheckRun, FailureReason, PlanId, PlanStatus, Role, Work, WorkId, WorkStatus,
 };
-use integrator::{IntegratorDeps, Landed, Validation, adopt, branch_of, find_landed, validation_of};
+use integrator::{IntegratorDeps, Landed, Validation, adopt, branch_of, find_landed, how_it_ended, validation_of};
 use llm::LlmClient;
 use store::{Store, StoreError};
 use tokio::sync::MutexGuard;
@@ -52,8 +52,9 @@ fn cause_of(bundle: &Bundle, check_runs: &[CheckRun]) -> (FailureReason, String)
         (Some(FailureReason::Other(detail)), _) => detail.clone(),
         (Some(reason), _) => format!("{reason:?}"),
         (None, Some(run)) => format!(
-            "the integration failed: the validation command `{}` exited {}",
-            run.command, run.exit_code
+            "the integration failed: the validation command `{}` {}",
+            run.command,
+            how_it_ended(run)
         ),
         (None, None) => format!("the Bundle is {}, and no reason is recorded", bundle.status),
     };
@@ -64,8 +65,9 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// The worktree of the current attempt of `work`, on the tip of its Plan's
     /// branch, whatever the target has checked out.
     ///
-    /// The git lock is held from reading the branch until the worktree exists.
-    /// It is not held afterwards, so never across a model call.
+    /// The git lock is held from reading the branch until the worktree exists,
+    /// also when this future is dropped in between: then git still runs. It is not
+    /// held afterwards, so never across a model call.
     #[instrument(name = "daemon.start_attempt", level = "debug", skip_all, fields(work_id = %work.id, attempt = work.attempt_count))]
     pub(super) async fn start_attempt(&self, work: &Work) -> Result<Worktree, String> {
         let plan = self
@@ -77,13 +79,14 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         let target = self.target.clone();
         let (work_id, attempt) = (work.id.clone(), work.attempt_count);
 
-        let _git = self.git_lock.lock().await;
+        let git = Arc::clone(&self.git_lock).lock_owned().await;
         let branch = branch_of(&plan, &self.target, &self.integrator_config)
             .await
             .map_err(|e| format!("the branch of the Plan is not known: {e}"))?;
         // `HEAD` is what an old Plan gets on a target without a branch.
         let start = if branch == "HEAD" { branch.clone() } else { format!("refs/heads/{branch}") };
         tokio::task::spawn_blocking(move || {
+            let _git = git;
             let sha = worktree::resolve_sha(&target, &start)
                 .map_err(|e| format!("the branch {branch} of the Plan could not be read: {e}"))?;
             let root = target.join(".loopr").join("worktrees");
@@ -381,22 +384,31 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
 
     /// Finish what a crash left between the end of a Bundle and the write of its
     /// Work. At the start of the daemon and in the Director's sweep. A second run
-    /// finds nothing to do.
+    /// finds nothing to do, and one that comes late changes nothing.
     #[instrument(name = "daemon.repair_work_in_review", level = "debug", skip_all, fields(work_id = %work_id))]
     pub(crate) async fn repair_work_in_review(self: &Arc<Self>, work_id: &WorkId) {
         // Read before the records: a task that is gone has written its Work.
         let live = self.live_bundles();
         let read = async {
-            let bundles = self.store.bundles().list_by_work_id(work_id).await?;
-            Ok::<_, StoreError>((self.store.works().get(work_id).await?, bundles))
+            // The Work first: see `finish_ended_attempt`.
+            let work = self.store.works().get(work_id).await?;
+            Ok::<_, StoreError>((work, self.store.bundles().list_by_work_id(work_id).await?))
         };
-        let (mut work, bundles) = match read.await {
+        let (work, bundles) = match read.await {
             Ok(read) => read,
             Err(e) => {
                 warn!(error = %e, "a Work in review could not be read; the next sweep tries again");
                 return;
             }
         };
+        self.finish_ended_attempt(work, bundles, &live).await;
+    }
+
+    /// `work` has to be read before `bundles`. Every write below, also the one
+    /// that settles the open Bundles, names the version of `work`. A new attempt
+    /// changes the Work before it can add a Bundle, so either `bundles` holds
+    /// everything of this attempt, or `work` is stale and nothing is written.
+    async fn finish_ended_attempt(self: &Arc<Self>, mut work: Work, bundles: Vec<Bundle>, live: &[BundleId]) {
         let Some(bundle) = newest_bundle(bundles).filter(|b| !live.contains(&b.id)) else {
             return;
         };

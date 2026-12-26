@@ -723,51 +723,93 @@ async fn dirty_working_tree_refused_in_per_plan_mode() {
     store.close().await.unwrap();
 }
 
+/// A new source file of the operator, beside a build artifact. Nobody can tell
+/// which of the two the operator still needs, so both stay.
 #[tokio::test]
-async fn dirty_tree_from_target_build_artifact_tolerated_in_per_plan_mode() {
-    // Link 5 (docs/design/2026-07-12-failure-paths-recovery-chain.md):
-    // the target's own `cargo` build/validation leaves an untracked
-    // Cargo.lock (+ target/) in the main tree. In per-Plan-branch mode
-    // (integration_branch = true, the default) that is disposable build
-    // output, not operator work - the post-merge clean_fd already treats
-    // it that way (lib.rs:563). The pre-guard clean_fd (lib.rs, before
-    // the dirty-tree guard) must dispose of it BEFORE the guard runs, so
-    // integrate reaches Ok(Tick) instead of refusing.
-    //
-    // Break-to-prove: against the pre-fix code (no pre-guard clean_fd
-    // gated on integration_branch), this returns Err(DirtyWorkingTree)
-    // instead of Ok(Tick).
+async fn untracked_files_of_the_operator_are_refused_and_survive() {
     let plan = Plan::new("ship".to_string());
     let (_dir, store, repo, _base) = setup(&plan).await;
     store.plans().create(plan.clone()).await.unwrap();
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
-
     let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head, vec!["feat.rs".to_string()]).await;
 
-    // Seed the main tree (currently checked out on `main`, mirroring the
-    // live e2e's `cd <main-tree> && cargo test`) with untracked build
-    // artifacts left behind by a build that ran against the target.
-    std::fs::write(repo.join("Cargo.lock"), b"# untracked build artifact\n").unwrap();
-    let target_dir = repo.join("target");
-    std::fs::create_dir_all(&target_dir).unwrap();
-    std::fs::write(target_dir.join("debug.bin"), b"build output\n").unwrap();
+    // On `main`, and on the Plan's branch, where the integrator leaves the target.
+    for checked_out in ["main".to_string(), format!("loopr/plan-{}", plan.id)] {
+        git(&repo, &["checkout", "-q", &checked_out]);
+        std::fs::write(repo.join("idea.rs"), "// not committed yet\n").unwrap();
+        std::fs::write(repo.join("Cargo.lock"), "# from a build\n").unwrap();
 
-    let deps = deps_for(&store, &repo); // IntegratorConfig::default() -> integration_branch = true
-    let tick = integrate(std::slice::from_ref(&bundle), &plan, &deps)
+        let result = integrate(std::slice::from_ref(&bundle), &plan, &deps_for(&store, &repo)).await;
+
+        assert!(
+            matches!(result, Err(IntegrationError::DirtyWorkingTree { .. })),
+            "{result:?}"
+        );
+        let idea = std::fs::read_to_string(repo.join("idea.rs")).unwrap();
+        assert_eq!(idea, "// not committed yet\n", "on {checked_out}");
+        assert!(repo.join("Cargo.lock").exists());
+    }
+    let unchanged = store.bundles().get(&bundle.id).await.unwrap();
+    assert_eq!(unchanged.status, BundleStatus::Accepted);
+
+    // The operator puts them away, and the same Bundle goes in.
+    std::fs::remove_file(repo.join("idea.rs")).unwrap();
+    std::fs::remove_file(repo.join("Cargo.lock")).unwrap();
+    integrate(std::slice::from_ref(&bundle), &plan, &deps_for(&store, &repo))
         .await
-        .expect("expected Ok(Tick): a target build artifact must not trip the dirty-tree guard");
+        .unwrap();
+}
 
-    assert_eq!(tick.bundles, vec![bundle.id.clone()]);
+/// The first run is cut off in the middle of its validation, as when the daemon
+/// is killed. What it wrote must not stop the next run, and a file that the
+/// operator added since then must not get lost.
+#[tokio::test]
+async fn what_a_cut_off_validation_left_is_moved_out_of_the_way() {
+    let plan = Plan::new("ship".to_string());
+    let (_dir, store, repo, _base) = setup(&plan).await;
+    store.plans().create(plan.clone()).await.unwrap();
+    let work = sample_work(&plan);
+    store.works().create(work.clone()).await.unwrap();
+    let branch = format!("loopr/wk-{}-1", work.id);
+    let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
+    let bundle = persist_accepted_bundle(&store, &work, &branch, &head, vec!["feat.rs".to_string()]).await;
+    let deps = |command: &str| {
+        let mut deps = deps_for(&store, &repo);
+        deps.config.validation_commands = vec![command.to_string()];
+        deps
+    };
 
-    // .loopr/taskstore truth survives the pre-guard clean (it excludes
-    // .loopr/ by pathspec, same as the post-merge clean_fd).
-    let final_bundle = store.bundles().get(&bundle.id).await.unwrap();
-    assert_eq!(final_bundle.status, BundleStatus::Merged);
+    let blocking = deps("mkdir -p out/deep && echo built > out/deep/app && sleep 60");
+    let bundles = std::slice::from_ref(&bundle);
+    let cut_off = async {
+        while !repo.join("out/deep/app").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        result = integrate(bundles, &plan, &blocking) => panic!("the validation blocks: {result:?}"),
+        _ = cut_off => {}
+    }
+    std::fs::write(repo.join("idea.rs"), "// added since\n").unwrap();
 
-    store.close().await.unwrap();
+    let stored = store.bundles().get(&bundle.id).await.unwrap();
+    assert_eq!(stored.status, BundleStatus::Integrating);
+    let clean = "test -z \"$(git status --porcelain -- . ':(exclude).loopr/')\"";
+    integrate(&[stored], &plan, &deps(clean)).await.unwrap();
+
+    assert!(!repo.join("out").exists() && !repo.join("idea.rs").exists());
+    let kept = std::fs::read_dir(repo.join(".loopr/leftovers"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let read = |file: &str| std::fs::read_to_string(kept.join(file)).unwrap();
+    assert_eq!(read("out/deep/app"), "built\n");
+    assert_eq!(read("idea.rs"), "// added since\n");
 }
 
 #[tokio::test]

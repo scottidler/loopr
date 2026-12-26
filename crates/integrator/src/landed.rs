@@ -8,6 +8,7 @@ use domain::{Bundle, CheckRun, Plan, Role, Tick, own_plan_branch};
 use store::{BundleUpdateSink, CheckRunSink};
 use tracing::{info, instrument};
 
+use crate::validation::NO_EXIT_CODE;
 use crate::{IntegrationError, IntegratorConfig, IntegratorDeps, TickSink, WorkLookup, commit, git};
 
 /// The branch that the Works of `plan` start from and are merged into. A Plan
@@ -69,14 +70,14 @@ pub enum Validation {
     Red {
         command: String,
     },
-    /// This command has no run.
+    /// The newest run of this command did not finish, or there is none.
     Unknown {
         command: String,
     },
 }
 
 /// Read the validation of a Bundle from its `check_runs`. The newest run of a
-/// command counts. A merge that failed its validation is rolled back, so a green
+/// command counts, also when it did not finish. A merge that failed its validation is rolled back, so a green
 /// run is never about an earlier merge.
 pub fn validation_of(check_runs: &[CheckRun], commands: &[String]) -> Validation {
     for command in commands {
@@ -86,6 +87,11 @@ pub fn validation_of(check_runs: &[CheckRun], commands: &[String]) -> Validation
             .max_by_key(|r| r.created_at);
         match newest {
             Some(run) if run.passed() => {}
+            Some(run) if run.exit_code == NO_EXIT_CODE => {
+                return Validation::Unknown {
+                    command: command.clone(),
+                };
+            }
             Some(_) => {
                 return Validation::Red {
                     command: command.clone(),
@@ -99,6 +105,14 @@ pub fn validation_of(check_runs: &[CheckRun], commands: &[String]) -> Validation
         }
     }
     Validation::Green
+}
+
+/// "exited 2", or that a validation run has no exit code.
+pub fn how_it_ended(run: &CheckRun) -> String {
+    match run.exit_code {
+        NO_EXIT_CODE => "did not finish".to_string(),
+        code => format!("exited {code}"),
+    }
 }
 
 /// Finish the integration of a Bundle that landed and is green: write its Tick

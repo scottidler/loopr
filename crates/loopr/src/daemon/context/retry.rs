@@ -170,9 +170,9 @@ fn integration_feedback(bundle: &Bundle, check_runs: &[CheckRun]) -> String {
         .max_by_key(|c| c.created_at);
     if let Some(run) = failed {
         return format!(
-            "Integration failed: after the merge, the validation command `{}` exited {}. Its output ended with:\n{}",
+            "Integration failed: after the merge, the validation command `{}` {}. Its output ended with:\n{}",
             run.command,
-            run.exit_code,
+            integrator::how_it_ended(run),
             indent(tail(&run.output_excerpt, VALIDATION_TAIL_BYTES)),
         );
     }

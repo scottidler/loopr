@@ -186,7 +186,7 @@ TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 TARGET_BASE="/tmp/loopr/e2e/${E2E_TARGET}"
 RUN_DIR="${TARGET_BASE}/${TIMESTAMP}"
 LATEST_LINK="${TARGET_BASE}/latest"
-# Outside RUN_DIR: the integrator's rollback runs `git clean -fd` in the target.
+# Outside RUN_DIR: the integrator refuses a target with untracked files.
 MONITOR_DIR="${TARGET_BASE}/monitor/${TIMESTAMP}"
 
 ###############################################################################

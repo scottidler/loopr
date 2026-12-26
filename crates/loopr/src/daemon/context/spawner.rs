@@ -368,8 +368,8 @@ where
 
     // ---------- Phase 2 stuck-state recovery surface ----------
 
-    /// Re-spawn a Reviewer task for a Bundle stuck at `Triaged`. The
-    /// reconcile sweep fires this after detecting Triaged-no-live-Reviewer
+    /// Re-spawn a Reviewer task for a Bundle stuck at `Proposed` or
+    /// `Triaged`. The reconcile sweep fires this when no Reviewer is live
     /// past the grace window. Re-running the Reviewer on Reviewed (or
     /// later) Bundles would redo work, so we filter explicitly.
     fn spawn_reviewer(&self, bundle_id: BundleId) {
@@ -401,10 +401,9 @@ where
                         return;
                     }
                 };
-                // Triaged-only: re-running on Reviewed/Accepted/Integrating/
-                // Merged would be wasted work or a contract violation.
-                // Proposed is also valid here because spawn_reviewer_for_bundle
-                // handles the Proposed -> Triaged triage step itself.
+                // Re-running on Reviewed/Accepted/Integrating/Merged would be
+                // wasted work or a contract violation.
+                // spawn_reviewer_for_bundle does the Proposed -> Triaged step.
                 if !matches!(bundle.status, BundleStatus::Proposed | BundleStatus::Triaged) {
                     debug!(
                         bundle_id = %bundle_id,

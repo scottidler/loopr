@@ -229,12 +229,16 @@ impl Left {
     }
 
     /// The run of `true` after the merge.
-    fn with_validation(mut self, exit_code: i32) -> Self {
+    fn with_validation(self, exit_code: i32) -> Self {
+        self.with_run_of("true", exit_code)
+    }
+
+    fn with_run_of(mut self, command: &str, exit_code: i32) -> Self {
         let bundle = &self.bundles[0];
         self.runs.push(CheckRun::new(
             bundle.id.clone(),
             bundle.work_id.clone(),
-            "true".to_string(),
+            command.to_string(),
             exit_code,
             String::new(),
             String::new(),
@@ -610,6 +614,35 @@ async fn a_landed_bundle_that_is_red_or_unknown_stalls_the_plan() {
     }
 }
 
+/// The daemon went away after a green validation and before the Bundle was
+/// `Merged`. The next start validates the merge again, and this time the command
+/// cannot finish. The old result says nothing about that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_validation_that_could_not_run_outweighs_an_older_green_one() {
+    let left = Left::new(WorkStatus::InReview, 1)
+        .with_bundle(BundleStatus::Integrating)
+        .with_run_of("sleep 60", 0);
+    let merge = left.merge();
+    let daemon = left
+        .serve(&Model::default(), |config| {
+            config.integrator.validation_commands = vec!["sleep 60".to_string()];
+            config.integrator.validation_timeout_secs = 1;
+        })
+        .await;
+    wait_until("the integration has ended", async || {
+        daemon.plan().await.status != PlanStatus::Active
+    })
+    .await;
+    let plan = daemon.plan().await;
+    assert_eq!(plan.status, PlanStatus::Stalled);
+    let reason = plan.stalled_reason.unwrap();
+    assert!(reason.contains(&merge), "{reason}");
+    assert!(reason.contains("its validation `sleep 60` has no result"), "{reason}");
+    assert_eq!(daemon.work().await.status, WorkStatus::InReview);
+    assert_eq!(daemon.bundles().await[0].status, BundleStatus::Integrating);
+    daemon.stop().await;
+}
+
 /// The operator gave the Work up while its merge landed. The Plan stalls over it
 /// once, and not again after the revival.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -730,6 +763,22 @@ async fn an_attempt_that_is_stopped_settles_the_bundle_it_had_saved() {
     }
 }
 
+/// The Reviewer could not save its first write and went away. No other Reviewer
+/// is there, so the sweep has to start one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_orphaned_proposed_bundle_is_reviewed() {
+    let mut left = Left::new(WorkStatus::InReview, 1).with_bundle(BundleStatus::Proposed);
+    // Saved below: the start of the daemon would order the review itself.
+    let bundle = left.bundles.remove(0);
+    let daemon = left.serve(&Model::default(), sweep_at_once).await;
+    daemon.ctx.store.bundles().create(bundle).await.unwrap();
+    // It gets its review. This Bundle has no run to show, so it is a rejection.
+    let work = daemon.is(WorkStatus::Blocked).await;
+    assert_eq!(work.failure_reason, Some(FailureReason::ReviewerRejection));
+    assert_eq!(daemon.bundles().await[0].status, BundleStatus::Rejected);
+    daemon.stop().await;
+}
+
 /// The first try merges and cannot save its validation run. A second try with
 /// the Bundle as it was before would find it stale for ever.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -778,21 +827,53 @@ async fn a_work_starts_from_the_branch_of_its_plan() {
     }
 }
 
+/// A `post-checkout` hook that waits inside `git worktree add`, for at most two
+/// seconds.
+struct Hook {
+    path: PathBuf,
+    inside: PathBuf,
+    go_on: PathBuf,
+}
+
+impl Hook {
+    fn of(left: &Left) -> Self {
+        let path = left.repo().join(".git/hooks/post-checkout");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let signals = left.repo().join(".loopr");
+        std::fs::create_dir_all(&signals).unwrap();
+        let (inside, go_on) = (signals.join("inside"), signals.join("go-on"));
+        Self { path, inside, go_on }
+    }
+
+    fn install(&self) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = format!(
+            "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 200 ]; do sleep 0.01; i=$((i+1)); done\n",
+            self.inside.display(),
+            self.go_on.display()
+        );
+        std::fs::write(&self.path, script).unwrap();
+        std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    async fn is_reached(&self) {
+        wait_until("git makes the worktree", async || self.inside.exists()).await;
+    }
+
+    fn release(&self) {
+        std::fs::write(&self.go_on, "").unwrap();
+    }
+}
+
 /// The lock is held from reading the branch until the worktree exists, and not
 /// while the model is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_start_of_a_work_holds_the_git_lock_until_the_worktree_exists() {
-    use std::os::unix::fs::PermissionsExt;
-
     let model = Model::default();
     let left = Left::new(WorkStatus::Blocked, 0);
     let branch = left.branch.clone();
-    // It runs inside `git worktree add`, for at most two seconds.
-    let hook = left.repo().join(".git/hooks/post-checkout");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    let signals = left.repo().join(".loopr");
-    std::fs::create_dir_all(&signals).unwrap();
-    let (inside, go_on) = (signals.join("inside"), signals.join("go-on"));
+    let hook = Hook::of(&left);
     let daemon = left.serve(&model, |_| {}).await;
     let git_lock = Arc::clone(&daemon.ctx.git_lock);
 
@@ -802,23 +883,43 @@ async fn the_start_of_a_work_holds_the_git_lock_until_the_worktree_exists() {
     // Time for an attempt that does not wait to read the branch.
     tokio::time::sleep(Duration::from_millis(100)).await;
     commit_on(daemon.repo(), &branch, "merged-meanwhile.txt");
-    let script = format!(
-        "#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 200 ]; do sleep 0.01; i=$((i+1)); done\n",
-        inside.display(),
-        go_on.display()
-    );
-    std::fs::write(&hook, script).unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hook.install();
     drop(integrating);
 
-    wait_until("git makes the worktree", async || inside.exists()).await;
+    hook.is_reached().await;
     assert!(git_lock.try_lock().is_err(), "a merge could come in between");
-    std::fs::write(&go_on, "").unwrap();
+    hook.release();
     wait_until("the attempt asks the model", async || model.worktrees().len() == 1).await;
     assert!(git_lock.try_lock().is_ok(), "held across a model call");
     assert!(model.worktrees()[0].join("merged-meanwhile.txt").exists());
     model.order(Does::Fail);
     daemon.is(WorkStatus::Blocked).await;
+    daemon.stop().await;
+}
+
+/// An abort ends the task that waits for the worktree, and not git itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_abort_while_the_worktree_is_made_does_not_free_the_git_lock() {
+    let left = Left::new(WorkStatus::Blocked, 0);
+    let hook = Hook::of(&left);
+    let daemon = left.serve(&Model::default(), |_| {}).await;
+    hook.install();
+    daemon.override_work("ready").await;
+    hook.is_reached().await;
+
+    daemon.override_work("blocked").await;
+    wait_until("the task is gone", async || {
+        let mut tasks = daemon.ctx.implementer_tasks.lock().await;
+        while tasks.try_join_next().is_some() {}
+        tasks.is_empty()
+    })
+    .await;
+    assert!(
+        daemon.ctx.git_lock.try_lock().is_err(),
+        "git still writes, and a merge could start"
+    );
+    hook.release();
+    wait_until("git has ended", async || daemon.ctx.git_lock.try_lock().is_ok()).await;
     daemon.stop().await;
 }
 

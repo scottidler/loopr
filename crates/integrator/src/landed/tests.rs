@@ -228,6 +228,11 @@ fn validation_reads_the_newest_run_of_every_command() {
 
     assert_eq!(of(&runs(0, Role::Integrator)), Validation::Green);
     assert_eq!(of(&runs(1, Role::Integrator)), Validation::Red { command: command() });
+    // It timed out after an earlier green run.
+    assert_eq!(
+        of(&runs(NO_EXIT_CODE, Role::Integrator)),
+        Validation::Unknown { command: command() }
+    );
     // The Reviewer's runs are not about the merge.
     assert_eq!(of(&runs(1, Role::Reviewer)), Validation::Green);
     assert_eq!(

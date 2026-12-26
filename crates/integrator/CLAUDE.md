@@ -7,7 +7,8 @@ Deterministic, non-LLM merge-publish. Accepted Bundles into Tick.
 - `fn integrate(bundles: &[Bundle], plan: &Plan, deps: &IntegratorDeps<...>) -> Result<Tick, IntegrationError>`
 - Sequential git merge of bundle branches into the integration branch (`branch_of`: `Plan.branch`, for an older Plan `loopr/plan-<plan-id>` or, without an integration branch, the one that is checked out)
 - Refusing a Bundle that is not from the current attempt of its Work (`NotCurrentAttempt`), under `git_lock`, before anything is written
-- What is left of an integration that did not finish (`landed.rs`): `find_landed` asks git whether the merge is on the branch, `validation_of` reads the stored runs, `adopt` writes the Tick and `Merged`. `loopr` decides which of them to use.
+- What is left of an integration that did not finish (`landed.rs`): `find_landed` asks git whether the merge is on the branch, `validation_of` reads the stored runs (a command that timed out or did not start is stored too, without an exit code), `adopt` writes the Tick and `Merged`. `loopr` decides which of them to use.
+- The untracked files of a validation (`leftovers.rs`). Only what appeared while the commands ran is removed. What a validation left that was cut off is moved to `.loopr/leftovers/`, and only when the commit that it validated is still checked out. Any other untracked file is the operator's, and the target is refused.
 - Conflict detection and classification (structural vs retryable) using `bundle.paths`
 - Tick record creation, SHA capture, and persistence via `store::TicksStore` (including `DuplicateTick` short-circuit on crash-recovery)
 - Crash-recovery idempotency: Bundles in `Integrating` are a re-entry point; `git merge-base --is-ancestor` with the second parent of the merge (`landed::merge_of`) distinguishes "merge already landed" from "merge never landed"

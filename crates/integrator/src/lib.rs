@@ -13,6 +13,7 @@ mod config;
 mod error;
 mod git;
 mod landed;
+mod leftovers;
 mod validation;
 
 use std::path::PathBuf;
@@ -21,14 +22,12 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::{debug, info, instrument, warn};
 
-use domain::{
-    Bundle, BundleId, BundleStatus, CheckRun, Plan, Role, TargetKind, Tick, TickId, Work, WorkId, own_plan_branch,
-};
+use domain::{Bundle, BundleId, BundleStatus, CheckRun, Plan, Role, TargetKind, Tick, TickId, Work, WorkId};
 use store::{BundleUpdateSink, CheckRunSink, StoreError};
 
 pub use config::IntegratorConfig;
 pub use error::IntegrationError;
-pub use landed::{Landed, Validation, adopt, branch_of, find_landed, validation_of};
+pub use landed::{Landed, Validation, adopt, branch_of, find_landed, how_it_ended, validation_of};
 
 use crate::classify::{ConflictKind, classify_conflict, is_merge_conflict};
 
@@ -260,22 +259,9 @@ where
         git::merge_abort(&deps.target, deps.config.git_timeout).await;
     }
 
-    // Link 5 pre-guard clean (per-Plan-branch mode only): a target repo's
-    // own `cargo` build/validation leaves untracked build artifacts
-    // (`Cargo.lock`, `target/`) that never came from the operator, and
-    // the guard below would otherwise refuse to integrate on account of
-    // them. `clean_fd` already excludes `.loopr/` and already runs on the
-    // SUCCESS path post-merge (`:563`, below) in per-Plan-branch mode -
-    // this is the identical "untracked-non-`.loopr` is disposable"
-    // assumption, just applied one step earlier so the guard evaluates
-    // the cleaned tree instead of tripping on artifacts the same mode
-    // would delete anyway a few phases later. Gated to the Plan's own
-    // branch: in the no-branch override the target
-    // main tree may legitimately hold operator untracked work, so the
-    // guard must stay strict there (fail-closed).
-    if integ_branch == own_plan_branch(&plan.id) {
-        git::clean_fd(&deps.target, deps.config.git_timeout).await;
-    }
+    // What a validation left that was cut off. Every other untracked file is
+    // the operator's, and the guard below refuses the target for it.
+    leftovers::recover(&deps.target, &integ_branch, deps.config.git_timeout).await?;
 
     // Dirty-tree guard (unconditional, both modes): refuse to integrate
     // onto a dirty working tree. The per-Plan-branch path was previously
@@ -482,23 +468,21 @@ where
         validation_commands = deps.config.validation_commands.len(),
         "integrator: phase begin"
     );
-    let validation_outcome = if deps.config.validation_commands.is_empty() {
-        Ok(Vec::new())
-    } else {
-        validation::run_validation(
-            &deps.config.validation_commands,
-            deps.config.validation_timeout,
-            &deps.target,
-        )
-        .await
-    };
+    let git_timeout = deps.config.git_timeout;
+    let before = leftovers::begin(&deps.target, &integ_branch, git_timeout).await?;
+    let validation_outcome = validation::run_validation(
+        &deps.config.validation_commands,
+        deps.config.validation_timeout,
+        &deps.target,
+    )
+    .await;
     let (command_outcomes, validation_err) = match validation_outcome {
         Ok(outcomes) => (outcomes, None),
         Err(validation::ValidationFailure { error, outcomes }) => (outcomes, Some(error)),
     };
 
-    // Phase 12: persist a CheckRun per executed command, success and
-    // failure alike ("every Tick carries executed proof" must be
+    // Phase 12: persist a CheckRun per command that was started, whether it
+    // passed, failed or did not finish ("every Tick carries executed proof" must be
     // literally true). First-gate single-Bundle invariant
     // (`allow_multi_bundle = false`, enforced in preflight_shape) means
     // there is exactly one Bundle/Work to anchor this integration-level
@@ -540,7 +524,7 @@ where
             .iter()
             .all(|(_, o)| matches!(o, MergeOutcome::AdoptedExisting { .. }));
         if all_adopted {
-            git::clean_fd(&deps.target, deps.config.git_timeout).await;
+            leftovers::clean(&deps.target, &before, git_timeout).await;
             return Err(IntegrationError::ValidationFailedAfterAdopt {
                 command: val_err.command,
                 exit_code: val_err.exit_code,
@@ -551,7 +535,7 @@ where
         // At least one fresh NewMerge: roll back to pre_merge (which
         // precedes this call's merges) and fail the Bundles terminally.
         git::reset_hard(&deps.target, &pre_merge, deps.config.git_timeout).await?;
-        git::clean_fd(&deps.target, deps.config.git_timeout).await;
+        leftovers::clean(&deps.target, &before, git_timeout).await;
         return fail_all_without_reset(
             &bundle_states,
             deps,
@@ -564,15 +548,9 @@ where
         .await;
     }
 
-    // Validation passed (or was skipped). Remove any untracked build
-    // artifacts validation produced so the operator-visible tree stays
-    // clean on the SUCCESS path too (previously clean_fd ran only on
-    // failure, leaving build output behind on every successful Tick).
-    // clean_fd excludes `.loopr/` by pathspec — `.loopr/taskstore/` is
-    // untracked, not ignored, so an unscoped clean would delete the
-    // Store's truth files. The entry-time dirty-tree guard guarantees
-    // anything untracked here was produced by this integrate.
-    git::clean_fd(&deps.target, deps.config.git_timeout).await;
+    // Validation passed (or was skipped). The operator-visible tree stays clean
+    // on the SUCCESS path too.
+    leftovers::clean(&deps.target, &before, git_timeout).await;
 
     let sha = git::rev_parse_head(&deps.target, deps.config.git_timeout).await?;
 
