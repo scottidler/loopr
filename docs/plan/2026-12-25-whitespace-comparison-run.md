@@ -304,6 +304,14 @@ What was built: one attempt of the first Work, which the reviewer rejected. A se
 
 No tool call fetched or read the solution. The audit, the hidden tests and the deliberate breaks were not run.
 
+### Setup of the fourth run
+
+Written before the launch. Scott ordered it: "do the paid whitespace run". It is the first run of the tool loop (`docs/plan/2026-12-25-bring-the-tool-loop-forward.md`).
+
+- Same goal, base, key, configuration, jail and decision rules. The checksums above still match.
+- loopr is a release build of the branch, `v0.7.24-158-g399de2bb`. It is not installed: it lies in the run directory and comes first on the path inside the jail. So `jail.sh` is started directly, with the command of `launch.sh` plus that path.
+- Both caps stay at $18. The ledger now has list prices, so $18 buys more than in run 3.
+
 ## Acceptance Criteria
 
 - [ ] The answer key separates the stages: of the 14 tests, 10, 7, 12 and 14 pass, and of the 5 probes, 5, 1, 4 and 5, on base, built, audited and merged.
