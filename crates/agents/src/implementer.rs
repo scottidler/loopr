@@ -22,6 +22,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use tokio::process::Command;
+use tools::env::scrubbed;
 use tracing::{debug, info, instrument, warn};
 
 use context::{ContextBuilder, StateSummary};
@@ -743,7 +744,7 @@ where
 
 #[instrument(level = "trace", skip_all, fields(path = %path.display()), err)]
 async fn rev_parse_head(path: &Path) -> Result<String, DispatchError> {
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(path)
         .args(["rev-parse", "HEAD"])
@@ -761,7 +762,7 @@ async fn rev_parse_head(path: &Path) -> Result<String, DispatchError> {
 #[instrument(level = "trace", skip_all, fields(path = %path.display(), base_sha = sha), err)]
 async fn compute_loc_changed(path: &Path, sha: &str) -> Result<u32, DispatchError> {
     let spec = format!("{sha}..HEAD");
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(path)
         .args(["diff", "--numstat", &spec])
@@ -794,7 +795,12 @@ fn parse_numstat(s: &str) -> u32 {
 
 #[instrument(level = "trace", skip_all, fields(path = %path.display(), git_args = ?args), err)]
 async fn run_git(path: &Path, args: &[&str]) -> Result<(), DispatchError> {
-    let output = Command::new("git").arg("-C").arg(path).args(args).output().await?;
+    let output = scrubbed(Command::new("git"))
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .output()
+        .await?;
     if !output.status.success() {
         return Err(DispatchError::Git(format!(
             "git {:?} failed: {}",

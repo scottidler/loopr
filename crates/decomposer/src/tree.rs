@@ -25,6 +25,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use tools::env::scrubbed;
+
 use crate::error::DecomposerError;
 
 #[cfg(test)]
@@ -91,7 +93,7 @@ pub(crate) fn collect_workspace_tree(target: &Path) -> Result<String, Decomposer
 ///
 /// Callers fall through to the `std::fs` walk on any `Err`.
 fn collect_via_git(target: &Path) -> Result<Vec<String>, String> {
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
         .current_dir(target)
         .output()

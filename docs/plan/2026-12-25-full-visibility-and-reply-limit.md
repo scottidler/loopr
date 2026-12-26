@@ -358,6 +358,7 @@ Approved by author: one paid `whitespace` run, driver stop at $18 of recorded co
 - 2026-12-25 (Claude, panel): running the complete actions of a cut-off reply stays. The Staff Engineer called it a blocker, because an example array in prose could run. `parse_actions` already takes the first array that decodes in a complete reply, so the new rule adds no new exposure. The Architect found it safe.
 - 2026-12-25 (Claude, panel): trace lines are written synchronously. The Staff Engineer wanted a blocking pool, as in `CostSink`. `events.log` is written on the same threads today, and an aborted task must not lose the line.
 - 2026-12-25 (Claude, panel): not taken: the bytes of a body that breaks off mid-read (status and error are recorded), a call id shared with `costs.jsonl`, and a rollback procedure for a tool with one user.
+- 2026-12-25 (Claude, audit): the implementation audit found three defects, fixed under Phase 6. `git` started with the daemon's environment, so a hook of the target could put the API key into errors, the trace, the Work and the next prompt. Now `tools::env::scrubbed` strips every subprocess, and `llm.api-key-env` is registered there whatever its name is. The files of loopr's own `taskstore sync` hook no longer count as the agent's. An undone carry stays undone when the last commit fails.
 
 ## Alternatives Considered
 

@@ -32,16 +32,14 @@ fn cap_head_tail_keeps_head_and_tail_when_oversized() {
 #[tokio::test]
 async fn empty_commands_succeeds() {
     let dir = temp_dir();
-    let outcomes = run_validation(&[], Duration::from_secs(5), dir.path(), &[])
-        .await
-        .unwrap();
+    let outcomes = run_validation(&[], Duration::from_secs(5), dir.path()).await.unwrap();
     assert!(outcomes.is_empty());
 }
 
 #[tokio::test]
 async fn passing_command_succeeds() {
     let dir = temp_dir();
-    let outcomes = run_validation(&["true".to_string()], Duration::from_secs(5), dir.path(), &[])
+    let outcomes = run_validation(&["true".to_string()], Duration::from_secs(5), dir.path())
         .await
         .unwrap();
     assert_eq!(outcomes.len(), 1);
@@ -55,7 +53,7 @@ async fn passing_command_succeeds() {
 #[tokio::test]
 async fn failing_command_returns_error() {
     let dir = temp_dir();
-    let failure = run_validation(&["false".to_string()], Duration::from_secs(5), dir.path(), &[])
+    let failure = run_validation(&["false".to_string()], Duration::from_secs(5), dir.path())
         .await
         .unwrap_err();
     assert_eq!(failure.error.command, "false");
@@ -73,7 +71,6 @@ async fn failing_command_captures_output() {
         &["echo 'hello failure' && exit 1".to_string()],
         Duration::from_secs(5),
         dir.path(),
-        &[],
     )
     .await
     .unwrap_err();
@@ -93,7 +90,7 @@ async fn failing_command_captures_output() {
 #[tokio::test]
 async fn timeout_returns_error_with_no_exit_code() {
     let dir = temp_dir();
-    let failure = run_validation(&["sleep 60".to_string()], Duration::from_millis(200), dir.path(), &[])
+    let failure = run_validation(&["sleep 60".to_string()], Duration::from_millis(200), dir.path())
         .await
         .unwrap_err();
     assert_eq!(failure.error.command, "sleep 60");
@@ -116,7 +113,6 @@ async fn first_failure_stops_sequence() {
         &["false".to_string(), "echo 'should not run'".to_string()],
         Duration::from_secs(5),
         dir.path(),
-        &[],
     )
     .await
     .unwrap_err();
@@ -131,7 +127,6 @@ async fn multiple_passing_commands_all_run() {
         &["true".to_string(), "true".to_string(), "true".to_string()],
         Duration::from_secs(5),
         dir.path(),
-        &[],
     )
     .await
     .unwrap();
@@ -145,7 +140,6 @@ async fn second_command_failure_preserves_first_commands_outcome() {
         &["true".to_string(), "false".to_string()],
         Duration::from_secs(5),
         dir.path(),
-        &[],
     )
     .await
     .unwrap_err();

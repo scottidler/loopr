@@ -70,3 +70,21 @@ fn suffix_requires_underscore_boundary() {
 fn empty_string_is_not_denied() {
     assert!(!is_denied(""));
 }
+
+/// `None` as the value means that the child does not get the variable.
+#[test]
+fn scrubbed_strips_both_kinds_of_command_and_keeps_what_was_set() {
+    assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+    register_secret("CARGO_PKG_NAME");
+    let mut std = std::process::Command::new("git");
+    std.env("LC_ALL", "C");
+    let mut tokio = tokio::process::Command::new("git");
+    tokio.env("LC_ALL", "C");
+    let (std, tokio) = (scrubbed(std), scrubbed(tokio));
+    for cmd in [&std, tokio.as_std()] {
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.contains(&("CARGO_PKG_NAME".as_ref(), None)), "{envs:?}");
+        assert!(envs.contains(&("LC_ALL".as_ref(), Some("C".as_ref()))), "{envs:?}");
+        assert!(!envs.iter().any(|(name, _)| *name == "PATH"), "{envs:?}");
+    }
+}

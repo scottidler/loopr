@@ -21,7 +21,11 @@
 //!
 //! Denylists are never complete. A new provider's unanticipated env shape
 //! can leak; defense-in-depth is that the daemon's env shouldn't hold
-//! arbitrary-provider secrets anyway.
+//! arbitrary-provider secrets anyway. The one name that loopr does know, the
+//! configured variable of the API key, is added with `register_secret`.
+
+use std::collections::BTreeSet;
+use std::sync::{PoisonError, RwLock};
 
 /// Provider-prefix denylist. Match is `var.starts_with("X_")` with the
 /// underscore included — not a bare-prefix substring — so `LOOPRA_FOO`
@@ -42,41 +46,62 @@ const DENY_PREFIXES: &[&str] = &[
 /// leading underscore included so `FOOAUTH` does not match `_AUTH`.
 const DENY_SUFFIXES: &[&str] = &["_API_KEY", "_SECRET", "_TOKEN", "_PASSWORD", "_CREDENTIALS", "_AUTH"];
 
-/// True when a subprocess must not get the variable `var_name`. Whoever starts
-/// target commands without the `LaneRouter` applies this rule itself.
-pub fn is_denied(var_name: &str) -> bool {
-    for p in DENY_PREFIXES {
-        if var_name.starts_with(p) {
-            return true;
-        }
-    }
-    for s in DENY_SUFFIXES {
-        if var_name.ends_with(s) {
-            return true;
-        }
-    }
-    false
+/// Names that `register_secret` added to the denylist.
+static REGISTERED: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
+
+/// Keep the variable `name` from every subprocess started from now on, whatever
+/// its name looks like. For the variable that the configuration names as the
+/// one with the API key.
+pub fn register_secret(name: &str) {
+    let mut names = REGISTERED.write().unwrap_or_else(PoisonError::into_inner);
+    names.insert(name.to_string());
 }
 
-/// Apply the denylist to a pre-built `tokio::process::Command` in place.
+/// True when a subprocess must not get the variable `var_name`.
+fn is_denied(var_name: &str) -> bool {
+    DENY_PREFIXES.iter().any(|p| var_name.starts_with(p))
+        || DENY_SUFFIXES.iter().any(|s| var_name.ends_with(s))
+        || REGISTERED
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(var_name)
+}
+
+/// A command that `scrubbed` can strip.
+pub trait Subprocess {
+    fn std_mut(&mut self) -> &mut std::process::Command;
+}
+
+impl Subprocess for std::process::Command {
+    fn std_mut(&mut self) -> &mut std::process::Command {
+        self
+    }
+}
+
+impl Subprocess for tokio::process::Command {
+    fn std_mut(&mut self) -> &mut std::process::Command {
+        self.as_std_mut()
+    }
+}
+
+/// `cmd` without the denied variables of this process. Every subprocess goes
+/// through here: `git` too, because it runs the target's hooks, and what a hook
+/// prints ends up in errors, in the trace and in prompts.
 ///
 /// The child inherits the parent's full env by default; we can't mutate
 /// the parent. Instead we explicitly `env_remove` every matching var on
 /// the Command. `Command::env_remove` overrides the inheritance — the
 /// child spawns without that var regardless of what the parent has.
 ///
-/// This is applied BEFORE bwrap-wrapping. bwrap itself inherits the
-/// scrubbed env; its inner `sh -c` gets the scrubbed view. No flag on
-/// bwrap alters this — the env is set at `execve`, after bwrap's own
-/// namespace setup.
-pub(crate) fn scrub_command(cmd: &mut tokio::process::Command) {
-    for (k, _) in std::env::vars_os() {
-        if let Some(name) = k.to_str()
-            && is_denied(name)
-        {
-            cmd.env_remove(&k);
+/// `LaneRouter::spawn` applies this AFTER bwrap-wrapping: bwrap inherits the
+/// scrubbed env, and its inner `sh -c` gets the scrubbed view.
+pub fn scrubbed<C: Subprocess>(mut cmd: C) -> C {
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(is_denied) {
+            cmd.std_mut().env_remove(&name);
         }
     }
+    cmd
 }
 
 #[cfg(test)]

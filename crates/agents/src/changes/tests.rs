@@ -218,3 +218,16 @@ async fn trace_files_snapshot_without_a_base_is_an_error() {
     let missing = "0123456789012345678901234567890123456789";
     assert!(Snapshot::take(repo.path(), missing).await.is_err());
 }
+
+#[tokio::test]
+async fn error_of_a_failed_git_does_not_list_the_removed_variables() {
+    // `cargo test` sets it, so no test changes the environment of the others.
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    tools::env::register_secret("CARGO_MANIFEST_DIR");
+    let error = super::output(super::git::git(Path::new("/")).arg("no-such-verb"), Vec::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("no-such-verb"), "{error}");
+    assert!(!error.contains("CARGO_MANIFEST_DIR"), "{error}");
+}

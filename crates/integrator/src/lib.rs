@@ -139,10 +139,6 @@ where
     /// parallel Integrators on different `Store`s (impossible under
     /// single-daemon-per-target) would need separate locks.
     pub git_lock: Arc<Mutex<()>>,
-
-    /// Names of environment variables that the validation commands do not
-    /// get. Their output is stored, so a secret in it would be too.
-    pub removed_env: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -498,7 +494,6 @@ where
             &deps.config.validation_commands,
             deps.config.validation_timeout,
             &deps.target,
-            &deps.removed_env,
         )
         .await
     };

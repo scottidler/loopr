@@ -14,15 +14,15 @@ Deterministic, non-LLM merge-publish. Accepted Bundles into Tick.
 
 ## Out of scope
 
-- **LLM calls of any kind.** This crate is the non-LLM chokepoint of the pipeline. Dependencies: `domain`, `store` — emphatically NOT `llm`, NOT `agents` (which pulls `llm` transitively). The Round 1 Architect flagged this as a contradiction in the previous `runtime`-monolith design; the crate restructure makes the rule mechanically enforceable at the Cargo graph level.
+- **LLM calls of any kind.** This crate is the non-LLM chokepoint of the pipeline. Dependencies: `domain`, `store`, `worktree`, and `tools` for its environment rule only — emphatically NOT `llm`, NOT `agents` (which pulls `llm` transitively). The Round 1 Architect flagged this as a contradiction in the previous `runtime`-monolith design; the crate restructure makes the rule mechanically enforceable at the Cargo graph level.
 - Integration-branch creation (`loopr/plan-<plan-id>`). The daemon (Stage 8 wiring capstone) creates it at Plan-start so the base SHA is deterministic; `integrate` returns `IntegrationError::IntegrationBranchMissing` if the branch is absent.
 - Agent spawning or decisions about retry (`agents`, `loopr`). The driver's retry contract on `Integrating` Bundles is documented as an Invariant in `docs/design/2026-04-22-integrator.md` and must be honored by the Stage 8 wiring capstone.
 - Decomposition (`decomposer`), domain records (`domain`)
 - What to do when integration fails; this crate returns a typed error and the driver decides
 
-## Environment of validation commands
+## Environment of subprocesses
 
-Validation commands run without the variables in `IntegratorDeps::removed_env`, because their output is stored. `loopr` fills the list (`daemon/env.rs`), so this crate needs no dependency on `tools`.
+Validation commands and `git`, which runs the target's hooks, start through `tools::env::scrubbed`, because their output is stored. `tools` has no path to `llm`.
 
 ## Earned later
 

@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use tokio::time::timeout;
+use tools::env::scrubbed;
 use tracing::{debug, instrument, warn};
 
 const OUTPUT_CAP_BYTES: usize = 65536; // 64 KiB
@@ -80,11 +81,10 @@ pub(crate) async fn run_validation(
     commands: &[String],
     cmd_timeout: Duration,
     target: &Path,
-    removed_env: &[String],
 ) -> Result<Vec<CommandOutcome>, ValidationFailure> {
     let mut outcomes = Vec::with_capacity(commands.len());
     for cmd in commands {
-        match run_one(cmd, cmd_timeout, target, removed_env).await {
+        match run_one(cmd, cmd_timeout, target).await {
             RunOneResult::Completed { outcome, error: None } => outcomes.push(outcome),
             RunOneResult::Completed {
                 outcome,
@@ -107,13 +107,10 @@ pub(crate) async fn run_validation(
     skip_all,
     fields(command = cmd, timeout_ms = cmd_timeout.as_millis() as u64, elapsed_ms = tracing::field::Empty),
 )]
-async fn run_one(cmd: &str, cmd_timeout: Duration, target: &Path, removed_env: &[String]) -> RunOneResult {
+async fn run_one(cmd: &str, cmd_timeout: Duration, target: &Path) -> RunOneResult {
     let started = Instant::now();
-    let mut command = Command::new("sh");
+    let mut command = scrubbed(Command::new("sh"));
     command.arg("-c").arg(cmd).current_dir(target).kill_on_drop(true);
-    for name in removed_env {
-        command.env_remove(name);
-    }
     let result = timeout(cmd_timeout, command.output()).await;
     let elapsed_ms = started.elapsed().as_millis() as u64;
     tracing::Span::current().record("elapsed_ms", elapsed_ms);

@@ -10,6 +10,8 @@
 //!   .loopr/records/
 //!   .loopr/costs.jsonl
 //!   .loopr/prompts/
+//!   .taskstore/.gitignore
+//!   .taskstore/.version
 //!
 //! `.loopr/taskstore/` is deliberately NOT excluded — per vision, TaskStore
 //! IS committed.
@@ -50,6 +52,11 @@ const LOOPR_EXCLUDES: &[&str] = &[
     // Prompts are seeded by `loopr init` from the baked tree; per vision
     // they are not committed by default (operators edit in place locally).
     ".loopr/prompts/",
+    // The hooks of `loopr init` run `taskstore sync`, which makes a store in
+    // every new worktree. Exact paths: a target can keep a store of its own
+    // there, and the store's `.gitignore` already hides the database.
+    ".taskstore/.gitignore",
+    ".taskstore/.version",
 ];
 
 #[instrument(name = "worktree.ensure_loopr_excludes", level = "debug", skip_all, fields(repo_path = %repo_path.display()), err)]

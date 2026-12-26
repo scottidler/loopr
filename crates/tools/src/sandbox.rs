@@ -3,6 +3,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::env::scrubbed;
+
 #[derive(Debug, Default, Serialize, Deserialize, Copy, Clone, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum SandboxMode {
@@ -49,7 +51,7 @@ const SANDBOX_SCRATCH_SUBDIR: &str = ".loopr-sandbox-tmp";
 /// on first tool call.
 pub fn detect_bwrap_functional() -> bool {
     let scratch = format!("/tmp/{SANDBOX_SCRATCH_SUBDIR}");
-    std::process::Command::new("bwrap")
+    scrubbed(std::process::Command::new("bwrap"))
         .args([
             "--unshare-net",
             "--die-with-parent",
@@ -149,7 +151,7 @@ pub fn bwrap_command(cmd: tokio::process::Command, working_dir: &Path, network: 
     // Point temp-file-writing tools (rustdoc doctests, `mktemp`, cargo/rustc
     // intermediates) at the writable scratch tmpfs instead of the now-read-only
     // `/tmp`. bwrap passes this through its `execve` of the inner shell (no
-    // `--clearenv`); `scrub_command` (D12) only strips secret-suffixed vars.
+    // `--clearenv`); `env::scrubbed` (D12) only strips secret-suffixed vars.
     wrapped.env("TMPDIR", &scratch);
     wrapped.stdout(std::process::Stdio::piped());
     wrapped.stderr(std::process::Stdio::piped());

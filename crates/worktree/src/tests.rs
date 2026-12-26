@@ -231,3 +231,30 @@ fn list_finds_worktrees_when_root_is_reached_through_a_symlink() {
     let infos = list(&link, &link.join(".loopr").join("worktrees")).unwrap();
     assert_eq!(infos.len(), 1, "worktree under a symlinked root must be listed");
 }
+
+// ---------- environment of git ----------
+
+#[test]
+fn git_hook_does_not_get_the_key_from_a_new_worktree() {
+    // `cargo test` sets it, so no test changes the environment of the others.
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    tools::env::register_secret("CARGO_MANIFEST_DIR");
+    let repo = tempfile::tempdir().unwrap();
+    let sha = seed_repo(repo.path());
+    use std::os::unix::fs::PermissionsExt;
+    let hook = repo.path().join(".git/hooks/post-checkout");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nenv | grep -E '^(PATH|CARGO_MANIFEST_DIR)=' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let root = repo.path().join(".loopr/worktrees");
+    let error = Worktree::create(repo.path(), &root, WorkId::new(), &sha)
+        .err()
+        .expect("the hook makes it fail")
+        .to_string();
+    assert!(error.contains("PATH="), "the hook did not run: {error}");
+    assert!(!error.contains("CARGO_MANIFEST_DIR"), "{error}");
+}

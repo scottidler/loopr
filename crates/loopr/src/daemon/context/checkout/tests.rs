@@ -139,3 +139,25 @@ async fn unrecreatable_checkout_blocks_the_work_without_a_review() {
     );
     assert!(ctx.store.reviews().list_by_bundle(&id).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn git_hook_does_not_get_the_key_from_a_review_checkout() {
+    // `cargo test` sets it, so no test changes the environment of the others.
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    tools::env::register_secret("CARGO_MANIFEST_DIR");
+    let td = repo();
+    let b = bundle(&WorkId::new(), None);
+    git(td.path(), &["branch", &b.branch_name]);
+    use std::os::unix::fs::PermissionsExt;
+    let hook = td.path().join(".git/hooks/post-checkout");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nenv | grep -E '^(PATH|CARGO_MANIFEST_DIR)=' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let error = environment_detail(resolve_review_checkout(td.path(), &checks(), &b).await);
+    assert!(error.contains("PATH="), "the hook did not run: {error}");
+    assert!(!error.contains("CARGO_MANIFEST_DIR"), "{error}");
+}

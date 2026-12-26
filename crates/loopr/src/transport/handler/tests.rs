@@ -71,7 +71,6 @@ async fn stub_ctx() -> (TempDir, Arc<DaemonContext<AnthropicClient>>) {
         crate::transport::ServerTimeouts::default(),
         None,
         4,
-        Vec::new(),
     ));
     (td, ctx)
 }
@@ -468,7 +467,6 @@ where
         crate::transport::ServerTimeouts::default(),
         None,
         max_concurrent_implementers,
-        Vec::new(),
     ));
     (td, ctx)
 }

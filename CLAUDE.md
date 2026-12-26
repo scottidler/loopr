@@ -27,12 +27,12 @@ Agent orchestrator with Plan decomposition as a central feature. Clean-break rew
 | [domain](crates/domain/CLAUDE.md) | Records + FSM tables only (no I/O) | derive, taskstore |
 | [llm](crates/llm/CLAUDE.md) | LlmClient trait + Anthropic backend (no prompt assembly — that's `agents`) | domain, telemetry |
 | [tools](crates/tools/CLAUDE.md) | Tool trait + builtins + lane classification + bwrap sandbox | domain, telemetry |
-| [worktree](crates/worktree/CLAUDE.md) | Sibling git worktrees + registry + crash recovery | domain, telemetry |
+| [worktree](crates/worktree/CLAUDE.md) | Sibling git worktrees + registry + crash recovery | domain, telemetry, tools |
 | [ipc](crates/ipc/CLAUDE.md) | Typed daemon-client wire protocol (messages + framing, no transport) | domain |
 | [context](crates/context/CLAUDE.md) | Prompt assembly (handlebars + partials + token budgeting); shared by decomposer and agents | domain, store, tools, telemetry |
-| [decomposer](crates/decomposer/CLAUDE.md) | Goal to Work DAG | domain, store, llm, context |
+| [decomposer](crates/decomposer/CLAUDE.md) | Goal to Work DAG | domain, store, llm, context, tools |
 | [agents](crates/agents/CLAUDE.md) | Ralph loops per role | domain, store, llm, tools, worktree, context |
-| [integrator](crates/integrator/CLAUDE.md) | Merge-validate-publish (non-LLM; no `llm` dep at Cargo level) | domain, store, worktree |
+| [integrator](crates/integrator/CLAUDE.md) | Merge-validate-publish (non-LLM; no `llm` dep at Cargo level) | domain, store, worktree, tools |
 | [loopr](crates/loopr/CLAUDE.md) | Binary: daemon loop + CLI dispatch + IPC transport + (later) TUI launcher | all of the above |
 
 ## Working rules (v5-specific; user global rules still apply)
@@ -41,6 +41,7 @@ Agent orchestrator with Plan decomposition as a central feature. Clean-break rew
 2. **No coexistence migrations.** A paradigm change replaces its predecessor in one commit, not dual-pathed. v3 to v4 coexistence failed; v5 does not repeat that.
 3. **The crate is the unit of blast radius.** A mistake in one crate must be recoverable without touching the others. A PR that touches two or more crates is a deliberate cross-cutting change and needs a top-level design doc.
 4. **Never code with Haiku.** Sonnet is the floor for the Implementer and Reviewer roles, in config, tests against live models, and `bin/e2e --implementer-model`. The `lightweight` tier is Haiku, so never route those roles to it. For two different models, use Sonnet to implement and Opus to review.
+5. **No subprocess gets the secrets.** Every `Command::new` goes through `tools::env::scrubbed`, `git` too: it runs the target's hooks, and what they print is stored and shown to a model. `crates/loopr/tests/subprocesses.rs` fails on one that does not.
 
 ## Build
 

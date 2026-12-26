@@ -69,6 +69,10 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 
 `attempt.rs` writes the `tool`, `turn` and `attempt` lines of the trace. `AttemptFiles` compares snapshots of the worktree (`changes.rs`), so what `bash` changed is listed too. The daemon owns the end of an attempt: `finish_attempt` runs on every way out, and without a Bundle it commits the edits in the Work's scope to the attempt's branch (`attempt/keep.rs`). `need_help` commits nothing by itself. The `KeptAttempt` that it returns says what the next attempt can start from; `loopr` decides and saves that (`Work.unfinished_attempt`).
 
+## Git
+
+Every `git` command starts through `tools::env::scrubbed`: a hook of the target can print its environment and fail, and the error goes to the trace, to the Work and into the next prompt. Never put the `Debug` form of a command into an error, because it lists the names of the removed variables.
+
 ## Evidence on accept
 
 `reviewer/citation.rs`, used by `run_reviewer` and nowhere else. An `accept` stands only when every criterion of the Work has exactly one `evidence` entry, and every run or check it cites was shown to the reviewer, exited 0 and did not time out.

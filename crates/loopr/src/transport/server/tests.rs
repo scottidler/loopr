@@ -69,7 +69,6 @@ async fn ctx_for_test_with_timeouts(
         server_timeouts,
         None,
         4,
-        Vec::new(),
     ))
 }
 

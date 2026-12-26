@@ -218,7 +218,7 @@ fn process_name_is_loopr(pid: u32) -> bool {
         }
     }
     // Portable fallback.
-    let out = std::process::Command::new("ps")
+    let out = tools::env::scrubbed(std::process::Command::new("ps"))
         .args(["-p", &pid.to_string(), "-o", "comm="])
         .output();
     match out {

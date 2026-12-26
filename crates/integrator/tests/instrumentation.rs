@@ -182,7 +182,6 @@ async fn integrator_smoke_spans_happy_path() {
         config: IntegratorConfig::default(),
         target: repo.clone(),
         git_lock: Arc::new(AsyncMutex::new(())),
-        removed_env: Vec::new(),
     };
 
     let _tick = integrate(std::slice::from_ref(&bundle), &plan, &deps).await.unwrap();

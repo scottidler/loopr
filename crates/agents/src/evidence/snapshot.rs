@@ -13,6 +13,7 @@ use std::process::Stdio;
 
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
+use tools::env::scrubbed;
 use tracing::{debug, instrument, warn};
 
 use crate::scope;
@@ -61,7 +62,7 @@ async fn digest(worktree: &Path, scope_files: &[String]) -> io::Result<[u8; 32]>
 /// `ls-files -c` keeps listing a tracked file after it is deleted, and lists an
 /// unmerged one once per stage.
 async fn in_scope_files(worktree: &Path, scope_files: &[String]) -> io::Result<Vec<String>> {
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(worktree)
         .args(["ls-files", "-co", "--exclude-standard", "-z"])

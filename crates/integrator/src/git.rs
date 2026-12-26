@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use tokio::process::Command;
 use tokio::time::timeout;
+use tools::env::scrubbed;
 use tracing::{debug, instrument};
 
 use crate::error::IntegrationError;
@@ -409,7 +410,7 @@ async fn run_git_with_env(
     envs: &[(&str, &str)],
     git_timeout: Duration,
 ) -> Result<CapturedOutput, IntegrationError> {
-    let mut cmd = Command::new("git");
+    let mut cmd = scrubbed(Command::new("git"));
     cmd.arg("-C").arg(target);
     for arg in args {
         cmd.arg(arg);

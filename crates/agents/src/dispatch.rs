@@ -15,6 +15,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 use tokio::process::Command;
+use tools::env::scrubbed;
 use tracing::{Instrument, Span, debug, info, instrument, warn};
 
 use domain::{Bundle, Work};
@@ -532,7 +533,7 @@ pub(crate) async fn has_net_diff(path: &Path, base_sha: &str) -> Result<bool, Di
 /// Every path in the index, raw.
 #[instrument(level = "trace", skip_all, fields(path = %path.display()), err)]
 async fn git_tracked_files(path: &Path) -> Result<HashSet<String>, DispatchError> {
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(path)
         .args(["ls-files", "-z"])
@@ -557,7 +558,7 @@ async fn git_tracked_files(path: &Path) -> Result<HashSet<String>, DispatchError
 /// resolve to any file under it.
 #[instrument(level = "trace", skip_all, fields(path = %path.display()), err)]
 pub(crate) async fn git_status_porcelain(path: &Path) -> Result<Vec<String>, DispatchError> {
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(path)
         .args(["status", "--porcelain", "-z", "--untracked-files=all"])
@@ -582,7 +583,7 @@ pub(crate) async fn git_status_porcelain(path: &Path) -> Result<Vec<String>, Dis
 #[instrument(level = "trace", skip_all, fields(path = %path.display(), base_sha = base_sha), err)]
 pub(crate) async fn git_diff_name_only(path: &Path, base_sha: &str) -> Result<Vec<String>, DispatchError> {
     let spec = format!("{base_sha}..HEAD");
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(path)
         .args(["diff", "--name-only", "-z", &spec])
@@ -621,7 +622,7 @@ struct NameStatusManifest {
 #[instrument(level = "trace", skip_all, fields(path = %path.display(), base_sha = base_sha), err)]
 async fn git_diff_name_status(path: &Path, base_sha: &str) -> Result<NameStatusManifest, DispatchError> {
     let spec = format!("{base_sha}..HEAD");
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(path)
         .args(["diff", "--name-status", &spec])
@@ -675,7 +676,7 @@ async fn git_patch_id(
     commit: &str,
     oversize_cap_bytes: usize,
 ) -> Result<(Option<String>, usize), DispatchError> {
-    let show = Command::new("git")
+    let show = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(path)
         .args(["show", commit])
@@ -694,7 +695,7 @@ async fn git_patch_id(
         return Ok((None, diff_bytes));
     }
 
-    let mut patch_id_proc = Command::new("git")
+    let mut patch_id_proc = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(path)
         .args(["patch-id", "--stable"])
@@ -727,7 +728,7 @@ async fn rev_parse_head(path: &Path) -> Result<String, DispatchError> {
 
 #[instrument(level = "trace", skip_all, fields(path = %path.display(), rev = rev), err)]
 async fn rev_parse(path: &Path, rev: &str) -> Result<String, DispatchError> {
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(path)
         .args(["rev-parse", "--verify", rev])
@@ -752,7 +753,7 @@ async fn compute_loc_changed(path: &Path, sha: &str) -> Result<u32, DispatchErro
         return Ok(0);
     }
     let spec = format!("{sha}..HEAD");
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(path)
         .args(["diff", "--numstat", &spec])
@@ -787,7 +788,12 @@ fn parse_numstat(s: &str) -> u32 {
 
 #[instrument(level = "trace", skip_all, fields(path = %path.display(), git_args = ?args), err)]
 async fn run_git(path: &Path, args: &[&str]) -> Result<(), DispatchError> {
-    let output = Command::new("git").arg("-C").arg(path).args(args).output().await?;
+    let output = scrubbed(Command::new("git"))
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .output()
+        .await?;
     if !output.status.success() {
         return Err(DispatchError::Git(format!(
             "git {:?} failed: {}",

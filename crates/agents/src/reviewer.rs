@@ -34,6 +34,7 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
+use tools::env::scrubbed;
 use tracing::{debug, info, instrument, warn};
 
 use context::ContextBuilder;
@@ -1006,7 +1007,7 @@ pub fn render_issue_summary(summary: &str, reasons: &[ReviewIssue]) -> String {
 /// diff). Non-zero exit returns `ReviewerError::Git(stderr)`.
 #[instrument(level = "debug", skip_all, fields(target = %target.display(), head_commit, path_count = paths.len()), err)]
 pub async fn git_show(target: &Path, head_commit: &str, paths: &[String]) -> Result<String, ReviewerError> {
-    let mut cmd = Command::new("git");
+    let mut cmd = scrubbed(Command::new("git"));
     cmd.arg("-C").arg(target);
     cmd.args(["show", "--format=medium", "--no-color", "--patch", head_commit]);
     if !paths.is_empty() {
@@ -1042,7 +1043,7 @@ pub async fn git_diff_range(
     head_commit: &str,
     paths: &[String],
 ) -> Result<String, ReviewerError> {
-    let mut cmd = Command::new("git");
+    let mut cmd = scrubbed(Command::new("git"));
     cmd.arg("-C").arg(target);
     let range = format!("{base_commit}..{head_commit}");
     cmd.args(["diff", "--no-color", &range]);

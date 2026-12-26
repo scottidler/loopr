@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use tokio::process::Command;
+use tools::env::scrubbed;
 use tracing::{instrument, warn};
 
 use agents::ReviewerError;
@@ -64,13 +65,13 @@ pub(super) async fn resolve_review_checkout(
 /// `reference`. Prunes stale registrations first so a crashed worktree's
 /// leftover metadata doesn't block `git worktree add`.
 async fn create_ephemeral_checkout(target: &Path, path: &Path, reference: &str) -> Result<(), String> {
-    let _ = Command::new("git")
+    let _ = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(target)
         .args(["worktree", "prune"])
         .output()
         .await;
-    let out = Command::new("git")
+    let out = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(target)
         .args(["worktree", "add", "--detach"])

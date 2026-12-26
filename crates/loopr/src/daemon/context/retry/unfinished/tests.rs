@@ -47,7 +47,18 @@ fn unfinished_attempt_replaces_the_changes_only_with_changes_of_its_own() {
     assert_eq!(new.changes, own(Some("head-2")));
     let mut undid = kept(true);
     undid.equals_base = true;
-    assert_eq!(unfinished_attempt(Some(previous()), undid).changes, own(None));
+    assert_eq!(unfinished_attempt(Some(previous()), undid.clone()).changes, own(None));
+
+    // It also counts when the commit failed: there is nothing to lose.
+    undid.not_kept = Some("too big".to_string());
+    let mut nowhere = undid.clone();
+    nowhere.not_kept = None;
+    nowhere.head_commit = None;
+    for attempt in [undid, nowhere] {
+        let after = unfinished_attempt(Some(previous()), attempt);
+        assert_eq!(after.changes, own(None));
+        assert!(!after.reason.contains("could not be kept"), "{}", after.reason);
+    }
 }
 
 #[test]

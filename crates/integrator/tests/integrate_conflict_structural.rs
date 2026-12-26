@@ -137,7 +137,6 @@ async fn structural_conflict_two_bundles_touching_readme() {
         config: cfg,
         target: repo.clone(),
         git_lock: Arc::new(AsyncMutex::new(())),
-        removed_env: Vec::new(),
     };
 
     let result = integrate(&[bundle_a.clone(), bundle_b.clone()], &plan, &deps).await;

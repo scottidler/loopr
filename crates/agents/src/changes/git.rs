@@ -7,9 +7,10 @@ use std::process::Stdio;
 
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tools::env::scrubbed;
 
 pub(crate) fn git(worktree: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = scrubbed(Command::new("git"));
     cmd.arg("-C")
         .arg(worktree)
         .args(["--literal-pathspecs", "-c", "core.hooksPath=/dev/null"])
@@ -35,9 +36,11 @@ pub(crate) async fn output(cmd: &mut Command, input: Vec<u8>) -> io::Result<Vec<
     let ((), done) = tokio::join!(feed, child.wait_with_output());
     let done = done?;
     if !done.status.success() {
+        // Not the `Debug` form of the command: it lists the variables that
+        // `scrubbed` removed, and this text can end up in a prompt.
+        let args: Vec<_> = cmd.as_std().get_args().collect();
         return Err(io::Error::other(format!(
-            "{:?} failed ({}): {}",
-            cmd.as_std(),
+            "git {args:?} failed ({}): {}",
             done.status,
             String::from_utf8_lossy(&done.stderr).trim()
         )));

@@ -19,9 +19,9 @@ Every Work attempt gets a fresh worktree at `<target>/.loopr/worktrees/<work-id>
 - `worktree::list(repo_path, worktree_root)` — parses `git worktree list --porcelain`, filtered to paths under `worktree_root`.
 - `worktree::cleanup_at(repo_path, path)` — free function for reconcile when no handle exists.
 - `worktree::parse_branch(branch) -> Option<(WorkId, u32)>` — strict parser for `loopr/wk-<work-id>-<seq>`.
-- `worktree::ensure_loopr_excludes(repo_path)` — idempotent append to `.git/info/exclude` with `# loopr-managed` marker.
+- `worktree::ensure_loopr_excludes(repo_path)` — idempotent append to `.git/info/exclude` with `# loopr-managed` marker. It also hides `.taskstore/.gitignore` and `.taskstore/.version`, which the hooks of `loopr init` (`taskstore sync`) make in every new worktree, so that no `git status` takes them for the agent's.
 - `WorktreeConfig { cleanup_policy }` + `AttemptCleanupPolicy` enum (`Immediate` / `OnWorkTerminal` / `OnRunEnd` / `Never`; default `OnWorkTerminal`). Composed into top-level `Config` by `loopr`.
-- Internal git invocations via `std::process::Command` directly; `worktree` does NOT go through the `tools` crate (infrastructure, not an LLM-facing tool).
+- Internal git invocations via `std::process::Command` directly; they do NOT go through the lanes of the `tools` crate (infrastructure, not an LLM-facing tool). From `tools` this crate takes `env::scrubbed` and nothing else: `git worktree add` runs the target's `post-checkout` hook, whose stderr ends up in the error.
 
 ## Out of scope
 
@@ -44,7 +44,7 @@ Design doc: [`docs/design/2026-04-21-worktree-lifecycle.md`](../../docs/design/2
 
 ## Dependencies
 
-`domain` (for `WorkId`), `telemetry` (for span emission), workspace-shared (`serde`, `thiserror`, `clap`, `tracing`). Added via `cargo add`.
+`domain` (for `WorkId`), `telemetry` (for span emission), `tools` (for the environment rule), workspace-shared (`serde`, `thiserror`, `clap`, `tracing`). Added via `cargo add`.
 
 ## Instrumentation
 

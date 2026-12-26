@@ -20,7 +20,6 @@
 //! telemetry-init block and crash on `AlreadyInitialized`.
 
 pub mod context;
-pub(crate) mod env;
 pub(crate) mod fork;
 pub(crate) mod git;
 pub mod handle;
@@ -735,6 +734,10 @@ where
     // terminal failure; it is a startup refusal with a named knob.
     config.integrator.validate()?;
 
+    // Before the first subprocess: the name can be one that the rule for
+    // secrets does not know, such as `MY_KEY`.
+    tools::env::register_secret(&config.llm.api_key_env);
+
     // Open the per-target store AFTER telemetry init so open errors land
     // in the daemon's run log, and BEFORE `DaemonContext::new` because the
     // context owns the store for the duration of the active phase.
@@ -828,10 +831,6 @@ where
         server_timeouts,
         config.budgets.per_run_cost_usd,
         config.budgets.max_concurrent_implementers,
-        env::removed_from_validation(
-            std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()),
-            &config.llm.api_key_env,
-        ),
     ));
 
     tracing::info!(

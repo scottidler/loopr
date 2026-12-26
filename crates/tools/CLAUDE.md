@@ -13,7 +13,7 @@ The subprocess-execution and capability-exposure layer. Owns the `Tool` trait, b
 - Sandbox detection + the `required|preferred|off` posture logic (per vision.md "Security" section)
 - Bash denylist (rm -rf /, sudo *, curl | sh, git push, gh repo delete) + target-level extensions
 - Tool schema export: tools can produce their schema for prompt rendering (consumed by `agents::ContextBuilder`)
-- The environment rule (`env.rs`): agent commands and reviewer checks lose variables whose name looks like a secret. `env::is_denied` is public, because `loopr` applies the same rule to the integrator's validation commands
+- The environment rule (`env.rs`) for every subprocess of loopr. `env::scrubbed` strips a command, std or tokio, of the variables whose name looks like a secret. `LaneRouter::spawn` applies it to agent commands and reviewer checks; every other crate that starts a process calls it itself. `env::register_secret` adds a name for the whole process: the daemon registers `llm.api-key-env` at startup, because that name can be anything
 - Config: `ToolsConfig` composed into the top-level `Config` by `loopr`. Includes per-lane **tighten-only** overrides (`lane-overrides.{local,net,heavy}.{slots,default-timeout-secs,max-timeout-secs}`): a target's `.loopr/config.yml` may REDUCE a lane's slots/timeouts below the built-in `LanePolicy` defaults but never raise them — `LaneRouter::with_config` clamps each value with `min(default)` (slots floor at 1). Honors the vision's "tighten-only target overrides" rule.
 
 ## Timeout is an output flag, not an error

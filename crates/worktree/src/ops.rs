@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use tools::env::scrubbed;
 use tracing::{debug, instrument};
 
 use domain::WorkId;
@@ -36,7 +37,7 @@ pub(crate) enum CreateOutcome {
 }
 
 pub(crate) fn git_cmd(repo_path: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = scrubbed(Command::new("git"));
     cmd.current_dir(repo_path).env("LC_ALL", "C");
     cmd
 }

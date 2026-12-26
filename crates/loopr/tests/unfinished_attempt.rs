@@ -474,3 +474,95 @@ async fn unfinished_attempt_in_conflict_with_the_base_is_not_carried() {
                 They conflict with changes merged since, in [\"src/a.txt\"], so this attempt starts clean.";
     assert!(second.prompt.contains(told), "{}", second.prompt);
 }
+
+fn commit() -> Value {
+    json!({ "type": "commit_changes", "message": "step" })
+}
+
+fn hook(target: &Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = target.join(".git/hooks").join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The index lock makes the last commit fail, after the agent committed the
+/// carried file and removed it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unfinished_attempt_that_undid_the_carried_edits_wins_over_a_failed_commit() {
+    let mut rig = Rig::new(|_| {}).await;
+    rig.attempt(vec![say(&[write("src/a.txt", "one\n")]), Err("first end")], None)
+        .await;
+    let undo = "rm src/a.txt && touch \"$(sed 's/^gitdir: //' .git)/index.lock\"";
+    let second = rig
+        .attempt(vec![say(&[commit(), bash(undo)]), Err("second end")], None)
+        .await;
+    assert_eq!(second.git_status, NEW_A);
+    let head = git(rig.dir.path(), &["ls-tree", "-r", "--name-only", &rig.branch(2)]);
+    assert_eq!(head, "src/a.txt", "the last commit did not fail");
+
+    let third = rig.attempt(vec![Err("again")], None).await;
+    assert_clean(&third, "That attempt put everything back to the base");
+    assert!(!why(&third).contains("could not be kept"), "{}", why(&third));
+}
+
+/// What `taskstore sync` leaves in a new worktree, which is what the hook of
+/// `loopr init` runs. The binary itself may not be installed here.
+const TASKSTORE_HOOK: &str = "mkdir -p .taskstore && cd .taskstore\n\
+    [ -e .gitignore ] || echo taskstore.db > .gitignore\n\
+    [ -e .version ] || echo 1 > .version\n\
+    echo x > taskstore.db";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unfinished_attempt_is_not_blamed_for_the_files_of_the_taskstore_hook() {
+    let mut rig = Rig::new(|_| {}).await;
+    let target = rig.dir.path().to_path_buf();
+    hook(&target, "post-checkout", TASKSTORE_HOOK);
+    let first = rig
+        .attempt(vec![say(&[write("src/a.txt", "one\n")]), Err("first end")], None)
+        .await;
+    assert_eq!(first.git_status, "");
+    assert!(!rig.unfinished().await.reason.contains(".taskstore"));
+    let trace = std::fs::read_to_string(test_trace_path(&target)).unwrap();
+    let mut lines = trace.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let attempt = lines.rfind(|l| l["kind"] == "attempt").unwrap();
+    assert_eq!(attempt["data"]["created"], json!(["src/a.txt"]));
+    assert_eq!(attempt["data"]["left_out"], json!([]));
+    let patch = attempt["data"]["patch"].as_str().unwrap();
+    assert!(patch.contains("src/a.txt") && !patch.contains(".taskstore"), "{patch}");
+
+    // A carry that ends in a conflict has to leave a clean worktree.
+    std::fs::create_dir_all(target.join("src")).unwrap();
+    std::fs::write(target.join("src/a.txt"), "of a sibling\n").unwrap();
+    git(&target, &["add", "src/a.txt"]);
+    git(&target, &["commit", "-q", "-m", "sibling"]);
+    let second = rig.attempt(vec![Err("again")], None).await;
+    assert_eq!(second.git_status, "");
+    assert_eq!(second.a.as_deref(), Some("of a sibling\n"));
+}
+
+/// `cargo test` sets `CARGO_MANIFEST_DIR`, so the test has a key without
+/// changing its own environment while other tests run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unfinished_attempt_does_not_hold_the_key_that_a_git_hook_prints() {
+    let key = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let mut rig = Rig::new(|c| c.llm.api_key_env = "CARGO_MANIFEST_DIR".to_string()).await;
+    hook(
+        rig.dir.path(),
+        "pre-commit",
+        "env | grep -E '^(PATH|CARGO_MANIFEST_DIR)=' | cut -c1-200 >&2; exit 1",
+    );
+    rig.attempt(vec![say(&[write("src/a.txt", "one\n"), commit()])], None)
+        .await;
+    let second = rig.attempt(vec![Err("again")], None).await;
+
+    // The commit that failed ended the first attempt.
+    let trace = std::fs::read_to_string(test_trace_path(rig.dir.path())).unwrap();
+    let work = std::fs::read_to_string(rig.dir.path().join(".loopr/taskstore/works.jsonl")).unwrap();
+    assert!(trace.contains("PATH="), "the hook did not run: {trace}");
+    for text in [&trace, &work, &second.prompt] {
+        assert!(!text.contains("CARGO_MANIFEST_DIR"), "{text}");
+        assert!(!text.contains(&key), "{text}");
+    }
+}

@@ -1226,3 +1226,449 @@ Planning doc: `docs/plan/2026-12-25-full-visibility-and-reply-limit.md`
   }
 ]
 ```
+
+## Phase 2: fixes from the audit
+
+### Design decisions
+- `IntegratorDeps::removed_env`, `DaemonContext.removed_env` and `daemon/env.rs` are gone. Validation commands go through `tools::env::scrubbed`, as every other subprocess does (see "Phase 6: fixes from the audit").
+
+### Deviations
+- The unit test of the removed list went with it. `validation_env_lacks_the_removed_variables_and_keeps_the_others` holds the rule of names, and the plan with a retry in `trace_stages.rs` holds the configured name.
+
+### Tradeoffs
+- None.
+
+### Open questions
+- The one above about `MY_KEY` and `LaneRouter::spawn` is closed: the name is registered.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the input line is not written",
+    "file": "crates/llm/src/stage.rs",
+    "old": "self.record(\"input\", json!({ \"input\": input }));",
+    "new": "drop(input);",
+    "run": "cargo test -p llm --lib stage::",
+    "tests": [
+      "stage_that_ends_well_leaves_its_input_and_its_output",
+      "stage_that_fails_before_it_starts_leaves_both_lines",
+      "stage_that_is_dropped_says_that_it_was_stopped",
+      "stage_that_panics_keeps_the_message_and_goes_on_panicking",
+      "stage_that_is_dropped_by_a_panic_says_so"
+    ]
+  },
+  {
+    "break": "the input does not say what was carried",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "        stage.input(\"prior_work\", &state.prior_work);\n",
+    "new": "",
+    "run": "cargo test -p loopr --test trace_stages with_a_retry",
+    "tests": [
+      "trace_stage_shows_what_went_into_and_out_of_a_plan_with_a_retry"
+    ]
+  },
+  {
+    "break": "a panic loses its message",
+    "file": "crates/llm/src/stage.rs",
+    "old": "Err(panic) => self.end(\"panic\", Some(panic_message(&**panic))),",
+    "new": "Err(_) => self.end(\"panic\", Some(String::new())),",
+    "run": "cargo test -p loopr --test trace_stages an_agent_panics",
+    "tests": [
+      "trace_stage_ends_when_an_agent_panics"
+    ]
+  },
+  {
+    "break": "the error of the decomposer is lost",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "stage.fail(&e);",
+    "new": "stage.fail(\"\");",
+    "run": "cargo test -p loopr --test trace_stages an_agent_fails",
+    "tests": [
+      "trace_stage_ends_when_an_agent_fails"
+    ]
+  },
+  {
+    "break": "the Director's actions are not recorded",
+    "file": "crates/agents/src/director.rs",
+    "old": "        stage.output(\"actions\", &actions);\n",
+    "new": "",
+    "run": "cargo test -p loopr --test trace_stages gives_up",
+    "tests": [
+      "trace_stage_of_a_director_that_gives_up_holds_its_action_and_the_error"
+    ]
+  },
+  {
+    "break": "a stopped stage passes for a good one",
+    "file": "crates/llm/src/stage.rs",
+    "old": "self.end(\"stopped\",",
+    "new": "self.end(\"ok\",",
+    "run": "cargo test -p loopr --test trace_stages task_is_stopped",
+    "tests": [
+      "trace_stage_ends_when_the_task_is_stopped"
+    ]
+  },
+  {
+    "break": "a worktree that cannot be made is not recorded",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "                stage.fail(format!(\"the worktree could not be created: {e}\"));\n",
+    "new": "",
+    "run": "cargo test -p loopr --test trace_stages the_worktree_cannot",
+    "tests": [
+      "trace_stage_ends_when_the_worktree_cannot_be_made"
+    ]
+  },
+  {
+    "break": "a carry that failed is not recorded",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "                stage.fail(&reason);\n",
+    "new": "",
+    "run": "cargo test -p loopr --test trace_stages cannot_be_carried",
+    "tests": [
+      "trace_stage_ends_when_the_prior_work_cannot_be_carried"
+    ]
+  },
+  {
+    "break": "the end of a review is not recorded",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "stage.finish(\"verdict\", &reviewer_result);",
+    "new": "let _ = &reviewer_result;",
+    "run": "cargo test -p loopr --test trace_stages the_checkout_cannot",
+    "tests": [
+      "trace_stage_ends_when_the_checkout_cannot_be_made"
+    ]
+  },
+  {
+    "break": "the tries are not counted from 1",
+    "file": "crates/loopr/src/daemon/context/integration.rs",
+    "old": "attempt as u32 + 1)",
+    "new": "attempt as u32 + 2)",
+    "run": "cargo test -p loopr --test trace_stages each_try",
+    "tests": [
+      "trace_stage_has_one_pair_for_each_try_of_the_integrator"
+    ]
+  },
+  {
+    "break": "whole check output goes to the temp folder",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "                    self.check_output_dir(&bundle),\n",
+    "new": "                    None,\n",
+    "run": "cargo test -p loopr --test trace_stages long_output",
+    "tests": [
+      "trace_stage_check_with_a_long_output_names_a_file_in_the_run_directory"
+    ]
+  },
+  {
+    "break": "validation commands get the whole environment of the daemon",
+    "file": "crates/integrator/src/validation.rs",
+    "old": "let mut command = scrubbed(Command::new(\"sh\"));",
+    "new": "let mut command = Command::new(\"sh\");",
+    "run": "cargo test -p integrator --test validation_wiring validation_env",
+    "tests": [
+      "validation_env_lacks_the_removed_variables_and_keeps_the_others"
+    ]
+  },
+  {
+    "break": "the configured name of the key is not registered",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "    tools::env::register_secret(&config.llm.api_key_env);\n",
+    "new": "",
+    "run": "cargo test -p loopr --test trace_stages with_a_retry",
+    "tests": [
+      "trace_stage_shows_what_went_into_and_out_of_a_plan_with_a_retry"
+    ]
+  }
+]
+```
+
+## Phase 6: fixes from the audit
+
+### Design decisions
+- `crates/tools/src/env.rs` has two public functions. `scrubbed(cmd)` strips a std or a tokio command. `register_secret(name)` adds a name to the rule for the whole process. `build_context` registers `llm.api-key-env` before the first subprocess, so the lanes, `git` and validation all lose it.
+- `worktree`, `integrator` and `decomposer` now depend on `tools`, which depends on `telemetry` only. There is no cycle, and `cargo tree -p integrator -e normal` shows no `llm`.
+- `crates/loopr/tests/subprocesses.rs` reads the source of every crate and fails on a `Command::new` without `scrubbed`. All of them, by crate:
+  - `agents`, scrubbed: `dispatch.rs`, `implementer.rs`, `reviewer.rs`, `evidence/snapshot.rs`, `changes/git.rs`. The last one also serves `attempt/keep.rs` and `changes/patch.rs`.
+  - `integrator`, scrubbed: `git.rs`, `validation.rs`.
+  - `worktree`, scrubbed: `ops.rs:git_cmd`, which `carry.rs` uses too.
+  - `decomposer`, scrubbed: `tree.rs`.
+  - `loopr`, scrubbed: `target.rs`, `daemon/git.rs`, `daemon/context.rs`, `daemon/context/checkout.rs`, `daemon/sentinel.rs` (`ps`).
+  - `tools`, scrubbed: the `bwrap` probe in `sandbox.rs`.
+  - Built for `LaneRouter::spawn`, which strips them after the wrap: `agents/check.rs`, `tools/shell.rs`, `tools/builtin/grep.rs`, and `bwrap_command` in `tools/sandbox.rs`.
+  - Not covered: `loopr/build.rs`, which runs at compile time, and two `git config --local` calls inside the `taskstore` library. Only `loopr init` makes those, they run no hook, and the daemon never does.
+- The error of a failed `git` in `changes/git.rs` printed the `Debug` form of the command. With removed variables that form is `env -u NAME ...` with every name, and it goes into the next prompt. It prints the arguments only now.
+- The hook is `taskstore sync` in `post-checkout`. Run in a scratch repo, it makes `.taskstore/.gitignore`, `.taskstore/.version` and `.taskstore/taskstore.db`. The first hides the third, so `git status` lists the first two.
+- An attempt that ended equal to the base has lost nothing, so `lost` is `None` for it, whatever the commit did.
+
+### Deviations
+- The two `.taskstore/` files are hidden through `ensure_loopr_excludes` (`.git/info/exclude`), not through `scope.rs`. All the lists come from git, so the snapshots, `left_out`, the patch and a commit without a scope lose them in one place. Two more readers had the same defect and are fixed by it: `Worktree::carry` blocked the Work as `NotClean` after a conflict, and the integrator's `working_tree_dirty` counted them as the operator's files. Exact paths only: a store that the target keeps in `.taskstore/` stays visible.
+
+### Tradeoffs
+- Tests register `CARGO_MANIFEST_DIR`, which `cargo test` sets, as the name of the key vs setting a fake key: nothing changes the environment while other tests run.
+- Hooks lose tokens they may want, such as a `GITHUB_TOKEN` for `git lfs`, vs a list of allowed hooks: agent commands lose them already. `SSH_AUTH_SOCK`, `PATH`, `HOME`, `GNUPGHOME` and the `GIT_*` variables stay, so identity and signing work.
+
+### Open questions
+- A process of the same user can read the environment of the daemon in `/proc`. The rule stops what is inherited, not that.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the failed attempt is not recorded on the Work",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "work.unfinished_attempt = Some(unfinished_attempt(work.unfinished_attempt.take(), kept));",
+    "new": "let _ = unfinished_attempt(work.unfinished_attempt.take(), kept);",
+    "run": "cargo test -p loopr --test unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_hands_its_edits_to_the_next_one",
+      "unfinished_attempt_after_a_review_adds_its_reason_and_its_edits",
+      "unfinished_attempt_without_edits_does_not_hide_earlier_ones",
+      "unfinished_attempt_that_undid_the_carried_edits_leaves_a_clean_start",
+      "unfinished_attempt_without_any_changes_still_gives_its_reason",
+      "unfinished_attempt_tells_what_it_could_not_hand_over",
+      "unfinished_attempt_in_conflict_with_the_base_is_not_carried"
+    ]
+  },
+  {
+    "break": "the number of the last failure decides, not the one of the changes",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "&& attempt_number(&changes.branch_name) > bundle_attempt",
+    "new": "&& attempt_number(&unfinished.branch_name) > bundle_attempt",
+    "run": "cargo test -p loopr unfinished_attempt_older",
+    "tests": [
+      "unfinished_attempt_older_than_a_rejected_bundle_is_not_carried"
+    ]
+  },
+  {
+    "break": "the changes win over any Bundle",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "&& attempt_number(&changes.branch_name) > bundle_attempt",
+    "new": "&& attempt_number(&changes.branch_name) != bundle_attempt",
+    "run": "cargo test -p loopr --test unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_before_a_done_does_not_come_back"
+    ]
+  },
+  {
+    "break": "a Bundle always wins",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "&& attempt_number(&changes.branch_name) > bundle_attempt",
+    "new": "&& attempt_number(&changes.branch_name) < bundle_attempt",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_and_bundle_are_compared_by_attempt_number"
+    ]
+  },
+  {
+    "break": "a Work without a Bundle gets no reason",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "feedback: Some(unfinished.reason.clone()),",
+    "new": "feedback: None,",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_without_a_bundle_gets_a_plan_of_its_own"
+    ]
+  },
+  {
+    "break": "an old row does not load",
+    "file": "crates/domain/src/work.rs",
+    "old": "    #[serde(default)]\n    pub unfinished_attempt",
+    "new": "    #[serde(deserialize_with = \"Option::deserialize\")]\n    pub unfinished_attempt",
+    "run": "cargo test -p loopr --test unfinished_attempt old_row",
+    "tests": [
+      "unfinished_attempt_is_missing_in_an_old_row_that_still_loads"
+    ]
+  },
+  {
+    "break": "an old row does not load",
+    "file": "crates/domain/src/work.rs",
+    "old": "    #[serde(default)]\n    pub unfinished_attempt",
+    "new": "    #[serde(deserialize_with = \"Option::deserialize\")]\n    pub unfinished_attempt",
+    "run": "cargo test -p domain --test work unfinished_attempt",
+    "tests": [
+      "work_row_without_unfinished_attempt_loads_as_none"
+    ]
+  },
+  {
+    "break": "an undone carry is not told from new changes",
+    "file": "crates/loopr/src/daemon/context/retry/unfinished.rs",
+    "old": "kept.head_commit.filter(|_| !kept.equals_base)",
+    "new": "kept.head_commit",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_replaces_the_changes_only_with_changes_of_its_own"
+    ]
+  },
+  {
+    "break": "lost edits are not told",
+    "file": "crates/loopr/src/daemon/context/retry/unfinished.rs",
+    "old": "reason.push_str(&quote(why));",
+    "new": "let _ = why;",
+    "run": "cargo test -p loopr unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_says_when_its_edits_could_not_be_kept"
+    ]
+  },
+  {
+    "break": "foreign text is not indented",
+    "file": "crates/loopr/src/daemon/context/retry/unfinished.rs",
+    "old": "indent(head(text, CAUSE_BYTES).trim_end())",
+    "new": "text.to_string()",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_reason_is_capped_and_no_heading_of_the_prompt"
+    ]
+  },
+  {
+    "break": "every source reads as the last attempt",
+    "file": "crates/context/src/implementer.rs",
+    "old": "\"an earlier attempt, which",
+    "new": "\"the last attempt, which",
+    "run": "cargo test -p context --lib unfinished_attempt",
+    "tests": [
+      "user_message_names_an_unfinished_attempt_as_the_source"
+    ]
+  },
+  {
+    "break": "a failed commit brings an undone carry back",
+    "file": "crates/loopr/src/daemon/context/retry/unfinished.rs",
+    "old": "!kept.changed || kept.equals_base",
+    "new": "!kept.changed",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_replaces_the_changes_only_with_changes_of_its_own"
+    ]
+  },
+  {
+    "break": "a failed commit brings an undone carry back",
+    "file": "crates/loopr/src/daemon/context/retry/unfinished.rs",
+    "old": "!kept.changed || kept.equals_base",
+    "new": "!kept.changed",
+    "run": "cargo test -p loopr --test unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_that_undid_the_carried_edits_wins_over_a_failed_commit"
+    ]
+  },
+  {
+    "break": "the files of the taskstore hook show up in git",
+    "file": "crates/worktree/src/excludes.rs",
+    "old": "    \".taskstore/.version\",\n",
+    "new": "",
+    "run": "cargo test -p worktree --lib excludes",
+    "tests": [
+      "hides_the_files_of_the_taskstore_hook_and_no_others"
+    ]
+  },
+  {
+    "break": "the files of the taskstore hook show up in git",
+    "file": "crates/worktree/src/excludes.rs",
+    "old": "    \".taskstore/.version\",\n",
+    "new": "",
+    "run": "cargo test -p loopr --test unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_is_not_blamed_for_the_files_of_the_taskstore_hook"
+    ]
+  },
+  {
+    "break": "nothing is stripped",
+    "file": "crates/tools/src/env.rs",
+    "old": "cmd.std_mut().env_remove(&name);",
+    "new": "cmd.std_mut();",
+    "run": "cargo test -p tools --lib scrubbed",
+    "tests": [
+      "scrubbed_strips_both_kinds_of_command_and_keeps_what_was_set"
+    ]
+  },
+  {
+    "break": "the registered name is not part of the rule",
+    "file": "crates/tools/src/env.rs",
+    "old": "    names.insert(name.to_string());\n",
+    "new": "    names.remove(name);\n",
+    "run": "cargo test -p tools --lib registered_name",
+    "tests": [
+      "registered_name_does_not_reach_a_lane_command"
+    ]
+  },
+  {
+    "break": "the daemon does not register the name of the key",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "    tools::env::register_secret(&config.llm.api_key_env);\n",
+    "new": "",
+    "run": "cargo test -p loopr --test unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_does_not_hold_the_key_that_a_git_hook_prints"
+    ]
+  },
+  {
+    "break": "the commit of the agent runs hooks with the key",
+    "file": "crates/agents/src/dispatch.rs",
+    "old": "let output = scrubbed(Command::new(\"git\"))\n        .arg(\"-C\")\n        .arg(path)\n        .args(args)",
+    "new": "let output = Command::new(\"git\")\n        .arg(\"-C\")\n        .arg(path)\n        .args(args)",
+    "run": "cargo test -p agents --lib dispatch::",
+    "tests": [
+      "git_hook_does_not_get_the_key_from_an_agent_commit"
+    ]
+  },
+  {
+    "break": "the error lists the removed variables",
+    "file": "crates/agents/src/changes/git.rs",
+    "old": "let args: Vec<_> = cmd.as_std().get_args().collect();",
+    "new": "let args = cmd.as_std();",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "error_of_a_failed_git_does_not_list_the_removed_variables"
+    ]
+  },
+  {
+    "break": "git of the worktree crate gets the key",
+    "file": "crates/worktree/src/ops.rs",
+    "old": "let mut cmd = scrubbed(Command::new(\"git\"));",
+    "new": "let mut cmd = Command::new(\"git\");",
+    "run": "cargo test -p worktree --lib git_hook",
+    "tests": [
+      "git_hook_does_not_get_the_key_from_a_new_worktree"
+    ]
+  },
+  {
+    "break": "git of the integrator gets the key",
+    "file": "crates/integrator/src/git.rs",
+    "old": "let mut cmd = scrubbed(Command::new(\"git\"));",
+    "new": "let mut cmd = Command::new(\"git\");",
+    "run": "cargo test -p integrator --lib git_hook",
+    "tests": [
+      "git_hook_does_not_get_the_key_from_the_integrator"
+    ]
+  },
+  {
+    "break": "git of the decomposer gets the key",
+    "file": "crates/decomposer/src/tree.rs",
+    "old": "let output = scrubbed(Command::new(\"git\"))",
+    "new": "let output = Command::new(\"git\")",
+    "run": "cargo test -p decomposer --lib git_hook",
+    "tests": [
+      "git_hook_does_not_get_the_key_from_the_decomposer"
+    ]
+  },
+  {
+    "break": "the review checkout gets the key",
+    "file": "crates/loopr/src/daemon/context/checkout.rs",
+    "old": "let out = scrubbed(Command::new(\"git\"))",
+    "new": "let out = Command::new(\"git\")",
+    "run": "cargo test -p loopr --lib git_hook",
+    "tests": [
+      "git_hook_does_not_get_the_key_from_a_review_checkout"
+    ]
+  },
+  {
+    "break": "one git command is forgotten",
+    "file": "crates/loopr/src/target.rs",
+    "old": "let output = scrubbed(Command::new(\"git\"))",
+    "new": "let output = Command::new(\"git\")",
+    "run": "cargo test -p loopr --test subprocesses",
+    "tests": [
+      "every_subprocess_is_started_without_the_secrets"
+    ]
+  }
+]
+```

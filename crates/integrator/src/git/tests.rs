@@ -193,3 +193,27 @@ async fn working_tree_dirty_still_reports_operator_work_alongside_loopr() {
         "operator work outside .loopr/ must still register as dirty"
     );
 }
+
+#[tokio::test]
+async fn git_hook_does_not_get_the_key_from_the_integrator() {
+    // `cargo test` sets it, so no test changes the environment of the others.
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    tools::env::register_secret("CARGO_MANIFEST_DIR");
+    let td = TempDir::new().unwrap();
+    init_repo(td.path());
+    use std::os::unix::fs::PermissionsExt;
+    let hook = td.path().join(".git/hooks/post-checkout");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nenv | grep -E '^(PATH|CARGO_MANIFEST_DIR)=' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let error = super::checkout(td.path(), "main", TIMEOUT)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("PATH="), "the hook did not run: {error}");
+    assert!(!error.contains("CARGO_MANIFEST_DIR"), "{error}");
+}

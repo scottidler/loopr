@@ -142,7 +142,6 @@ fn deps_with_validation<'a>(
         },
         target: target.to_path_buf(),
         git_lock: Arc::new(AsyncMutex::new(())),
-        removed_env: Vec::new(),
     }
 }
 
@@ -307,8 +306,7 @@ async fn validation_env_lacks_the_removed_variables_and_keeps_the_others() {
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head).await;
 
     // Names only: the other values are the ones of whoever runs the test.
-    let mut deps = deps_with_validation(&store, &repo, vec!["env | cut -d= -f1".to_string()]);
-    deps.removed_env = vec!["ANTHROPIC_API_KEY".to_string()];
+    let deps = deps_with_validation(&store, &repo, vec!["env | cut -d= -f1".to_string()]);
     integrate(std::slice::from_ref(&bundle), &plan, &deps).await.unwrap();
 
     let runs = store.check_runs().list_by_bundle(&bundle.id).await.unwrap();

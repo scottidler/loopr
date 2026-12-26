@@ -43,12 +43,12 @@ Explicit non-goals, extracted from v1–v4 post-mortems:
 | `domain` | Records + FSM const transition tables only; no I/O, no persistence | `derive`, `taskstore-traits` (trait-only; no I/O transitively) |
 | `llm` | `LlmClient` trait + Anthropic backend (whole replies, no streaming); model tier resolution. **No prompt assembly** — that's `agents`. | `domain`, `telemetry` |
 | `tools` | `Tool` trait + built-in tool impls (`Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob`) + lane classification (`Local`/`Net`/`Heavy`) + bwrap sandbox integration | `domain`, `telemetry` |
-| `worktree` | Sibling git worktree lifecycle + registry + daemon-startup crash recovery | `domain`, `telemetry` |
+| `worktree` | Sibling git worktree lifecycle + registry + daemon-startup crash recovery | `domain`, `telemetry`, `tools` (environment rule only) |
 | `ipc` | Typed daemon-client wire protocol (messages + framing, no transport) | `domain` |
 | `context` | Prompt assembly (handlebars templates + partials + token budgeting); shared by decomposer and agents | `domain`, `store`, `tools`, `telemetry` |
-| `decomposer` | Goal to Plan to Spec to Phase to Work DAG | `domain`, `store`, `llm`, `context` |
+| `decomposer` | Goal to Plan to Spec to Phase to Work DAG | `domain`, `store`, `llm`, `context`, `tools` (environment rule only) |
 | `agents` | Ralph loops per role | `domain`, `store`, `llm`, `tools`, `worktree`, `context` |
-| `integrator` | Accepted Bundles to Tick (deterministic, non-LLM); the Cargo graph mechanically forbids an `llm` dep | `domain`, `store`, `worktree` |
+| `integrator` | Accepted Bundles to Tick (deterministic, non-LLM); the Cargo graph mechanically forbids an `llm` dep | `domain`, `store`, `worktree`, `tools` (environment rule only) |
 | `loopr` | Binary: daemon loop + CLI dispatch + IPC transport + (later) TUI launcher | all of the above |
 
 **Note on `taskstore` in `domain`:** `domain` uses `taskstore_traits::Record` — the trait-only crate extracted from `scottidler/taskstore` (workspace release `v0.3.0`, traits crate at `taskstore-traits v0.1.0`). Trait content is pure `serde` + `std`, so `domain`'s transitive compile graph stays clean (no `rusqlite` / `fs2` / `chrono`). Persistence-heavy deps are confined to `store`, which depends on the full `taskstore` crate. The two git deps are declared in the root `[workspace.dependencies]` block and inherited via `workspace = true`; this structurally prevents the split-brain failure mode where two members pick different commits and Rust instantiates `taskstore-traits` twice with incompatible `Record` type identities. Integration details in [taskstore-integration.md](taskstore-integration.md).
@@ -138,7 +138,7 @@ Flat-interior per-attempt git worktree lifecycle. Infrastructure-only: exposes p
 - `worktree::delete_branch(repo_path, branch)` — integrator calls after a Tick publishes; idempotent on missing.
 - `worktree::list(repo_path, worktree_root)`, `parse_branch(branch) -> Option<(WorkId, u32)>`, `cleanup_at(repo_path, path)`, `ensure_loopr_excludes(repo_path)` — primitives consumed by the `loopr`-binary reconcile routine.
 - `AttemptCleanupPolicy` enum — `Immediate`/`OnWorkTerminal`/`OnRunEnd`/`Never`, default `OnWorkTerminal`. Exposed via `.loopr/config.yml` + ENV + CLI.
-- Internal git invocations via `std::process::Command` directly; `worktree` does NOT go through the `tools` crate (infrastructure, not an LLM-facing tool). **No registry file** — git's own worktree registry (`git worktree list --porcelain`) + the `loopr/wk-*` branch prefix + TaskStore is a complete, race-free reconcile path.
+- Internal git invocations via `std::process::Command` directly; they do NOT go through the lanes of the `tools` crate (infrastructure, not an LLM-facing tool), only through its environment rule (`env::scrubbed`). **No registry file** — git's own worktree registry (`git worktree list --porcelain`) + the `loopr/wk-*` branch prefix + TaskStore is a complete, race-free reconcile path.
 - **Reconcile is NOT in this crate.** Crash recovery lives in the `loopr` binary (`loopr::daemon::startup::reconcile`) because it requires joining git state with TaskStore + `Work`-FSM mutations; `worktree` stays infrastructure-only. See "Worktree crash recovery" below.
 
 Amended 2026-04-21 (a1/a2/a3/a4/a5); see Amendments section and `docs/design/2026-04-21-worktree-lifecycle.md` for the full rationale.

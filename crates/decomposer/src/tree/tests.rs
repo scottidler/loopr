@@ -142,3 +142,34 @@ fn entry_cap_truncates_with_marker() {
         "truncation marker missing: {tree}"
     );
 }
+
+/// `git ls-files` runs no hook of `.git/hooks`, but the program that
+/// `core.fsmonitor` names.
+#[test]
+fn git_hook_does_not_get_the_key_from_the_decomposer() {
+    use std::os::unix::fs::PermissionsExt;
+    // `cargo test` sets it, so no test changes the environment of the others.
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    tools::env::register_secret("CARGO_MANIFEST_DIR");
+    let dir = TempDir::new().expect("tempdir");
+    git_init(dir.path()).expect("git init");
+    let hook = dir.path().join(".git/monitor");
+    let seen = dir.path().join(".git/seen");
+    let script = format!(
+        "#!/bin/sh\nenv | grep -E '^(PATH|CARGO_MANIFEST_DIR)=' > '{}'\nexit 1\n",
+        seen.display()
+    );
+    fs::write(&hook, script).expect("write");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let set = std::process::Command::new("git")
+        .args(["config", "core.fsmonitor"])
+        .arg(&hook)
+        .current_dir(dir.path())
+        .status()
+        .expect("git config");
+    assert!(set.success());
+
+    collect_workspace_tree(dir.path()).expect("collect");
+    let seen = fs::read_to_string(seen).expect("the hook did not run");
+    assert!(seen.contains("PATH=") && !seen.contains("CARGO_MANIFEST_DIR"), "{seen}");
+}

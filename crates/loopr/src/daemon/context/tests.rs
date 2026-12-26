@@ -169,7 +169,6 @@ pub(super) mod shutdown {
             crate::transport::ServerTimeouts::default(),
             None,
             4,
-            Vec::new(),
         ))
     }
 
@@ -353,7 +352,6 @@ mod budget {
             crate::transport::ServerTimeouts::default(),
             per_run_cost_usd,
             4,
-            Vec::new(),
         ))
     }
 

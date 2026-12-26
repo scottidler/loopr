@@ -249,3 +249,19 @@ async fn scrub_preserves_non_secret_env() {
         result.stdout
     );
 }
+
+/// The name matches neither a prefix nor a suffix of the rule.
+#[tokio::test]
+async fn registered_name_does_not_reach_a_lane_command() {
+    // `cargo test` sets it, so no test changes the environment of the others.
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    crate::env::register_secret("CARGO_MANIFEST_DIR");
+    let cmd = sh_command("env | cut -d= -f1", Path::new("/tmp"));
+    let result = router(SandboxMode::Off)
+        .spawn(cmd, Lane::Net, Path::new("/tmp"), Some(5), PersistConfig::default())
+        .await
+        .unwrap();
+    let names: Vec<&str> = result.stdout.lines().collect();
+    assert!(names.contains(&"PATH"), "{names:?}");
+    assert!(!names.contains(&"CARGO_MANIFEST_DIR"), "{names:?}");
+}

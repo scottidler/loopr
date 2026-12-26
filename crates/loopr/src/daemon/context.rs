@@ -16,6 +16,7 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, RwLock, Semaphore, broadcast};
 use tokio::task::{AbortHandle, JoinSet};
+use tools::env::scrubbed;
 use tracing::{debug, error, info, instrument, warn};
 use uuid::Uuid;
 
@@ -329,9 +330,6 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     /// `budgets.max-concurrent-implementers`
     /// (`config::DEFAULT_MAX_CONCURRENT_IMPLEMENTERS` when unset).
     implementer_semaphore: Semaphore,
-    /// Environment variables that validation commands do not get. Copied into
-    /// every `IntegratorDeps`; see `daemon/env.rs`.
-    removed_env: Vec<String>,
 }
 
 impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
@@ -368,7 +366,6 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         server_timeouts: crate::transport::ServerTimeouts,
         per_run_cost_usd: Option<f64>,
         max_concurrent_implementers: usize,
-        removed_env: Vec<String>,
     ) -> Self {
         let (events, _) = broadcast::channel(EVENTS_CAPACITY);
         let store = Arc::new(store);
@@ -421,7 +418,6 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             per_run_cost_usd,
             budget_event_sent: AtomicBool::new(false),
             implementer_semaphore: Semaphore::new(max_concurrent_implementers),
-            removed_env,
         }
     }
 
@@ -1285,7 +1281,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
 /// `tokio::process::Command` so git subprocess spawning doesn't
 /// block the tokio reactor.
 async fn rev_parse_head(target: &std::path::Path) -> Result<String, std::io::Error> {
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(target)
         .args(["rev-parse", "HEAD"])

@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use tools::env::scrubbed;
+
 use crate::error::LooprError;
 
 /// Resolve the effective target directory.
@@ -54,7 +56,7 @@ pub fn canonical_start(chdir: Option<&Path>, env: Option<&str>, cwd: &Path) -> R
 }
 
 fn git_toplevel(start: &Path) -> Option<PathBuf> {
-    let output = Command::new("git")
+    let output = scrubbed(Command::new("git"))
         .args(["-C"])
         .arg(start)
         .args(["rev-parse", "--show-toplevel"])

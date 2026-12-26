@@ -875,3 +875,32 @@ async fn propose_bundle_records_the_dropped_paths() {
         other => panic!("expected BundleCreated, got {other:?}"),
     }
 }
+
+/// The error of a failed commit goes to the trace, to the Work and into the
+/// next prompt.
+#[tokio::test]
+async fn git_hook_does_not_get_the_key_from_an_agent_commit() {
+    // `cargo test` sets it, so no test changes the environment of the others.
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    tools::env::register_secret("CARGO_MANIFEST_DIR");
+    let (_dir, path, base) = init_repo();
+    let wt = fake_worktree(&path, base);
+    use std::os::unix::fs::PermissionsExt;
+    let hook = path.join(".git/hooks/pre-commit");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nenv | grep -E '^(PATH|CARGO_MANIFEST_DIR)=' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(wt.path().join("a.txt"), "one\n").unwrap();
+
+    let action = AgentAction::CommitChanges { message: "m".into() };
+    let tools = FakeTools {
+        response: "unused".into(),
+    };
+    let result = dispatch_action(action, &test_work(vec![]), &wt, &tools, &CommitContext::test()).await;
+    let error = format!("{result:?}");
+    assert!(error.contains("PATH="), "the hook did not run: {error}");
+    assert!(!error.contains("CARGO_MANIFEST_DIR"), "{error}");
+}

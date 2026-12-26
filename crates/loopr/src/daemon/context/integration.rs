@@ -73,7 +73,6 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             config: self.integrator_config.clone(),
             target: self.target.clone(),
             git_lock: Arc::clone(&self.git_lock),
-            removed_env: self.removed_env.clone(),
         };
 
         // Retry loop with circuit breaker. `attempt` is 0-indexed into

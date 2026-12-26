@@ -6,7 +6,7 @@ use tokio::sync::Semaphore;
 use tracing::{debug, info, instrument, warn};
 
 use crate::config::{LaneTighten, ToolsConfig};
-use crate::env::scrub_command;
+use crate::env::scrubbed;
 use crate::error::ToolError;
 use crate::lane::{Lane, LanePolicy};
 use crate::sandbox::{SandboxMode, bwrap_command, detect_bwrap_functional};
@@ -161,7 +161,7 @@ impl LaneRouter {
 
         let wrap = policy.sandbox && self.bwrap_functional && !matches!(self.sandbox, SandboxMode::Off);
 
-        let (mut final_cmd, kill_strategy) = if wrap {
+        let (final_cmd, kill_strategy) = if wrap {
             debug!(network = policy.network, "wrapping command with bwrap");
             (
                 bwrap_command(cmd, working_dir, policy.network),
@@ -176,9 +176,7 @@ impl LaneRouter {
         // Command is what bwrap's `execve` of the inner shell inherits;
         // bwrap does not mutate env across its namespace boundary. The
         // scrub covers both wrapped and plain paths.
-        scrub_command(&mut final_cmd);
-
-        let result = spawn_with_process_group(final_cmd, timeout, kill_strategy, persist)
+        let result = spawn_with_process_group(scrubbed(final_cmd), timeout, kill_strategy, persist)
             .await
             .map_err(|e| ToolError::ExecutionFailed(e.to_string()));
 

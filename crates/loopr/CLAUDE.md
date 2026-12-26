@@ -101,7 +101,7 @@ The newest Bundle (highest attempt number in `branch_name`):
 | no `head_commit` | no | whatever the rows above say |
 
 - `Worktree::carry` runs in `spawn_blocking`, right after `Worktree::create`. `NotClean` blocks the Work with the reason; any other error starts clean, and the prompt says so.
-- `retry/unfinished.rs:unfinished_attempt` builds the field from `agents::KeptAttempt`, before the match on the result in `spawn_implementer_for_work`, so the transition to `Blocked` saves it. An attempt that changed nothing, or whose edits could not be committed, leaves the older `changes` in place. The reason names lost edits and files out of scope. It is capped and indented there, once.
+- `retry/unfinished.rs:unfinished_attempt` builds the field from `agents::KeptAttempt`, before the match on the result in `spawn_implementer_for_work`, so the transition to `Blocked` saves it. An attempt that changed nothing, or whose edits could not be committed, leaves the older `changes` in place. One that ended equal to the base has nothing to lose, so its undo counts even when the commit failed. The reason names lost edits and files out of scope. It is capped and indented there, once.
 - Nothing clears the field: a Bundle of a later attempt wins by its number.
 - `record_integration_failure` writes the integration error on an `IntegrationFailed` Bundle before the Work goes `Blocked`, so the retry can read it.
 - Bundles that cannot be read block the Work: a retry must not pass for a first attempt.

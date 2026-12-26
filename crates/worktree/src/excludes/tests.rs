@@ -105,3 +105,24 @@ fn unreadable_file_propagates_error_without_clobbering() {
     // The directory we created is still there (not clobbered into a file).
     assert!(exclude.is_dir(), "exclude path was clobbered");
 }
+
+/// What `taskstore sync` makes in a new worktree is hidden there too. A store
+/// that the target keeps at the same place is not.
+#[test]
+fn hides_the_files_of_the_taskstore_hook_and_no_others() {
+    let tmp = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = crate::ops::git_cmd(tmp.path()).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    ensure_loopr_excludes(tmp.path()).unwrap();
+    let store = tmp.path().join(".taskstore");
+    std::fs::create_dir(&store).unwrap();
+    for name in [".gitignore", ".version", "works.jsonl"] {
+        std::fs::write(store.join(name), "").unwrap();
+    }
+    let status = git(&["status", "--porcelain", "--untracked-files=all"]);
+    assert_eq!(status, "?? .taskstore/works.jsonl");
+}

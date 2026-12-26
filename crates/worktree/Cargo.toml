@@ -12,6 +12,7 @@ domain = { path = "../domain" }
 serde = { workspace = true, features = ["derive"] }
 telemetry = { path = "../telemetry" }
 thiserror = "2.0.18"
+tools = { path = "../tools" }
 tracing.workspace = true
 
 [dev-dependencies]

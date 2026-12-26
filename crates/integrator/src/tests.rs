@@ -288,7 +288,6 @@ fn fake_deps() -> IntegratorDeps<FakeBundleSink, FakeWorks, FakeTicks> {
         config: IntegratorConfig::default(),
         target: PathBuf::from("/tmp/unit-test-nonexistent"),
         git_lock: Arc::new(AsyncMutex::new(())),
-        removed_env: Vec::new(),
     }
 }
 

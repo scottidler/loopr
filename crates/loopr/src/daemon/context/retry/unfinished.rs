@@ -22,9 +22,10 @@ pub(in crate::daemon::context) fn unfinished_attempt(
         quote(&kept.reason)
     );
     // Without a change of its own there was nothing to lose: what it did not
-    // commit is what was carried into it.
+    // commit is what was carried into it. An attempt that put everything back
+    // to the base lost nothing either.
     let lost = match (&kept.not_kept, &kept.head_commit) {
-        _ if !kept.changed => None,
+        _ if !kept.changed || kept.equals_base => None,
         (Some(why), _) => Some(why.as_str()),
         (None, None) => Some("git did not say which commit holds them"),
         (None, Some(_)) => None,

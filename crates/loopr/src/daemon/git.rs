@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use tokio::process::Command;
+use tools::env::scrubbed;
 
 use domain::PlanId;
 
@@ -28,7 +29,7 @@ pub async fn ensure_integration_branch(target: &Path, plan_id: &PlanId) -> Resul
 
     // Existence check: `git rev-parse --verify <branch>` exits 0 if the
     // branch exists, non-zero otherwise. No error on non-existence.
-    let verify = Command::new("git")
+    let verify = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(target)
         .args(["rev-parse", "--verify", "--quiet", &branch])
@@ -40,7 +41,7 @@ pub async fn ensure_integration_branch(target: &Path, plan_id: &PlanId) -> Resul
 
     // Create the branch at current HEAD. No checkout; the branch ref is
     // sufficient for the Integrator to check out later.
-    let create = Command::new("git")
+    let create = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(target)
         .args(["branch", &branch, "HEAD"])
@@ -63,7 +64,7 @@ pub async fn ensure_integration_branch(target: &Path, plan_id: &PlanId) -> Resul
 /// the original persist error.
 pub async fn delete_integration_branch(target: &Path, plan_id: &PlanId) {
     let branch = format!("loopr/plan-{plan_id}");
-    match Command::new("git")
+    match scrubbed(Command::new("git"))
         .arg("-C")
         .arg(target)
         .args(["branch", "-D", &branch])
