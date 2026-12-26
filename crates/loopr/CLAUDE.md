@@ -82,10 +82,11 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 
 - `DaemonContext::runners` holds the Plans that have a runner. A start while one runs sets "run again". `next_job` decides under the same lock what follows a job, from the store alone: no Works, a decomposition; Works, a Director; all finished, `Complete`.
 - Whoever sets a Plan to `Active` holds that lock from before the write until `run_again`. Otherwise the Director that has just stalled the Plan would stall it once more on its way out.
-- An active Plan never stays without a runner. The next job starts, with `agents.director.max-restarts` as the limit when the same job follows itself. Or the Plan stalls with the reason, and a stall that cannot be saved is tried until it is. Or the Plan waits for the budget: then nothing runs, and `loopr budget reset` or a restart of the daemon starts it. The cap itself is read at the start of the daemon.
+- An active Plan never stays without a runner. The next job starts, with `agents.director.max-restarts` as the limit when the same job follows itself. Or the Plan stalls with the reason, and a stall that cannot be saved is tried until it is. Or the Plan waits for the budget, also before its decomposition: then nothing runs. Over the cap, only a higher cap and a restart of the daemon help. The cap is read at the start of the daemon, and `loopr budget reset` only looks again.
 - Works that cannot be read are never "no Works": a revival is refused, and a runner stalls the Plan.
 - Never lock `runners` while holding the lock of a task pool. A drain holds the pool's lock and waits for jobs that need the registry.
-- Whether the Plan is active is checked in `spawn_implementer_for_work`, after the queue. An order for a Work of a stalled Plan leaves the Work as it is, and the revival starts it. Two orders for one Work are harmless: the store lets one begin, and `implementer_abort_handles` keeps both handles.
+- Whether the Plan is active is checked in `spawn_implementer_for_work`, after the queue. An order for a Work of a stalled Plan leaves the Work as it is, and the revival starts it. Two orders for one Work are harmless: the store lets one begin, `implementer_abort_handles` keeps both handles, and the live ids (`ScopedIdGuard`) are counted, so the end of the losing order does not make the running attempt look dead.
+- Over a shutdown, the Director makes no further model call, also no retry of a failed one (`reply::call_until`). The Implementer and the Reviewer keep their retries: they have their drain to finish, and an error would be saved as the reason of a failed attempt.
 
 ## Background and stalled reason of a Plan
 
@@ -100,7 +101,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 
 `daemon/context/attempt.rs`. `Work.attempt_count` is the only number of an attempt: the branch, the Bundle (through its branch name) and the trace use it.
 
-- **Start.** `start_attempt` makes the worktree on the tip of the Plan's branch (`integrator::branch_of`), never on what the target has checked out. The git lock is held from reading the branch until the worktree exists, and never across a model call. A Work that starts during a validation waits for it.
+- **Start.** `start_attempt` makes the worktree on the tip of the Plan's branch (`integrator::branch_of`), never on what the target has checked out. The git lock is held from reading the branch until the worktree exists, and never across a model call. The blocking task owns the guard, so an abort of the Implementer does not free the lock while git still writes. A Work that starts during a validation waits for it.
 - **End.** An attempt that can have a Bundle ends through `fail_attempt` or `end_attempt`, never through a bare transition to `Blocked` or `Ready`. Its open Bundles are settled first and then the Work is written, both under the git lock:
 
   | The merge | Result |
@@ -110,10 +111,11 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
   | has landed, validation red or without a result | the Plan stalls and names the commit; Bundle and Work stay, and a revival validates again |
   | cannot be told, or a record cannot be read | nothing changes; the next sweep integrates it again |
 
-  Only a Bundle in `Integrating` needs git: the status is written before the merge begins. The validation is read from the `CheckRun`s and not run again.
+  Only a Bundle in `Integrating` needs git: the status is written before the merge begins. The validation is read from the `CheckRun`s and not run again. The newest run of a command counts, also one that did not finish.
 - **Old Bundles.** The Reviewer, `accept_bundle` and the integrator refuse a Bundle that is not from the current attempt (`worktree::is_current_attempt`), and `refuse_bundle` settles it, so that no sweep brings it again. One that landed stalls the Plan once.
-- **Repair.** `repair_work_in_review` finishes a Work in `InReview` whose newest Bundle has ended: `Blocked` with the cause from the records, or done. It runs at the start of the daemon before anything is requeued, and in the Director's sweep. It skips a Bundle that a live task works on.
-- **A new Plan** keeps its branch and its base commit (`transport/handler.rs:give_branch`). `plan create` refuses a target that has a `loopr/plan-*` branch checked out, which is where the integrator leaves it.
+- **Repair.** `repair_work_in_review` finishes a Work in `InReview` whose newest Bundle has ended: `Blocked` with the cause from the records, or done. It runs at the start of the daemon before anything is requeued, and in the Director's sweep. It skips a Bundle that a live task works on. It reads the Work before the Bundles, and every write names that version of the Work, so a repair that comes late changes nothing.
+- **Orders of the operator.** `work override` and `plan override` read with `get_settled`, and are decided again when loopr wrote the record in between. A read from SQLite can be behind the JSONL file, because taskstore writes the file first.
+- **A new Plan** keeps its branch and its base commit (`transport/handler.rs:save_new_plan`). When its random id is taken, by a branch or by a Plan, it gets another one. Only a branch that this request made is deleted again. `plan create` refuses a target that has a `loopr/plan-*` branch checked out, which is where the integrator leaves it.
 
 ## What a retry starts from
 
