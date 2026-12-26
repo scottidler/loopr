@@ -69,12 +69,12 @@ goal text
 - A table is one item, because its rows can depend on each other ("The first row that matches wins").
 - A wrapped line belongs to the open item. A fence is one item, whatever is in it. A fence that never closes runs to the end.
 - A paragraph that ends in a colon right before a list, table, quote or fence is a lead-in. It is context for the items under it and not an item: "When it is not valid:" means nothing alone, and the list means something else without it.
-- A bullet or numbered entry that ends in a colon and has bullets under it is a lead-in too, bold or not: "**Success criteria:**" means nothing alone.
+- A bullet or numbered entry that ends in a colon and has bullets under it is a lead-in too, bold or not: "**Success criteria:**" means nothing alone. One with a finished sentence before the colon stays an item, because that sentence can be a requirement.
 - Headings and blank lines are not items. A heading with nothing under it is one, because then the heading is all there is.
 - Each item keeps its context: the headings above it, the lead-in, any other paragraph right before its list, and the text of its parent bullets. Without that, the Non-Goal "Reading `.ignore` files" reads like a task.
 - The text is copied without its bullet mark, checkbox and outer indentation. The number of a numbered entry stays, and so does the indentation inside a fence.
 - Every item goes into the prompt of the decomposer in its place in the plan, with its number in front: `[23] Never scan or rewrite ...`. Item numbers are not line numbers. The number stays with the item in the brief and the criteria, so a lost or doubled one can be traced.
-- No new crate. The saved plan of the fourth run has 117 items under these rules, and five recent docs in `docs/plan/` have 150 to 270. Counted with a throwaway script.
+- No new crate. The saved plan of the fourth run has 114 items under these rules, and five recent docs in `docs/plan/` have 150 to 270. Counted with a throwaway script.
 
 ### The reply of the decomposer (`tool.rs`)
 
