@@ -53,52 +53,59 @@ pub async fn checked_out(target: &Path) -> Result<CheckedOut, std::io::Error> {
     Ok(CheckedOut { branch, commit })
 }
 
-/// Create `loopr/plan-<plan-id>` at `base` if it does not already exist, and
-/// return its name. Idempotent: a second call with the same `plan_id` changes
-/// nothing.
+/// What [`create_integration_branch`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewBranch {
+    /// Made by this call, so the caller may delete it again.
+    Created(String),
+    /// It was there before. It belongs to another Plan, or to one that is gone.
+    Taken,
+}
+
+/// Create `loopr/plan-<plan-id>` at `base`. An existing one is left as it is.
 ///
-/// Called from `handle_plan_create` BEFORE persisting the Plan + Works so
-/// that a git failure does not leave orphan records in the taskstore. `base` is
-/// the deterministic base SHA the Integrator's "same bundles + same base = same
-/// Tick SHA" contract requires.
+/// Called before the Plan is saved, so that a git failure does not leave orphan
+/// records in the taskstore. `base` is the deterministic base SHA the
+/// Integrator's "same bundles + same base = same Tick SHA" contract requires.
 ///
 /// Uses `git -C <target>` per-argument (no shell), so user-controlled
 /// content in `plan_id` is constrained by the `PlanId` type (5-char base36
 /// suffix with a `pl-` prefix; no shell metacharacters possible).
-pub async fn ensure_integration_branch(target: &Path, plan_id: &PlanId, base: &str) -> Result<String, std::io::Error> {
+pub async fn create_integration_branch(
+    target: &Path,
+    plan_id: &PlanId,
+    base: &str,
+) -> Result<NewBranch, std::io::Error> {
     let branch = own_plan_branch(plan_id);
-
-    // Existence check: `git rev-parse --verify <branch>` exits 0 if the
-    // branch exists, non-zero otherwise. No error on non-existence.
-    let verify = scrubbed(Command::new("git"))
-        .arg("-C")
-        .arg(target)
-        .args(["rev-parse", "--verify", "--quiet", &branch])
-        .output()
-        .await?;
-    if verify.status.success() {
-        return Ok(branch);
-    }
-
-    // No checkout; the branch ref is sufficient for the Integrator to check out
-    // later.
+    // No look before: git refuses an existing branch itself. No checkout; the
+    // branch ref is sufficient for the Integrator to check out later.
     let create = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(target)
         .args(["branch", &branch, base])
         .output()
         .await?;
-    if !create.status.success() {
-        return Err(std::io::Error::other(format!(
-            "git branch {branch} failed: {}",
-            String::from_utf8_lossy(&create.stderr).trim()
-        )));
+    if create.status.success() {
+        return Ok(NewBranch::Created(branch));
     }
-    Ok(branch)
+    let exists = scrubbed(Command::new("git"))
+        .arg("-C")
+        .arg(target)
+        .args(["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+        .output()
+        .await?;
+    if exists.status.success() {
+        return Ok(NewBranch::Taken);
+    }
+    Err(std::io::Error::other(format!(
+        "git branch {branch} failed: {}",
+        String::from_utf8_lossy(&create.stderr).trim()
+    )))
 }
 
 /// Best-effort delete of `loopr/plan-<plan-id>`. Called when a Plan persist
-/// FAILS after `ensure_integration_branch` already created the branch, so a
+/// FAILS after `create_integration_branch` made the branch, and only then: a
+/// branch that was `Taken` holds the work of another Plan. So a
 /// failed `plan.create` does not leave an orphan `loopr/plan-<id>` ref
 /// behind. `git branch -D` is used (the branch is unmerged at this point).
 /// Failures are logged at `warn!` and swallowed — cleanup must never mask

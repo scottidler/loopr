@@ -89,7 +89,7 @@ pub fn test_trace(target: &Path) -> Arc<telemetry::Trace> {
 
 /// Initialize a git repo at `path` with a single empty commit so HEAD
 /// exists. Stage 8 wiring's `handle_plan_create` calls
-/// `ensure_integration_branch`, which requires a valid HEAD to branch
+/// `create_integration_branch`, which requires a valid HEAD to branch
 /// from; a bare tempdir has neither. `commit.gpgsign` and `tag.gpgsign`
 /// are explicitly disabled because the test host may inherit a
 /// user-level git config with signing required.

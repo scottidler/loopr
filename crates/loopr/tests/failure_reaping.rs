@@ -75,7 +75,7 @@ impl LlmClient for DoNothingDirectorLlm {
 }
 
 /// Create `loopr/plan-<plan_id>` at the target's current HEAD, mirroring
-/// `daemon::git::ensure_integration_branch` (not reachable from an
+/// `daemon::git::create_integration_branch` (not reachable from an
 /// external test binary -- that module is `pub(crate)`).
 fn create_integration_branch(target: &Path, plan_id: &PlanId) {
     let status = std::process::Command::new("git")

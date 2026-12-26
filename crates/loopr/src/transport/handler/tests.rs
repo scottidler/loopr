@@ -21,6 +21,8 @@ use crate::daemon::DaemonContext;
 
 mod background;
 mod chat;
+mod collision;
+mod late;
 
 /// Build a dummy `AnthropicClient` whose `api_base_url` points at a
 /// non-listening local port so any actual call fails fast. Lets
@@ -77,7 +79,7 @@ async fn stub_ctx() -> (TempDir, Arc<DaemonContext<AnthropicClient>>) {
 }
 
 /// Initialize a git repo at `path` with a single empty commit so HEAD
-/// exists. `handle_plan_create` calls `ensure_integration_branch`, which
+/// exists. `handle_plan_create` calls `create_integration_branch`, which
 /// needs a valid HEAD to branch from; a bare tempdir has neither.
 fn init_git_repo(path: &std::path::Path) {
     use std::process::Command;

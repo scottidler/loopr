@@ -19,7 +19,7 @@ use ipc::{
 use llm::LlmClient;
 use store::{PlanUpdateError, PlanUpdateSink, StoreError};
 
-use crate::daemon::git;
+use crate::daemon::git::{self, NewBranch};
 use crate::daemon::runner::{self, Ended};
 use crate::daemon::{DAEMON_VERSION, DaemonContext};
 
@@ -275,30 +275,16 @@ async fn handle_plan_create<L>(id: u64, params: PlanCreateParams, ctx: &Arc<Daem
 where
     L: LlmClient + Send + Sync + 'static,
 {
-    // Stage 8 wiring: construct Plan first (generates PlanId in memory) so
-    // we have the branch name before any store write. Then create the
-    // integration branch BEFORE persisting anything; if git fails we bail
-    // without leaving orphan Plan/Work records on disk. Plan::new births
-    // PlanStatus::Active, so no Draft->Active transition is needed here.
-    let mut plan = domain::Plan::new(params.goal);
-    tracing::Span::current().record("plan_id", plan.id.to_string().as_str());
-
-    if let Err(reason) = give_branch(ctx, &mut plan).await {
-        warn!(request_id = id, plan_id = %plan.id, %reason, "plan.create refused: the Plan has no branch to start from");
-        return DaemonResponse::err(id, reason);
-    }
-    let plan_snapshot = plan.clone();
-
-    if let Err(e) = ctx.store.plans().create(plan.clone()).await {
-        warn!(request_id = id, error = %e, "plan.create failed at store");
-        // We may have just created the per-Plan integration branch above;
-        // a Plan-persist failure would otherwise orphan it. Best-effort
-        // delete so a failed plan.create leaves no `loopr/plan-<id>` ref.
-        if ctx.integrator_config.integration_branch {
-            git::delete_integration_branch(&ctx.target, &plan.id).await;
+    // Plan::new births PlanStatus::Active, so no Draft->Active transition is
+    // needed here.
+    let plan = match save_new_plan(ctx, domain::Plan::new(params.goal)).await {
+        Ok(plan) => plan,
+        Err(e) => {
+            warn!(request_id = id, error = %e, "plan.create failed");
+            return DaemonResponse::err(id, e);
         }
-        return DaemonResponse::err(id, map_store_error(e));
-    }
+    };
+    tracing::Span::current().record("plan_id", plan.id.to_string().as_str());
 
     // Phase 4: the Plan record just persisted successfully (creation, not
     // a status transition — `transition_and_persist_plan` never runs for
@@ -319,19 +305,69 @@ where
     // DAG). This restores Stage 4's ACK-and-exit intent: the client no
     // longer blocks on decompose and never trips the request timeout on a
     // successful Plan.
-    runner::start(ctx, &plan_snapshot.id).await;
+    runner::start(ctx, &plan.id).await;
 
-    let result = PlanCreateResult { plan: plan_snapshot };
+    let result = PlanCreateResult { plan };
     match serde_json::to_value(&result) {
         Ok(v) => DaemonResponse::ok(id, v),
         Err(e) => DaemonResponse::err(id, RpcError::Internal(format!("serialize plan.create: {e}"))),
     }
 }
 
-/// Set the branch of a new Plan and the commit that it starts from. With an
-/// integration branch, that branch is created here, from what the target has
-/// checked out. Without one, it is what the target has checked out.
-async fn give_branch<L>(ctx: &DaemonContext<L>, plan: &mut domain::Plan) -> Result<(), RpcError>
+/// How often an order of the operator is decided again, because loopr wrote the
+/// record after the order had read it. The order is about the record as it is, so
+/// it does what it would have done a moment later. A record gets only a few
+/// writes in its life, so the limit is for a fault.
+const LOST_AGAINST_LOOPR: usize = 10;
+
+/// How often a new Plan gets another id. The ids are random, so a second
+/// collision in a row means that something else is wrong.
+const NEW_IDS: usize = 5;
+
+/// Give a new Plan its branch and save it, branch first: when git fails, no
+/// record is left. An id that is taken, by a Plan or by a branch, is replaced.
+async fn save_new_plan<L>(ctx: &DaemonContext<L>, mut plan: domain::Plan) -> Result<domain::Plan, RpcError>
+where
+    L: LlmClient + Send + Sync + 'static,
+{
+    let checked_out = start_of_new_plan(ctx).await?;
+    plan.base_commit = Some(checked_out.commit.clone());
+    for _ in 0..=NEW_IDS {
+        let own_branch = ctx.integrator_config.integration_branch;
+        plan.branch = if own_branch {
+            match git::create_integration_branch(&ctx.target, &plan.id, &checked_out.commit).await {
+                Ok(NewBranch::Created(branch)) => Some(branch),
+                Ok(NewBranch::Taken) => {
+                    warn!(plan_id = %plan.id, "plan.create: a branch has this id already; taking another one");
+                    plan.id = domain::PlanId::new();
+                    continue;
+                }
+                Err(e) => return Err(RpcError::Internal(format!("integration branch creation failed: {e}"))),
+            }
+        } else {
+            checked_out.branch.clone()
+        };
+        let Err(e) = ctx.store.plans().create(plan.clone()).await else {
+            return Ok(plan);
+        };
+        if own_branch {
+            // Made right above, by this request.
+            git::delete_integration_branch(&ctx.target, &plan.id).await;
+        }
+        if !matches!(e, StoreError::AlreadyExists { .. }) {
+            return Err(map_store_error(e));
+        }
+        warn!(plan_id = %plan.id, "plan.create: a Plan has this id already; taking another one");
+        plan.id = domain::PlanId::new();
+    }
+    Err(RpcError::Internal(format!(
+        "no free id for the Plan after {NEW_IDS} new ones"
+    )))
+}
+
+/// What a new Plan starts from: what the target has checked out. Without an
+/// integration branch, that is also the branch of the Plan.
+async fn start_of_new_plan<L>(ctx: &DaemonContext<L>) -> Result<git::CheckedOut, RpcError>
 where
     L: LlmClient + Send + Sync + 'static,
 {
@@ -347,21 +383,14 @@ where
              of it. Check out the branch that it shall start from, for example `git checkout main`"
         )));
     }
-    plan.branch = Some(if ctx.integrator_config.integration_branch {
-        git::ensure_integration_branch(&ctx.target, &plan.id, &checked_out.commit)
-            .await
-            .map_err(|e| RpcError::Internal(format!("integration branch creation failed: {e}")))?
-    } else {
-        checked_out.branch.ok_or_else(|| {
-            RpcError::InvalidRequest(
-                "the target has no branch checked out, and `integrator.integration-branch` is off, so there is no \
-                 branch that the Plan could merge into"
-                    .to_string(),
-            )
-        })?
-    });
-    plan.base_commit = Some(checked_out.commit);
-    Ok(())
+    if checked_out.branch.is_none() && !ctx.integrator_config.integration_branch {
+        return Err(RpcError::InvalidRequest(
+            "the target has no branch checked out, and `integrator.integration-branch` is off, so there is no \
+             branch that the Plan could merge into"
+                .to_string(),
+        ));
+    }
+    Ok(checked_out)
 }
 
 /// Decompose a persisted Plan into Works, persist them, and start the first
@@ -910,64 +939,74 @@ where
 
     // Until the revival is written and its runner knows of it. See `Runners`.
     let mut runners = ctx.runners.lock().await;
-    let mut plan = match ctx.store.plans().get(&plan_id).await {
-        Ok(p) => p,
-        Err(e) => {
-            warn!(request_id = id, plan_id = %plan_id, error = %e, "plan.override: plan not found");
-            return DaemonResponse::err(id, map_store_error(e));
-        }
-    };
-    let prior_status = plan.status;
+    let mut lost = 0;
+    let (plan, prior_status, revived) = loop {
+        let mut plan = match ctx.store.plans().get_settled(&plan_id).await {
+            Ok(p) => p,
+            Err(e) => {
+                warn!(request_id = id, plan_id = %plan_id, error = %e, "plan.override: plan not found");
+                return DaemonResponse::err(id, map_store_error(e));
+            }
+        };
+        let (prior_status, version) = (plan.status, plan.updated_at);
 
-    // F8: route the override through `transition_and_persist_plan` (the
-    // SummaryFanout sink) like every other Plan writer, instead of a raw
-    // `store.plans().update`. That gives OCC, the per-record summary
-    // fanout, and the terminal-state event — all of which the raw write
-    // bypassed. Children are fetched for the summary render (best-effort, except
-    // for a revival).
-    let revived = prior_status == domain::PlanStatus::Stalled && target_status == domain::PlanStatus::Active;
-    let children = match ctx.store.works().list_by_parent_id(&plan_id).await {
-        Ok(children) => children,
-        Err(e) if revived => {
-            warn!(request_id = id, plan_id = %plan_id, error = %e, "plan.override: Works not readable; revival refused");
-            return DaemonResponse::err(
-                id,
-                RpcError::Internal(format!(
-                    "the Plan stays stalled, because its Works could not be read: {e}"
-                )),
-            );
+        // F8: route the override through `transition_and_persist_plan` (the
+        // SummaryFanout sink) like every other Plan writer, instead of a raw
+        // `store.plans().update`. That gives OCC, the per-record summary
+        // fanout, and the terminal-state event — all of which the raw write
+        // bypassed. Children are fetched for the summary render (best-effort, except
+        // for a revival).
+        let revived = prior_status == domain::PlanStatus::Stalled && target_status == domain::PlanStatus::Active;
+        let children = match ctx.store.works().list_by_parent_id(&plan_id).await {
+            Ok(children) => children,
+            Err(e) if revived => {
+                warn!(request_id = id, plan_id = %plan_id, error = %e, "plan.override: Works not readable; revival refused");
+                return DaemonResponse::err(
+                    id,
+                    RpcError::Internal(format!(
+                        "the Plan stays stalled, because its Works could not be read: {e}"
+                    )),
+                );
+            }
+            Err(e) => {
+                warn!(request_id = id, plan_id = %plan_id, error = %e, "plan.override: Works not readable; the summary lists none");
+                Vec::new()
+            }
+        };
+        if revived && children.is_empty() {
+            // It belongs to a decomposition whose Works were never saved.
+            plan.background = None;
         }
-        Err(e) => {
-            warn!(request_id = id, plan_id = %plan_id, error = %e, "plan.override: Works not readable; the summary lists none");
-            Vec::new()
+        let persisted = if target_status == domain::PlanStatus::Stalled {
+            crate::daemon::context::stall_and_persist_plan(
+                &*ctx.summary_fanout,
+                &mut plan,
+                children,
+                "the operator stalled it with `loopr plan override`".to_string(),
+                domain::Role::Director,
+            )
+            .await
+        } else {
+            crate::daemon::context::transition_and_persist_plan(
+                &*ctx.summary_fanout,
+                &mut plan,
+                children,
+                target_status,
+                domain::Role::Director,
+                crate::daemon::context::PlanSummaryExtras::default(),
+                true, // override
+            )
+            .await
+        };
+        let Err(e) = persisted else {
+            break (plan, prior_status, revived);
+        };
+        let now = ctx.store.plans().get_settled(&plan_id).await;
+        if lost < LOST_AGAINST_LOOPR && now.is_ok_and(|now| now.updated_at != version) {
+            lost += 1;
+            info!(request_id = id, plan_id = %plan_id, error = %e, "plan.override: loopr wrote the Plan in between; again");
+            continue;
         }
-    };
-    if revived && children.is_empty() {
-        // It belongs to a decomposition whose Works were never saved.
-        plan.background = None;
-    }
-    let persisted = if target_status == domain::PlanStatus::Stalled {
-        crate::daemon::context::stall_and_persist_plan(
-            &*ctx.summary_fanout,
-            &mut plan,
-            children,
-            "the operator stalled it with `loopr plan override`".to_string(),
-            domain::Role::Director,
-        )
-        .await
-    } else {
-        crate::daemon::context::transition_and_persist_plan(
-            &*ctx.summary_fanout,
-            &mut plan,
-            children,
-            target_status,
-            domain::Role::Director,
-            crate::daemon::context::PlanSummaryExtras::default(),
-            true, // override
-        )
-        .await
-    };
-    if let Err(e) = persisted {
         warn!(
             request_id = id,
             plan_id = %plan_id,
@@ -976,10 +1015,8 @@ where
             error = %e,
             "plan.override: FSM/persist failed"
         );
-        // FSM rejection and OCC `Stale` are both client-actionable
-        // (bad target, or a racing writer already moved the Plan).
         return DaemonResponse::err(id, RpcError::InvalidRequest(format!("plan override failed: {e}")));
-    }
+    };
 
     info!(
         request_id = id,
@@ -1049,65 +1086,75 @@ where
         }
     };
 
-    let mut work = match ctx.store.works().get(&work_id).await {
-        Ok(w) => w,
-        Err(e) => {
-            warn!(request_id = id, work_id = %work_id, error = %e, "work.override: work not found");
-            return DaemonResponse::err(id, map_store_error(e));
-        }
-    };
-    let prior_status = work.status;
-
-    // Abort path: an operator aborting an in-flight Work. Fire the keyed
-    // `AbortHandle` FIRST so the Implementer task is cancelled and its
-    // subprocess tree reaped before we stamp the record — the cancelled
-    // task will not run its own Blocked-transition arm, so the handler owns
-    // the terminalizing write. A missing handle (reconcile-surfaced
-    // InProgress with no live task) is benign: we still override to Blocked.
-    let is_abort = prior_status == domain::WorkStatus::InProgress && target_status == domain::WorkStatus::Blocked;
-    if is_abort {
-        let handles = ctx
-            .implementer_abort_handles
-            .lock()
-            .ok()
-            .and_then(|mut m| m.remove(&work_id));
-        match handles {
-            Some(handles) => {
-                handles.iter().for_each(tokio::task::AbortHandle::abort);
-                info!(request_id = id, work_id = %work_id, "work.override: fired implementer AbortHandle");
+    let mut lost = 0;
+    let (work, prior_status, is_abort) = loop {
+        let mut work = match ctx.store.works().get_settled(&work_id).await {
+            Ok(w) => w,
+            Err(e) => {
+                warn!(request_id = id, work_id = %work_id, error = %e, "work.override: work not found");
+                return DaemonResponse::err(id, map_store_error(e));
             }
-            None => {
-                info!(
-                    request_id = id, work_id = %work_id,
-                    "work.override: no live implementer task; overriding to Blocked without abort"
-                );
-            }
-        }
-        work.failure_reason = Some(domain::FailureReason::OperatorAbort);
-        work.blocked_reason = Some("operator abort via work.override".to_string());
-    }
+        };
+        let (prior_status, version) = (work.status, work.updated_at);
 
-    let written = if is_abort {
-        // The Implementer can have saved a Bundle right before the abort.
-        ctx.end_attempt(
-            &mut work,
-            "the operator stopped the attempt",
-            target_status,
-            domain::Role::Director,
-        )
-        .await
-    } else {
-        crate::daemon::context::transition_and_persist_work(
-            &*ctx.summary_fanout,
-            &mut work,
-            target_status,
-            domain::Role::Director,
-            true, // override
-            &ctx.snapshot,
-        )
-        .await
-    };
-    if let Err(e) = written {
+        // Abort path: an operator aborting an in-flight Work. Fire the keyed
+        // `AbortHandle` FIRST so the Implementer task is cancelled and its
+        // subprocess tree reaped before we stamp the record — the cancelled
+        // task will not run its own Blocked-transition arm, so the handler owns
+        // the terminalizing write. A missing handle (reconcile-surfaced
+        // InProgress with no live task) is benign: we still override to Blocked.
+        let is_abort = prior_status == domain::WorkStatus::InProgress && target_status == domain::WorkStatus::Blocked;
+        if is_abort {
+            let handles = ctx
+                .implementer_abort_handles
+                .lock()
+                .ok()
+                .and_then(|mut m| m.remove(&work_id));
+            match handles {
+                Some(handles) => {
+                    handles.iter().for_each(tokio::task::AbortHandle::abort);
+                    info!(request_id = id, work_id = %work_id, "work.override: fired implementer AbortHandle");
+                }
+                None => {
+                    info!(
+                        request_id = id, work_id = %work_id,
+                        "work.override: no live implementer task; overriding to Blocked without abort"
+                    );
+                }
+            }
+            work.failure_reason = Some(domain::FailureReason::OperatorAbort);
+            work.blocked_reason = Some("operator abort via work.override".to_string());
+        }
+
+        let written = if is_abort {
+            // The Implementer can have saved a Bundle right before the abort.
+            ctx.end_attempt(
+                &mut work,
+                "the operator stopped the attempt",
+                target_status,
+                domain::Role::Director,
+            )
+            .await
+        } else {
+            crate::daemon::context::transition_and_persist_work(
+                &*ctx.summary_fanout,
+                &mut work,
+                target_status,
+                domain::Role::Director,
+                true, // override
+                &ctx.snapshot,
+            )
+            .await
+        };
+        let Err(e) = written else {
+            break (work, prior_status, is_abort);
+        };
+        let now = ctx.store.works().get_settled(&work_id).await;
+        if lost < LOST_AGAINST_LOOPR && now.is_ok_and(|now| now.updated_at != version) {
+            lost += 1;
+            info!(request_id = id, work_id = %work_id, error = %e, "work.override: loopr wrote the Work in between; again");
+            continue;
+        }
         warn!(
             request_id = id,
             work_id = %work_id,
@@ -1117,7 +1164,7 @@ where
             "work.override: FSM/persist failed"
         );
         return DaemonResponse::err(id, RpcError::InvalidRequest(format!("work override failed: {e}")));
-    }
+    };
     if is_abort && work.status == prior_status {
         return DaemonResponse::err(
             id,

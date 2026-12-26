@@ -4,7 +4,7 @@ use tempfile::TempDir;
 
 use domain::PlanId;
 
-use super::{checked_out, ensure_integration_branch};
+use super::{NewBranch, checked_out, create_integration_branch};
 
 /// Initialize a git repo at `path` with one commit so HEAD exists.
 fn init_repo_with_commit(path: &std::path::Path) {
@@ -47,26 +47,23 @@ async fn creates_branch_from_head() {
     let branch = format!("loopr/plan-{plan_id}");
 
     assert!(!branch_exists(dir.path(), &branch), "precondition: no branch");
-    ensure_integration_branch(dir.path(), &plan_id, "HEAD")
+    let created = create_integration_branch(dir.path(), &plan_id, "HEAD")
         .await
         .expect("create branch");
+    assert_eq!(created, NewBranch::Created(branch.clone()));
     assert!(branch_exists(dir.path(), &branch), "branch now exists");
 }
 
 #[tokio::test]
-async fn idempotent_second_call_is_noop() {
+async fn an_existing_branch_is_taken_and_a_failure_is_an_error() {
     let dir = TempDir::new().expect("tempdir");
     init_repo_with_commit(dir.path());
     let plan_id = PlanId::new();
-    let branch = format!("loopr/plan-{plan_id}");
+    let create = async |base| create_integration_branch(dir.path(), &plan_id, base).await;
 
-    ensure_integration_branch(dir.path(), &plan_id, "HEAD")
-        .await
-        .expect("first call");
-    ensure_integration_branch(dir.path(), &plan_id, "HEAD")
-        .await
-        .expect("second call is Ok");
-    assert!(branch_exists(dir.path(), &branch));
+    create("no-such-commit").await.expect_err("there is no such base");
+    create("HEAD").await.expect("first call");
+    assert_eq!(create("HEAD").await.expect("second call"), NewBranch::Taken);
 }
 
 #[tokio::test]

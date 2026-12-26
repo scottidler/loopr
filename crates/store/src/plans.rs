@@ -74,6 +74,13 @@ impl<'a> PlansStore<'a> {
         }
     }
 
+    /// [`get`](Self::get), after every update that has begun. The JSONL file and
+    /// a reader of it are ahead of `get` while an update is not finished.
+    pub async fn get_settled(&self, id: &PlanId) -> Result<Plan, StoreError> {
+        let _guard = self.update_lock.lock().await;
+        self.get(id).await
+    }
+
     /// Return every stored Plan. `AsyncStore::list` orders by `updated_at`
     /// descending; callers should not depend on order beyond that contract.
     #[instrument(
