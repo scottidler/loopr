@@ -1,0 +1,444 @@
+#![allow(clippy::unwrap_used)]
+
+use std::collections::VecDeque;
+use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use context::{InlineContextBuilder, StateSummary};
+use domain::{Bundle, BundleId, PlanId, Work};
+use llm::{
+    CallContext, FatalReason, LlmClient, LlmError, Message, ToolCall, ToolSchema as LlmToolSchema, Usage, catch_panic,
+};
+use telemetry::Trace;
+use worktree::Worktree;
+
+use super::{AttemptEnd, AttemptFiles, KeptAttempt, finish_attempt, grep_path};
+use crate::config::ImplementerConfig;
+use crate::dispatch::RealTools;
+use crate::implementer::{BundleSink, BundleSinkError, Deps, run_implementer};
+
+/// What the model does when it is called.
+enum Turn {
+    Say(Value),
+    Fail,
+    Panic,
+}
+
+struct Script(Mutex<VecDeque<Turn>>);
+
+impl LlmClient for Script {
+    async fn complete_with_tool(
+        &self,
+        _: &str,
+        _: &str,
+        _: LlmToolSchema,
+        _: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        unreachable!("the implementer makes free calls only")
+    }
+
+    async fn complete_free(&self, _: &str, _: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
+        let turn = self.0.lock().unwrap().pop_front().expect("the script is over");
+        match turn {
+            Turn::Say(actions) => Ok((actions.to_string(), Usage::default())),
+            Turn::Fail => Err(LlmError::Fatal {
+                reason: FatalReason::BadRequest("no model".to_string()),
+            }),
+            Turn::Panic => panic!("the model fell over"),
+        }
+    }
+}
+
+struct NoStore;
+
+impl BundleSink for NoStore {
+    async fn persist(&self, bundle: Bundle) -> Result<BundleId, BundleSinkError> {
+        Ok(bundle.id)
+    }
+}
+
+fn tool(name: &str, input: Value) -> Value {
+    json!({ "type": "run_tool", "tool": name, "input": input })
+}
+
+fn write(path: &str, content: &str) -> Value {
+    tool("write", json!({ "path": path, "content": content }))
+}
+
+fn bash(command: &str) -> Value {
+    tool("bash", json!({ "command": command }))
+}
+
+fn propose() -> Value {
+    json!({ "type": "propose_bundle", "claims": ["done"] })
+}
+
+fn git(path: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(path).args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+struct Rig {
+    dir: TempDir,
+    work: Work,
+    worktree: Worktree,
+    base: String,
+}
+
+impl Rig {
+    /// A worktree of a repo that holds `src/a.txt` and `src/b.txt`.
+    fn new(scope: &[&str]) -> Self {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Test"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("src/a.txt"), "needle one\n").unwrap();
+        std::fs::write(repo.join("src/b.txt"), "needle two\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "initial"]);
+        let base = git(&repo, &["rev-parse", "HEAD"]);
+        let mut work = Work::new(PlanId::new(), "w".to_string());
+        work.files = scope.iter().map(|s| s.to_string()).collect();
+        let worktree = Worktree::create(&repo, &dir.path().join("wts"), work.id.clone(), &base).unwrap();
+        Self {
+            dir,
+            work,
+            worktree,
+            base,
+        }
+    }
+
+    fn file(&self, path: &str) -> PathBuf {
+        self.worktree.path().join(path)
+    }
+
+    /// Run an attempt to its end, as the daemon does. The kept edits, and the
+    /// lines of the trace.
+    async fn attempt(&self, turns: Vec<Turn>, config: ImplementerConfig) -> (Option<KeptAttempt>, Vec<Value>) {
+        let trace = self.dir.path().join("trace.jsonl");
+        let _ = std::fs::remove_file(&trace);
+        let context = CallContext {
+            work_id: Some(self.work.id.to_string()),
+            attempt: Some(self.worktree.seq()),
+            trace: Some(Arc::new(Trace::new(&trace))),
+            ..CallContext::default()
+        };
+        let deps = Deps {
+            llm: Script(Mutex::new(turns.into())),
+            tools: RealTools::new(
+                Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap()),
+                tools::SandboxMode::Off,
+                Arc::new(tools::BashDenylist::with_base()),
+                Vec::new(),
+                Some(self.dir.path().join("output")),
+            ),
+            bundles: NoStore,
+            context: InlineContextBuilder::new(),
+            config,
+            tool_schemas: Vec::new(),
+            state: StateSummary::default(),
+            run_id: None,
+        };
+        let mut files = AttemptFiles::begin(context.clone(), &self.worktree).await;
+        let agent = run_implementer(&self.work, &self.worktree, &deps, &mut files);
+        let end = catch_panic(AssertUnwindSafe(CallContext::scope(context, agent))).await;
+        let kept = finish_attempt(&self.work, &self.worktree, &deps, files, AttemptEnd::of(&end)).await;
+        let lines = std::fs::read_to_string(&trace).unwrap();
+        (kept, lines.lines().map(|l| serde_json::from_str(l).unwrap()).collect())
+    }
+}
+
+fn of_kind<'a>(lines: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    lines.iter().filter(|l| l["kind"] == kind).collect()
+}
+
+/// `[changed, created, deleted]` of a `turn` or an `attempt` line.
+fn lists(line: &Value) -> Value {
+    json!([
+        line["data"]["changed"],
+        line["data"]["created"],
+        line["data"]["deleted"]
+    ])
+}
+
+#[tokio::test]
+async fn trace_files_of_each_turn_and_of_the_attempt() {
+    let rig = Rig::new(&["src/"]);
+    std::fs::write(rig.file("src/carried.txt"), "from the attempt before\n").unwrap();
+    std::fs::write(rig.file("src/b.txt"), "carried\n").unwrap();
+    let turns = vec![
+        Turn::Say(json!([
+            tool("read", json!({ "path": "./src/../src/a.txt" })),
+            tool("read", json!({ "path": "src/missing.txt" })),
+        ])),
+        Turn::Say(json!([bash(
+            "echo new > src/new.txt; echo x > src/a.txt; rm src/b.txt"
+        )])),
+        Turn::Say(json!([
+            tool("grep", json!({ "pattern": "carried\\|attempt" })),
+            tool("glob", json!({ "pattern": "src/n*.txt" })),
+        ])),
+        Turn::Say(json!([write("src/a.txt", "needle one\n"), propose()])),
+    ];
+    let config = ImplementerConfig {
+        max_requeries: 1,
+        ..ImplementerConfig::default()
+    };
+    // The failed read is corrected with a `done` that is refused.
+    let mut turns: VecDeque<Turn> = turns.into();
+    turns.insert(1, Turn::Say(json!({ "type": "done", "message": "nothing" })));
+    let (kept, lines) = rig.attempt(turns.into(), config).await;
+    assert_eq!(kept, None);
+
+    let turns = of_kind(&lines, "turn");
+    let iterations: Vec<_> = turns.iter().map(|t| t["iteration"].as_u64().unwrap()).collect();
+    assert_eq!(iterations, [1, 2, 3, 4]);
+    assert!(
+        turns
+            .iter()
+            .all(|t| t["work"] == rig.work.id.to_string() && t["attempt"] == 1)
+    );
+    assert_eq!(turns[0]["data"]["read"], json!(["src/a.txt"]));
+    assert_eq!(lists(turns[0]), json!([[], [], []]));
+    assert_eq!(lists(turns[1]), json!([["src/a.txt"], ["src/new.txt"], ["src/b.txt"]]));
+    assert_eq!(turns[2]["data"]["matched"], json!(["src/carried.txt", "src/new.txt"]));
+    assert_eq!(turns[2]["data"]["matched_partial"], false);
+    assert_eq!(lists(turns[2]), json!([[], [], []]));
+    assert_eq!(lists(turns[3]), json!([["src/a.txt"], [], []]));
+
+    let attempt = of_kind(&lines, "attempt");
+    assert_eq!(attempt.len(), 1);
+    assert_eq!(lists(attempt[0]), json!([[], ["src/new.txt"], ["src/b.txt"]]));
+    let data = &attempt[0]["data"];
+    assert_eq!(data["read"], json!(["src/a.txt"]));
+    assert_eq!(data["matched"], json!(["src/carried.txt", "src/new.txt"]));
+    assert_eq!(data["outcome"], "bundle");
+    assert_eq!(data["branch"], rig.worktree.branch());
+    assert_eq!(data["base_commit"], rig.base);
+    assert_eq!(data["head_commit"], git(rig.worktree.path(), &["rev-parse", "HEAD"]));
+    assert!(data["patch"].as_str().unwrap().contains("+from the attempt before"));
+}
+
+#[tokio::test]
+async fn trace_files_has_a_line_for_a_turn_that_ends_in_an_error() {
+    for (last, outcome) in [(Turn::Fail, "error"), (Turn::Panic, "panic")] {
+        let rig = Rig::new(&["src/"]);
+        let turns = vec![Turn::Say(json!([write("src/a.txt", "x\n")])), last];
+        let (_, lines) = rig.attempt(turns, ImplementerConfig::default()).await;
+        let turns = of_kind(&lines, "turn");
+        assert_eq!(turns.len(), 2, "{outcome}");
+        assert_eq!(turns[1]["iteration"], 2);
+        assert_eq!(lists(turns[1]), json!([[], [], []]));
+        let attempt = of_kind(&lines, "attempt");
+        assert_eq!(attempt[0]["data"]["outcome"], outcome);
+        assert!(!attempt[0]["data"]["reason"].as_str().unwrap().is_empty());
+    }
+}
+
+/// A turn can also fail in the middle of its actions, without a tool to blame.
+#[tokio::test]
+async fn trace_files_keeps_an_action_that_ends_in_a_dispatch_error() {
+    let rig = Rig::new(&["src/"]);
+    let actions = json!([write("src/a.txt", "x\n"), bash("mv .git gone"), propose()]);
+    let (kept, lines) = rig
+        .attempt(vec![Turn::Say(actions)], ImplementerConfig::default())
+        .await;
+    let tools = of_kind(&lines, "tool");
+    assert_eq!(tools.len(), 3);
+    assert_eq!(tools[2]["data"]["action"], propose());
+    assert_eq!(tools[2]["data"]["result"], "dispatch_error");
+    assert!(
+        tools[2]["data"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("not a git repository")
+    );
+
+    // Without git nothing can be compared, and every line says so.
+    for kind in ["turn", "attempt"] {
+        let line = of_kind(&lines, kind)[0];
+        assert_eq!(lists(line), json!([null, null, null]));
+        let error = line["data"]["error"].as_str().unwrap();
+        assert!(error.contains("could not be compared with the base"), "{error}");
+    }
+    assert!(of_kind(&lines, "attempt")[0]["data"]["patch_error"].is_string());
+    let kept = kept.unwrap();
+    assert!(kept.changed && !kept.equals_base);
+    assert!(kept.not_kept.is_some());
+    assert_eq!(kept.head_commit, None);
+    std::fs::rename(rig.file("gone"), rig.file(".git")).unwrap();
+}
+
+#[tokio::test]
+async fn trace_files_tool_line_holds_the_whole_action_and_output() {
+    let rig = Rig::new(&["src/"]);
+    let content = "long line\n".repeat(2_000);
+    let actions = json!([
+        write("src/long.txt", &content),
+        bash("cat src/long.txt; exit 3"),
+        propose()
+    ]);
+    let (_, lines) = rig
+        .attempt(vec![Turn::Say(actions.clone())], ImplementerConfig::default())
+        .await;
+    let tools = of_kind(&lines, "tool");
+    let recorded: Vec<_> = tools.iter().map(|t| t["data"]["action"].clone()).collect();
+    assert_eq!(json!(recorded), actions);
+    let results: Vec<_> = tools.iter().map(|t| t["data"]["result"].as_str().unwrap()).collect();
+    assert_eq!(results, ["tool_output", "tool_output", "bundle_created"]);
+    assert_eq!(tools[1]["data"]["output"]["combined_output"], content);
+    assert_eq!(tools[1]["data"]["output"]["exit_code"], 3);
+    assert!(tools.iter().all(|t| t["data"]["duration_ms"].is_u64()));
+}
+
+#[tokio::test]
+async fn trace_files_force_propose_has_its_own_tool_line() {
+    let rig = Rig::new(&["src/"]);
+    let config = ImplementerConfig {
+        max_iterations: 1,
+        ..ImplementerConfig::default()
+    };
+    let (kept, lines) = rig
+        .attempt(vec![Turn::Say(json!([write("src/a.txt", "x\n")]))], config)
+        .await;
+    assert_eq!(kept, None);
+    let kinds: Vec<_> = lines.iter().map(|l| l["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["tool", "turn", "tool", "attempt"]);
+    assert_eq!(lists(&lines[1]), json!([["src/a.txt"], [], []]));
+    assert_eq!(lines[2]["data"]["action"], json!({ "type": "force_propose" }));
+    assert_eq!(lines[2]["data"]["result"], "bundle_created");
+    assert_eq!(lines[2]["data"]["output"]["bundle"]["force_proposed"], true);
+}
+
+#[tokio::test]
+async fn trace_files_says_that_a_cut_grep_output_gives_a_partial_list() {
+    let rig = Rig::new(&["src/"]);
+    std::fs::write(rig.file("src/many.txt"), "needle\n".repeat(5_000)).unwrap();
+    let actions = json!([
+        tool("grep", json!({ "pattern": "needle", "path": "src/many.txt" })),
+        propose()
+    ]);
+    let (_, lines) = rig
+        .attempt(vec![Turn::Say(actions)], ImplementerConfig::default())
+        .await;
+    for kind in ["turn", "attempt"] {
+        let line = of_kind(&lines, kind)[0];
+        assert_eq!(line["data"]["matched_partial"], true);
+        assert_eq!(line["data"]["matched"], json!(["src/many.txt"]));
+    }
+}
+
+/// `grep` leaves the name out when it searches a single file.
+#[tokio::test]
+async fn trace_files_names_the_single_file_that_grep_searched() {
+    let rig = Rig::new(&["src/"]);
+    let search = |pattern: &str| tool("grep", json!({ "pattern": pattern, "path": "src/a.txt" }));
+    let turns = vec![
+        Turn::Say(json!([search("absent")])),
+        Turn::Say(json!([search("needle")])),
+        Turn::Fail,
+    ];
+    let (_, lines) = rig.attempt(turns, ImplementerConfig::default()).await;
+    let turns = of_kind(&lines, "turn");
+    assert_eq!(turns[0]["data"]["matched"], json!([]));
+    assert_eq!(turns[1]["data"]["matched"], json!(["src/a.txt"]));
+}
+
+#[test]
+fn trace_files_grep_path_is_read_from_the_line() {
+    assert_eq!(grep_path("/w/a.rs:12:let x: u8 = 3;"), Some("/w/a.rs"));
+    assert_eq!(grep_path("/w/odd:name.rs:7:x"), Some("/w/odd:name.rs"));
+    assert_eq!(grep_path("/w/a.rs:3::7:"), Some("/w/a.rs"));
+    assert_eq!(grep_path("grep: /w/a.bin: binary file matches"), Some("/w/a.bin"));
+    assert_eq!(grep_path("... [truncated, full output at /x/y.log]"), None);
+    assert_eq!(grep_path("/w/cut-off.rs:12"), None);
+}
+
+/// What the next attempt is told about the edits, for each way they can stand.
+#[tokio::test]
+async fn kept_attempt_says_whether_anything_changed_and_what_is_left() {
+    // The agent, whether it `changed` files, and whether the end `equals_base`.
+    let carried = "echo carried > src/a.txt";
+    let cases = [
+        ("carry, do nothing", carried, "true", false, false),
+        ("carry, go on", carried, "echo more > src/b.txt", true, false),
+        ("carry, undo", carried, "echo needle one > src/a.txt", true, true),
+        ("start clean, do nothing", "true", "true", false, true),
+        ("edit out of scope only", "true", "echo x > stray.txt", false, true),
+        (
+            "undo, and edit out of scope",
+            carried,
+            "echo needle one > src/a.txt; echo x > stray.txt",
+            true,
+            true,
+        ),
+    ];
+    for (case, before, command, changed, equals_base) in cases {
+        let rig = Rig::new(&["src/"]);
+        let ran = Command::new("sh")
+            .args(["-c", before])
+            .current_dir(rig.worktree.path())
+            .status()
+            .unwrap();
+        assert!(ran.success());
+        let turns = vec![Turn::Say(json!([bash(command)])), Turn::Fail];
+        let (kept, _) = rig.attempt(turns, ImplementerConfig::default()).await;
+        let kept = kept.unwrap();
+        assert_eq!((kept.changed, kept.equals_base), (changed, equals_base), "{case}");
+        assert_eq!(kept.base_commit, rig.base);
+        assert_eq!(kept.not_kept, None, "{case}");
+        let head = kept.head_commit.unwrap();
+        assert_eq!(head, git(rig.worktree.path(), &["rev-parse", rig.worktree.branch()]));
+        assert_eq!(head == rig.base, equals_base, "{case}");
+        let stray = if command.contains("stray") { vec!["stray.txt"] } else { Vec::new() };
+        assert_eq!(kept.left_out, stray, "{case}");
+    }
+}
+
+/// The index can hold what the disk does not: `git add` refuses a path that
+/// was removed with `git rm`, and `commit --only` one that git never knew.
+#[tokio::test]
+async fn kept_attempt_commits_deleted_and_staged_files() {
+    let rig = Rig::new(&["src/"]);
+    let wt = rig.worktree.path();
+    git(wt, &["rm", "-q", "src/b.txt"]);
+    for path in ["src/gone.txt", "src/new.txt", "stray.txt"] {
+        std::fs::write(rig.file(path), "x\n").unwrap();
+    }
+    git(wt, &["add", "src/gone.txt", "stray.txt"]);
+    std::fs::remove_file(rig.file("src/gone.txt")).unwrap();
+    let (kept, _) = rig.attempt(vec![Turn::Fail], ImplementerConfig::default()).await;
+    let kept = kept.unwrap();
+    assert_eq!(kept.not_kept, None);
+    assert_eq!(kept.left_out, ["stray.txt"]);
+    let range = format!("{}..{}", kept.base_commit, kept.head_commit.unwrap());
+    assert_eq!(
+        git(rig.worktree.path(), &["diff", "--name-status", &range]),
+        "D\tsrc/b.txt\nA\tsrc/new.txt"
+    );
+}
+
+#[tokio::test]
+async fn kept_attempt_commit_carries_the_trailers_of_the_agent() {
+    let rig = Rig::new(&["src/"]);
+    let turns = vec![Turn::Say(json!([write("src/a.txt", "x\n")])), Turn::Fail];
+    rig.attempt(turns, ImplementerConfig::default()).await;
+    let message = git(rig.worktree.path(), &["log", "-1", "--format=%B%an"]);
+    assert!(message.starts_with("partial: "), "{message}");
+    assert!(message.contains(&format!("Loopr-Work: {}", rig.work.id)), "{message}");
+    assert!(message.contains("Loopr-Role: implementer"), "{message}");
+    assert!(message.ends_with("Test"), "{message}");
+}

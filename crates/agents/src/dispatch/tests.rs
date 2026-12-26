@@ -412,13 +412,12 @@ async fn done_action_constructs_noop_bundle() {
     }
 }
 
+/// `finish_attempt` keeps the edits, for every way an attempt can fail.
 #[tokio::test]
-async fn need_help_returns_reason_after_partial_commit() {
+async fn need_help_returns_the_reason_and_commits_nothing() {
     let (_dir, path, base) = init_repo();
-    let wt = fake_worktree(&path, base);
-    let wt_path = wt.path();
-    // Modify a tracked file so the partial commit has something to save.
-    std::fs::write(wt_path.join("README.md"), "partial progress\n").unwrap();
+    let wt = fake_worktree(&path, base.clone());
+    std::fs::write(wt.path().join("README.md"), "partial progress\n").unwrap();
     let tools = FakeTools {
         response: String::new(),
     };
@@ -433,27 +432,7 @@ async fn need_help_returns_reason_after_partial_commit() {
         ActionResult::NeedHelp(reason) => assert_eq!(reason, "don't understand"),
         other => panic!("expected NeedHelp, got {other:?}"),
     }
-    // Partial commit must be visible in git log.
-    let log = run_capture(wt_path, &["log", "-1", "--format=%s"]);
-    assert!(log.contains("partial"), "expected partial commit: {log}");
-}
-
-#[tokio::test]
-async fn need_help_on_clean_tree_does_not_commit() {
-    let (_dir, path, base) = init_repo();
-    let wt = fake_worktree(&path, base);
-    let wt_path = wt.path();
-    let before = run_capture(wt_path, &["rev-parse", "HEAD"]);
-    let tools = FakeTools {
-        response: String::new(),
-    };
-    let action = AgentAction::NeedHelp { reason: "clean".into() };
-    let work = test_work(vec![]);
-    let _ = dispatch_action(action, &work, &wt, &tools, &CommitContext::test())
-        .await
-        .unwrap();
-    let after = run_capture(wt_path, &["rev-parse", "HEAD"]);
-    assert_eq!(before, after, "clean tree must not produce a commit");
+    assert_eq!(run_capture(wt.path(), &["rev-parse", "HEAD"]), base);
 }
 
 // ---------------------------------------------------------------

@@ -48,9 +48,9 @@ pub enum AgentAction {
     /// ones.
     Done { message: String },
 
-    /// Escalate to a human. The dispatcher commits any partially-
-    /// staged work so a human can inspect, then returns
-    /// `Err(EscalationNeeded)` to the reactor.
+    /// Escalate to a human. Ends the attempt with `Err(EscalationNeeded)`;
+    /// its edits are kept by `finish_attempt`, like those of any attempt that
+    /// ends without a Bundle.
     NeedHelp { reason: String },
 }
 

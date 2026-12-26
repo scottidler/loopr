@@ -23,10 +23,10 @@ use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{EnvFilter, Layer, Registry};
 
-use agents::{Deps, ImplementerConfig, ImplementerError, ToolExecutor, run_implementer};
+use agents::{AttemptFiles, Deps, ImplementerConfig, ImplementerError, ToolExecutor, run_implementer};
 use context::{InlineContextBuilder, StateSummary};
 use domain::Work;
-use llm::ScriptedLlm;
+use llm::{CallContext, ScriptedLlm};
 use store::Store;
 use worktree::Worktree;
 
@@ -142,6 +142,11 @@ fn git_capture(path: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+/// What an attempt does to files is not looked at here.
+async fn attempt_files(worktree: &Worktree) -> AttemptFiles {
+    AttemptFiles::begin(CallContext::default(), worktree).await
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn agents_smoke_spans_lifeguard_escalation() {
     let capture = Arc::new(SpanCapture::default());
@@ -191,7 +196,7 @@ async fn agents_smoke_spans_lifeguard_escalation() {
     // captured.
     telemetry::ensure_global_interested_default();
     let _guard = tracing::subscriber::set_default(subscriber);
-    let result = run_implementer(&work, &wt, &deps).await;
+    let result = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await).await;
     drop(_guard);
 
     let err = result.expect_err("lifeguard should escalate after max_repeat hits");

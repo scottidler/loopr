@@ -436,3 +436,276 @@ Planning doc: `docs/plan/2026-12-25-full-visibility-and-reply-limit.md`
   }
 ]
 ```
+
+## Phase 3: Tools, files, and the edits of a failed attempt
+
+### Design decisions
+- The daemon owns the end of an attempt: `crates/agents/src/attempt.rs`. `AttemptFiles::begin` takes the start snapshot after the carry, `run_implementer` writes to it through `&mut`, and `finish_attempt` writes the `attempt` line and commits. The daemon keeps `AttemptFiles`, so all of it also works after a panic.
+- `finish_attempt` returns `Option<KeptAttempt>`, `None` with a Bundle. It runs in `spawn_implementer_for_work` before any transition to `Blocked`. Fields: `branch`, `base_commit`, `head_commit`, `left_out`, `changed`, `equals_base`, `not_kept`.
+- `changed` and `equals_base` do not count the paths in `left_out`: those are not in the commit, so the next attempt cannot get them. An attempt that only wrote out of scope has `changed: false`. When a snapshot failed, `changed` is `true` and `equals_base` `false`.
+- `head_commit` is the HEAD of the worktree. `not_kept` holds the reason when a commit failed or went over a limit. `head_commit` then still names the commits that the agent made itself.
+- One place closes a turn: `AttemptFiles::end_turn`. It is called before the next turn begins, before `force_propose`, when `run_implementer` returns, and by `finish_attempt` for a turn that a panic left open.
+- A snapshot that fails gives a line without lists and with `error`. The next turn is then compared with the last snapshot that worked: `AttemptFiles::end_turn`.
+- The patch comes from `git diff <base>` with a copy of the worktree's index: `crates/agents/src/changes/patch.rs`. New files are announced to the copy only. It is made with `--binary`, so `git apply` brings the whole tree back.
+- A file counts as large when its content now or in the base is over 1 MiB: a deletion would print the old content.
+- Paths go into the index with `git update-index`, not `git add`: `crates/agents/src/attempt/keep.rs:commit`. `git add` refuses a path that is already gone from the index. A new file that was staged and then deleted is taken out of the list before the commit, because `--only` would refuse all paths.
+- The harness's store `.loopr/taskstore/` is in no list, not in the patch and not in `left_out`.
+- `tool` lines hold `action`, `result`, `output`, `duration_ms`. `result` is `tool_output` | `committed` | `nothing_to_commit` | `bundle_created` | `done` | `need_help` | `error` | `dispatch_error`. The action of a forced Bundle is `{"type":"force_propose"}`.
+- The `attempt` line holds the file lists, `outcome` (`bundle` | `error` | `panic`), `reason`, `branch`, `base_commit`, `head_commit`, `left_out`, `not_kept`, `patch`, `large_files` and `patch_error`.
+
+### Deviations
+- `run_implementer` has a fourth parameter, `&mut AttemptFiles`. A return value would be lost in a panic.
+- The limits of `force_propose` moved to one function that both use, `implementer.rs:over_commit_limit`. The message of `force_propose` is the same as before.
+- `grep` names no file when it searches a single one. The searched file is listed as `matched` then.
+- The two tests that pinned the commit of `need_help` now say that it commits nothing by itself. The test of its clean tree is part of `kept_attempt_says_whether_anything_changed_and_what_is_left`.
+
+### Tradeoffs
+- A second hash of the changed files at the end of an attempt vs reusing the one of the last turn: a command that the agent left running can still write.
+- The patch has no size limit in total, only per file. A Work that leaves many small files that git does not ignore writes a large line. The plan says that the trace is never cut.
+- A file that becomes ignored during a turn is listed as deleted, because ignored files are not in a snapshot. Text in the patch that is not UTF-8 is written with replacement characters.
+- An attempt that the daemon gives up before the agent starts (no worktree, no carry) has no `attempt` line. The `stage` lines cover it.
+
+### Open questions
+- `commit_changes`, `propose_bundle` and `force_propose` still use `git add`, which refuses a path that is staged as deleted. The agent cannot run `git rm`, so nothing is known to reach this. Not changed.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "changed files are listed as created",
+    "file": "crates/agents/src/changes.rs",
+    "old": "lists.changed.push(name(path))",
+    "new": "lists.created.push(name(path))",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_lists_do_not_depend_on_what_is_committed",
+      "trace_files_lists_a_file_that_comes_back"
+    ]
+  },
+  {
+    "break": "the executable bit is not looked at",
+    "file": "crates/agents/src/evidence/snapshot.rs",
+    "old": "executable: meta.permissions().mode() & 0o111 != 0",
+    "new": "executable: false",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_lists_a_changed_executable_bit"
+    ]
+  },
+  {
+    "break": "the harness's own store counts as the agent's",
+    "file": "crates/agents/src/changes.rs",
+    "old": "!scope::is_harness_store(&name(path))",
+    "new": "!name(path).is_empty()",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_leaves_out_the_harness_store_and_ignored_files"
+    ]
+  },
+  {
+    "break": "a path that only left the index counts as changed",
+    "file": "crates/agents/src/changes.rs",
+    "old": "restored.push(path.clone());",
+    "new": "drop(path.clone());",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_ignores_a_path_that_only_left_the_index"
+    ]
+  },
+  {
+    "break": "new files are not in the patch",
+    "file": "crates/agents/src/changes/patch.rs",
+    "old": "entry.untracked && matches!",
+    "new": "!entry.untracked && matches!",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_patch_holds_everything_and_leaves_the_index_alone"
+    ]
+  },
+  {
+    "break": "large files are in the patch",
+    "file": "crates/agents/src/changes/patch.rs",
+    "old": "1024 * 1024;",
+    "new": "1024 * 1024 * 1024;",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_patch_names_a_large_file_without_its_content"
+    ]
+  },
+  {
+    "break": "a git that fails counts as one that printed nothing",
+    "file": "crates/agents/src/changes/git.rs",
+    "old": "if !done.status.success() {",
+    "new": "if done.status.code().is_none() {",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_snapshot_without_a_base_is_an_error"
+    ]
+  },
+  {
+    "break": "turns leave no line",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "self.context.record(TURN_KIND, files(&touched, &lists));",
+    "new": "drop((touched, lists));",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_of_each_turn_and_of_the_attempt",
+      "trace_files_has_a_line_for_a_turn_that_ends_in_an_error"
+    ]
+  },
+  {
+    "break": "carried edits count as the agent's",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "let lists = lists(&files.start, &now);",
+    "new": "let lists = now.clone().map(|n| n.since(&n)).map(|_| FileLists::default());",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_of_each_turn_and_of_the_attempt",
+      "kept_attempt_says_whether_anything_changed_and_what_is_left"
+    ]
+  },
+  {
+    "break": "a dispatch error passes for a tool error",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "\"dispatch_error\"",
+    "new": "\"error\"",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_keeps_an_action_that_ends_in_a_dispatch_error"
+    ]
+  },
+  {
+    "break": "the output of a tool is not recorded",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "\"output\": output,",
+    "new": "\"output\": output.is_null(),",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_tool_line_holds_the_whole_action_and_output"
+    ]
+  },
+  {
+    "break": "a forced Bundle leaves no line",
+    "file": "crates/agents/src/implementer.rs",
+    "old": "files.force_proposed(&result, started.elapsed());",
+    "new": "let _ = started;",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_force_propose_has_its_own_tool_line"
+    ]
+  },
+  {
+    "break": "a cut list passes for a whole one",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "touched.matched_partial = found.truncated;",
+    "new": "touched.matched_partial = false;",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_says_that_a_cut_grep_output_gives_a_partial_list"
+    ]
+  },
+  {
+    "break": "the single file is looked for in the output",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "Some(file) if file.is_file()",
+    "new": "Some(file) if file.is_dir()",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_names_the_single_file_that_grep_searched"
+    ]
+  },
+  {
+    "break": "the notice about a binary file is not read",
+    "file": "crates/agents/src/attempt.rs",
+    "old": ".strip_prefix(\"grep: \")",
+    "new": ".strip_prefix(\"rg: \")",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_grep_path_is_read_from_the_line"
+    ]
+  },
+  {
+    "break": "left out paths count as a difference from the base",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "!now.paths().any(|p| counts(&p))",
+    "new": "now.paths().next().is_none()",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "kept_attempt_says_whether_anything_changed_and_what_is_left"
+    ]
+  },
+  {
+    "break": "a file that was staged and deleted is committed too",
+    "file": "crates/agents/src/attempt/keep.rs",
+    "old": ".args(&staged)",
+    "new": ".args(paths)",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "kept_attempt_commits_deleted_and_staged_files"
+    ]
+  },
+  {
+    "break": "the commit has no trailers",
+    "file": "crates/agents/src/attempt/keep.rs",
+    "old": ".args(commit_ctx.commit_args())",
+    "new": ".args([if commit_ctx.gpg_sign { \"--gpg-sign\" } else { \"--no-gpg-sign\" }])",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "kept_attempt_commit_carries_the_trailers_of_the_agent"
+    ]
+  },
+  {
+    "break": "need_help commits by itself again",
+    "file": "crates/agents/src/dispatch.rs",
+    "old": "AgentAction::NeedHelp { reason } => Ok(ActionResult::NeedHelp(reason)),",
+    "new": "AgentAction::NeedHelp { reason } => {\n            commit_changes(worktree.path(), &work.files, \"partial\", commit_ctx).await?;\n            Ok(ActionResult::NeedHelp(reason))\n        }",
+    "run": "cargo test -p agents --lib need_help",
+    "tests": [
+      "need_help_returns_the_reason_and_commits_nothing",
+      "need_help_escalates_and_leaves_the_edits_to_its_caller"
+    ]
+  },
+  {
+    "break": "the edits of a failed attempt are not committed",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "let commit = if failed {",
+    "new": "let commit = if failed && work.files.is_empty() {",
+    "run": "cargo test -p loopr --test failed_attempt",
+    "tests": [
+      "failed_attempt_leaves_its_edits_on_the_branch_whatever_ended_it",
+      "failed_attempt_names_what_is_out_of_scope_and_does_not_commit_it"
+    ]
+  },
+  {
+    "break": "the hooks of the target run",
+    "file": "crates/agents/src/changes/git.rs",
+    "old": "core.hooksPath=/dev/null",
+    "new": "core.abbrev=40",
+    "run": "cargo test -p loopr --test failed_attempt",
+    "tests": [
+      "failed_attempt_is_kept_against_a_hook_that_refuses"
+    ]
+  },
+  {
+    "break": "the limits are not applied",
+    "file": "crates/agents/src/attempt/keep.rs",
+    "old": "over_commit_limit(worktree, &in_scope, config).await",
+    "new": "over_commit_limit(worktree, &[], config).await",
+    "run": "cargo test -p loopr --test failed_attempt",
+    "tests": [
+      "failed_attempt_over_a_limit_is_in_the_trace_only"
+    ]
+  },
+  {
+    "break": "the base is given as the head",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "data[\"head_commit\"] = json!(commit.head);",
+    "new": "data[\"head_commit\"] = json!(files.base);",
+    "run": "cargo test -p loopr --test failed_attempt",
+    "tests": [
+      "failed_attempt_that_committed_by_itself_returns_that_commit"
+    ]
+  }
+]
+```

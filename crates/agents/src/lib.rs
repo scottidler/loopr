@@ -3,6 +3,8 @@
 //! later stages.
 
 mod action;
+mod attempt;
+mod changes;
 mod check;
 mod config;
 mod director;
@@ -16,6 +18,7 @@ mod reviewer;
 pub mod scope;
 
 pub use action::AgentAction;
+pub use attempt::{AttemptEnd, AttemptFiles, KeptAttempt, finish_attempt};
 pub use check::{CheckOutcome, CheckRunner, ProductionCheckRunner};
 pub use config::{AgentsConfig, ConfigError, DirectorConfig, ImplementerConfig, ReviewerConfig};
 pub use director::{

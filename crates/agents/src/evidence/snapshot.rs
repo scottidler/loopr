@@ -99,30 +99,64 @@ async fn in_scope_files(worktree: &Path, scope_files: &[String]) -> io::Result<V
 fn digest_files(root: &Path, paths: &[String]) -> io::Result<[u8; 32]> {
     let mut all = Sha256::new();
     for path in paths {
-        let full: PathBuf = root.join(path);
-        // A link is hashed as its target text and never followed.
-        let meta = match std::fs::symlink_metadata(&full) {
-            Ok(meta) => meta,
-            // Deleted, or a parent directory became a file: same as not listed.
-            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => continue,
-            Err(e) => return Err(e),
+        // Deleted, or a parent directory became a file: same as not listed.
+        let Some(found) = on_disk(&root.join(path))? else {
+            continue;
         };
         all.update(path.as_bytes());
         all.update([0]);
-        if meta.is_symlink() {
-            all.update(b"l");
-            all.update(std::fs::read_link(&full)?.as_os_str().as_bytes());
-            all.update([0]);
-        } else if meta.is_file() {
-            all.update(if meta.permissions().mode() & 0o111 == 0 { b"f" } else { b"x" });
-            all.update(digest_content(&full)?);
-        } else {
-            // A submodule, a nested repository, a FIFO: its content is not
-            // read (reading a FIFO would block).
-            all.update(b"o");
+        match found {
+            OnDisk::Link(target) => {
+                all.update(b"l");
+                all.update(target.as_os_str().as_bytes());
+                all.update([0]);
+            }
+            OnDisk::File { executable, digest, .. } => {
+                all.update(if executable { b"x" } else { b"f" });
+                all.update(digest);
+            }
+            OnDisk::Other => all.update(b"o"),
         }
     }
     Ok(all.finalize().into())
+}
+
+/// What is at a path, as far as git tells files apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OnDisk {
+    /// A link is its target text and never followed.
+    Link(PathBuf),
+    File {
+        executable: bool,
+        bytes: u64,
+        digest: [u8; 32],
+    },
+    /// A submodule, a nested repository, a FIFO: its content is not read
+    /// (reading a FIFO would block).
+    Other,
+}
+
+/// `None` when nothing is there.
+pub(crate) fn on_disk(path: &Path) -> io::Result<Option<OnDisk>> {
+    let found = || -> io::Result<OnDisk> {
+        let meta = std::fs::symlink_metadata(path)?;
+        Ok(if meta.is_symlink() {
+            OnDisk::Link(std::fs::read_link(path)?)
+        } else if meta.is_file() {
+            OnDisk::File {
+                executable: meta.permissions().mode() & 0o111 != 0,
+                bytes: meta.len(),
+                digest: digest_content(path)?,
+            }
+        } else {
+            OnDisk::Other
+        })
+    };
+    match found() {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 pub(crate) fn digest_content(path: &Path) -> io::Result<[u8; 32]> {

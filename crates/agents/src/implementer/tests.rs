@@ -8,10 +8,11 @@ use tempfile::TempDir;
 
 use context::{InlineContextBuilder, StateSummary, dynamic_fence};
 use domain::{BundleId, PlanId, Work, WorkId};
-use llm::{LlmClient, LlmError, Message, ToolCall, ToolSchema as LlmToolSchema, Usage};
+use llm::{CallContext, LlmClient, LlmError, Message, ToolCall, ToolSchema as LlmToolSchema, Usage};
 use worktree::Worktree;
 
 use super::{BundleSink, BundleSinkError, Deps, ImplementerError, run_implementer};
+use crate::attempt::AttemptFiles;
 use crate::config::ImplementerConfig;
 use crate::dispatch::{DispatchError, RealTools, ToolExecutor};
 
@@ -195,6 +196,11 @@ impl ToolExecutor for VerboseTools {
     }
 }
 
+/// What an attempt does to files is not looked at here.
+async fn attempt_files(worktree: &Worktree) -> AttemptFiles {
+    AttemptFiles::begin(CallContext::default(), worktree).await
+}
+
 #[tokio::test]
 async fn drop_note_is_shown_when_a_result_is_cut() {
     let (_dir, repo, base) = init_repo();
@@ -227,7 +233,9 @@ async fn drop_note_is_shown_when_a_result_is_cut() {
         run_id: None,
     };
 
-    run_implementer(&work, &wt, &deps).await.unwrap();
+    run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+        .await
+        .unwrap();
 
     let seen = deps.llm.seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
@@ -261,7 +269,9 @@ async fn happy_path_propose_bundle_on_first_call() {
     ]);
     let deps = make_deps(llm, ImplementerConfig::default());
 
-    let bundle = run_implementer(&work, &wt, &deps).await.unwrap();
+    let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+        .await
+        .unwrap();
     assert_eq!(bundle.work_id, work.id);
     assert_eq!(bundle.claims, vec!["it compiles".to_string()]);
     assert!(!bundle.force_proposed);
@@ -291,7 +301,9 @@ async fn force_propose_fires_at_iteration_cap() {
     };
     let deps = make_deps(llm, config);
 
-    let bundle = run_implementer(&work, &wt, &deps).await.unwrap();
+    let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+        .await
+        .unwrap();
     assert!(bundle.force_proposed, "force_proposed must be true on iteration-cap");
     assert_eq!(bundle.work_id, work.id);
     // A commit should have been made since we had a tracked modification.
@@ -329,7 +341,10 @@ async fn force_propose_with_an_empty_net_diff_escalates_and_persists_nothing() {
         let llm = FakeLlm::repeating(r#"[{"type":"run_tool","tool":"echo","input":{}}]"#.to_string());
         let deps = make_deps(llm, config);
 
-        match run_implementer(&work, &wt, &deps).await.unwrap_err() {
+        match run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+            .await
+            .unwrap_err()
+        {
             ImplementerError::EscalationNeeded(reason) => assert!(
                 reason.contains("no in-scope change against the base") && reason.contains("stray.txt"),
                 "revert={revert}: {reason}"
@@ -358,7 +373,9 @@ async fn garbage_output_escalates_via_lifeguard() {
     };
     let deps = make_deps(llm, config);
 
-    let err = run_implementer(&work, &wt, &deps).await.unwrap_err();
+    let err = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+        .await
+        .unwrap_err();
     match err {
         ImplementerError::EscalationNeeded(reason) => {
             assert!(
@@ -371,12 +388,10 @@ async fn garbage_output_escalates_via_lifeguard() {
 }
 
 #[tokio::test]
-async fn need_help_escalates_with_partial_commit() {
+async fn need_help_escalates_and_leaves_the_edits_to_its_caller() {
     let (_dir, repo, base) = init_repo();
     let work = make_work();
     let wt = fake_worktree(&repo, &base, work.id.clone());
-
-    // Modify a tracked file so need_help's partial commit has something to save.
     std::fs::write(wt.path().join("README.md"), "partial\n").unwrap();
 
     let llm = FakeLlm::new(vec![
@@ -384,14 +399,14 @@ async fn need_help_escalates_with_partial_commit() {
     ]);
     let deps = make_deps(llm, ImplementerConfig::default());
 
-    let err = run_implementer(&work, &wt, &deps).await.unwrap_err();
+    let err = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+        .await
+        .unwrap_err();
     match err {
         ImplementerError::EscalationNeeded(reason) => assert_eq!(reason, "blocked on specs"),
         other => panic!("expected EscalationNeeded, got {other:?}"),
     }
-    // Partial commit must be visible in git log.
-    let log = run_capture(wt.path(), &["log", "-1", "--format=%s"]);
-    assert!(log.contains("partial"), "expected partial commit: {log}");
+    assert_eq!(run_capture(wt.path(), &["rev-parse", "HEAD"]), base);
 }
 
 #[tokio::test]
@@ -422,7 +437,9 @@ async fn force_propose_guard_escalates_when_too_many_files() {
     };
     let deps = make_deps(llm, config);
 
-    let err = run_implementer(&work, &wt, &deps).await.unwrap_err();
+    let err = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+        .await
+        .unwrap_err();
     match err {
         ImplementerError::EscalationNeeded(reason) => {
             assert!(
@@ -449,7 +466,9 @@ async fn done_action_persists_noop_bundle() {
     let llm = FakeLlm::new(vec![r#"[{"type":"done","message":"nothing to do"}]"#.to_string()]);
     let deps = make_deps(llm, ImplementerConfig::default());
 
-    let bundle = run_implementer(&work, &wt, &deps).await.unwrap();
+    let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+        .await
+        .unwrap();
     assert_eq!(bundle.noop_reason, Some("nothing to do".to_string()));
     assert!(!bundle.force_proposed);
     assert_eq!(deps.bundles.persisted.lock().unwrap().len(), 1);
@@ -484,7 +503,9 @@ async fn parse_failure_then_recovery_resets_counter() {
     };
     let deps = make_deps(llm, config);
 
-    let bundle = run_implementer(&work, &wt, &deps).await.unwrap();
+    let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+        .await
+        .unwrap();
     assert_eq!(bundle.claims, vec!["done".to_string()]);
 }
 
@@ -569,7 +590,9 @@ async fn scoped_bundle(scope: &[&str], replies: Vec<Vec<String>>, config: Implem
         state: StateSummary::default(),
         run_id: None,
     };
-    run_implementer(&work, &wt, &deps).await.unwrap();
+    run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+        .await
+        .unwrap();
     deps.bundles.persisted.lock().unwrap().remove(0)
 }
 
@@ -658,7 +681,9 @@ async fn force_proposed_bundle_records_the_dropped_paths() {
     let llm = FakeLlm::repeating(r#"[{"type":"run_tool","tool":"echo","input":{}}]"#.to_string());
     let deps = make_deps(llm, config);
 
-    let bundle = run_implementer(&work, &wt, &deps).await.unwrap();
+    let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+        .await
+        .unwrap();
     assert!(bundle.force_proposed);
     assert_eq!(bundle.dropped_paths, vec!["stray.txt"]);
 }
@@ -868,7 +893,7 @@ async fn attempt<F: Fn(usize, &str) -> String + Send + Sync>(
         state: StateSummary::default(),
         run_id: None,
     };
-    let result = run_implementer(work, worktree, &deps).await;
+    let result = run_implementer(work, worktree, &deps, &mut attempt_files(worktree).await).await;
     (result, deps.llm.prompts.into_inner().unwrap())
 }
 

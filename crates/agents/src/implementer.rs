@@ -15,9 +15,10 @@
 //!   travels only via `TurnLog`, which `context` renders within the
 //!   `HistoryLimits` of the config.
 
-mod turns;
+pub(crate) mod turns;
 
 use std::path::Path;
+use std::time::Instant;
 
 use tokio::process::Command;
 use tracing::{debug, info, instrument, warn};
@@ -30,6 +31,7 @@ use worktree::Worktree;
 
 use self::turns::TurnLog;
 use crate::action::AgentAction;
+use crate::attempt::AttemptFiles;
 use crate::config::ImplementerConfig;
 use crate::dispatch::{ActionResult, CommitContext, DispatchError, ToolExecutor, dispatch_action};
 use crate::evidence::{RunLog, ScopeSnapshot};
@@ -244,6 +246,27 @@ where
     pub run_id: Option<String>,
 }
 
+/// Identity and signing posture for every agent commit of one attempt.
+pub(crate) fn commit_context<L, T, S, C>(work: &Work, deps: &Deps<L, T, S, C>) -> CommitContext
+where
+    L: LlmClient,
+    T: ToolExecutor,
+    S: BundleSink,
+    C: ContextBuilder,
+{
+    CommitContext {
+        run_id: deps.run_id.clone(),
+        plan_id: work.parent_id.to_string(),
+        work_id: work.id.to_string(),
+        role: "implementer".to_string(),
+        model: Some(deps.llm.model().to_string()),
+        gpg_sign: deps.config.gpg_sign,
+    }
+}
+
+/// Run one attempt. What it does to files goes to `files`, which the caller
+/// keeps, so that it can finish the attempt after a panic too: see
+/// `finish_attempt`.
 #[instrument(
     level = "info",
     skip_all,
@@ -259,6 +282,24 @@ pub async fn run_implementer<L, T, S, C>(
     work: &Work,
     worktree: &Worktree,
     deps: &Deps<L, T, S, C>,
+    files: &mut AttemptFiles,
+) -> Result<Bundle, ImplementerError>
+where
+    L: LlmClient,
+    T: ToolExecutor,
+    S: BundleSink,
+    C: ContextBuilder,
+{
+    let result = run_turns(work, worktree, deps, files).await;
+    files.end_turn().await;
+    result
+}
+
+async fn run_turns<L, T, S, C>(
+    work: &Work,
+    worktree: &Worktree,
+    deps: &Deps<L, T, S, C>,
+    files: &mut AttemptFiles,
 ) -> Result<Bundle, ImplementerError>
 where
     L: LlmClient,
@@ -270,16 +311,7 @@ where
     let mut log = TurnLog::new(worktree.path(), limits);
     let mut lifeguard = Lifeguard::new(deps.config.max_repeat_action, deps.config.max_parse_failures);
 
-    // Built once per Work: identity + signing posture for every agent
-    // commit this loop makes (the `Loopr-*` trailers + gpg-sign posture).
-    let commit_ctx = CommitContext {
-        run_id: deps.run_id.clone(),
-        plan_id: work.parent_id.to_string(),
-        work_id: work.id.to_string(),
-        role: "implementer".to_string(),
-        model: Some(deps.llm.model().to_string()),
-        gpg_sign: deps.config.gpg_sign,
-    };
+    let commit_ctx = commit_context(work, deps);
 
     // Concrete model the provider echoed on the most recent LLM call.
     // Stamped onto the produced Bundle at propose/done time so records
@@ -297,7 +329,9 @@ where
     let mut run_log = RunLog::default();
 
     for iteration in 1..=deps.config.max_iterations {
+        files.end_turn().await;
         CallContext::begin_iteration(iteration);
+        files.begin_turn();
         info!(iteration, work_id = %work.id, "implementer iteration start");
 
         let assembled = deps.context.build_for_implementer(
@@ -439,7 +473,8 @@ where
                 );
                 return Err(ImplementerError::EscalationNeeded(reason));
             }
-            let result = dispatch_observed(&action, work, worktree, &deps.tools, &commit_ctx, &mut run_log).await?;
+            let result =
+                dispatch_observed(&action, work, worktree, &deps.tools, &commit_ctx, &mut run_log, files).await?;
             match result {
                 ActionResult::BundleCreated { mut bundle, dropped } => {
                     bundle.model = last_response_model.clone();
@@ -549,9 +584,16 @@ where
                     }
                     match parse_one(&corrected_raw) {
                         Ok(corrected) => {
-                            let corrected_result =
-                                dispatch_observed(&corrected, work, worktree, &deps.tools, &commit_ctx, &mut run_log)
-                                    .await?;
+                            let corrected_result = dispatch_observed(
+                                &corrected,
+                                work,
+                                worktree,
+                                &deps.tools,
+                                &commit_ctx,
+                                &mut run_log,
+                                files,
+                            )
+                            .await?;
                             match corrected_result {
                                 ActionResult::BundleCreated { mut bundle, dropped } => {
                                     bundle.model = last_response_model.clone();
@@ -669,11 +711,16 @@ where
     }
 
     // Iteration cap: force-propose path.
-    force_propose(work, worktree, deps, &commit_ctx, run_log).await
+    files.end_turn().await;
+    let started = Instant::now();
+    let result = force_propose(work, worktree, deps, &commit_ctx, run_log).await;
+    files.force_proposed(&result, started.elapsed());
+    result
 }
 
-/// `dispatch_action` plus the run log. A `bash` call is bracketed by hashes of
-/// the in-scope files, because it can change one without `write` or `edit`.
+/// `dispatch_action` plus the trace and the run log. A `bash` call is bracketed
+/// by hashes of the in-scope files, because it can change one without `write`
+/// or `edit`.
 async fn dispatch_observed<T: ToolExecutor>(
     action: &AgentAction,
     work: &Work,
@@ -681,6 +728,7 @@ async fn dispatch_observed<T: ToolExecutor>(
     tools: &T,
     commit_ctx: &CommitContext,
     run_log: &mut RunLog,
+    files: &mut AttemptFiles,
 ) -> Result<ActionResult, DispatchError> {
     let is_bash = matches!(action, AgentAction::RunTool { tool, .. } if tool == "bash");
     let before = if is_bash {
@@ -688,7 +736,10 @@ async fn dispatch_observed<T: ToolExecutor>(
     } else {
         None
     };
-    let result = dispatch_action(action.clone(), work, worktree, tools, commit_ctx).await?;
+    let started = Instant::now();
+    let result = dispatch_action(action.clone(), work, worktree, tools, commit_ctx).await;
+    files.ran(action, &result, started.elapsed());
+    let result = result?;
     let changed_files = match before {
         Some(before) => ScopeSnapshot::take(worktree.path(), &work.files)
             .await
@@ -697,6 +748,35 @@ async fn dispatch_observed<T: ToolExecutor>(
     };
     run_log.observe(action, &result, changed_files);
     Ok(result)
+}
+
+/// Why `in_scope` is too much for a commit that the agent did not ask for.
+/// Without a scope, such a commit could take in build output.
+pub(crate) async fn over_commit_limit(
+    worktree: &Path,
+    in_scope: &[String],
+    config: &ImplementerConfig,
+) -> Option<String> {
+    if in_scope.len() as u32 > config.max_force_propose_files {
+        return Some(format!(
+            "{} in-scope files exceeds max {}",
+            in_scope.len(),
+            config.max_force_propose_files
+        ));
+    }
+    for file in in_scope {
+        if let Ok(meta) = tokio::fs::metadata(worktree.join(file)).await
+            && meta.len() > config.max_force_propose_file_size_bytes
+        {
+            return Some(format!(
+                "{} is {} bytes (max {})",
+                file,
+                meta.len(),
+                config.max_force_propose_file_size_bytes
+            ));
+        }
+    }
+    None
 }
 
 /// Force-propose path: the LLM produced parseable actions but never
@@ -742,25 +822,10 @@ where
     if !out_of_scope.is_empty() {
         warn!(out_of_scope = ?out_of_scope, "force_propose: dropping out-of-scope dirty paths");
     }
-    if in_scope.len() as u32 > deps.config.max_force_propose_files {
+    if let Some(excess) = over_commit_limit(worktree.path(), &in_scope, &deps.config).await {
         return Err(ImplementerError::EscalationNeeded(format!(
-            "force-propose guard tripped: {} in-scope files exceeds max {}",
-            in_scope.len(),
-            deps.config.max_force_propose_files
+            "force-propose guard tripped: {excess}"
         )));
-    }
-    for file in &in_scope {
-        let full = worktree.path().join(file);
-        if let Ok(meta) = tokio::fs::metadata(&full).await
-            && meta.len() > deps.config.max_force_propose_file_size_bytes
-        {
-            return Err(ImplementerError::EscalationNeeded(format!(
-                "force-propose guard tripped: {} is {} bytes (max {})",
-                file,
-                meta.len(),
-                deps.config.max_force_propose_file_size_bytes
-            )));
-        }
     }
 
     let head_before = rev_parse_head(worktree.path()).await.ok();

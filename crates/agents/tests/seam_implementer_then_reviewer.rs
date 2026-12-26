@@ -12,10 +12,12 @@ use std::process::Command as StdCommand;
 
 use tempfile::TempDir;
 
-use agents::{Deps, ImplementerConfig, ReviewerConfig, ReviewerDeps, ToolExecutor, run_implementer, run_reviewer};
+use agents::{
+    AttemptFiles, Deps, ImplementerConfig, ReviewerConfig, ReviewerDeps, ToolExecutor, run_implementer, run_reviewer,
+};
 use context::{InlineContextBuilder, StateSummary};
 use domain::{AcceptanceCriteria, BundleStatus, Role, TargetKind, Verdict, Work};
-use llm::ScriptedLlm;
+use llm::{CallContext, ScriptedLlm};
 use store::{BundleUpdateSink, Store};
 use worktree::Worktree;
 
@@ -70,6 +72,11 @@ fn git_capture(path: &Path, args: &[&str]) -> String {
 // Full agent-to-agent handoff
 // ---------------------------------------------------------------------------
 
+/// What an attempt does to files is not looked at here.
+async fn attempt_files(worktree: &Worktree) -> AttemptFiles {
+    AttemptFiles::begin(CallContext::default(), worktree).await
+}
+
 #[tokio::test]
 async fn implementer_writes_bundle_then_reviewer_accepts_it() {
     let (_dir, repo_path, sha) = init_repo();
@@ -108,7 +115,9 @@ async fn implementer_writes_bundle_then_reviewer_accepts_it() {
         state: StateSummary::default(),
         run_id: None,
     };
-    let bundle = run_implementer(&work, &wt, &impl_deps).await.unwrap();
+    let bundle = run_implementer(&work, &wt, &impl_deps, &mut attempt_files(&wt).await)
+        .await
+        .unwrap();
     assert_eq!(bundle.status, BundleStatus::Proposed);
 
     // Daemon (simulated): triage the Bundle with Role::Reactor,

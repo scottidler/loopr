@@ -214,20 +214,24 @@ impl TurnLog {
         }
     }
 
-    /// The file that the tools open for `path`, and its name for the agent:
-    /// relative to the worktree, or absolute outside of it. Symlinks and `..`
-    /// are followed on disk, as the tools do. A path that does not exist keeps
-    /// its spelling.
     fn resolve(&self, path: &str) -> (String, PathBuf) {
-        let asked = self.worktree.join(path);
-        let file = asked.canonicalize().unwrap_or(asked);
-        let inside = file
-            .strip_prefix(&self.root)
-            .or_else(|_| file.strip_prefix(&self.worktree))
-            .unwrap_or(&file);
-        let name = inside.components().collect::<PathBuf>().to_string_lossy().into_owned();
-        (name, file)
+        resolve_in(&self.worktree, &self.root, path)
     }
+}
+
+/// The file that the tools open for `path`, and its name for the agent:
+/// relative to the worktree, or absolute outside of it. Symlinks and `..` are
+/// followed on disk, as the tools do. A path that does not exist keeps its
+/// spelling. `root` is `worktree` with its symlinks resolved.
+pub(crate) fn resolve_in(worktree: &Path, root: &Path, path: &str) -> (String, PathBuf) {
+    let asked = worktree.join(path);
+    let file = asked.canonicalize().unwrap_or(asked);
+    let inside = file
+        .strip_prefix(root)
+        .or_else(|_| file.strip_prefix(worktree))
+        .unwrap_or(&file);
+    let name = inside.components().collect::<PathBuf>().to_string_lossy().into_owned();
+    (name, file)
 }
 
 struct Described {

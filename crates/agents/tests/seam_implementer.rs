@@ -11,10 +11,10 @@ use std::sync::Mutex;
 
 use tempfile::TempDir;
 
-use agents::{Deps, ImplementerConfig, ToolExecutor, run_implementer};
+use agents::{AttemptFiles, Deps, ImplementerConfig, ToolExecutor, run_implementer};
 use context::{InlineContextBuilder, StateSummary};
 use domain::Work;
-use llm::ScriptedLlm;
+use llm::{CallContext, ScriptedLlm};
 use store::Store;
 use worktree::Worktree;
 
@@ -64,6 +64,11 @@ fn run_capture(path: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+/// What an attempt does to files is not looked at here.
+async fn attempt_files(worktree: &Worktree) -> AttemptFiles {
+    AttemptFiles::begin(CallContext::default(), worktree).await
+}
+
 #[tokio::test]
 async fn full_roundtrip_bundle_persists_in_real_store() {
     let (_dir, repo_path, sha) = init_repo();
@@ -107,7 +112,9 @@ async fn full_roundtrip_bundle_persists_in_real_store() {
         run_id: None,
     };
 
-    let bundle = run_implementer(&work, &wt, &deps).await.unwrap();
+    let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+        .await
+        .unwrap();
 
     // Bundle correctness.
     assert_eq!(bundle.work_id, work.id, "bundle.work_id must equal work.id");

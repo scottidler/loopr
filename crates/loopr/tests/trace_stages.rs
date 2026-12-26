@@ -334,6 +334,18 @@ async fn trace_stage_shows_what_went_into_and_out_of_a_plan_with_a_retry() {
         json!({ "bundle_id": first_bundle["id"], "state": { "carried": { "paths": ["VERSION.md"] } } })
     );
 
+    // The first attempt wrote the file. The second one got it carried in.
+    let attempts = lines(target, "attempt");
+    let data = attempts.iter().map(|a| (&a["attempt"], &a["data"]));
+    let created: Vec<_> = data
+        .map(|(n, d)| (n.as_u64().unwrap(), d["outcome"].as_str().unwrap(), &d["created"]))
+        .collect();
+    assert_eq!(
+        created,
+        [(1, "bundle", &json!(["VERSION.md"])), (2, "bundle", &json!([]))]
+    );
+    assert!(attempts[1]["data"]["patch"].as_str().unwrap().contains("+v1\n"));
+
     let review = runs_of(target, "review");
     assert_eq!(review.len(), 2);
     assert_eq!(review[0].input["data"]["input"]["bundle"]["id"], first_bundle["id"]);

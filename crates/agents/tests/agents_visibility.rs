@@ -20,10 +20,12 @@ use std::process::Command;
 use serde_json::Value;
 use tempfile::TempDir;
 
-use agents::{AgentAction, Deps, ImplementerConfig, Lifeguard, ToolExecutor, parse_actions, run_implementer};
+use agents::{
+    AgentAction, AttemptFiles, Deps, ImplementerConfig, Lifeguard, ToolExecutor, parse_actions, run_implementer,
+};
 use context::{InlineContextBuilder, StateSummary};
 use domain::{Bundle, BundleId, PlanId, Work};
-use llm::ScriptedLlm;
+use llm::{CallContext, ScriptedLlm};
 use worktree::Worktree;
 
 // ---------- Harness ----------
@@ -196,6 +198,11 @@ fn git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+/// What an attempt does to files is not looked at here.
+async fn attempt_files(worktree: &Worktree) -> AttemptFiles {
+    AttemptFiles::begin(CallContext::default(), worktree).await
+}
+
 #[tokio::test]
 async fn dropped_action_arrays_warn_visible() {
     let dir = TempDir::new().unwrap();
@@ -231,7 +238,9 @@ async fn dropped_action_arrays_warn_visible() {
     let log_dir = TempDir::new().unwrap();
     {
         let _guard = telemetry::init_for_test(log_dir.path(), "debug").expect("init_for_test");
-        run_implementer(&work, &worktree, &deps).await.expect("run ok");
+        run_implementer(&work, &worktree, &deps, &mut attempt_files(&worktree).await)
+            .await
+            .expect("run ok");
     }
 
     let events = read_events(log_dir.path());

@@ -20,8 +20,9 @@ use tracing::{debug, error, info, instrument, warn};
 use uuid::Uuid;
 
 use agents::{
-    CheckRunner, Deps, DirectorConfig, DirectorStatusSnapshot, ImplementerConfig, ImplementerError,
-    ProductionCheckRunner, RealTools, ReviewerConfig, ReviewerDeps, ReviewerError, run_implementer, run_reviewer,
+    AttemptEnd, AttemptFiles, CheckRunner, Deps, DirectorConfig, DirectorStatusSnapshot, ImplementerConfig,
+    ImplementerError, ProductionCheckRunner, RealTools, ReviewerConfig, ReviewerDeps, ReviewerError, finish_attempt,
+    run_implementer, run_reviewer,
 };
 use context::{InlineContextBuilder, StateSummary};
 use domain::{Bundle, BundleId, BundleStatus, FailureReason, PlanId, Role, Verdict, Work, WorkId, WorkStatus};
@@ -765,6 +766,9 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             run_id: Some(self.process_id.to_string()),
         };
 
+        // After the carry, so that carried edits do not count as the agent's.
+        let mut files = AttemptFiles::begin(stage.context.clone(), &worktree).await;
+
         // Panic posture (vision.md "Failure posture"). Wrap the
         // implementer future in `catch_unwind` so a panic inside
         // `run_implementer` does NOT abort this task before the
@@ -779,7 +783,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             // Boxed: the spawn chain nests implementer, reviewer and integrator
             // futures, and rustc's layout query overflows its depth limit on
             // them. A warm incremental cache hides that error.
-            Box::pin(run_implementer(&work, &worktree, &deps)),
+            Box::pin(run_implementer(&work, &worktree, &deps, &mut files)),
         ))
         .catch_unwind()
         .await;
@@ -792,6 +796,19 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         // Reviewer and Integrator are never semaphore-bound; only the
         // Implementer's own LLM fan-out is capped.
         drop(_permit);
+
+        // Before the Work goes `Blocked`, because the Director may retry at
+        // once, and before the cleanup below, which deletes the edits.
+        if let Some(kept) = finish_attempt(&work, &worktree, &deps, files, AttemptEnd::of(&result)).await {
+            info!(
+                branch = %kept.branch,
+                head_commit = ?kept.head_commit,
+                changed = kept.changed,
+                left_out = kept.left_out.len(),
+                not_kept = ?kept.not_kept,
+                "attempt ended without a Bundle"
+            );
+        }
 
         match result {
             Err(panic) => {

@@ -59,8 +59,7 @@ pub enum ActionResult {
     BundleCreated { bundle: Bundle, dropped: Vec<String> },
     /// `Done` constructed a no-op Bundle (not yet persisted).
     Done(Bundle),
-    /// `NeedHelp` — caller escalates. Partial-work commit (if any)
-    /// was attempted by the dispatcher.
+    /// `NeedHelp` — caller escalates.
     NeedHelp(String),
     /// Correctable failure. The `run_implementer` loop may re-prompt
     /// the LLM with the error string before advancing.
@@ -194,12 +193,7 @@ pub async fn dispatch_action<T: ToolExecutor>(
             bundle.noop_reason = Some(message);
             Ok(ActionResult::Done(bundle))
         }
-        AgentAction::NeedHelp { reason } => {
-            if let Err(e) = commit_partial_for_inspection(worktree.path(), &work.files, commit_ctx).await {
-                warn!(error = %e, "partial commit for need_help failed");
-            }
-            Ok(ActionResult::NeedHelp(reason))
-        }
+        AgentAction::NeedHelp { reason } => Ok(ActionResult::NeedHelp(reason)),
     }
 }
 
@@ -331,48 +325,6 @@ async fn commit_changes(
         sha,
         dropped: out_of_scope,
     })
-}
-
-/// Commit in-progress in-scope work for human inspection and keep
-/// going. Routes through the same `git_status_porcelain` ->
-/// `partition_by_scope` -> `git commit --only` pipeline as
-/// `commit_changes` (finding 2): `--only` snapshots exactly the
-/// in-scope paths, so a prior `bash` action's stray `git add` of junk
-/// (the `.venv`-class index leak) cannot fold into the inspection
-/// commit. Empty scope falls back to artifact-only filtering (every
-/// non-`.loopr/` dirty path is in-scope), matching `commit_changes`.
-#[instrument(level = "debug", skip_all, fields(path = %path.display(), scope_count = scope_files.len()), err)]
-async fn commit_partial_for_inspection(
-    path: &Path,
-    scope_files: &[String],
-    commit_ctx: &CommitContext,
-) -> Result<(), DispatchError> {
-    let dirty = git_status_porcelain(path).await?;
-    if dirty.is_empty() {
-        debug!("dispatch: commit_partial_for_inspection nothing-dirty");
-        return Ok(());
-    }
-    let (in_scope, _out_of_scope) = scope::partition_by_scope(&dirty, scope_files);
-    if in_scope.is_empty() {
-        debug!("dispatch: commit_partial_for_inspection nothing-in-scope");
-        return Ok(());
-    }
-    let mut add_args: Vec<&str> = vec!["add", "--"];
-    add_args.extend(in_scope.iter().map(String::as_str));
-    run_git(path, &add_args).await?;
-    let mut commit_args: Vec<String> = vec![
-        "commit".into(),
-        "--only".into(),
-        "--message".into(),
-        "partial: agent needed help".into(),
-    ];
-    commit_args.extend(commit_ctx.commit_args());
-    commit_args.push("--".into());
-    commit_args.extend(in_scope.iter().cloned());
-    let arg_refs: Vec<&str> = commit_args.iter().map(String::as_str).collect();
-    run_git(path, &arg_refs).await?;
-    debug!("dispatch: commit_partial_for_inspection ok");
-    Ok(())
 }
 
 /// Construct the Bundle, computing `loc_changed` from base SHA and
