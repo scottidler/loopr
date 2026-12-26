@@ -24,7 +24,7 @@ use tracing::{debug, info, instrument, warn};
 
 use context::{ContextBuilder, StateSummary};
 use domain::{Bundle, BundleId, Work};
-use llm::{LlmClient, Message};
+use llm::{CallContext, LlmClient, Message};
 use telemetry::transcript::{TranscriptIteration, append_iteration, implementer_path};
 use worktree::Worktree;
 
@@ -297,6 +297,7 @@ where
     let mut run_log = RunLog::default();
 
     for iteration in 1..=deps.config.max_iterations {
+        CallContext::begin_iteration(iteration);
         info!(iteration, work_id = %work.id, "implementer iteration start");
 
         let assembled = deps.context.build_for_implementer(

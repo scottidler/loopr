@@ -46,6 +46,7 @@ async fn stub_ctx() -> (TempDir, Arc<DaemonContext<AnthropicClient>>) {
     let snapshot = Arc::new(std::sync::Mutex::new(telemetry::digest::process::ProcessSnapshot::new(
         "test-stub-model",
     )));
+    let trace = crate::daemon::context::calls::trace_for_test(td.path());
     let ctx = Arc::new(DaemonContext::new(
         td.path().to_path_buf(),
         SessionId::parse("20260419-000000").unwrap(),
@@ -66,6 +67,7 @@ async fn stub_ctx() -> (TempDir, Arc<DaemonContext<AnthropicClient>>) {
         decomposer::DecomposerConfig::default(),
         AttemptCleanupPolicy::default(),
         snapshot,
+        trace,
         crate::transport::ServerTimeouts::default(),
         None,
         4,
@@ -440,6 +442,7 @@ where
     let snapshot = Arc::new(std::sync::Mutex::new(telemetry::digest::process::ProcessSnapshot::new(
         "test-scripted-model",
     )));
+    let trace = crate::daemon::context::calls::trace_for_test(td.path());
     let ctx = Arc::new(DaemonContext::new(
         td.path().to_path_buf(),
         SessionId::parse("20260712-000002").unwrap(),
@@ -460,6 +463,7 @@ where
         decomposer::DecomposerConfig::default(),
         AttemptCleanupPolicy::default(),
         snapshot,
+        trace,
         crate::transport::ServerTimeouts::default(),
         None,
         max_concurrent_implementers,

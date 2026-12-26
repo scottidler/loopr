@@ -289,6 +289,7 @@ async fn build_test_context_with_llm(target: &Path, llm: ScriptedLlm) -> Arc<Dae
         config,
         false,
         snapshot,
+        common::test_trace(target),
     )
     .await
     .unwrap()

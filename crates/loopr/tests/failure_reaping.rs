@@ -174,6 +174,7 @@ async fn integration_failed_work_worktree_survives_blocked_then_reaps_on_abandon
         config,
         false,
         snapshot,
+        common::test_trace(&target),
     )
     .await
     .expect("build_context");

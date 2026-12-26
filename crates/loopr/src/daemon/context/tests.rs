@@ -144,6 +144,7 @@ pub(super) mod shutdown {
         let snapshot = Arc::new(std::sync::Mutex::new(telemetry::digest::process::ProcessSnapshot::new(
             "test-stub-model",
         )));
+        let trace = crate::daemon::context::calls::trace_for_test(&target);
         Arc::new(DaemonContext::new(
             target,
             SessionId::parse("20260419-000000").unwrap(),
@@ -164,6 +165,7 @@ pub(super) mod shutdown {
             decomposer::DecomposerConfig::default(),
             AttemptCleanupPolicy::default(),
             snapshot,
+            trace,
             crate::transport::ServerTimeouts::default(),
             None,
             4,
@@ -325,6 +327,7 @@ mod budget {
         let snapshot = Arc::new(std::sync::Mutex::new(telemetry::digest::process::ProcessSnapshot::new(
             "test-stub-model",
         )));
+        let trace = crate::daemon::context::calls::trace_for_test(&target);
         Arc::new(DaemonContext::new(
             target,
             SessionId::parse("20260419-000000").unwrap(),
@@ -345,6 +348,7 @@ mod budget {
             decomposer::DecomposerConfig::default(),
             AttemptCleanupPolicy::default(),
             snapshot,
+            trace,
             crate::transport::ServerTimeouts::default(),
             per_run_cost_usd,
             4,

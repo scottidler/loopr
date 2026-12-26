@@ -187,6 +187,7 @@ where
         config,
         false,
         snapshot,
+        super::test_trace(&target),
     )
     .await?;
     let handle = DaemonHandle::from_context(&ctx);

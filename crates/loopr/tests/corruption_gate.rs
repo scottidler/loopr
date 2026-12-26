@@ -80,6 +80,7 @@ async fn run_build(target: &Path, accept_corruption: bool) -> Result<(), LooprEr
         config,
         accept_corruption,
         snapshot,
+        common::test_trace(target),
     )
     .await?;
     Ok(())

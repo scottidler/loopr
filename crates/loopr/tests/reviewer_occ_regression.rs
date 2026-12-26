@@ -58,6 +58,7 @@ async fn build_test_context(target: &Path, llm: ScriptedLlm) -> Arc<DaemonContex
         config,
         false,
         snapshot,
+        common::test_trace(target),
     )
     .await
     .unwrap()

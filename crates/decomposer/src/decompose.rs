@@ -28,7 +28,7 @@ use tracing::{info, instrument, warn};
 
 use context::PromptLoader;
 use domain::{AcceptanceCriteria, GraphError, Plan, Work, WorkGraph, WorkId};
-use llm::{LlmClient, ToolCall};
+use llm::{CallContext, LlmClient, ToolCall};
 use telemetry::transcript::{TranscriptIteration, append_iteration, decomposer_path};
 
 use crate::config::DecomposerConfig;
@@ -154,6 +154,7 @@ pub async fn decompose<L: LlmClient>(
     let mut user: String = first_user;
     let mut started_at = now_iso8601();
     let mut attempt: u32 = 1;
+    CallContext::begin_iteration(attempt);
 
     // Labeled block (not a loop — it runs once and either returns on
     // success/terminal-bail or yields the error text to re-prompt with).
@@ -258,6 +259,7 @@ pub async fn decompose<L: LlmClient>(
 
     // Prepare the single retry: re-prompt with the failure interpolated.
     attempt += 1;
+    CallContext::begin_iteration(attempt);
     user = assemble_user(&loader, &plan.goal, Some(&retry_err))?;
     started_at = now_iso8601();
 

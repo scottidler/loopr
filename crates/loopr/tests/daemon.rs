@@ -616,3 +616,80 @@ fn user_config_that_is_skipped_is_named_by_foreground_start() {
         )))
         .stderr(predicate::str::contains("latest-turn-chars"));
 }
+
+/// Whether the daemon that ran on `target` wrote debug lines to its log.
+fn daemon_logged_debug(target: &Path) -> bool {
+    let read = |name: &str| fs::read_to_string(target.join(".loopr").join(name)).unwrap();
+    let slug = target.canonicalize().unwrap().to_str().unwrap().replace('/', "-");
+    let events = xdg_home_for(target)
+        .join("loopr/sessions")
+        .join(read("active-session").trim())
+        .join("targets")
+        .join(slug)
+        .join("runs")
+        .join(read("daemon.process-id").trim())
+        .join("events.log");
+    let events = fs::read_to_string(events).unwrap();
+    assert!(events.contains("daemon.started"), "not the daemon's log: {events}");
+    events.contains(r#""level":"DEBUG""#)
+}
+
+#[test]
+fn log_level_flag_reaches_the_background_daemon() {
+    let td = TempDir::new().unwrap();
+    let _stop = DaemonAutoStop::for_target(td.path());
+    loopr(td.path())
+        // The flag wins over the environment.
+        .env("LOOPR_LOG_LEVEL", "info")
+        .args(["-l", "debug", "-C", td.path().to_str().unwrap(), "daemon", "start"])
+        .assert()
+        .success();
+    assert!(daemon_logged_debug(td.path()));
+}
+
+#[test]
+fn log_level_without_the_flag_is_info_for_the_daemon() {
+    let td = TempDir::new().unwrap();
+    let _stop = DaemonAutoStop::for_target(td.path());
+    start_daemon(td.path());
+    assert!(!daemon_logged_debug(td.path()));
+}
+
+#[test]
+fn log_level_flag_reaches_the_foreground_daemon() {
+    let td = TempDir::new().unwrap();
+    let _stop = DaemonAutoStop::for_target(td.path());
+    ensure_validation_opt_out(td.path());
+    let mut daemon = std::process::Command::new(env!("CARGO_BIN_EXE_loopr"))
+        .env("XDG_DATA_HOME", xdg_home_for(td.path()))
+        .env("XDG_CONFIG_HOME", xdg_home_for(td.path()))
+        .env_remove("LOOPR_LOG_LEVEL")
+        .args(["-l", "debug", "-C", td.path().to_str().unwrap()])
+        .args(["daemon", "start", "--foreground"])
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !td.path().join(".loopr/socket").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let debug = daemon_logged_debug(td.path());
+    stop_daemon(td.path());
+    daemon.wait().unwrap();
+    assert!(debug);
+}
+
+#[test]
+fn log_level_flag_reaches_the_daemon_that_a_command_starts() {
+    let td = TempDir::new().unwrap();
+    let _stop = DaemonAutoStop::for_target(td.path());
+    init_git_repo(td.path());
+    // The verb needs a daemon, so it starts one. The Work does not exist, so
+    // the command itself fails.
+    loopr(td.path())
+        .env_remove("LOOPR_LOG_LEVEL")
+        .args(["-l", "debug", "-C", td.path().to_str().unwrap()])
+        .args(["work", "override", "wk-none0", "--status", "ready"])
+        .assert()
+        .failure();
+    assert!(daemon_logged_debug(td.path()));
+}

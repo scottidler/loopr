@@ -14,6 +14,7 @@ async fn scope_installs_context_for_the_future() {
         plan_id: Some("p-1".to_string()),
         work_id: Some("wk-1".to_string()),
         role: Some("implementer".to_string()),
+        ..CallContext::default()
     };
     let observed = CallContext::scope(ctx, async { CallContext::current() }).await;
     assert_eq!(observed.plan_id.as_deref(), Some("p-1"));
@@ -38,4 +39,15 @@ async fn nested_scope_shadows_outer() {
     })
     .await;
     assert_eq!(role.as_deref(), Some("implementer"));
+}
+
+#[tokio::test]
+async fn iteration_set_inside_the_scope_is_seen_by_the_clone_outside() {
+    let ctx = CallContext::default();
+    let kept = ctx.clone();
+    CallContext::scope(ctx, async { CallContext::begin_iteration(7) }).await;
+    assert_eq!(kept.iteration.load(Ordering::Relaxed), 7);
+    // Outside of a scope there is nothing to set, and nothing to leak into.
+    CallContext::begin_iteration(9);
+    assert_eq!(CallContext::current().iteration.load(Ordering::Relaxed), 0);
 }

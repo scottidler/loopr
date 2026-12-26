@@ -500,6 +500,7 @@ where
             .write()
             .await
             .insert(plan_id.clone(), Arc::clone(&operator_notify));
+        let call_ctx = ctx.director_call(&plan_id);
         let deps = DirectorDeps {
             llm: Arc::clone(&ctx.llm),
             store: Arc::clone(&ctx.store),
@@ -522,11 +523,6 @@ where
             // Panic posture: `catch_unwind` so a panic inside
             // `run_director` is logged and the per-Plan Notify +
             // status-snapshot cleanup below still runs.
-            let call_ctx = llm::CallContext {
-                plan_id: Some(plan_id.to_string()),
-                work_id: None,
-                role: Some("director".to_string()),
-            };
             let result = std::panic::AssertUnwindSafe(llm::CallContext::scope(call_ctx, run_director(&plan_id, &deps)))
                 .catch_unwind()
                 .await;

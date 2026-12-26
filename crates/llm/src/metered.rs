@@ -333,6 +333,7 @@ mod tests {
             plan_id: Some("p-42".to_string()),
             work_id: Some("wk-7".to_string()),
             role: Some("implementer".to_string()),
+            ..CallContext::default()
         };
         let _ = CallContext::scope(ctx, metered.complete_free("s", &[], None))
             .await

@@ -57,6 +57,7 @@ pub fn run(cli: Cli) -> Result<(), LooprError> {
         }
     }
 
+    let directive = resolve_log_directive(cli.log_level.as_deref());
     match &command {
         Command::Daemon {
             cmd: DaemonCmd::Start {
@@ -78,7 +79,7 @@ pub fn run(cli: Cli) -> Result<(), LooprError> {
                 println!("daemon already running at pid {pid}");
                 return Ok(());
             }
-            daemon::ensure_daemon(&effective, *accept_corruption)?;
+            daemon::ensure_daemon(&effective, *accept_corruption, &directive)?;
             println!("daemon started");
             return Ok(());
         }
@@ -114,7 +115,7 @@ pub fn run(cli: Cli) -> Result<(), LooprError> {
                 .enable_all()
                 .build()
                 .map_err(|e| LooprError::DaemonStartup(format!("runtime build: {e}")))?;
-            return rt.block_on(daemon::daemon_main(effective, *accept_corruption));
+            return rt.block_on(daemon::daemon_main(effective, *accept_corruption, &directive));
         }
         Command::Plan { .. } | Command::Work { .. } | Command::Director { .. } => {
             // Client commands that need a live daemon: ensure one exists
@@ -137,7 +138,7 @@ pub fn run(cli: Cli) -> Result<(), LooprError> {
             // through to `dispatch`, which checks for a live daemon
             // itself and reports "no daemon running" instead of forking
             // one (mirroring the `daemon_status` pattern above).
-            daemon::ensure_daemon_if_needed(&effective)?;
+            daemon::ensure_daemon_if_needed(&effective, &directive)?;
         }
         _ => {}
     }
@@ -154,7 +155,6 @@ pub fn run(cli: Cli) -> Result<(), LooprError> {
     // Variables are named (not `_guard` / `_enter`) because
     // `rules/rust.md` forbids the leading-underscore crutch for used locals;
     // these locals ARE used - their Drop timing is the whole point.
-    let directive = resolve_log_directive(cli.log_level.as_deref());
     // `Command::Sessions` verbs manage the active-session pointer EXPLICITLY
     // (new/resume/end). Routing them through the implicit allocate-and-claim
     // resolver makes `sessions new` create two sessions (orphaning one) and

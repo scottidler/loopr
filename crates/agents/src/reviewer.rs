@@ -41,7 +41,7 @@ use domain::{
     Bundle, BundleStatus, CheckRun, CheckRunId, CriterionResult, CriterionStatus, Review, ReviewIssue, Role, Severity,
     TargetKind, Verdict, Work, verdict_kind,
 };
-use llm::{LlmClient, Message};
+use llm::{CallContext, LlmClient, Message};
 use store::{BundleUpdateError, BundleUpdateSink, CheckRunSink, ReviewSink};
 use telemetry::transcript::{TranscriptIteration, append_iteration, reviewer_path};
 
@@ -209,6 +209,8 @@ where
         force_proposed = bundle.force_proposed,
         "run_reviewer start"
     );
+    // A review is one turn; a re-prompt inside it is not a new one.
+    CallContext::begin_iteration(1);
 
     if bundle.work_id.to_string() != work.id.to_string() {
         return Err(ReviewerError::Mismatch(bundle.work_id.to_string(), work.id.to_string()));

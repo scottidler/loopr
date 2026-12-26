@@ -340,7 +340,10 @@ async fn drain_plan_create_tasks<L: LlmClient + Send + Sync + 'static>(ctx: &Arc
 ///
 /// Contract: the parent returns cleanly; the grandchild does NOT return
 /// from this function - it runs `daemon_main` and `process::exit`s.
-pub fn ensure_daemon(target: &Path, accept_corruption: bool) -> Result<(), LooprError> {
+///
+/// `log_directive` is the level the caller resolved from `-l` or the
+/// environment; it becomes the level of the daemon.
+pub fn ensure_daemon(target: &Path, accept_corruption: bool, log_directive: &str) -> Result<(), LooprError> {
     // Clean stale sentinel state first so the grandchild's atomic pid
     // claim can succeed. If a live daemon is already running,
     // `ensure_daemon_if_needed` handles that earlier; here we assume the
@@ -350,7 +353,7 @@ pub fn ensure_daemon(target: &Path, accept_corruption: bool) -> Result<(), Loopr
 
     match fork::double_fork()? {
         fork::ForkOutcome::Parent => wait_for_socket(target),
-        fork::ForkOutcome::Daemon => run_grandchild(target.to_path_buf(), accept_corruption),
+        fork::ForkOutcome::Daemon => run_grandchild(target.to_path_buf(), accept_corruption, log_directive),
     }
 }
 
@@ -360,8 +363,8 @@ pub fn ensure_daemon(target: &Path, accept_corruption: bool) -> Result<(), Loopr
 /// returns `Ok(())` immediately (parent continues normally, never calls
 /// `fork`). Otherwise cleans stale sentinel state and forks a fresh
 /// daemon. Called BEFORE telemetry init so that the grandchild inherits
-/// a clean subscriber state.
-pub fn ensure_daemon_if_needed(target: &Path) -> Result<(), LooprError> {
+/// a clean subscriber state. A running daemon keeps the log level it has.
+pub fn ensure_daemon_if_needed(target: &Path, log_directive: &str) -> Result<(), LooprError> {
     let pid_file = sentinel::pid_path(target);
     let version_file = sentinel::version_path(target);
 
@@ -375,7 +378,7 @@ pub fn ensure_daemon_if_needed(target: &Path) -> Result<(), LooprError> {
 
     // Auto-fork triggered by a client subcommand — the operator never had a
     // chance to opt into corruption-tolerant boot, so default to gated.
-    ensure_daemon(target, false)
+    ensure_daemon(target, false, log_directive)
 }
 
 /// Read-verb guard (Phase 16 of `docs/design/2026-07-11-verified-swarm.md`):
@@ -458,12 +461,12 @@ pub(crate) fn preflight_clean(target: &Path) {
 /// pre-fork) and block on `daemon_main`. The grandchild never returns to
 /// the caller; it `process::exit`s to keep its stack from unwinding back
 /// through `lib::run`'s telemetry-init block.
-fn run_grandchild(target: PathBuf, accept_corruption: bool) -> ! {
+fn run_grandchild(target: PathBuf, accept_corruption: bool, log_directive: &str) -> ! {
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(_) => process::exit(1),
     };
-    let exit_code = match rt.block_on(daemon_main(target.clone(), accept_corruption)) {
+    let exit_code = match rt.block_on(daemon_main(target.clone(), accept_corruption, log_directive)) {
         Ok(()) => 0,
         Err(LooprError::LockLost) => {
             // Another grandchild won the pid-file race. Silent exit(0);
@@ -508,7 +511,7 @@ const CORRUPTION_GATE_EXIT_CODE: i32 = 78;
 ///    bind the Unix listener, spawn the signal watcher, run the accept
 ///    loop. On normal shutdown flush the telemetry guard and
 ///    `sentinel::clean`.
-pub async fn daemon_main(target: PathBuf, accept_corruption: bool) -> Result<(), LooprError> {
+pub async fn daemon_main(target: PathBuf, accept_corruption: bool, log_directive: &str) -> Result<(), LooprError> {
     let pid = std::process::id();
 
     // ---- Phase A: lock-acquire (no cleanup on failure) ----
@@ -541,6 +544,7 @@ pub async fn daemon_main(target: PathBuf, accept_corruption: bool) -> Result<(),
         process_id,
         pid,
         accept_corruption,
+        log_directive,
     )
     .await;
 
@@ -594,13 +598,13 @@ async fn run_active_daemon(
     process_id: ProcessId,
     pid: u32,
     accept_corruption: bool,
+    log_directive: &str,
 ) -> Result<(), LooprError> {
     // Init the daemon's own telemetry subscriber. Safe because `lib::run`'s
     // pre-telemetry hoist guarantees the parent never called
     // `set_global_default`; the COW'd "already set" flag is false in the
     // grandchild's memory.
-    let directive = std::env::var(telemetry::LOG_ENV_VAR).unwrap_or_else(|_| "info".to_string());
-    let _guard = telemetry::init(&target, &session_id, &target_slug, &process_id, &directive)
+    let _guard = telemetry::init(&target, &session_id, &target_slug, &process_id, log_directive)
         .map_err(|e| LooprError::DaemonStartup(format!("telemetry init: {e}")))?;
 
     // Route task panics through tracing now that the subscriber is live.
@@ -637,6 +641,10 @@ async fn run_active_daemon(
     let cost_sink = Arc::new(llm::CostSink::new(&target.join(".loopr"), process_id.as_str()));
     let metered = llm::MeteredLlmClient::with_costs(anthropic, Arc::clone(&snapshot), cost_sink);
 
+    let run_dir = telemetry::session_run_dir(&session_id, &target_slug, &process_id)
+        .map_err(|e| LooprError::DaemonStartup(format!("run dir: {e}")))?;
+    let trace = Arc::new(telemetry::Trace::new(run_dir.join(telemetry::TRACE_FILENAME)));
+
     // Phase B startup watchdog: bound `build_context` (Store::open +
     // worktree::ensure_loopr_excludes + startup::reconcile) so a hung
     // disk operation surfaces as a real error in the run log instead
@@ -656,6 +664,7 @@ async fn run_active_daemon(
             config,
             accept_corruption,
             Arc::clone(&snapshot),
+            trace,
         ),
     )
     .await?;
@@ -711,6 +720,7 @@ pub async fn build_context<L>(
     config: Config,
     accept_corruption: bool,
     snapshot: Arc<std::sync::Mutex<telemetry::digest::process::ProcessSnapshot>>,
+    trace: Arc<telemetry::Trace>,
 ) -> Result<Arc<DaemonContext<L>>, LooprError>
 where
     L: LlmClient + Send + Sync + 'static,
@@ -813,6 +823,7 @@ where
         decomposer_config,
         worktree_cleanup_policy,
         snapshot,
+        trace,
         server_timeouts,
         config.budgets.per_run_cost_usd,
         config.budgets.max_concurrent_implementers,

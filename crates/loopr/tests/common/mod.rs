@@ -11,6 +11,7 @@ pub mod harness;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// RAII guard that SIGTERMs the daemon for `target` on Drop. Construct
@@ -74,6 +75,16 @@ pub fn stop_daemon_for(target: &Path) {
         std::thread::sleep(Duration::from_millis(50));
     }
     unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+}
+
+/// Where a daemon built by a test writes its trace: inside the target, at a
+/// path that git ignores there.
+pub fn test_trace_path(target: &Path) -> PathBuf {
+    target.join(".loopr").join("daemon.trace.jsonl")
+}
+
+pub fn test_trace(target: &Path) -> Arc<telemetry::Trace> {
+    Arc::new(telemetry::Trace::new(test_trace_path(target)))
 }
 
 /// Initialize a git repo at `path` with a single empty commit so HEAD

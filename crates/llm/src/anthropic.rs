@@ -8,6 +8,8 @@
 //! first matching `tool_use` content block becomes the returned
 //! `ToolCall`.
 
+mod exchange;
+
 use std::time::{Duration, Instant};
 
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -378,7 +380,6 @@ impl AnthropicClient {
         messages: &[Message],
         model: &str,
     ) -> Result<(String, Usage), LlmError> {
-        let url = format!("{}/v1/messages", self.config.api_base_url);
         let mut wire_messages: Vec<AnthropicFreeMessage> = Vec::with_capacity(messages.len());
         for m in messages {
             let role = match m.role {
@@ -398,32 +399,10 @@ impl AnthropicClient {
             messages: wire_messages,
         };
 
-        let response = self
-            .http
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(reqwest_err_to_llm_error)?;
-
-        let status = response.status();
-        // Capture retry-after + request-id from the headers BEFORE the
-        // body is consumed (finding 5). retry_after feeds the typed
-        // RateLimited reason; request_id is diagnostic.
-        let retry_after = parse_retry_after(response.headers());
-        let request_id = request_id_header(response.headers());
-        debug!(
-            ?retry_after,
-            request_id = request_id.as_deref().unwrap_or(""),
-            "anthropic response headers"
-        );
-        let body_bytes = response.bytes().await.map_err(|e| LlmError::Retryable {
-            reason: RetryableReason::MalformedBody {
-                detail: format!("failed to read response body: {e}"),
-            },
-        })?;
-
-        classify_free_response(status, &body_bytes, self.config.max_tokens, retry_after)
+        self.exchange(&body, |status, bytes, retry_after| {
+            classify_free_response(status, bytes, self.config.max_tokens, retry_after)
+        })
+        .await
     }
 
     async fn send_request(
@@ -433,7 +412,6 @@ impl AnthropicClient {
         tool: &ToolSchema,
         model: &str,
     ) -> Result<(ToolCall, Usage), LlmError> {
-        let url = format!("{}/v1/messages", self.config.api_base_url);
         let body = AnthropicRequest {
             model,
             max_tokens: self.config.max_tokens,
@@ -454,48 +432,11 @@ impl AnthropicClient {
             },
         };
 
-        let response = self
-            .http
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(reqwest_err_to_llm_error)?;
-
-        let status = response.status();
-        let retry_after = parse_retry_after(response.headers());
-        let request_id = request_id_header(response.headers());
-        debug!(
-            ?retry_after,
-            request_id = request_id.as_deref().unwrap_or(""),
-            "anthropic response headers"
-        );
-        let body_bytes = response.bytes().await.map_err(|e| LlmError::Retryable {
-            reason: RetryableReason::MalformedBody {
-                detail: format!("failed to read response body: {e}"),
-            },
-        })?;
-
-        classify_response(status, &body_bytes, &tool.name, self.config.max_tokens, retry_after)
+        self.exchange(&body, |status, bytes, retry_after| {
+            classify_response(status, bytes, &tool.name, self.config.max_tokens, retry_after)
+        })
+        .await
     }
-}
-
-/// Parse the `retry-after` response header to whole seconds. Anthropic
-/// sends it as an integer-seconds value on 429s; a missing or
-/// unparseable header yields `None` (the caller falls back to its own
-/// backoff schedule).
-fn parse_retry_after(headers: &HeaderMap) -> Option<u64> {
-    headers.get("retry-after")?.to_str().ok()?.trim().parse::<u64>().ok()
-}
-
-/// Pull the provider's request-id header for diagnostics. Anthropic uses
-/// `request-id`; some gateways echo `x-request-id`.
-fn request_id_header(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("request-id")
-        .or_else(|| headers.get("x-request-id"))
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
 }
 
 /// Validate `api_base_url` at construction time so a malformed config
@@ -622,24 +563,6 @@ fn record_usage_span(span: &tracing::Span, effective_model: &str, usage: &Usage)
     span.record("cache_creation_input_tokens", usage.cache_creation_input_tokens);
     span.record("cache_read_input_tokens", usage.cache_read_input_tokens);
     span.record("cache_hit_ratio", usage.cache_hit_ratio());
-}
-
-fn reqwest_err_to_llm_error(e: reqwest::Error) -> LlmError {
-    // `is_builder()` covers URL parsing and other client-construction
-    // failures that happen when the `reqwest::RequestBuilder` is built
-    // from a bad URL string — retrying identically will fail
-    // identically, so this is Fatal. The URL validation in
-    // `AnthropicClient::new` catches the common case at construction
-    // time; this branch catches anything that slips past (e.g. a
-    // builder failing mid-send for a reason our pre-check missed).
-    if e.is_builder() {
-        return LlmError::Fatal {
-            reason: FatalReason::ConfigInvalid(format!("request builder error: {e}")),
-        };
-    }
-    LlmError::Retryable {
-        reason: RetryableReason::Network { detail: format!("{e}") },
-    }
 }
 
 /// Classify a non-2xx status into a typed `LlmError`. Shared by both

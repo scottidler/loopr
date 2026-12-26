@@ -281,6 +281,7 @@ async fn build_ctx(target: &Path) -> Arc<DaemonContext<ScriptedLlm>> {
     // out of the require-validation-by-default startup gate.
     config.integrator.require_validation = false;
     let snapshot = Arc::new(std::sync::Mutex::new(ProcessSnapshot::new("test-sweep-model")));
+    let trace = crate::daemon::context::calls::trace_for_test(target);
     crate::daemon::build_context(
         target.to_path_buf(),
         session_id,
@@ -291,6 +292,7 @@ async fn build_ctx(target: &Path) -> Arc<DaemonContext<ScriptedLlm>> {
         config,
         false,
         snapshot,
+        trace,
     )
     .await
     .unwrap()
@@ -320,6 +322,7 @@ async fn build_context_rejects_negative_per_work_cost_cap() {
     config.budgets.per_work_cost_usd = Some(-1.0);
     let snapshot = Arc::new(std::sync::Mutex::new(ProcessSnapshot::new("test-negcap-model")));
 
+    let trace = crate::daemon::context::calls::trace_for_test(&repo);
     let result = crate::daemon::build_context(
         repo,
         session_id,
@@ -330,6 +333,7 @@ async fn build_context_rejects_negative_per_work_cost_cap() {
         config,
         false,
         snapshot,
+        trace,
     )
     .await;
     // `DaemonContext<L>` has no `Debug` impl (it holds live task pools /
@@ -369,6 +373,7 @@ async fn build_context_rejects_nan_per_work_cost_cap() {
     config.budgets.per_work_cost_usd = Some(f64::NAN);
     let snapshot = Arc::new(std::sync::Mutex::new(ProcessSnapshot::new("test-nancap-model")));
 
+    let trace = crate::daemon::context::calls::trace_for_test(&repo);
     let result = crate::daemon::build_context(
         repo,
         session_id,
@@ -379,6 +384,7 @@ async fn build_context_rejects_nan_per_work_cost_cap() {
         config,
         false,
         snapshot,
+        trace,
     )
     .await;
     let err = match result {

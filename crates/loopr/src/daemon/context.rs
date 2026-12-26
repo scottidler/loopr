@@ -35,7 +35,7 @@ use ipc::DaemonEvent;
 use llm::LlmClient;
 use store::Store;
 use telemetry::digest::process::ProcessSnapshot;
-use telemetry::{ProcessId, SessionId};
+use telemetry::{ProcessId, SessionId, Trace};
 use tools::{BashDenylist, LaneRouter, SandboxMode, ToolContext};
 use worktree::{AttemptCleanupPolicy, Worktree};
 
@@ -314,6 +314,9 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     /// can't .await). Phase 7 of the Tier-1 cleanup wires this in;
     /// the daemon writes a per-process digest at exit.
     pub snapshot: Arc<StdMutex<ProcessSnapshot>>,
+    /// The process's `trace.jsonl`. Reaches the agents inside the
+    /// `CallContext` of their role (`daemon/context/calls.rs`).
+    pub trace: Arc<Trace>,
     /// Server-side IPC timeouts (idle + write). Built from
     /// `config.transport` at boot; read by every `handle_client` task.
     pub server_timeouts: crate::transport::ServerTimeouts,
@@ -370,6 +373,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         decomposer_config: decomposer::DecomposerConfig,
         worktree_cleanup_policy: AttemptCleanupPolicy,
         snapshot: Arc<StdMutex<ProcessSnapshot>>,
+        trace: Arc<Trace>,
         server_timeouts: crate::transport::ServerTimeouts,
         per_run_cost_usd: Option<f64>,
         max_concurrent_implementers: usize,
@@ -420,6 +424,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             operator_notifies: Arc::new(RwLock::new(HashMap::new())),
             director_statuses: Arc::new(StdRwLock::new(HashMap::new())),
             snapshot,
+            trace,
             server_timeouts,
             per_run_cost_usd,
             budget_event_sent: AtomicBool::new(false),
@@ -756,11 +761,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         // fall through to the same cleanup tail as every other arm.
         // Cost attribution: install the per-call context so the metered
         // client's costs.jsonl lines carry this Plan/Work/role.
-        let call_ctx = llm::CallContext {
-            plan_id: Some(work.parent_id.to_string()),
-            work_id: Some(work.id.to_string()),
-            role: Some("implementer".to_string()),
-        };
+        let call_ctx = self.implementer_call(&work, &worktree);
         let result = std::panic::AssertUnwindSafe(llm::CallContext::scope(
             call_ctx,
             // Boxed: the spawn chain nests implementer, reviewer and integrator
@@ -1065,11 +1066,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 // JoinSet would otherwise swallow it). The Bundle stays Triaged
                 // and is superseded by the next recovery sweep's Work-Blocked
                 // entry guard.
-                let call_ctx = llm::CallContext {
-                    plan_id: Some(work.parent_id.to_string()),
-                    work_id: Some(work.id.to_string()),
-                    role: Some("reviewer".to_string()),
-                };
+                let call_ctx = self.reviewer_call(&work, &bundle);
                 std::panic::AssertUnwindSafe(llm::CallContext::scope(call_ctx, run_reviewer(&bundle, &work, &deps)))
                     .catch_unwind()
                     .await
@@ -1309,6 +1306,8 @@ pub(crate) use reap::reap_terminal_work_worktree;
 mod retry;
 
 mod checkout;
+
+pub(crate) mod calls;
 
 mod completion;
 pub(crate) use completion::{complete_plan_if_finished, finish_done_work};

@@ -49,7 +49,7 @@ use domain::{
     Bundle, BundleId, BundleStatus, CheckRun, NoteId, OperatorNote, Plan, PlanId, PlanStatus, Review, Role, Work,
     WorkId, WorkStatus, decide_accept, now_millis,
 };
-use llm::{LlmClient, Message};
+use llm::{CallContext, LlmClient, Message};
 use store::StoreError;
 
 use crate::config::DirectorConfig;
@@ -895,6 +895,7 @@ impl DirectorSession {
 
         self.iteration += 1;
         let iteration = self.iteration;
+        CallContext::begin_iteration(iteration);
         tracing::Span::current().record("iteration", iteration);
         info!(iteration, plan_id = %plan_id, "director iteration start");
 
