@@ -42,6 +42,7 @@ Agent orchestrator with Plan decomposition as a central feature. Clean-break rew
 3. **The crate is the unit of blast radius.** A mistake in one crate must be recoverable without touching the others. A PR that touches two or more crates is a deliberate cross-cutting change and needs a top-level design doc.
 4. **Never code with Haiku.** Sonnet is the floor for the Implementer and Reviewer roles, in config, tests against live models, and `bin/e2e --implementer-model`. The `lightweight` tier is Haiku, so never route those roles to it. For two different models, use Sonnet to implement and Opus to review.
 5. **No subprocess gets the secrets.** Every `Command::new` goes through `tools::env::scrubbed`, `git` too: it runs the target's hooks, and what they print is stored and shown to a model. `crates/loopr/tests/subprocesses.rs` fails on one that does not.
+6. **Paid Claude test runs are pre-approved, up to $20 of recorded cost per run.** This is Scott's standing yes (2026-12-25). Do not ask before a run under that cap: set the cap, run it, and report the cost. In a planning doc, record it as `Approved by author: standing approval in CLAUDE.md, <the run> (YYYY-MM-DD)`, so `plan-gate` passes. Ask only for a run above the cap.
 
 ## Build
 
