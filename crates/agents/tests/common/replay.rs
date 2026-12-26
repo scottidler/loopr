@@ -4,55 +4,16 @@
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::process::Command as StdCommand;
 use std::sync::{Arc, Mutex};
 
-use serde::Deserialize;
 use tempfile::TempDir;
 
-use agents::{CheckOutcome, CheckRunner, ReviewerConfig, ReviewerDeps, parse_verdict, run_reviewer};
-use context::InlineContextBuilder;
-use domain::{AcceptanceCriteria, Bundle, BundleId, BundleStatus, Plan, RecordedRuns, Role, Verdict, Work, WorkId};
+use agents::{CheckOutcome, CheckRunner, parse_verdict};
+use domain::{Plan, Verdict};
 use llm::{LlmClient, LlmError, Message, MessageContent, ScriptedLlm, ToolCall, ToolSchema, Usage};
-use store::Store;
-use telemetry::digest::cost::cost_micros;
-use tools::env::scrubbed;
 
-/// The `advisor` tier, which reviewed the saved runs.
-pub const REVIEWER_MODEL: &str = "claude-opus-4-7";
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SavedWork {
-    pub id: WorkId,
-    pub title: String,
-    pub files: Vec<String>,
-    pub brief: String,
-    pub acceptance_criteria: AcceptanceCriteria,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SavedBundle {
-    pub id: BundleId,
-    pub branch_name: String,
-    pub paths: Vec<String>,
-    pub claims: Vec<String>,
-    pub loc_changed: u32,
-    pub recorded_runs: RecordedRuns,
-    #[serde(default)]
-    pub dropped_paths: Vec<String>,
-    pub checks: Vec<SavedCheck>,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SavedCheck {
-    pub command: String,
-    pub exit_code: i32,
-    pub output: String,
-    pub duration_ms: u64,
-}
+use crate::repo::{commit, init};
+use crate::saved::{self, SavedBundle, SavedCheck, SavedWork, price};
 
 /// Hands back the recorded outcomes of the configured checks.
 struct StoredChecks(Vec<SavedCheck>);
@@ -135,36 +96,6 @@ impl<L: LlmClient + Send + Sync> LlmClient for Recording<L> {
     }
 }
 
-/// Author and committer dates are fixed, so that two arms with the same files
-/// get the same commit ids.
-fn git(repo: &Path, args: &[&str]) -> String {
-    let out = scrubbed(StdCommand::new("git"))
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .env("GIT_AUTHOR_DATE", "2026-12-25T00:00:00Z")
-        .env("GIT_COMMITTER_DATE", "2026-12-25T00:00:00Z")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-fn commit(repo: &Path, files: &[(&str, &str)], message: &str) -> String {
-    for (path, text) in files {
-        let path = repo.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-    git(repo, &["add", "-A"]);
-    git(repo, &["commit", "-q", "-m", message, "--no-gpg-sign"]);
-    git(repo, &["rev-parse", "HEAD"])
-}
-
 /// One Bundle to review. Files are pairs of path and text.
 pub struct Submission<'a> {
     pub base: &'a [(&'a str, &'a str)],
@@ -232,74 +163,36 @@ impl Reviewed {
     }
 }
 
-fn price(usage: &Usage) -> u64 {
-    cost_micros(
-        REVIEWER_MODEL,
-        usage.input_tokens,
-        usage.output_tokens,
-        usage.cache_creation_input_tokens,
-        usage.cache_read_input_tokens,
-    )
-}
-
 pub async fn review<L: LlmClient + Send + Sync>(submission: Submission<'_>, client: L) -> Reviewed {
     let dir = TempDir::new().unwrap();
     let repo = dir.path().to_path_buf();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["config", "user.email", "test@example.com"]);
-    git(&repo, &["config", "user.name", "Test"]);
-    // The diff shows abbreviated blob ids, and a test pins them.
-    git(&repo, &["config", "core.abbrev", "7"]);
+    init(&repo);
     let base = commit(&repo, submission.base, "base");
     let head = commit(&repo, submission.head, "submission");
-    let store = Store::open(&repo).await.unwrap();
 
     let plan = Plan::new("the saved plan".to_string());
-    store.plans().create(plan.clone()).await.unwrap();
-
-    let saved = submission.work;
-    let mut work = Work::new(plan.id.clone(), saved.title);
-    work.id = saved.id;
-    work.files = saved.files;
-    work.acceptance_criteria = saved.acceptance_criteria;
-    work.brief = submission.with_brief.then_some(saved.brief);
-    store.works().create(work.clone()).await.unwrap();
-
-    let saved = submission.bundle;
-    let mut bundle = Bundle::new(work.id.clone(), saved.branch_name, saved.claims);
-    bundle.id = saved.id;
-    bundle.paths = saved.paths;
-    bundle.loc_changed = Some(saved.loc_changed);
-    bundle.recorded_runs = saved.recorded_runs;
-    bundle.dropped_paths = saved.dropped_paths;
-    bundle.base_commit = Some(base);
-    bundle.head_commit = Some(head);
-    bundle.transition(BundleStatus::Triaged, Role::Reactor).unwrap();
-    store.bundles().create(bundle.clone()).await.unwrap();
-    let bundle = store.bundles().get(&bundle.id).await.unwrap();
-
+    let mut work = submission.work.into_work(&plan.id);
+    if !submission.with_brief {
+        work.brief = None;
+    }
+    let checks = submission.bundle.checks.clone();
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let deps = ReviewerDeps {
-        llm: Recording {
-            inner: client,
-            calls: Arc::clone(&calls),
-        },
-        store,
-        context: InlineContextBuilder::new(),
-        config: ReviewerConfig {
-            check_commands: saved.checks.iter().map(|c| c.command.clone()).collect(),
-            model: REVIEWER_MODEL.to_string(),
-            ..ReviewerConfig::default()
-        },
-        target: repo.clone(),
-        checkout_path: repo,
-        ephemeral_checkout: false,
-        check_runner: Arc::new(StoredChecks(saved.checks)),
-        last_attempt: false,
-        path_deny_patterns: Vec::new(),
+    let llm = Recording {
+        inner: client,
+        calls: Arc::clone(&calls),
     };
-    let harness = run_reviewer(&bundle, &work, &deps).await.map_err(|e| e.to_string());
-    deps.store.close().await.unwrap();
+    let submission = saved::Submission {
+        checkout: repo,
+        base,
+        head,
+        plan,
+        work,
+        others: Vec::new(),
+        bundle: submission.bundle,
+        check_commands: checks.iter().map(|c| c.command.clone()).collect(),
+        check_runner: Arc::new(StoredChecks(checks)),
+    };
+    let (harness, _) = saved::run(submission, llm).await;
     let calls = std::mem::take(&mut *calls.lock().unwrap());
     Reviewed { calls, harness }
 }

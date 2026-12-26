@@ -36,11 +36,16 @@ use agents::parse_verdict;
 use domain::Verdict;
 use llm::{AnthropicClient, FatalReason, LlmClient, LlmConfig, LlmError, ScriptedLlm};
 
-use replay::{REVIEWER_MODEL, Reviewed, SavedBundle, SavedWork, Submission, review, scripted};
+use replay::{Reviewed, Submission, review, scripted};
+use saved::{REVIEWER_MODEL, SavedBundle, SavedWork};
 use symlink::{Arm, Finding, Outcome, finding, is_about_symlink, outcome, verdict};
 
 #[path = "common/replay.rs"]
 mod replay;
+#[path = "common/repo.rs"]
+mod repo;
+#[path = "common/saved.rs"]
+mod saved;
 #[path = "../judge/symlink.rs"]
 mod symlink;
 #[path = "../judge/words.rs"]

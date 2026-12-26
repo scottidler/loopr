@@ -30,11 +30,16 @@ use agents::parse_verdict;
 use domain::{Severity, Verdict, verdict_kind};
 use llm::{AnthropicClient, FatalReason, LlmClient, LlmConfig, LlmError, ScriptedLlm};
 
-use replay::{REVIEWER_MODEL, Reviewed, SavedBundle, SavedWork, review, scripted};
+use replay::{Reviewed, review, scripted};
+use saved::{REVIEWER_MODEL, SavedBundle, SavedWork};
 use words::{starts_with_any, words};
 
 #[path = "common/replay.rs"]
 mod replay;
+#[path = "common/repo.rs"]
+mod repo;
+#[path = "common/saved.rs"]
+mod saved;
 #[path = "../judge/words.rs"]
 mod words;
 

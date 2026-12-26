@@ -127,7 +127,11 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 
 ## The paid tests of the Reviewer
 
-`tests/live_reviewer_brief.rs` and `tests/live_reviewer_plan_text.rs` replay a saved Bundle through `run_reviewer`, both with `tests/common/replay.rs`. A replay answers the request for breaks itself, with an empty list. A judge reads the word order of a refusal, because the reviewer's text is free: `judge/words.rs` is shared, `judge/symlink.rs` belongs to the second test. `judge/` is not part of the library. It lies outside `tests/`, so that `plan-bite` can break it.
+Three tests replay saved Bundles through `run_reviewer`. They share `tests/common/saved.rs` (one saved Work and Bundle, one review), and each has offline twins with scripted replies.
+
+- `tests/live_reviewer_brief.rs` and `tests/live_reviewer_plan_text.rs` measure the verdict, with `tests/common/replay.rs`: recorded checks, and an empty list as the answer to the request for breaks. A judge reads the word order of a refusal, because the reviewer's text is free: `judge/words.rs` is shared, `judge/symlink.rs` belongs to the second test.
+- `tests/live_reviewer_breaks.rs` measures the breaks: real checkouts of the recorded run, real checks in a jail without network and home folder (`judge/jail.rs`), one cost cap for all reviews (`judge/paid.rs`), and the pass conditions in `judge/breaks.rs`. Run `rehearsal_with_scripted_replies` before you pay: it does the same for free. The jail shows every copy of a checkout at the same path, so that the copied build cache stays valid.
+- `judge/` is not part of the library. It lies outside `tests/`, so that `plan-bite` can break it.
 
 ## System-prompt cache locality
 

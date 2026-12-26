@@ -1,0 +1,285 @@
+//! End-to-end gitignore integration tests for the `whitespace` binary.
+//!
+//! Each test creates a fresh git repo (or plain temp dir) and asserts the
+//! expected exit code / file contents after running `whitespace`.
+//!
+//! All `Command` invocations set the following env vars to prevent user-level
+//! git config, global excludes, or `whitespace.yml` from affecting results:
+//!   HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+use tempfile::TempDir;
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+/// A temp dir whose path is used as a fake HOME / XDG base, isolating tests
+/// from any user-level git config, global excludes, or whitespace.yml.
+fn empty_tmp() -> TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+/// Run the `whitespace` binary with `args`, starting the scan at `scan_dir`,
+/// and with all isolation env vars set to `home`.
+fn run_whitespace(args: &[&str], scan_dir: &Path, home: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_whitespace"))
+        .args(args)
+        .arg(scan_dir)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home)
+        .env("XDG_DATA_HOME", home)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .expect("failed to run whitespace binary")
+}
+
+/// Initialise a git repository in `dir`, configured with a minimal identity
+/// so that `git commit` does not fail.
+fn git_init(dir: &Path, home: &Path) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .arg("init")
+        .env("HOME", home)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .expect("git init");
+    assert!(out.status.success(), "git init failed: {out:?}");
+
+    // Configure identity in the local repo so commits work without a global
+    // config.
+    for (key, value) in [("user.email", "test@example.com"), ("user.name", "Test")] {
+        let out = Command::new("git")
+            .args(["-C", dir.to_str().unwrap(), "config", key, value])
+            .env("HOME", home)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .expect("git config");
+        assert!(out.status.success(), "git config {key}={value} failed: {out:?}");
+    }
+}
+
+fn git_add(dir: &Path, path: &str, home: &Path) {
+    let out = Command::new("git")
+        .args(["-C", dir.to_str().unwrap(), "add", path])
+        .env("HOME", home)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .expect("git add");
+    assert!(out.status.success(), "git add {path} failed: {out:?}");
+}
+
+fn git_commit(dir: &Path, home: &Path) {
+    let out = Command::new("git")
+        .args(["-C", dir.to_str().unwrap(), "commit", "-m", "test commit"])
+        .env("HOME", home)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .expect("git commit");
+    assert!(out.status.success(), "git commit failed: {out:?}");
+}
+
+// ── tests ─────────────────────────────────────────────────────────────────────
+
+/// 1. Untracked file under a gitignored directory is not flagged by `--check`.
+#[test]
+fn ignored_dirty_file_check_exits_zero() {
+    let home = empty_tmp();
+    let repo = tempfile::tempdir().unwrap();
+
+    git_init(repo.path(), home.path());
+
+    // Write .gitignore that ignores gen/
+    fs::write(repo.path().join(".gitignore"), "gen/\n").unwrap();
+
+    // Create dirty untracked file inside gen/
+    fs::create_dir(repo.path().join("gen")).unwrap();
+    fs::write(repo.path().join("gen").join("dirty.txt"), "trailing   \n").unwrap();
+
+    let out = run_whitespace(&["-r", "--check"], repo.path(), home.path());
+    assert_eq!(out.status.code(), Some(0), "expected exit 0, got: {out:?}");
+}
+
+/// 2. Fixer does not rewrite an untracked file under a gitignored directory.
+#[test]
+fn ignored_dirty_file_fixer_leaves_it() {
+    let home = empty_tmp();
+    let repo = tempfile::tempdir().unwrap();
+
+    git_init(repo.path(), home.path());
+    fs::write(repo.path().join(".gitignore"), "gen/\n").unwrap();
+
+    fs::create_dir(repo.path().join("gen")).unwrap();
+    let dirty_path = repo.path().join("gen").join("dirty.txt");
+    let original_content = b"trailing   \n";
+    fs::write(&dirty_path, original_content).unwrap();
+
+    let out = run_whitespace(&["-r"], repo.path(), home.path());
+    assert_eq!(out.status.code(), Some(0), "fixer should exit 0: {out:?}");
+
+    // File must be byte-identical to the original — the fixer must not have touched it.
+    let after = fs::read(&dirty_path).unwrap();
+    assert_eq!(
+        after.as_slice(),
+        original_content,
+        "fixer rewrote the ignored file; expected byte-identical content"
+    );
+}
+
+/// 3. A tracked file that is also gitignored (via a later .gitignore entry) is
+///    still flagged when dirty: `git ls-files -c -i --exclude-standard` adds
+///    it back.
+#[test]
+fn tracked_ignored_dirty_file_check_exits_one() {
+    let home = empty_tmp();
+    let repo = tempfile::tempdir().unwrap();
+
+    git_init(repo.path(), home.path());
+
+    // Create gen/keep.txt with clean content, commit it.
+    fs::create_dir(repo.path().join("gen")).unwrap();
+    fs::write(repo.path().join("gen").join("keep.txt"), "clean\n").unwrap();
+    git_add(repo.path(), "gen/keep.txt", home.path());
+    git_commit(repo.path(), home.path());
+
+    // Now add gen/ to .gitignore (after the file is already tracked).
+    fs::write(repo.path().join(".gitignore"), "gen/\n").unwrap();
+
+    // Confirm the fixture is set up correctly: git ls-files -c -i should list it.
+    let ls = Command::new("git")
+        .args([
+            "-C",
+            repo.path().to_str().unwrap(),
+            "ls-files",
+            "-c",
+            "-i",
+            "--exclude-standard",
+        ])
+        .env("HOME", home.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .expect("git ls-files");
+    let ls_out = String::from_utf8_lossy(&ls.stdout);
+    assert!(
+        ls_out.contains("gen/keep.txt"),
+        "fixture setup error: gen/keep.txt not in git ls-files -c -i output: {ls_out:?}"
+    );
+
+    // Now overwrite with trailing whitespace.
+    fs::write(repo.path().join("gen").join("keep.txt"), "dirty   \n").unwrap();
+
+    let out = run_whitespace(&["-r", "--check"], repo.path(), home.path());
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "tracked+ignored dirty file should be flagged: {out:?}"
+    );
+}
+
+/// 4. Same path without a .gitignore is flagged normally.
+#[test]
+fn same_file_not_ignored_check_exits_one() {
+    let home = empty_tmp();
+    let repo = tempfile::tempdir().unwrap();
+
+    git_init(repo.path(), home.path());
+    // No .gitignore
+
+    fs::create_dir(repo.path().join("gen")).unwrap();
+    fs::write(repo.path().join("gen").join("dirty.txt"), "trailing   \n").unwrap();
+
+    let out = run_whitespace(&["-r", "--check"], repo.path(), home.path());
+    assert_eq!(out.status.code(), Some(1), "expected exit 1: {out:?}");
+}
+
+/// 5. `--no-gitignore` flag causes the ignored file to be scanned and flagged.
+#[test]
+fn no_gitignore_flag_check_exits_one() {
+    let home = empty_tmp();
+    let repo = tempfile::tempdir().unwrap();
+
+    git_init(repo.path(), home.path());
+    fs::write(repo.path().join(".gitignore"), "gen/\n").unwrap();
+
+    fs::create_dir(repo.path().join("gen")).unwrap();
+    fs::write(repo.path().join("gen").join("dirty.txt"), "trailing   \n").unwrap();
+
+    let out = run_whitespace(&["-r", "--check", "--no-gitignore"], repo.path(), home.path());
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "--no-gitignore should ignore the .gitignore and flag the file: {out:?}"
+    );
+}
+
+/// 6. A plain directory (no `.git`) with a dirty file is flagged.
+///
+/// Before running whitespace, the test asserts that neither the temp dir nor
+/// any ancestor contains a `.git` directory.  If one is found the test panics
+/// with a clear message rather than producing a false positive.
+#[test]
+fn non_git_dir_check_exits_one() {
+    let home = empty_tmp();
+    let plain = tempfile::tempdir().unwrap();
+
+    // Guard: make sure the temp dir is not accidentally inside a git repo.
+    let mut check = Some(plain.path());
+    while let Some(dir) = check {
+        if dir.join(".git").exists() {
+            panic!(
+                "test assumption violated: found .git at {:?}; \
+                 the temp dir is inside a git tree, which would make this test a false positive",
+                dir.join(".git")
+            );
+        }
+        check = dir.parent();
+    }
+
+    fs::write(plain.path().join("dirty.txt"), "trailing   \n").unwrap();
+
+    let out = run_whitespace(&["-r", "--check"], plain.path(), home.path());
+    assert_eq!(out.status.code(), Some(1), "expected exit 1: {out:?}");
+}
+
+/// 7. A tracked dotfile that later appears in .gitignore is still flagged when
+///    dirty (same add-back path as test 3, but for a hidden file).
+#[test]
+fn tracked_dotfile_check_exits_one() {
+    let home = empty_tmp();
+    let repo = tempfile::tempdir().unwrap();
+
+    git_init(repo.path(), home.path());
+
+    // Commit a clean .hidden file.
+    fs::write(repo.path().join(".hidden"), "clean\n").unwrap();
+    git_add(repo.path(), ".hidden", home.path());
+    git_commit(repo.path(), home.path());
+
+    // Add .hidden to .gitignore (after it is already tracked).
+    fs::write(repo.path().join(".gitignore"), ".hidden\n").unwrap();
+
+    // Overwrite with trailing whitespace.
+    fs::write(repo.path().join(".hidden"), "dirty   \n").unwrap();
+
+    let out = run_whitespace(&["-r", "--check"], repo.path(), home.path());
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "tracked+ignored dotfile should be flagged: {out:?}"
+    );
+}

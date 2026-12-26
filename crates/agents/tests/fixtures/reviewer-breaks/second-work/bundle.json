@@ -1,0 +1,82 @@
+{
+ "id": "bd-c4zh0",
+ "branch_name": "loopr/wk-wk-o8kvj-1",
+ "paths": [
+  ".github/workflows/ci.yml",
+  ".otto.yml",
+  "docs/architecture.md",
+  "tests/gitignore.rs"
+ ],
+ "claims": [
+  "cargo test --test gitignore exits 0 and all 7 tests pass: ignored_dirty_file_check_exits_zero, ignored_dirty_file_fixer_leaves_it, tracked_ignored_dirty_file_check_exits_one, same_file_not_ignored_check_exits_one, no_gitignore_flag_check_exits_one, non_git_dir_check_exits_one, tracked_dotfile_check_exits_one",
+  "rg -c 'whitespace-version: \"v0.2.0\"' .github/workflows/ci.yml prints 1",
+  ".otto.yml contains `whitespace -r --check` with no bare `whitespace -r` invocation",
+  "docs/architecture.md mentions the `ignore` crate by name with full gitignore walk documentation",
+  "ignored_dirty_file_fixer_leaves_it reads back file bytes and asserts byte-identical to original",
+  "non_git_dir_check_exits_one explicitly checks for absence of .git at or above temp dir before invoking whitespace",
+  "tracked_ignored_dirty_file_check_exits_one verifies git ls-files -c -i --exclude-standard lists the committed file before invoking whitespace"
+ ],
+ "loc_changed": 296,
+ "recorded_runs": {
+  "runs": [
+   {
+    "command": "cd /tmp/run/target/.loopr/worktrees/wk-o8kvj-1 && cargo fmt --all --check 2>&1",
+    "exit_code": 1,
+    "timed_out": false,
+    "output_tail": "Diff in /tmp/run/target/.loopr/worktrees/wk-o8kvj-1/src/lib.rs:100:\n     let file_config = Arc::new(runtime_config.file_config.clone());\n \n     // Initialize file walker\n-    let walker = FileWalker::new(Arc::clone(&file_config), Arc::clone(&fs))\n-        .with_gitignore(runtime_config.gitignore);\n+    let walker = FileWalker::new(Arc::clone(&file_config), Arc::clone(&fs)).with_gitignore(runtime_config.gitignore);\n \n     // Collect files\n     let (files, walk_errors) = walker\nDiff in /tmp/run/target/.loopr/worktrees/wk-o8kvj-1/src/walker.rs:15:\n \n impl<F: FileSystem> FileWalker<F> {\n     pub fn new(config: Arc<Config>, fs: Arc<F>) -> Self {\n-        Self { config, fs, gitignore: true }\n+        Self {\n+            config,\n+            fs,\n+            gitignore: true,\n+        }\n     }\n \n     pub fn with_gitignore(self, gitignore: bool) -> Self {\nDiff in /tmp/run/target/.loopr/worktrees/wk-o8kvj-1/src/walker.rs:321:\n             if pattern.ends_with(\"/**\") {\n                 let base_pattern = &pattern[..pattern.len() - 3]; // Remove \"/**\"\n                 if ancestor.file_name().is_some_and(|name| {\n-                    glob::Pattern::new(base_pattern)\n-                        .is_ok_and(|base_glob| base_glob.matches(&name.to_string_lossy()))\n+                    glob::Pattern::new(base_pattern).is_ok_and(|base_glob| base_glob.matches(&name.to_string_lossy()))\n                 }) {\n                     return true;\n                 }\n"
+   },
+   {
+    "command": "cd /tmp/run/target/.loopr/worktrees/wk-o8kvj-1 && cargo fmt --all --check 2>&1 | grep -E '^Diff in .*/tests/gitignore.rs'",
+    "exit_code": 1,
+    "timed_out": false,
+    "output_tail": ""
+   },
+   {
+    "command": "cd /tmp/run/target/.loopr/worktrees/wk-o8kvj-1 && cargo fmt --all --check 2>&1 | grep '^Diff in'",
+    "exit_code": 0,
+    "timed_out": false,
+    "output_tail": "Diff in /tmp/run/target/.loopr/worktrees/wk-o8kvj-1/src/lib.rs:100:\nDiff in /tmp/run/target/.loopr/worktrees/wk-o8kvj-1/src/walker.rs:15:\nDiff in /tmp/run/target/.loopr/worktrees/wk-o8kvj-1/src/walker.rs:321:\n"
+   },
+   {
+    "command": "cd /tmp/run/target/.loopr/worktrees/wk-o8kvj-1 && cargo clippy --all-targets --all-features -- -D warnings 2>&1",
+    "exit_code": 0,
+    "timed_out": false,
+    "output_tail": "    Checking memchr v2.8.3\n    Checking regex-syntax v0.8.12\n    Checking utf8parse v0.2.2\n    Checking anstyle v1.0.14\n    Checking anstyle-query v1.1.5\n    Checking is_terminal_polyfill v1.70.2\n    Checking log v0.4.35\n    Checking colorchoice v1.0.5\n    Checking once_cell v1.21.4\n    Checking strsim v0.11.1\n    Checking jiff-core v1.0.1\n    Checking same-file v1.0.6\n    Checking equivalent v1.0.3\n    Checking option-ext v0.2.0\n    Checking clap_lex v1.1.2\n    Checking hashbrown v0.17.2\n    Checking itoa v1.0.19\n    Checking indenter v0.3.4\n    Checking ryu v1.0.23\n    Checking either v1.19.0\n    Checking unsafe-libyaml v0.2.11\n   Compiling whitespace v0.2.0 (/tmp/run/target/.loopr/worktrees/wk-o8kvj-1)\n    Checking bitflags v2.13.2\n    Checking linux-raw-sys v0.12.1\n    Checking cfg-if v1.0.5\n    Checking glob v0.3.4\n    Checking colored v3.1.1\n    Checking fastrand v2.5.0\n    Checking libc v0.2.191\n    Checking crossbeam-utils v0.8.23\n    Checking anstyle-parse v1.0.0\n    Checking serde_core v1.0.229\n    Checking walkdir v2.5.1\n    Checking eyre v0.6.14\n    Checking anstream v1.0.0\n    Checking clap_builder v4.6.7\n    Checking rustix v1.1.6\n    Checking aho-corasick v1.1.5\n    Checking bstr v1.14.0\n    Checking crossbeam-epoch v0.9.21\n    Checking indexmap v2.14.2\n    Checking crossbeam-deque v0.8.8\n    Checking rayon-core v1.13.0\n    Checking jiff v1.0.2\n    Checking rayon v1.12.0\n    Checking dirs-sys v0.5.0\n    Checking num_cpus v1.17.0\n    Checking getrandom v0.4.3\n    Checking dirs v6.0.0\n    Checking regex-automata v0.4.19\n    Checking clap v4.6.9\n    Checking tempfile v3.27.0\n    Checking serde v1.0.229\n    Checking serde_yaml v0.9.34+deprecated\n    Checking regex v1.13.2\n    Checking globset v0.4.22\n    Checking env_filter v2.1.0\n    Checking ignore v0.4.35\n    Checking env_logger v0.11.12\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.72s\n"
+   },
+   {
+    "command": "cd /tmp/run/target/.loopr/worktrees/wk-o8kvj-1 && cargo test --test gitignore 2>&1",
+    "exit_code": 0,
+    "timed_out": false,
+    "output_tail": "   Compiling whitespace v0.2.0 (/tmp/run/target/.loopr/worktrees/wk-o8kvj-1)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/gitignore.rs (target/debug/build/whitespace/a1f0ba078942e543/out/gitignore-a1f0ba078942e543)\n\nrunning 7 tests\ntest non_git_dir_check_exits_one ... ok\ntest same_file_not_ignored_check_exits_one ... ok\ntest no_gitignore_flag_check_exits_one ... ok\ntest ignored_dirty_file_check_exits_zero ... ok\ntest ignored_dirty_file_fixer_leaves_it ... ok\ntest tracked_dotfile_check_exits_one ... ok\ntest tracked_ignored_dirty_file_check_exits_one ... ok\n\ntest result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n\n"
+   },
+   {
+    "command": "cd /tmp/run/target/.loopr/worktrees/wk-o8kvj-1 && rg -c 'whitespace-version: \"v0.2.0\"' .github/workflows/ci.yml",
+    "exit_code": 0,
+    "timed_out": false,
+    "output_tail": "1\n"
+   },
+   {
+    "command": "cd /tmp/run/target/.loopr/worktrees/wk-o8kvj-1 && grep 'whitespace -r' .otto.yml && echo \"---\" && grep -c 'ignore' docs/architecture.md",
+    "exit_code": 0,
+    "timed_out": false,
+    "output_tail": "      whitespace -r --check\n---\n5\n"
+   }
+  ],
+  "dropped": 0
+ },
+ "dropped_paths": [],
+ "checks": [
+  {
+   "command": "cargo test --all-features --no-fail-fast",
+   "exit_code": 0,
+   "output": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n     Running unittests src/lib.rs (target/debug/build/whitespace/9736933d412c744c/out/whitespace-9736933d412c744c)\n\nrunning 45 tests\ntest config::runtime_config_tests::test_runtime_config_threads_from_cli ... ok\ntest config::runtime_config_tests::test_runtime_config_default_directory ... ok\ntest config::runtime_config_tests::test_runtime_config_dry_run ... ok\ntest config::runtime_config_tests::test_runtime_config_explicit_directories ... ok\ntest config::runtime_config_tests::test_runtime_config_check_implies_dry_run ... ok\ntest config::tests::test_threads_config_numeric ... ok\ntest config::tests::test_threads_config_defaults ... ok\ntest config::tests::test_threads_config_zero ... ok\ntest config::tests::test_threads_config_invalid_string ... ok\ntest config::tests::test_threads_config_nproc ... ok\ntest ports::fs::tests::test_memfs_not_found ... ok\ntest ports::fs::tests::test_memfs_metadata ... ok\ntest engine::tests::test_binary_file_handling ... ok\ntest engine::tests::test_dry_run_processing ... ok\ntest ports::fs::tests::test_realfs_exists ... ok\ntest ports::fs::tests::test_memfs_read_write ... ok\ntest processor::tests::test_binary_detection ... ok\ntest processor::tests::test_process_content_no_changes ... ok\ntest processor::tests::test_process_content_no_trailing_newline ... ok\ntest engine::tests::test_parallel_processing ... ok\ntest processor::tests::test_process_content_trailing_spaces ... ok\ntest processor::tests::test_process_file_with_memfs_actual_modification ... ok\ntest processor::tests::test_process_file_with_memfs_dry_run ... ok\ntest tests::test_format_line_numbers_empty ... ok\ntest processor::tests::test_process_file_actual_modification_with_real_fs ... ok\ntest tests::test_format_line_numbers_mixed ... ok\ntest tests::test_format_line_numbers_range ... ok\ntest tests::test_format_line_numbers_separate ... ok\ntest tests::test_format_line_numbers_single ... ok\ntest processor::tests::test_process_file_dry_run_with_real_fs ... ok\ntest walker::tests::excluded_root_yields_nothing ... ok\ntest walker::tests::non_git_dir_scans_everything ... ok\ntest walker::tests::dash_root_is_a_path_not_stdin ... ok\ntest walker::tests::test_binary_extension_filtering ... ok\ntest walker::tests::test_clean_walk_counts_no_errors ... ok\ntest walker::tests::test_collect_files_non_recursive ... ok\ntest walker::tests::test_collect_files_recursive ... ok\ntest walker::tests::no_gitignore_scans_ignored_dir ... ok\ntest walker::tests::test_exclude_paths_filtering ... ok\ntest walker::tests::gitignored_dir_is_skipped ... ok\ntest walker::tests::test_metadata_failure_is_counted_not_filtered ... ok\ntest walker::tests::subdir_root_honors_repo_gitignore ... ok\ntest walker::tests::malformed_child_gitignore_counts_an_error ... ok\ntest walker::tests::tracked_dotfile_still_found ... ok\ntest walker::tests::tracked_ignored_file_is_still_found ... ok\n\ntest result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n     Running unittests src/main.rs (target/debug/build/whitespace/38affaf9649dd9d3/out/whitespace-38affaf9649dd9d3)\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running tests/check.rs (target/debug/build/whitespace/7f877a6006a71fd8/out/check-7f877a6006a71fd8)\n\nrunning 10 tests\ntest every_failed_directory_is_counted ... ok\ntest missing_directory_check_fails ... ok\ntest missing_directory_plain_run_still_exits_zero ... ok\ntest binary_file_is_skipped_not_failed ... ok\ntest clean_tree_check_exits_zero ... ok\ntest dirty_files_check_exits_one_with_count_and_writes_nothing ... ok\ntest plain_run_with_findings_fixes_and_exits_zero ... ok\ntest unreadable_directory_under_an_excluded_path_is_not_counted ... ok\ntest unreadable_file_check_fails ... ok\ntest unreadable_files_and_subdirectory_are_all_counted ... ok\n\ntest result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n     Running tests/gitignore.rs (target/debug/build/whitespace/adf5b0722ade82f5/out/gitignore-adf5b0722ade82f5)\n\nrunning 7 tests\ntest non_git_dir_check_exits_one ... ok\ntest no_gitignore_flag_check_exits_one ... ok\ntest ignored_dirty_file_fixer_leaves_it ... ok\ntest ignored_dirty_file_check_exits_zero ... ok\ntest same_file_not_ignored_check_exits_one ... ok\ntest tracked_dotfile_check_exits_one ... ok\ntest tracked_ignored_dirty_file_check_exits_one ... ok\n\ntest result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n\n     Running tests/version.rs (target/debug/build/whitespace/7ba3b60c71b5b26c/out/version-7ba3b60c71b5b26c)\n\nrunning 2 tests\ntest build_version_is_anchored_on_cargo_toml_version ... ok\ntest version_flag_prints_build_version ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n   Doc-tests whitespace\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+   "duration_ms": 165
+  },
+  {
+   "command": "cargo clippy --all-targets --all-features -- -D warnings",
+   "exit_code": 0,
+   "output": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s\n",
+   "duration_ms": 98
+  }
+ ]
+}
