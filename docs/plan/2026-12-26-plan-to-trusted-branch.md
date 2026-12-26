@@ -758,6 +758,13 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - Approved by author: standing approval in CLAUDE.md, two paid decomposition tests, capped at $5 (2026-12-26)
 - The decomposition test again on today's code, because the audit fixes made one check stricter after its last run. Then the same test on a second plan, with the expected owners written down first. So far it only knows the `whitespace` plan.
 - The Codex half of its implementation audit, which ran out of time. One round is left for that doc.
+- **Result (2026-12-26, $5.00 in all): PASS on both plans, the second one at its third try.**
+  - `whitespace` plan: passed 3 of 3 on the code of `d67235da`, and 3 of 3 again after the first fix below.
+  - Second plan: `eratosthenes`, per-thread error isolation, 134 items and five phases. Its expected owners are in `judge/owners.rs`, written before the first paid run.
+  - First try, 1 of 3: the retry moved all non-goals and decisions into the last Work, so "no in-call retry" missed the Work with the retry code. A diagram became background. Fixed in `c8d1b648`: the prompt and the retry message say which Work gets such an item.
+  - Second try, 1 of 3: tasks of a phase became background because "another item covers them". Fixed in `2bec8111`: code refuses that, and a fenced block of the proposed solution as background too.
+  - Third try, 3 of 3. No first reply has passed so far, in 15 decompositions. The `whitespace` test was not paid for again after `2bec8111`: its saved good replies break neither new rule.
+  - Codex's audit: four findings. Two decompositions after stall and revive, and a failed read that counts as "no Works", are Phase 1. A sole `# Non-Goals` heading that got lost, and a criterion that was dropped although its spaces differ, are fixed in `98bf88ef`.
 
 #### Operator step 2: can the tests fail (after Phase 8)
 - Approved by author: standing approval in CLAUDE.md, six paid reviews with breaks (2026-12-26)

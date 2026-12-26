@@ -280,6 +280,8 @@ Paid steps, not build phases.
 - Not changed, D2: a success criterion of a phase cannot go only to a separate test Work while another Work builds that phase. The error names the Work that needs it as well, and the item can have both as owners.
 - The paid steps ran before these fixes. The judges, the binding rule and the decomposer's rules did not change after them. The check on phases became stricter (`75aba14e`).
 
+2026-12-26, Codex alone, on `d67235da`: four findings, none of them D1 or D2 again. Two are fixed in `98bf88ef`, and two are Phase 1 of `docs/plan/2026-12-26-plan-to-trusted-branch.md`, where operator step 1 has the details.
+
 ## Alternatives Considered
 
 ### Alternative 1: Show both agents the whole goal
