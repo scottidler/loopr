@@ -5,10 +5,9 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use super::Break;
+use super::paths::{is_manifest, is_test_file};
 use super::source::{Language, in_rust_test_code, same_code};
 use crate::changes::git::{git, output};
-
-const TEST_DIRS: &[&str] = &["test", "tests", "__tests__"];
 
 /// A checked edit, not applied yet.
 pub(super) struct Edit {
@@ -32,6 +31,11 @@ pub(super) async fn check(checkout: &Path, commit: &str, brk: &Break) -> io::Res
     if is_test_file(file) {
         return Ok(Err(format!(
             "`{file}` is a test file, and breaking a test proves nothing"
+        )));
+    }
+    if is_manifest(file) {
+        return Ok(Err(format!(
+            "`{file}` is a manifest or a lock file: name a break in the source code instead"
         )));
     }
     // A path that goes through a symlink has no entry in the commit.
@@ -70,17 +74,6 @@ fn is_plain(file: &str) -> bool {
         .filter(|part| matches!(part, Component::Normal(_)))
         .collect();
     !file.is_empty() && !file.contains('\0') && plain.as_os_str() == file
-}
-
-fn is_test_file(file: &str) -> bool {
-    let (dirs, name) = file.rsplit_once('/').unwrap_or(("", file));
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    dirs.split('/').any(|dir| TEST_DIRS.contains(&dir))
-        || name.starts_with("test_")
-        || matches!(name, "tests.rs" | "conftest.py")
-        || stem.ends_with("_test")
-        || name.contains(".test.")
-        || name.contains(".spec.")
 }
 
 fn broken(file: &str, original: &str, brk: &Break) -> Result<String, String> {

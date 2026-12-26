@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use derive::Record;
 
 use crate::id::{BundleId, CheckRunId, ReviewId, now_millis};
-use crate::{CheckRun, ReviewIssue, Verdict};
+use crate::{BreakResult, CheckRun, ReviewIssue, Verdict};
 
 /// Per-criterion outcome for one acceptance criterion in a review round.
 ///
@@ -93,6 +93,13 @@ pub struct Review {
     /// CheckRuns; Phase 11 links them here). Empty until then.
     #[serde(default)]
     pub check_run_ids: Vec<CheckRunId>,
+    /// One entry per new test: whether it fails when its behaviour is removed.
+    /// Empty on rows from before the field, and when no break was asked for.
+    #[serde(default)]
+    pub breaks: Vec<BreakResult>,
+    /// What the breaks leave open, one sentence each.
+    #[serde(default)]
+    pub breaks_notes: Vec<String>,
     /// Concrete model id the Reviewer's LLM call actually ran (the model
     /// the provider echoed), for pinning-discipline audit.
     pub model: String,
@@ -125,6 +132,8 @@ impl Review {
             reasons,
             criteria: Vec::new(),
             check_run_ids,
+            breaks: Vec::new(),
+            breaks_notes: Vec::new(),
             model,
         }
     }

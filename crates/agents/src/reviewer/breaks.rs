@@ -5,10 +5,17 @@
 //! The checkout is the one where the checks just passed, not a copy: a copied
 //! Python environment with an editable install still tests the original.
 //!
+//! The parts, in the order in which a review needs them:
+//!
+//! - `added.rs` lists the tests that a Bundle adds.
+//! - `shown.rs` reads the source files for a Bundle that changes no code.
+//! - `ask.rs` asks the reviewer for the breaks, runs them here, and asks once
+//!   more for what has no answer.
 //! - `edit.rs` decides whether an edit may be applied, `source.rs` reads the
 //!   source for it.
 //! - `applied.rs` writes the edit and undoes it, also after a kill.
 //! - `naming.rs` finds a failed test in the output of a check.
+//! - `paths.rs` tells tests, manifests and code apart by their path.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -28,12 +35,19 @@ use crate::scope;
 
 use applied::Applied;
 
+mod added;
 mod applied;
+mod ask;
 mod edit;
 mod naming;
+mod paths;
+mod shown;
 mod source;
 
+pub use added::{NewTest, NewTests, new_tests};
 pub use applied::restore_leftover;
+pub use ask::{AskError, Asker, break_tests};
+pub use shown::{Sources, sources};
 
 /// An edit that should make one test fail.
 #[derive(Debug, Clone, PartialEq, Eq)]

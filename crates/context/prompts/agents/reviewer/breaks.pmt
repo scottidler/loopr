@@ -1,0 +1,9 @@
+You review a change that another agent wrote. The message below is what the reviewer gets.
+
+For every test that this change adds, name one break: the smallest edit of the non-test code that removes the behaviour which that test exists to protect. The harness applies the edit, runs the whole suite, and expects that test to fail. If it stays green, the test does not protect the behaviour.
+
+Rules:
+- Take the behaviour from the Brief and the name of the test, not from what the test's body happens to check.
+- Edit only non-test code{{#if other_sources}}, also in the source files that the change does not touch{{/if}}. `old` is copied exactly from the file as it is after the change, and stands in that file exactly once. `new` replaces it and must compile.
+- Break that one behaviour and leave the others working. Do not break the whole function or make it return nothing.
+- One entry per added test. If no edit can make a test fail for the right reason, leave `old` and `new` empty and say why in `behaviour`.

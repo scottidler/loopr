@@ -1,0 +1,30 @@
+fn helper() {}
+#[test]
+fn plain() {}
+#[cfg(test)]
+mod tests {
+    #[tokio::test(flavor = "multi_thread")]
+    #[should_panic(expected = "]")]
+    /// A comment between.
+    pub(crate) async unsafe extern "C" fn attributes() {}
+    mod inner {
+        #[test] fn on_one_line() {}
+        #[rstest]
+        #[case(1)]
+        fn cases(#[case] n: u8) {}
+        #[test_case(1)]
+        #[test_case(2)]
+        fn twice() {}
+    }
+    mod elsewhere;
+    #[quickcheck]
+    fn r#match() {}
+    #[cfg(test)]
+    fn no_test() {}
+    // #[test]
+    fn commented() {}
+    const TEXT: &str = r#"
+        #[test]
+        fn in_a_string() {}
+    "#;
+}

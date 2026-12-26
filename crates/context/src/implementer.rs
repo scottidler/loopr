@@ -19,12 +19,13 @@ use domain::{Bundle, Work};
 use llm::Message;
 use tracing::warn;
 
+use crate::breaks::TargetsCtx;
 use crate::history::{estimate_message_tokens, trim_history};
 use crate::loader::PromptLoader;
 use crate::reviewer::build_reviewer_user_ctx;
 use crate::{
-    AssembledContext, BundleLine, CARRIED_PATHS_CAP, ContextBuilder, ContextError, DirectorState, PriorWork,
-    PriorWorkSource, PriorWorkState, ResearchQuery, StateSummary, WorkLine,
+    AssembledContext, BreaksRequest, BundleLine, CARRIED_PATHS_CAP, ContextBuilder, ContextError, DirectorState,
+    PriorWork, PriorWorkSource, PriorWorkState, ResearchQuery, StateSummary, WorkLine,
 };
 
 /// Rough tokens-per-char estimate (English text averages ~4 chars
@@ -217,6 +218,41 @@ impl ContextBuilder for InlineContextBuilder {
             .render("agents/reviewer/rules.pmt", &serde_json::json!({}))?;
         let user_ctx = build_reviewer_user_ctx(bundle, work, diff, noop_files);
         let user_message = self.loader.render("agents/reviewer/bundle.pmt", &user_ctx)?;
+        let token_estimate = (system_prompt.len() + user_message.len()) / CHARS_PER_TOKEN;
+        let span = tracing::Span::current();
+        span.record("system_chars", system_prompt.len());
+        span.record("user_chars", user_message.len());
+        span.record("token_estimate", token_estimate);
+        Ok(AssembledContext {
+            system_prompt,
+            messages: vec![Message::user(user_message)],
+            token_estimate,
+        })
+    }
+
+    #[instrument(
+        name = "context.build_for_breaks",
+        level = "debug",
+        skip_all,
+        fields(
+            role = "reviewer",
+            tests = request.tests.len(),
+            unlisted = request.unlisted.len(),
+            sources = request.sources.len() + request.own_sources.len(),
+            left_out = request.left_out.len(),
+            system_chars = tracing::field::Empty,
+            user_chars = tracing::field::Empty,
+            token_estimate = tracing::field::Empty,
+        ),
+        err,
+    )]
+    fn build_for_breaks(&self, request: &BreaksRequest<'_>) -> Result<AssembledContext, ContextError> {
+        let system_ctx = serde_json::json!({ "other_sources": !request.sources.is_empty() });
+        let system_prompt = self.loader.render("agents/reviewer/breaks.pmt", &system_ctx)?;
+        let targets = self
+            .loader
+            .render("agents/reviewer/targets.pmt", &TargetsCtx::from(request))?;
+        let user_message = format!("{}\n\n{targets}", request.review.trim_end());
         let token_estimate = (system_prompt.len() + user_message.len()) / CHARS_PER_TOKEN;
         let span = tracing::Span::current();
         span.record("system_chars", system_prompt.len());

@@ -99,12 +99,16 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 
 ## Can a test fail
 
-`reviewer/breaks.rs` applies one edit that removes a test's behaviour to the checkout, runs the checks and puts the file back. `run_reviewer` does not call it yet.
+`reviewer/breaks.rs` applies one edit that removes a test's behaviour to the checkout, runs the checks and puts the file back. `run_reviewer` calls none of this yet.
 
 - **Order of a review:** `restore_leftover` before the checks, the checks, then `Breaks::begin`, which refuses a checkout with a leftover, then `run` once per break. A `BreaksError` says that the checkout cannot be trusted: no break counts and the Work is blocked.
 - **`Weak` is the one outcome that blocks,** so `judge` gives it for exit codes alone: every configured check ran and exited 0. Anything unknown is `Unclear`.
 - **The original bytes** are in the checkout's own git directory (`loopr-break.json`) before the edit is written. `Applied` restores them on drop too, after the run was dropped with its processes. Never add an await point between the two writes, and never apply a break in another way.
 - Each write moves the file's time by a full second. Without it cargo and Python test the old build.
+- `new_tests` compares the blobs of the Bundle's two commits, never the diff in the prompt. A test that is gone in one place and there in another moved, so a new one with the name of a removed one is missed. A wrong find sends good work back, so in doubt a definition is no test. A language that `added/find.rs` does not read, or a computed title, goes to `unlisted`, and `NewTests::note` says so for `Review.breaks_notes`.
+- `sources` returns nothing when the Bundle changes code. A change in Rust test items or comments only is none.
+- **`break_tests`** asks for one break per new test, runs them, and asks once more for a test that has no break or an unclear one. The first `Weak` or `Caught` is final. Replies that cannot be read spend `max-requeries`, over both requests together. A break for a test that is not on the list counts only when there is an `unlisted` file.
+- A manifest or lock file is refused as `file`: the checks could rewrite the tracked lock file, and that blocks the Work.
 - `source.rs` refuses an edit that changes only comments or white space. In doubt it refuses: the other way a changed comment brands a good test as weak.
 - `naming.rs` reads the output for `Caught` only. A new test runner needs its failure line there and in its test.
 - `tests/recorded_breaks.rs` replays the measurement: the code, the breaks and the output of cargo are recorded.

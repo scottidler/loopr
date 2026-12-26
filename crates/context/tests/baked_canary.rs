@@ -57,6 +57,16 @@ const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
             "evidence_section": "### Diff\n(empty)\n",
         })
     }),
+    ("agents/reviewer/breaks.pmt", || json!({"other_sources": false})),
+    ("agents/reviewer/targets.pmt", || {
+        json!({
+            "tests": "```\nsrc/lib.rs: tests::a\n```\n",
+            "unlisted": null,
+            "sources": [],
+            "own_sources": [],
+            "left_out": null,
+        })
+    }),
     ("decompose/work/rules.pmt", || json!({"tree": "(empty)"})),
     (
         "decompose/work/plan.pmt",

@@ -40,24 +40,24 @@ mod tests {
     }
 }
 ";
-const OLD: &str = "        return false;";
-const GREEN: &str = "test tests::hidden_is_skipped ... ok\n";
-const RED: &str = "test tests::hidden_is_skipped ... FAILED\n";
-const NO_BUILD: &str =
+pub(super) const OLD: &str = "        return false;";
+pub(super) const GREEN: &str = "test tests::hidden_is_skipped ... ok\n";
+pub(super) const RED: &str = "test tests::hidden_is_skipped ... FAILED\n";
+pub(super) const NO_BUILD: &str =
     "error[E0425]: cannot find function `hidden_is_skipped` in this scope\nerror: could not compile `x`\n";
-const LIMITS: Limits = Limits {
+pub(super) const LIMITS: Limits = Limits {
     max: 10,
     timeout: Duration::from_secs(60),
 };
 
-struct Repo {
+pub(super) struct Repo {
     dir: TempDir,
-    head: String,
+    pub(super) head: String,
     commands: Vec<String>,
 }
 
 impl Repo {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut repo = Self {
             dir: TempDir::new().unwrap(),
             head: String::new(),
@@ -73,11 +73,11 @@ impl Repo {
         repo
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         self.dir.path()
     }
 
-    fn write(&self, file: &str, content: impl AsRef<[u8]>) {
+    pub(super) fn write(&self, file: &str, content: impl AsRef<[u8]>) {
         let path = self.path().join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
@@ -87,7 +87,7 @@ impl Repo {
         std::fs::read_to_string(self.path().join("src/walk.rs")).unwrap()
     }
 
-    fn commit(&mut self) {
+    pub(super) fn commit(&mut self) {
         self.git(&["add", "-A", "-f"]);
         self.git(&["commit", "-q", "-m", "change"]);
         self.head = self.git(&["rev-parse", "HEAD"]);
@@ -97,7 +97,11 @@ impl Repo {
         git_in(self.path(), args)
     }
 
-    async fn begin<'a>(&'a self, runner: &'a dyn CheckRunner, limits: Limits) -> Result<Breaks<'a>, BreaksError> {
+    pub(super) async fn begin<'a>(
+        &'a self,
+        runner: &'a dyn CheckRunner,
+        limits: Limits,
+    ) -> Result<Breaks<'a>, BreaksError> {
         Breaks::begin(self.path(), &self.head, runner, &self.commands, limits).await
     }
 
@@ -136,7 +140,7 @@ fn broken_walk() -> String {
     WALK.replace(OLD, "        return true;")
 }
 
-fn check(exit_code: i32, output: &str) -> CheckOutcome {
+pub(super) fn check(exit_code: i32, output: &str) -> CheckOutcome {
     CheckOutcome {
         command: "cargo test".to_string(),
         exit_code,
@@ -155,12 +159,12 @@ fn no_verdict() -> CheckOutcome {
 }
 
 /// Answers each run with what `answer` makes of the checkout.
-struct Runner<F> {
+pub(super) struct Runner<F> {
     answer: F,
-    runs: AtomicUsize,
+    pub(super) runs: AtomicUsize,
 }
 
-fn runner<F: Fn(&Path) -> Vec<CheckOutcome> + Send + Sync>(answer: F) -> Runner<F> {
+pub(super) fn runner<F: Fn(&Path) -> Vec<CheckOutcome> + Send + Sync>(answer: F) -> Runner<F> {
     Runner {
         answer,
         runs: AtomicUsize::new(0),

@@ -1,5 +1,5 @@
 //! Enough of a lexer to tell code from comments and literals: for "does this
-//! edit change any code" and "is this Rust test code".
+//! edit change any code", "is this Rust test code" and the names of tests.
 //!
 //! In doubt it says "no code changed": that refuses an edit, while the other
 //! way a changed comment could brand a good test as weak.
@@ -385,39 +385,87 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-fn is_word_byte(b: u8) -> bool {
+pub(super) fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$') || b >= 0x80
+}
+
+/// Code whose comments and literals are filled with spaces, at the same offsets.
+pub(super) struct Blanked {
+    pub(super) code: Vec<u8>,
+    literals: Vec<Range<usize>>,
+}
+
+impl Blanked {
+    pub(super) fn new(language: Language, text: &str) -> Self {
+        let mut code = text.as_bytes().to_vec();
+        let mut literals = Vec::new();
+        for (kind, range) in pieces(language, text) {
+            match kind {
+                Kind::Code => continue,
+                Kind::Literal => literals.push(range.clone()),
+                Kind::Comment => {}
+            }
+            code[range].fill(b' ');
+        }
+        Self { code, literals }
+    }
+
+    /// The literal after `at`, when no code stands before it.
+    pub(super) fn literal_after(&self, at: usize) -> Option<Range<usize>> {
+        let next = self.literals.partition_point(|literal| literal.start < at);
+        let literal = self.literals.get(next)?.clone();
+        self.code[at..literal.start]
+            .iter()
+            .all(u8::is_ascii_whitespace)
+            .then_some(literal)
+    }
 }
 
 /// True when any of `edit` lies in an item under `#[cfg(test)]` or `#[test]`.
 pub(super) fn in_rust_test_code(text: &str, edit: Range<usize>) -> bool {
-    // Same offsets, with every comment and literal blanked.
-    let mut code = text.as_bytes().to_vec();
-    for (kind, range) in pieces(Language::Rust, text) {
-        if kind != Kind::Code {
-            code[range].fill(b' ');
-        }
-    }
+    rust_test_code(text)
+        .iter()
+        .any(|test| edit.start < test.end && test.start < edit.end)
+}
+
+/// `text` without the items under `#[cfg(test)]` or `#[test]`. Other languages
+/// have no test code that can be told apart, so nothing is cut there.
+pub(super) fn without_test_code(language: Language, text: &str) -> String {
+    let mut rest = String::with_capacity(text.len());
     let mut at = 0;
-    while let Some(found) = code[at..].iter().position(|&b| b == b'#') {
-        let start = at + found;
-        at = start + 1;
-        if start >= edit.end {
-            return false;
-        }
-        let Some((attribute, inner, end)) = attribute(&code, start) else {
-            continue;
-        };
-        if is_test_attribute(&attribute) && (inner || edit.start < item_end(&code, end)) {
-            return true;
+    if language == Language::Rust {
+        for test in rust_test_code(text) {
+            // An item can lie in another one.
+            if test.start >= at {
+                rest.push_str(&text[at..test.start]);
+                at = test.end;
+            }
         }
     }
-    false
+    rest.push_str(&text[at..]);
+    rest
+}
+
+/// Each item under such an attribute, with the attribute, by its start.
+fn rust_test_code(text: &str) -> Vec<Range<usize>> {
+    let code = Blanked::new(Language::Rust, text).code;
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(next) = code[at..].iter().position(|&b| b == b'#') {
+        let start = at + next;
+        at = start + 1;
+        if let Some((attribute, inner, end)) = attribute(&code, start)
+            && is_test_attribute(&attribute)
+        {
+            found.push(start..if inner { code.len() } else { item_end(&code, end) });
+        }
+    }
+    found
 }
 
 /// The text between the brackets of the attribute at `at` without white space,
 /// whether it is an inner one (`#![...]`), and where it ends.
-fn attribute(code: &[u8], at: usize) -> Option<(String, bool, usize)> {
+pub(super) fn attribute(code: &[u8], at: usize) -> Option<(String, bool, usize)> {
     let mut open = skip_space(code, at + 1);
     let inner = code.get(open) == Some(&b'!');
     if inner {
@@ -433,7 +481,7 @@ fn attribute(code: &[u8], at: usize) -> Option<(String, bool, usize)> {
 
 /// `cfg(test)`, `cfg(all(test, unix))`, `test`, `tokio::test`, `rstest`, but not
 /// `cfg(not(test))`.
-fn is_test_attribute(attribute: &str) -> bool {
+pub(super) fn is_test_attribute(attribute: &str) -> bool {
     let (path, arguments) = attribute.split_at(attribute.find(['(', '=']).unwrap_or(attribute.len()));
     if path != "cfg" {
         return path.rsplit("::").next().is_some_and(|name| name.contains("test"));
@@ -494,7 +542,7 @@ fn item_end(code: &[u8], from: usize) -> usize {
 }
 
 /// The index after the bracket that closes the one at `open`.
-fn group_end(code: &[u8], open: usize) -> usize {
+pub(super) fn group_end(code: &[u8], open: usize) -> usize {
     let mut depth = 0;
     for (at, b) in code.iter().enumerate().skip(open) {
         match b {
@@ -511,7 +559,7 @@ fn group_end(code: &[u8], open: usize) -> usize {
     code.len()
 }
 
-fn skip_space(code: &[u8], from: usize) -> usize {
+pub(super) fn skip_space(code: &[u8], from: usize) -> usize {
     code[from.min(code.len())..]
         .iter()
         .position(|b| !b.is_ascii_whitespace())

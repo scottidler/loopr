@@ -1,0 +1,33 @@
+{{#if sources}}
+## Source files that this change does not touch
+
+The tests exercise this code, which another Work built.
+
+{{#each sources}}
+### {{path}}
+{{content}}
+{{/each}}
+{{/if}}
+{{#if own_sources}}
+## Source files in which this change only touches tests or comments
+
+{{#each own_sources}}
+### {{path}}
+{{content}}
+{{/each}}
+{{/if}}
+{{#if left_out}}
+Source files that are not shown, because they did not fit:
+{{left_out}}
+{{/if}}
+## New tests
+
+{{#if tests}}
+The harness compared the files before and after the change. These tests are new:
+{{tests}}
+Name one break for each, and copy its line into `test`.
+{{/if}}
+{{#if unlisted}}
+The harness cannot list the tests in these files. Find the ones that this change adds, and name one break for each:
+{{unlisted}}
+{{/if}}

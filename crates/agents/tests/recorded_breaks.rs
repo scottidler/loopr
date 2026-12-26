@@ -17,7 +17,7 @@ use std::pin::Pin;
 use std::process::Command;
 use std::time::Duration;
 
-use agents::breaks::{Break, Breaks, Limits, Outcome, Unclear};
+use agents::breaks::{Break, Breaks, Limits, Outcome, Unclear, new_tests};
 use agents::{CheckOutcome, CheckRunner};
 use serde::Deserialize;
 use tempfile::TempDir;
@@ -42,6 +42,25 @@ const CODE: [(&str, &str); 6] = [
     code!("src/config.rs"),
     code!("src/lib.rs"),
     code!("src/walker.rs"),
+];
+
+macro_rules! base {
+    ($path:literal) => {
+        (
+            $path,
+            include_str!(concat!("fixtures/reviewer-plan-text/base/", $path, ".txt")),
+        )
+    };
+}
+
+/// The code before the Work.
+const BASE: [(&str, &str); 6] = [
+    base!("Cargo.lock"),
+    base!("Cargo.toml"),
+    base!("src/cli.rs"),
+    base!("src/config.rs"),
+    base!("src/lib.rs"),
+    base!("src/walker.rs"),
 ];
 
 #[derive(Deserialize)]
@@ -101,12 +120,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// The test, what was measured, and the outcome now.
-async fn replay(fixture: &str) -> Vec<(String, String, Outcome)> {
-    let repo = TempDir::new().unwrap();
-    let dir = repo.path();
-    std::fs::create_dir(dir.join("src")).unwrap();
-    for (path, code) in CODE {
+/// Commit `files` in `dir`, on top of what is there.
+fn commit(dir: &Path, files: [(&str, &str); 6]) -> String {
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    for (path, code) in files {
         std::fs::write(dir.join(path), code).unwrap();
     }
     git(dir, &["init", "-q"]);
@@ -120,7 +137,14 @@ async fn replay(fixture: &str) -> Vec<(String, String, Outcome)> {
         ]
         .concat(),
     );
-    let head = git(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+/// The test, what was measured, and the outcome now.
+async fn replay(fixture: &str) -> Vec<(String, String, Outcome)> {
+    let repo = TempDir::new().unwrap();
+    let dir = repo.path();
+    let head = commit(dir, CODE);
 
     let runner = Replay(serde_json::from_str(fixture).unwrap());
     let commands = [COMMAND.to_string()];
@@ -162,6 +186,25 @@ fn summary(outcomes: &[(String, String, Outcome)]) -> Vec<(&str, &str, &str)> {
             (test.as_str(), measured.as_str(), outcome)
         })
         .collect()
+}
+
+/// Loopr's own list has the tests that both roles named, and no other.
+#[tokio::test]
+async fn the_new_tests_of_the_recorded_work_are_the_measured_ones() {
+    let repo = TempDir::new().unwrap();
+    let base = commit(repo.path(), BASE);
+    let head = commit(repo.path(), CODE);
+    let found = new_tests(repo.path(), &base, &head).await.unwrap();
+    assert!(found.unlisted.is_empty());
+    let mut found: Vec<_> = found.tests.iter().map(|test| test.label()).collect();
+    found.sort();
+    let recorded: Vec<Recorded> = serde_json::from_str(REVIEWER).unwrap();
+    let mut measured: Vec<_> = recorded
+        .iter()
+        .map(|r| format!("src/walker.rs: tests::{}", r.test))
+        .collect();
+    measured.sort();
+    assert_eq!(found, measured);
 }
 
 #[tokio::test]

@@ -3,7 +3,7 @@
 //! types (Phase 7 of `docs/design/2026-07-11-verified-swarm.md`).
 
 use crate::id::{BundleId, CheckRunId, WorkId};
-use crate::{CheckRun, ReviewIssue, Role, Severity, Verdict};
+use crate::{BreakCheck, BreakOutcome, BreakResult, CheckRun, ReviewIssue, Role, Severity, Verdict};
 
 use super::{AcceptDecision, CriterionResult, CriterionStatus, Review, decide_accept};
 
@@ -103,6 +103,41 @@ fn additive_vec_fields_default_when_missing() {
     assert!(restored.reasons.is_empty());
     assert!(restored.criteria.is_empty());
     assert!(restored.check_run_ids.is_empty());
+}
+
+/// A row as v0.7.24 wrote it.
+#[test]
+fn a_review_from_before_the_breaks_loads() {
+    let row = r#"{"id":"rv-00001","bundle_id":"bd-00001","updated_at":1,"created_at":1,"round":1,
+        "verdict":{"kind":"accept","summary":"ok","evidence":[]},"summary":"ok","reasons":[],
+        "criteria":[],"check_run_ids":[],"model":"claude-opus-4-7"}"#;
+    let review: Review = serde_json::from_str(row).unwrap();
+    assert!(review.breaks.is_empty());
+    assert!(review.breaks_notes.is_empty());
+}
+
+#[test]
+fn breaks_survive_a_round_trip() {
+    let mut review = sample();
+    review.breaks = vec![BreakResult {
+        test: "tests::hidden_is_skipped".to_string(),
+        test_file: Some("src/walk.rs".to_string()),
+        behaviour: "hidden files are skipped".to_string(),
+        file: "src/walk.rs".to_string(),
+        old: "return false;".to_string(),
+        new: "return true;".to_string(),
+        outcome: BreakOutcome::Weak,
+        reason: None,
+        checks: vec![BreakCheck {
+            command: "cargo test".to_string(),
+            exit_code: Some(0),
+        }],
+        output_tail: "ok".to_string(),
+    }];
+    review.breaks_notes = vec!["nobody checked tests/walk.sh".to_string()];
+    let row = serde_json::to_string(&review).unwrap();
+    assert!(row.contains(r#""outcome":"weak""#), "{row}");
+    assert_eq!(serde_json::from_str::<Review>(&row).unwrap(), review);
 }
 
 // ---------------------------------------------------------------------------

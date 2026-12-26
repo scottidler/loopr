@@ -20,7 +20,7 @@ pub(super) fn shows_failure(check: &CheckOutcome, test: &str) -> bool {
         .map(|raw| String::from_utf8_lossy(&raw).into_owned());
     let output = without_colors(full.as_deref().unwrap_or(&check.combined_output));
     let test = test.trim();
-    let titles = [test, last_part(test, SUITE_SEPARATORS)];
+    let titles = [test, title(test)];
     let name = bare_name(test);
     output.lines().map(str::trim).any(|line| match failed_title(line) {
         Some(title) => titles.iter().any(|wanted| is_title(title, wanted)) || is_title(title, name),
@@ -30,13 +30,18 @@ pub(super) fn shows_failure(check: &CheckOutcome, test: &str) -> bool {
 
 /// `walker::tests::a` and `tests/test_x.py::T::a` and `test_x.T.a` are `a`. A
 /// title with spaces stays whole.
-fn bare_name(test: &str) -> &str {
+pub(super) fn bare_name(test: &str) -> &str {
     let name = last_part(test, &["::"]);
     if name.chars().all(|c| is_word(c) || c == '.') {
         last_part(name, &["."])
     } else {
         name
     }
+}
+
+/// The title of `a > b` is `b`.
+pub(super) fn title(test: &str) -> &str {
+    last_part(test, SUITE_SEPARATORS)
 }
 
 fn last_part<'a>(name: &'a str, separators: &[&str]) -> &'a str {

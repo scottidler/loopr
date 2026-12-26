@@ -91,6 +91,39 @@ async fn a_test_file() {
     assert_eq!(trial.outcome, Outcome::Weak);
 }
 
+/// The checks can rewrite a tracked lock file, and that would block the Work
+/// for the edit of the reviewer.
+#[tokio::test]
+async fn a_manifest_or_lock_file() {
+    let mut repo = Repo::new();
+    let files = [
+        "Cargo.toml",
+        "crates/x/Cargo.lock",
+        "package.json",
+        "web/package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "pyproject.toml",
+        "uv.lock",
+        "poetry.lock",
+        "go.mod",
+        "go.sum",
+    ];
+    for file in files {
+        repo.write(file, WALK);
+    }
+    repo.commit();
+    for file in files {
+        let why = refusal(&repo, &in_file(file)).await;
+        assert!(why.contains("a break in the source code instead"), "{file}: {why}");
+    }
+    let trial = repo.run(&runner(|_| Vec::new()), &in_file("Cargo.toml")).await.unwrap();
+    let Outcome::Unclear(why) = trial.outcome else {
+        panic!("{:?}", trial.outcome);
+    };
+    assert!(why.is_about_the_break());
+}
+
 #[tokio::test]
 async fn an_untracked_file() {
     let repo = Repo::new();

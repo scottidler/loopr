@@ -1098,3 +1098,355 @@ None of the bugs had been reproduced before. Each break takes one fix out again.
   }
 ]
 ```
+
+## Phase 4: Ask for the breaks
+### Design decisions
+- Three public parts in `crates/agents/src/reviewer/breaks/`, for `run_reviewer` to call in Phase 5: `new_tests` (`added.rs`), `sources` (`shown.rs`), and `Asker` with `break_tests` (`ask.rs`). `context::build_for_breaks` makes the request from the message of the review.
+- `break_tests` holds the whole order: first request, run each break, one second request for tests without a break and for unclear breaks with their output, run those. So the first `Weak` cannot be swapped, because a settled test is not in the second request and an entry for it is ignored.
+- The call is `complete_with_tool` with the measured schema, one user message, and the tool forced, as in the measurement. A correction goes to the end of that message.
+- An array that arrives as a string is read when it is valid JSON. The measured unreadable reply was such a string, with a comma too many.
+- `max-requeries` counts unusable replies over both requests. When the second request gets no usable list, the breaks stay `unclear`: the first list was usable.
+- The reviewer gets each new test as one line, `src/walk.rs: tests::skips`, and may answer with a shorter name that fits only one. A name that fits several counts as no answer. A break for a test that is not new is ignored.
+- A manifest or lock file is refused as `file` (decided by the parent, the open question of Phase 3): the checks can rewrite a tracked lock file, and the Work would be blocked for the edit of the reviewer.
+- The finders run on code whose comments and strings are blanked (`source.rs`), so a test inside a string is not found.
+- `Review.breaks_notes` is a second new field, for what is about no single break: that a list of tests was not checked, and in Phase 5 why nothing ran.
+- `ContextBuilder::build_for_breaks` has a default that refuses the call, like `LlmClient::converse`, so the fake of the Director's tests stays as it is.
+### Deviations
+- Narrower than `plan-bite` on purpose, because a wrong find sends good work back: Go's `TestMain` is no test, a Python function `test_*` outside of a test file counts only in a test case class, and in JavaScript only known modifiers count, so `test.beforeEach` is no test and `test.describe` is a suite.
+- Not only per file: a test that is gone from one changed file and there in another one moved. The plan says that a moved test is not new, and its rule per file would call this one new.
+- A change that touches only Rust test items or comments counts as no source change. Such a file is shown whole, before the files of the done Works, because `old` has to be copied from it.
+- Two prompt files: `breaks.pmt` is the measured text and the system prompt, `targets.pmt` is what follows the message of the review.
+### Tradeoffs
+- The files of a done Work are its declared `files`, not the paths of its merged Bundle: `Work` is all that is needed, and the cap limits what is too much. A Work without declared files shows nothing.
+- A new test with the name of a removed one passes for moved vs comparing bodies: changing a test in place is not seen either.
+- The second request resends the whole message vs a conversation: `complete_with_tool` takes one message, and it was measured this way.
+### Open questions
+- A Bundle that adds only tests for code which no done Work of the Plan touched gets no source, as the plan says. The reviewer then has to guess `old`, and its breaks end as `unclear`.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "an old Review does not load",
+    "file": "crates/domain/src/review.rs",
+    "old": "    #[serde(default)]\n    pub breaks: Vec<BreakResult>,",
+    "new": "    pub breaks: Vec<BreakResult>,",
+    "run": "cargo test -p domain --lib review::",
+    "tests": [
+      "a_review_from_before_the_breaks_loads"
+    ]
+  },
+  {
+    "break": "the behaviour is not stored",
+    "file": "crates/domain/src/breaks.rs",
+    "old": "    #[serde(default)]\n    pub behaviour: String,",
+    "new": "    #[serde(skip)]\n    pub behaviour: String,",
+    "run": "cargo test -p domain --lib review::",
+    "tests": [
+      "breaks_survive_a_round_trip"
+    ]
+  },
+  {
+    "break": "both variants of the measured text are one",
+    "file": "crates/context/src/implementer.rs",
+    "old": "\"other_sources\": !request.sources.is_empty()",
+    "new": "\"other_sources\": true",
+    "run": "cargo test -p context --lib breaks::",
+    "tests": [
+      "the_measured_text_is_sent_word_for_word"
+    ]
+  },
+  {
+    "break": "the message of the review is left out",
+    "file": "crates/context/src/implementer.rs",
+    "old": "request.review.trim_end()",
+    "new": "\"\"",
+    "run": "cargo test -p context --lib breaks::",
+    "tests": [
+      "the_message_is_the_review_and_the_list_of_tests",
+      "files_are_shown_in_fences_and_a_file_that_does_not_fit_is_named"
+    ]
+  },
+  {
+    "break": "a manifest may be broken",
+    "file": "crates/agents/src/reviewer/breaks/edit.rs",
+    "old": "if is_manifest(file) {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib reviewer::breaks::tests::refused",
+    "tests": [
+      "a_manifest_or_lock_file"
+    ]
+  },
+  {
+    "break": "Rust tests are not found",
+    "file": "crates/agents/src/reviewer/breaks/added/find.rs",
+    "old": "if inner || !is_test_function_attribute(&text) {",
+    "new": "if true || !is_test_function_attribute(&text) || inner {",
+    "run": "cargo test -p agents --lib reviewer::breaks::added",
+    "tests": [
+      "rust_tests_with_their_modules",
+      "a_new_rust_test_is_found",
+      "a_test_that_moved_to_another_file_is_not_new"
+    ]
+  },
+  {
+    "break": "Rust tests are not found, on the recorded Work",
+    "file": "crates/agents/src/reviewer/breaks/added/find.rs",
+    "old": "if inner || !is_test_function_attribute(&text) {",
+    "new": "if true || !is_test_function_attribute(&text) || inner {",
+    "run": "cargo test -p agents --test recorded_breaks",
+    "tests": [
+      "the_new_tests_of_the_recorded_work_are_the_measured_ones"
+    ]
+  },
+  {
+    "break": "Python tests are not found",
+    "file": "crates/agents/src/reviewer/breaks/added/find.rs",
+    "old": "Language::Python => python(&file.code, is_test_file(path)),",
+    "new": "Language::Python => Vec::new(),",
+    "run": "cargo test -p agents --lib reviewer::breaks::added",
+    "tests": [
+      "python_tests_with_their_classes",
+      "a_new_python_test_is_found"
+    ]
+  },
+  {
+    "break": "every Python file counts as a test file",
+    "file": "crates/agents/src/reviewer/breaks/added/find.rs",
+    "old": "(is_test_file && is_python_test_name(name))",
+    "new": "is_python_test_name(name)",
+    "run": "cargo test -p agents --lib reviewer::breaks::added",
+    "tests": [
+      "a_python_source_file_has_tests_in_test_cases_only"
+    ]
+  },
+  {
+    "break": "Go tests are not found",
+    "file": "crates/agents/src/reviewer/breaks/added/find.rs",
+    "old": "Language::Go if path.ends_with(\"_test.go\") => go(&file.code),",
+    "new": "Language::Go if path.ends_with(\"_test.go\") => Vec::new(),",
+    "run": "cargo test -p agents --lib reviewer::breaks::added",
+    "tests": [
+      "go_tests_with_their_suites",
+      "a_new_go_test_is_found"
+    ]
+  },
+  {
+    "break": "JavaScript tests are not found",
+    "file": "crates/agents/src/reviewer/breaks/added/find.rs",
+    "old": "found.tests.push(Test { scope, name });",
+    "new": "let _ = (scope, name);",
+    "run": "cargo test -p agents --lib reviewer::breaks::added",
+    "tests": [
+      "javascript_tests_with_their_suites",
+      "a_javascript_title_that_is_no_plain_string_is_counted",
+      "a_new_javascript_test_is_found"
+    ]
+  },
+  {
+    "break": "a test in another scope or file is new",
+    "file": "crates/agents/src/reviewer/breaks/added.rs",
+    "old": "            gone.swap_remove(at);\n            continue;",
+    "new": "            gone.swap_remove(at);",
+    "run": "cargo test -p agents --lib reviewer::breaks::added",
+    "tests": [
+      "a_moved_rust_test_is_not_new",
+      "a_moved_python_test_is_not_new",
+      "a_moved_javascript_test_is_not_new",
+      "a_test_that_moved_to_another_file_is_not_new"
+    ]
+  },
+  {
+    "break": "every test of a changed file is new",
+    "file": "crates/agents/src/reviewer/breaks/added.rs",
+    "old": "!before.contains(t) && seen.insert(*t)",
+    "new": "seen.insert(*t)",
+    "run": "cargo test -p agents --lib reviewer::breaks::added",
+    "tests": [
+      "a_moved_go_test_is_not_new"
+    ]
+  },
+  {
+    "break": "a test file in another language is not named",
+    "file": "crates/agents/src/reviewer/breaks/added.rs",
+    "old": "if file.new.is_some() && is_test_file(&path) {",
+    "new": "if false && is_test_file(&path) {",
+    "run": "cargo test -p agents --lib reviewer::breaks::added",
+    "tests": [
+      "a_test_file_that_cannot_be_listed_is_named"
+    ]
+  },
+  {
+    "break": "there is always something to ask",
+    "file": "crates/agents/src/reviewer/breaks/added.rs",
+    "old": "self.tests.is_empty() && self.unlisted.is_empty()",
+    "new": "false",
+    "run": "cargo test -p agents --lib reviewer::breaks::added",
+    "tests": [
+      "a_change_without_tests_has_nothing_to_ask"
+    ]
+  },
+  {
+    "break": "every Work counts as done",
+    "file": "crates/agents/src/reviewer/breaks/shown.rs",
+    "old": "work.status == WorkStatus::Done && !work.files.is_empty()",
+    "new": "!work.files.is_empty()",
+    "run": "cargo test -p agents --lib reviewer::breaks::shown",
+    "tests": [
+      "a_bundle_with_only_tests_gets_the_source_of_the_done_works"
+    ]
+  },
+  {
+    "break": "a changed comment counts as code",
+    "file": "crates/agents/src/reviewer/breaks/shown.rs",
+    "old": "Ok(!same_code(language, &old, &new))",
+    "new": "Ok(old != new)",
+    "run": "cargo test -p agents --lib reviewer::breaks::shown",
+    "tests": [
+      "the_source_is_that_of_the_commit_of_the_bundle"
+    ]
+  },
+  {
+    "break": "a change of code is not seen",
+    "file": "crates/agents/src/reviewer/breaks/shown.rs",
+    "old": "if changes_code(repo, &file).await? {",
+    "new": "if changes_code(repo, &file).await? && false {",
+    "run": "cargo test -p agents --lib reviewer::breaks::shown",
+    "tests": [
+      "a_bundle_that_changes_code_gets_no_source"
+    ]
+  },
+  {
+    "break": "a file that does not fit is not named",
+    "file": "crates/agents/src/reviewer/breaks/shown.rs",
+    "old": "left_out.push(format!(\"{} ({} bytes)\", file.path, file.size));",
+    "new": "let _ = &left_out;",
+    "run": "cargo test -p agents --lib reviewer::breaks::shown",
+    "tests": [
+      "a_file_that_does_not_fit_is_named"
+    ]
+  },
+  {
+    "break": "a test without a break is settled",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "Some(\"You named no break for it.\".to_string())",
+    "new": "None",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "a_test_without_a_break_is_asked_for_again",
+      "a_test_that_stays_without_a_break_is_unclear"
+    ]
+  },
+  {
+    "break": "an unclear break is settled",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "Some(unanswered(&brk, &trial, &why.to_string()))",
+    "new": "Some(unanswered(&brk, &trial, &why.to_string())).filter(|_| false)",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "an_unclear_break_goes_back_with_the_output"
+    ]
+  },
+  {
+    "break": "a break past the limit is asked for again",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "Outcome::Unclear(why) if why.is_about_the_break() =>",
+    "new": "Outcome::Unclear(why) =>",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "a_break_past_the_limit_is_not_asked_for_again"
+    ]
+  },
+  {
+    "break": "a second entry replaces the first",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "if !std::mem::replace(&mut tried[at], true) {",
+    "new": "if !std::mem::replace(&mut tried[at], true) || true {",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "a_first_weak_is_final"
+    ]
+  },
+  {
+    "break": "an entry without an edit is applied",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "if !named.has_edit() {",
+    "new": "if !named.has_edit() && false {",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "an_entry_without_an_edit_is_asked_for_again"
+    ]
+  },
+  {
+    "break": "nothing is asked again within max-requeries",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "if self.requeries_left == 0 {",
+    "new": "if self.requeries_left < 100 {",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "a_reply_that_is_not_valid_json_is_asked_for_again",
+      "each_kind_of_unusable_reply_uses_up_a_requery"
+    ]
+  },
+  {
+    "break": "a list in a string is not read",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "if let Value::String(text) = &breaks {",
+    "new": "if let (Value::String(text), false) = (&breaks, true) {",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "a_list_that_is_a_string_of_valid_json_is_read"
+    ]
+  },
+  {
+    "break": "the file of the test is not recorded",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "test_file: self.listed.map(|test| test.file.clone()),",
+    "new": "test_file: None,",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "every_test_with_an_answer_is_settled_in_one_call"
+    ]
+  },
+  {
+    "break": "an error of the API is asked again",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "Err(e) => return Err(e.into()),",
+    "new": "Err(e) => e.to_string(),",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "an_error_of_the_api_is_not_asked_again"
+    ]
+  },
+  {
+    "break": "an unusable second list ends the review",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "Err(AskError::Unreadable { calls, problem }) => {",
+    "new": "Err(AskError::Unreadable { calls, problem }) if false => {",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "an_unusable_second_list_leaves_the_break_unclear"
+    ]
+  },
+  {
+    "break": "a test that is not new always counts",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "Match::None if !tests.unlisted.is_empty() => {",
+    "new": "Match::None => {",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "a_test_that_is_not_new_counts_only_when_the_list_has_a_gap"
+    ]
+  },
+  {
+    "break": "a name that fits several tests means the first",
+    "file": "crates/agents/src/reviewer/breaks/ask.rs",
+    "old": "(Some(_), Some(_)) => return Match::Several,",
+    "new": "(Some((at, _)), Some(_)) => return Match::One(at),",
+    "run": "cargo test -p agents --lib reviewer::breaks::ask",
+    "tests": [
+      "a_test_is_found_by_every_name_that_fits_only_one"
+    ]
+  }
+]
+```

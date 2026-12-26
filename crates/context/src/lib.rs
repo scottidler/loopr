@@ -9,6 +9,7 @@
 //! them. Tools are not described here. `agents` sends their schemas with each
 //! call of the implementer.
 
+mod breaks;
 pub mod cut;
 mod history;
 mod implementer;
@@ -45,6 +46,21 @@ pub fn dynamic_fence(content: &str) -> String {
     out.push_str(&fence);
     out.push('\n');
     out
+}
+
+/// `text` with its control characters escaped, so that a line break in a name
+/// cannot start a line of the prompt. Nothing else changes, because a model
+/// copies names.
+pub fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    line
 }
 
 fn longest_backtick_run(s: &str) -> usize {
@@ -213,6 +229,23 @@ pub struct BundleLine {
     pub evidence: String,
 }
 
+/// What `build_for_breaks` adds to the message of a review.
+#[derive(Debug, Clone, Default)]
+pub struct BreaksRequest<'a> {
+    /// The message that the review of the same Bundle got.
+    pub review: &'a str,
+    /// One line per new test: its file and its name.
+    pub tests: &'a [String],
+    /// Changed test files whose tests the harness cannot list.
+    pub unlisted: &'a [String],
+    /// Files of other Works, as path and content.
+    pub sources: &'a [(String, String)],
+    /// Files of this Bundle in which only tests or comments changed, whole.
+    pub own_sources: &'a [(String, String)],
+    /// Files that belong to `sources` or `own_sources` and did not fit.
+    pub left_out: &'a [String],
+}
+
 /// Query passed to `build_for_researcher`.
 #[derive(Debug, Clone)]
 pub struct ResearchQuery {
@@ -247,6 +280,17 @@ pub trait ContextBuilder: Send + Sync {
         diff: &str,
         noop_files: Option<&[(String, String)]>,
     ) -> Result<AssembledContext, ContextError>;
+
+    /// Assemble the request for one break per new test. The message starts with
+    /// the one of the review, word for word.
+    ///
+    /// The default refuses the call, so a test fake for another role does not
+    /// need it.
+    fn build_for_breaks(&self, _request: &BreaksRequest<'_>) -> Result<AssembledContext, ContextError> {
+        Err(ContextError::Assembly(
+            "this builder has no request for breaks".to_string(),
+        ))
+    }
 
     /// Assemble the Director's context for one turn. Message order:
     ///   `[trimmed prior history] + [fresh state summary (current user turn)]`
@@ -292,6 +336,10 @@ impl<C: ContextBuilder + ?Sized> ContextBuilder for std::sync::Arc<C> {
         noop_files: Option<&[(String, String)]>,
     ) -> Result<AssembledContext, ContextError> {
         (**self).build_for_reviewer(bundle, work, diff, noop_files)
+    }
+
+    fn build_for_breaks(&self, request: &BreaksRequest<'_>) -> Result<AssembledContext, ContextError> {
+        (**self).build_for_breaks(request)
     }
 
     fn build_for_director(
