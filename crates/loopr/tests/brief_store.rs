@@ -31,7 +31,8 @@ async fn brief_survives_a_reopened_store_byte_for_byte() {
     store.plans().create(plan.clone()).await.expect("create plan");
     let works = decompose(&plan, dir.path(), &llm, &DecomposerConfig::default())
         .await
-        .expect("decompose");
+        .expect("decompose")
+        .works;
     let id = works[0].id.clone();
     store.works().create_many(works).await.expect("create works");
     store.close().await.expect("close");

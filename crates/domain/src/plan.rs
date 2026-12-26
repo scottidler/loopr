@@ -11,6 +11,7 @@ use strum::Display;
 
 use derive::{Fsm, Record};
 
+use crate::background::BackgroundItem;
 use crate::id::{PlanId, now_millis};
 use crate::{FsmError, Role, Transition};
 
@@ -79,6 +80,15 @@ pub struct Plan {
     pub goal: String,
     #[record(indexed)]
     pub status: PlanStatus,
+    /// What the decomposer gave to no Work. `None` is "not recorded": the Plan
+    /// is not decomposed yet, it is older than this field, or the write
+    /// failed. An empty list is "none".
+    #[serde(default)]
+    pub background: Option<Vec<BackgroundItem>>,
+    /// Why the Plan stalled. Set by [`Plan::stall`], and gone when the Plan is
+    /// active again.
+    #[serde(default)]
+    pub stalled_reason: Option<String>,
 }
 
 impl Plan {
@@ -95,6 +105,8 @@ impl Plan {
             created_at: now,
             goal,
             status: PlanStatus::Active,
+            background: None,
+            stalled_reason: None,
         }
     }
 
@@ -118,8 +130,7 @@ impl Plan {
     pub fn transition(&mut self, target: PlanStatus, role: Role) -> Result<Transition, FsmError<PlanStatus>> {
         let result = PlanStatus::validate_transition(self.status, target, role)?;
         if result != Transition::Unchanged {
-            self.status = target;
-            self.updated_at = now_millis();
+            self.enter(target);
         }
         Ok(result)
     }
@@ -139,9 +150,27 @@ impl Plan {
     pub fn override_status(&mut self, target: PlanStatus, role: Role) -> Result<Transition, FsmError<PlanStatus>> {
         let result = PlanStatus::validate_override(self.status, target, role)?;
         if result != Transition::Unchanged {
-            self.status = target;
-            self.updated_at = now_millis();
+            self.enter(target);
         }
         Ok(result)
+    }
+
+    /// Go to `Stalled` and keep the reason. Every step that stalls a Plan uses
+    /// this and not `transition`, so that the operator can read why. A Plan
+    /// that is stalled already keeps its first reason.
+    pub fn stall(&mut self, reason: String, role: Role) -> Result<Transition, FsmError<PlanStatus>> {
+        let result = self.transition(PlanStatus::Stalled, role)?;
+        if result != Transition::Unchanged {
+            self.stalled_reason = Some(reason);
+        }
+        Ok(result)
+    }
+
+    fn enter(&mut self, target: PlanStatus) {
+        self.status = target;
+        self.updated_at = now_millis();
+        if target == PlanStatus::Active {
+            self.stalled_reason = None;
+        }
     }
 }

@@ -19,7 +19,7 @@ use ipc::{
     RpcError, StatusResult, TickSummary, WorkOverrideParams, WorkOverrideResult, WorkSummary,
 };
 use llm::LlmClient;
-use store::StoreError;
+use store::{PlanUpdateError, PlanUpdateSink, StoreError};
 
 use crate::daemon::context::DaemonSpawner;
 use crate::daemon::{DAEMON_VERSION, DaemonContext};
@@ -346,11 +346,11 @@ where
 /// `plan_create_tasks` task (Phase B async ACK), so it carries its own
 /// span — `tokio::spawn` detaches it from the handler's span.
 ///
-/// On decomposer error the Plan remains persisted (scope memo A+2:
-/// reconcile-on-restart is Stage 7's problem); we log and return, leaving
-/// an `Active` Plan with zero Works and no children — the same non-fatal
-/// outcome the synchronous path had, now observed in logs + on-disk
-/// rather than the (already-sent) client response.
+/// The background is saved before the Works. After a crash in between, the
+/// Plan has no Works, and the next start decomposes it again. The other way
+/// round, its background would be lost.
+///
+/// On an error the Plan stalls, with the reason.
 #[tracing::instrument(level = "info", skip_all, fields(request_id, plan_id = %plan.id))]
 pub(crate) async fn decompose_and_dispatch<L>(ctx: &Arc<DaemonContext<L>>, mut plan: domain::Plan, request_id: u64)
 where
@@ -366,7 +366,23 @@ where
     ))
     .await;
     match stage.or_panic(caught) {
-        Ok(works) => {
+        Ok(decomposer::Decomposition { works, background }) => {
+            stage.output("background", &background);
+            match save_background(ctx, &plan.id, background).await {
+                Ok(current) if current.status == domain::PlanStatus::Active => plan = current,
+                Ok(current) => {
+                    info!(request_id, plan_id = %plan.id, status = %current.status, "Plan is no longer active; its Works are not saved");
+                    stage.fail(format!("the Plan is {} by now; nothing was saved", current.status));
+                    return;
+                }
+                Err(e) => {
+                    warn!(request_id, plan_id = %plan.id, error = %e, "Plan not readable after the decomposition; Plan -> Stalled");
+                    let reason = format!("the Plan could not be read after the decomposition: {e}");
+                    stage.fail(&reason);
+                    stall_plan(ctx, &mut plan, reason).await;
+                    return;
+                }
+            }
             let count = works.len();
             // F4: persist with collision re-minting. `create_many` now
             // rejects an id that collides with an earlier Plan's Work; on
@@ -381,8 +397,9 @@ where
                         error = %e,
                         "plan.create persisted Plan but works.create_many failed; Plan -> Stalled"
                     );
-                    stage.fail(format!("the Works could not be saved: {e}"));
-                    stall_plan_after_decompose_failure(ctx, &mut plan).await;
+                    let reason = format!("the Works could not be saved: {e}");
+                    stage.fail(&reason);
+                    stall_plan(ctx, &mut plan, reason).await;
                     return;
                 }
             };
@@ -447,7 +464,53 @@ where
                 "plan.create persisted Plan but decomposer failed; Plan -> Stalled"
             );
             stage.fail(&e);
-            stall_plan_after_decompose_failure(ctx, &mut plan).await;
+            stall_plan(ctx, &mut plan, format!("the decomposition failed: {e}")).await;
+        }
+    }
+}
+
+/// Save what no Work owns, unless the Plan is no longer active: the model takes
+/// long enough for the operator to abandon it. Returns the Plan as it is now,
+/// and only an active one may get Works.
+///
+/// A failed write does not stop the Plan. The background is then "not
+/// recorded", and the trace has the list.
+async fn save_background<L>(
+    ctx: &DaemonContext<L>,
+    plan_id: &domain::PlanId,
+    background: Vec<domain::BackgroundItem>,
+) -> Result<domain::Plan, StoreError>
+where
+    L: LlmClient + Send + Sync + 'static,
+{
+    loop {
+        let current = ctx.store.plans().get(plan_id).await?;
+        if current.status != domain::PlanStatus::Active {
+            return Ok(current);
+        }
+        let mut plan = current.clone();
+        plan.background = Some(background.clone());
+        let written = ctx
+            .summary_fanout
+            .update(
+                plan.clone(),
+                Vec::new(),
+                current.updated_at,
+                domain::Role::Reactor,
+                domain::TargetKind::Normal,
+            )
+            .await;
+        match written {
+            Ok(updated_at) => {
+                plan.updated_at = updated_at;
+                return Ok(plan);
+            }
+            // Somebody else wrote the Plan after the read, perhaps to end it.
+            Err(PlanUpdateError::Stale { .. }) => continue,
+            Err(e) => {
+                warn!(plan_id = %plan_id, error = %e, "background not saved; the Plan goes on without it");
+                return Ok(current);
+            }
         }
     }
 }
@@ -510,23 +573,21 @@ fn remint_work_batch(works: Vec<domain::Work>) -> Vec<domain::Work> {
 
 /// Transition a Plan to `Stalled` (Reactor role) after a decompose or
 /// Works-persist failure, so the operator sees a stuck Plan via
-/// `loopr plans` / `loopr plan show` instead of a deceptive `Active` Plan
+/// `loopr plans` / `loopr show` instead of a deceptive `Active` Plan
 /// with zero Works and no Director. Best-effort: a failed transition is
 /// logged, not propagated (the client already received its ACK). Recovery
-/// is the operator's `loopr plan override <id> --to active` (re-decompose
-/// of an emptied Plan is deferred-roadmap 2.2).
-async fn stall_plan_after_decompose_failure<L>(ctx: &Arc<DaemonContext<L>>, plan: &mut domain::Plan)
+/// is the operator's `loopr plan override <id> --to active`, which decomposes
+/// it again.
+async fn stall_plan<L>(ctx: &Arc<DaemonContext<L>>, plan: &mut domain::Plan, reason: String)
 where
     L: LlmClient + Send + Sync + 'static,
 {
-    if let Err(e) = crate::daemon::context::transition_and_persist_plan(
+    if let Err(e) = crate::daemon::context::stall_and_persist_plan(
         &*ctx.summary_fanout,
         plan,
         Vec::new(),
-        domain::PlanStatus::Stalled,
+        reason,
         domain::Role::Reactor,
-        crate::daemon::context::PlanSummaryExtras::default(),
-        false,
     )
     .await
     {
@@ -829,17 +890,33 @@ where
     // Captured before `children` is moved into the transition: a
     // Stalled->Active revival with zero Works must re-decompose (bullet 13).
     let plan_has_works = !children.is_empty();
-    if let Err(e) = crate::daemon::context::transition_and_persist_plan(
-        &*ctx.summary_fanout,
-        &mut plan,
-        children,
-        target_status,
-        domain::Role::Director,
-        crate::daemon::context::PlanSummaryExtras::default(),
-        true, // override
-    )
-    .await
-    {
+    let revived = prior_status == domain::PlanStatus::Stalled && target_status == domain::PlanStatus::Active;
+    if revived && !plan_has_works {
+        // It belongs to a decomposition whose Works were never saved.
+        plan.background = None;
+    }
+    let persisted = if target_status == domain::PlanStatus::Stalled {
+        crate::daemon::context::stall_and_persist_plan(
+            &*ctx.summary_fanout,
+            &mut plan,
+            children,
+            "the operator stalled it with `loopr plan override`".to_string(),
+            domain::Role::Director,
+        )
+        .await
+    } else {
+        crate::daemon::context::transition_and_persist_plan(
+            &*ctx.summary_fanout,
+            &mut plan,
+            children,
+            target_status,
+            domain::Role::Director,
+            crate::daemon::context::PlanSummaryExtras::default(),
+            true, // override
+        )
+        .await
+    };
+    if let Err(e) = persisted {
         warn!(
             request_id = id,
             plan_id = %plan_id,
@@ -862,7 +939,7 @@ where
     );
 
     // Stalled -> Active means the operator revived an escalated Plan.
-    if prior_status == domain::PlanStatus::Stalled && target_status == domain::PlanStatus::Active {
+    if revived {
         if plan_has_works {
             // Normal revival: respawn the Director so supervision resumes
             // without a daemon restart. No-op (warn) during shutdown.
@@ -1240,7 +1317,7 @@ where
     let call_ctx = ctx.director_call(&plan_id);
     let deps = DirectorDeps {
         llm: Arc::clone(&ctx.llm),
-        store: Arc::clone(&ctx.store),
+        store: Arc::clone(&ctx.summary_fanout),
         context: Arc::clone(&ctx.context_builder),
         spawner: DaemonSpawner(Arc::clone(ctx)),
         config: ctx.director_config.clone(),

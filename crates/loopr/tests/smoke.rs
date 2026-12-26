@@ -155,6 +155,10 @@ fn plan_on_tempdir_creates_and_prints_plan() {
             .is_some_and(|id| id.starts_with("pl-")),
         "plan id present: {stdout}"
     );
+    let stderr = String::from_utf8_lossy(&output.get_output().stderr).to_string();
+    let show = format!("`loopr show {}`", plan["id"].as_str().unwrap());
+    let hints: Vec<&str> = stderr.lines().filter(|l| l.contains(&show)).collect();
+    assert_eq!(hints.len(), 1, "one line names the show command: {stderr}");
 
     stop_daemon(td.path());
 }

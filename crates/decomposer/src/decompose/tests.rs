@@ -50,7 +50,8 @@ async fn run_decompose(
     for r in responses {
         llm.queue_tool(r);
     }
-    super::decompose(&plan, target, &llm, &DecomposerConfig::default()).await
+    let decomposition = super::decompose(&plan, target, &llm, &DecomposerConfig::default()).await?;
+    Ok(decomposition.works)
 }
 
 #[tokio::test]
@@ -555,7 +556,8 @@ async fn every_work_has_parent_id_equal_to_plan_id() {
     llm.queue_tool(ok(response));
     let works = super::decompose(&plan, dir.path(), &llm, &DecomposerConfig::default())
         .await
-        .expect("ok");
+        .expect("ok")
+        .works;
     for w in &works {
         assert_eq!(w.parent_id, plan.id);
         assert_eq!(w.status, domain::WorkStatus::Pending);
@@ -579,7 +581,8 @@ async fn cut_off_reply_is_named_in_the_retry_without_its_text() {
     );
     let works = super::decompose(&fresh_plan("g"), dir.path(), &llm, &DecomposerConfig::default())
         .await
-        .expect("ok after retry");
+        .expect("ok after retry")
+        .works;
     assert_eq!(works.len(), 1);
 }
 
@@ -617,7 +620,8 @@ fn walker_reply() -> serde_json::Value {
 
 async fn run_plan(goal: &str, llm: &ScriptedLlm) -> Result<Vec<domain::Work>, DecomposerError> {
     let dir = TempDir::new().expect("tempdir");
-    super::decompose(&fresh_plan(goal), dir.path(), llm, &DecomposerConfig::default()).await
+    let decomposition = super::decompose(&fresh_plan(goal), dir.path(), llm, &DecomposerConfig::default()).await?;
+    Ok(decomposition.works)
 }
 
 #[tokio::test]
@@ -754,6 +758,35 @@ async fn plan_items_are_asked_for_despite_an_old_copy_of_the_prompts() {
     );
     let works = super::decompose(&fresh_plan(PLAN), dir.path(), &llm, &DecomposerConfig::default())
         .await
-        .expect("ok");
+        .expect("ok")
+        .works;
     assert_eq!(works.len(), 1);
+}
+
+#[tokio::test]
+async fn plan_items_that_nobody_owns_are_returned_with_place_and_reason() {
+    let dir = TempDir::new().expect("tempdir");
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(ok(tool_call(walker_reply())));
+    let decomposition = super::decompose(&fresh_plan(PLAN), dir.path(), &llm, &DecomposerConfig::default())
+        .await
+        .expect("ok");
+    let expected = domain::BackgroundItem {
+        number: 5,
+        text: "It was slow in the past.".to_string(),
+        headings: vec!["Background".to_string()],
+        reason: "history".to_string(),
+    };
+    assert_eq!(decomposition.background, [expected]);
+}
+
+#[tokio::test]
+async fn plan_items_leave_no_background_when_there_is_one() {
+    let dir = TempDir::new().expect("tempdir");
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(ok(child_with_content("aaa")));
+    let decomposition = super::decompose(&fresh_plan("a CLI"), dir.path(), &llm, &DecomposerConfig::default())
+        .await
+        .expect("ok");
+    assert_eq!(decomposition.background, []);
 }

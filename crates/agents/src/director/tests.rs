@@ -459,6 +459,14 @@ impl FakeStore {
     fn plan_status(&self) -> Option<PlanStatus> {
         self.plan.lock().unwrap().as_ref().map(|p| p.status)
     }
+
+    fn stalled_reason(&self) -> Option<String> {
+        self.plan
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|p| p.stalled_reason.clone())
+    }
 }
 
 impl DirectorStore for FakeStore {
@@ -973,6 +981,10 @@ async fn run_director_need_help_exits_immediately() {
         deps.store.plan_status(),
         Some(PlanStatus::Stalled),
         "need_help must stall the Plan before exiting"
+    );
+    assert_eq!(
+        deps.store.stalled_reason().as_deref(),
+        Some("the Director stopped: stuck plan")
     );
 }
 

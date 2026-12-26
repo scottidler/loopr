@@ -1,0 +1,177 @@
+//! What `decompose_and_dispatch` saves, and in which order; and the reason that
+//! each daemon-side stall leaves.
+
+use std::path::PathBuf;
+
+use domain::{BackgroundItem, Plan, PlanStatus, Role};
+
+use super::*;
+
+const GOAL: &str = "- build it\n- it was slow";
+
+/// A decomposition of [`GOAL`]: one Work, and item 2 is background.
+fn decomposer_llm() -> DirectorNoopLlm {
+    let llm = llm::ScriptedLlm::new();
+    llm.queue_tool(Ok(llm::ToolCall {
+        tool_name: "submit_decomposition".to_string(),
+        input: serde_json::json!({
+            "children": [{
+                "title": "Build it",
+                "content": "Build it.",
+                "acceptance_criteria": ["it is there"],
+                "files": ["it.txt"],
+                "plan_requirements": [{"items": ["1"]}],
+            }],
+            "background": [{"items": ["2"], "reason": "history"}],
+        }),
+    }));
+    DirectorNoopLlm { inner: llm }
+}
+
+fn slow_item() -> BackgroundItem {
+    BackgroundItem {
+        number: 2,
+        text: "it was slow".to_string(),
+        headings: Vec::new(),
+        reason: "history".to_string(),
+    }
+}
+
+/// No Implementer can start: only what is saved matters here.
+async fn ctx_with_plan() -> (TempDir, Arc<DaemonContext<DirectorNoopLlm>>, Plan) {
+    let (td, ctx) = stub_ctx_scripted(decomposer_llm(), 0).await;
+    let plan = Plan::new(GOAL.to_string());
+    ctx.store.plans().create(plan.clone()).await.unwrap();
+    (td, ctx, plan)
+}
+
+/// Every later write to the collection fails. Reads come from SQLite.
+fn break_writes(td: &TempDir, collection: &str) -> PathBuf {
+    let file = td.path().join(".loopr/taskstore").join(format!("{collection}.jsonl"));
+    if file.exists() {
+        std::fs::remove_file(&file).unwrap();
+    }
+    std::fs::create_dir(&file).unwrap();
+    file
+}
+
+async fn directors<L: LlmClient + Send + Sync + 'static>(ctx: &DaemonContext<L>) -> usize {
+    ctx.director_tasks.lock().await.len()
+}
+
+async fn override_plan<L: LlmClient + Send + Sync + 'static>(
+    ctx: &Arc<DaemonContext<L>>,
+    plan: &Plan,
+    target: &str,
+) -> Plan {
+    let req = DaemonRequest {
+        id: 90,
+        method: "plan.override".into(),
+        params: serde_json::json!({"plan_id": plan.id.to_string(), "target_status": target}),
+    };
+    let resp = dispatch(&req, &mut HandshakeState::Complete, ctx).await;
+    assert!(resp.error.is_none(), "{:?}", resp.error);
+    let result: ipc::PlanOverrideResult = serde_json::from_value(resp.result.unwrap()).unwrap();
+    result.plan
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_background_is_saved_with_the_works() {
+    let (_td, ctx, plan) = ctx_with_plan().await;
+    decompose_and_dispatch(&ctx, plan.clone(), 1).await;
+    let saved = ctx.store.plans().get(&plan.id).await.unwrap();
+    assert_eq!(saved.status, PlanStatus::Active);
+    assert_eq!(saved.background, Some(vec![slow_item()]));
+    assert_eq!(ctx.store.works().list().await.unwrap().len(), 1);
+    assert_eq!(directors(&ctx).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plan_abandoned_during_the_decomposition_gets_nothing() {
+    let (_td, ctx, plan) = ctx_with_plan().await;
+    // The decomposition still holds the Plan as it was.
+    override_plan(&ctx, &plan, "abandoned").await;
+    decompose_and_dispatch(&ctx, plan.clone(), 1).await;
+    assert!(ctx.llm.inner.is_empty(), "the model was asked");
+    let saved = ctx.store.plans().get(&plan.id).await.unwrap();
+    assert_eq!(saved.status, PlanStatus::Abandoned);
+    assert_eq!(saved.background, None);
+    assert!(ctx.store.works().list().await.unwrap().is_empty());
+    assert!(ctx.implementer_tasks.lock().await.is_empty());
+    assert_eq!(directors(&ctx).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plan_whose_background_cannot_be_saved_still_starts() {
+    let (td, ctx, plan) = ctx_with_plan().await;
+    break_writes(&td, "plans");
+    decompose_and_dispatch(&ctx, plan.clone(), 1).await;
+    let saved = ctx.store.plans().get(&plan.id).await.unwrap();
+    assert_eq!(saved.background, None, "not recorded");
+    let trace = std::fs::read_to_string(td.path().join(".loopr/daemon.trace.jsonl")).unwrap();
+    let mut lines = trace
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+    let end = lines.find(|l| l["data"]["stage"] == "decompose" && l["data"]["event"] == "output");
+    assert_eq!(end.unwrap()["data"]["output"]["background"][0]["reason"], "history");
+    assert_eq!(ctx.store.works().list().await.unwrap().len(), 1);
+    assert_eq!(directors(&ctx).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn works_that_cannot_be_saved_stall_a_plan_that_has_its_background() {
+    let (td, ctx, plan) = ctx_with_plan().await;
+    let file = break_writes(&td, "works");
+    decompose_and_dispatch(&ctx, plan.clone(), 1).await;
+    let saved = ctx.store.plans().get(&plan.id).await.unwrap();
+    assert_eq!(saved.status, PlanStatus::Stalled);
+    let reason = saved.stalled_reason.unwrap();
+    assert!(reason.starts_with("the Works could not be saved: "), "{reason}");
+    assert_eq!(
+        saved.background,
+        Some(vec![slow_item()]),
+        "the background is saved before the Works"
+    );
+    assert_eq!(directors(&ctx).await, 0);
+
+    // The next decomposition can call other items background.
+    std::fs::remove_dir(file).unwrap();
+    let revived = override_plan(&ctx, &plan, "active").await;
+    assert_eq!((revived.background, revived.stalled_reason), (None, None));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stall_by_the_operator_has_a_reason_until_the_plan_is_active_again() {
+    let (_td, ctx) = stub_ctx().await;
+    let mut plan = Plan::new("goal".to_string());
+    plan.background = Some(vec![slow_item()]);
+    ctx.store.plans().create(plan.clone()).await.unwrap();
+    // With a Work, the revival does not decompose again.
+    let mut work = domain::Work::new(plan.id.clone(), "w".to_string());
+    work.acceptance_criteria = domain::AcceptanceCriteria::from_texts(vec!["x".to_string()]);
+    ctx.store.works().create(work).await.unwrap();
+
+    override_plan(&ctx, &plan, "stalled").await;
+    let stalled = ctx.store.plans().get(&plan.id).await.unwrap();
+    assert_eq!(stalled.status, PlanStatus::Stalled);
+    assert_eq!(
+        stalled.stalled_reason.as_deref(),
+        Some("the operator stalled it with `loopr plan override`")
+    );
+
+    override_plan(&ctx, &plan, "active").await;
+    let active = ctx.store.plans().get(&plan.id).await.unwrap();
+    assert_eq!(active.status, PlanStatus::Active);
+    assert_eq!(active.stalled_reason, None);
+    assert_eq!(active.background, Some(vec![slow_item()]), "its Works are the same");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operator_stall_does_not_replace_the_reason_of_an_earlier_one() {
+    let (_td, ctx) = stub_ctx().await;
+    let mut plan = Plan::new("goal".to_string());
+    plan.stall("no reply".to_string(), Role::Reactor).unwrap();
+    ctx.store.plans().create(plan.clone()).await.unwrap();
+    let answer = override_plan(&ctx, &plan, "stalled").await;
+    assert_eq!(answer.stalled_reason.as_deref(), Some("no reply"));
+}

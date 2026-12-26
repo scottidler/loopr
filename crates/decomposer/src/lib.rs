@@ -12,6 +12,6 @@ mod tool;
 mod tree;
 
 pub use config::DecomposerConfig;
-pub use decompose::decompose;
+pub use decompose::{Decomposition, decompose};
 pub use error::DecomposerError;
 pub use items::{Heading, ItemKind, PlanItem, plan_items};

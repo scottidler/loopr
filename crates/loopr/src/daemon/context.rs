@@ -1305,8 +1305,8 @@ mod transition;
 pub(crate) use transition::compute_plan_summary_extras;
 pub use transition::{
     BundleTransitionError, MAX_WORK_ATTEMPTS_HARD_CAP, PlanSummaryExtras, TransitionError,
-    discriminate_stale_bundle_write, transition_and_persist_bundle, transition_and_persist_plan,
-    transition_and_persist_work,
+    discriminate_stale_bundle_write, stall_and_persist_plan, transition_and_persist_bundle,
+    transition_and_persist_plan, transition_and_persist_work,
 };
 
 mod siblings;

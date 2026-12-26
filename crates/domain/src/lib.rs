@@ -7,6 +7,7 @@
 extern crate self as domain;
 
 mod attempt;
+mod background;
 mod bundle;
 mod check;
 mod criteria;
@@ -23,6 +24,7 @@ mod verdict;
 mod work;
 
 pub use attempt::{UnfinishedAttempt, UnfinishedChanges};
+pub use background::BackgroundItem;
 pub use bundle::{Bundle, BundleStatus, RecordedRun, RecordedRuns};
 pub use check::CheckRun;
 pub use criteria::{AcceptanceCriteria, Criterion};

@@ -94,7 +94,7 @@ pub(crate) fn copy_into_criteria(written: Vec<String>, owned: &OwnedItems, items
 
 /// The headings of `item` without the title of the plan. A heading of level 1
 /// is the title only when every item is under it.
-fn headings_below_title<'a>(item: &'a PlanItem, items: &[PlanItem]) -> &'a [Heading] {
+pub(crate) fn headings_below_title<'a>(item: &'a PlanItem, items: &[PlanItem]) -> &'a [Heading] {
     match item.headings.split_first() {
         Some((first, rest)) if first.level == 1 && items.iter().all(|i| i.headings.first() == Some(first)) => rest,
         _ => &item.headings,

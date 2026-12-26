@@ -445,6 +445,40 @@ pub(crate) async fn compute_plan_summary_extras(
     extras
 }
 
+/// Plan -> `Stalled`, with the reason that `loopr show` prints. A Plan that is
+/// stalled already is left as it is.
+pub async fn stall_and_persist_plan<S>(
+    sink: &S,
+    plan: &mut Plan,
+    children: Vec<Work>,
+    reason: String,
+    role: Role,
+) -> Result<(), String>
+where
+    S: store::PlanUpdateSink,
+{
+    let expected_updated_at = plan.updated_at;
+    let result = plan
+        .stall(reason, role)
+        .map_err(|e| format!("fsm transition rejected: {e}"))?;
+    if result == domain::Transition::Unchanged {
+        return Ok(());
+    }
+    plan.updated_at = sink
+        .update(
+            plan.clone(),
+            children,
+            expected_updated_at,
+            role,
+            domain::TargetKind::Normal,
+        )
+        .await
+        .map_err(|e| format!("plans().update: {e}"))?;
+    Ok(())
+}
+
+/// For every target but `Stalled`, which needs a reason:
+/// [`stall_and_persist_plan`].
 pub async fn transition_and_persist_plan<S>(
     sink: &S,
     plan: &mut Plan,

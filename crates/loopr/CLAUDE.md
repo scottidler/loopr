@@ -76,6 +76,14 @@ Operator-recovery path: a `Stalled` Plan transitions back to `Active` via the Di
 
 Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.rs` (Layer 2), `tests/director_reconcile.rs::convergence_retry_exhaustion_stalls_plan_and_skips_on_restart` (end-to-end).
 
+## Background and stalled reason of a Plan
+
+- `transport/handler.rs:decompose_and_dispatch` reads the Plan again after the decomposition. When it is no longer active, nothing is saved. Else the background is saved first and then the Works, because a Plan without Works is decomposed again at start.
+- When only the background cannot be saved, the Plan goes on. The list is in the output of the `decompose` stage in the trace.
+- Three steps stall a Plan, and each leaves a reason through `Plan::stall`: a failed decomposition, the Director, and `plan override --to stalled`. A new one needs `daemon/context/transition.rs:stall_and_persist_plan`.
+- The Director writes through `SummaryFanout` as well (`DirectorStore`), so its stall reaches `summary.md` and the event bus.
+- `loopr show <plan-id>` and `summary.md` print both. "Not recorded" is `null` in `show`, and "none" is `[]`.
+
 ## What a retry starts from
 
 `daemon/context/retry.rs`. The changes come from the Work's newest Bundle or from `Work.unfinished_attempt.changes`, whichever has the higher attempt number in its own `branch_name`:

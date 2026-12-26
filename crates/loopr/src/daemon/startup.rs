@@ -503,7 +503,7 @@ where
         let call_ctx = ctx.director_call(&plan_id);
         let deps = DirectorDeps {
             llm: Arc::clone(&ctx.llm),
-            store: Arc::clone(&ctx.store),
+            store: Arc::clone(&ctx.summary_fanout),
             context: Arc::clone(&ctx.context_builder),
             spawner: DaemonSpawner(Arc::clone(ctx)),
             config: ctx.director_config.clone(),

@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use tempfile::TempDir;
 
-use domain::{Plan, PlanId, PlanStatus, Role, TargetKind};
+use domain::{BackgroundItem, Plan, PlanId, PlanStatus, Role, TargetKind};
 use store::{PlansStore, Store, StoreError, TASKSTORE_SUBPATH};
 
 fn assert_send_sync<T: Send + Sync>() {}
@@ -224,6 +224,8 @@ async fn create_same_id_twice_returns_already_exists() {
         created_at: p1.created_at,
         goal: "second with same id".to_string(),
         status: p1.status,
+        background: None,
+        stalled_reason: None,
     };
     store.plans().create(p1).await.expect("first create");
     let err = store.plans().create(p2).await.expect_err("second should reject");
@@ -359,4 +361,45 @@ async fn update_missing_id_returns_record_not_found() {
         store.plans().list().await.expect("list").is_empty(),
         "no phantom create"
     );
+}
+
+#[tokio::test]
+async fn background_and_stalled_reason_survive_a_reopened_store() {
+    let (dir, store) = fresh_store().await;
+    let mut plan = Plan::new("goal".to_string());
+    plan.background = Some(vec![BackgroundItem {
+        number: 7,
+        text: "| a |\n| - |".to_string(),
+        headings: vec!["Alternatives".to_string()],
+        reason: "not chosen".to_string(),
+    }]);
+    plan.stall("line 1\nline 2".to_string(), Role::Reactor).expect("stall");
+    let mut without = Plan::new("nothing is background".to_string());
+    without.background = Some(Vec::new());
+    store.plans().create(plan.clone()).await.expect("create");
+    store.plans().create(without.clone()).await.expect("create");
+    store.close().await.expect("close");
+
+    let reopened = Store::open(dir.path()).await.expect("reopen");
+    let read = reopened.plans().get(&plan.id).await.expect("get");
+    assert_eq!(read.background, plan.background);
+    assert_eq!(read.stalled_reason.as_deref(), Some("line 1\nline 2"));
+    let read = reopened.plans().get(&without.id).await.expect("get");
+    assert_eq!(read.background, Some(Vec::new()), "none, and not \"not recorded\"");
+}
+
+#[tokio::test]
+async fn an_old_row_without_background_and_stalled_reason_loads() {
+    let dir = TempDir::new().expect("tempdir");
+    let taskstore = dir.path().join(TASKSTORE_SUBPATH);
+    std::fs::create_dir_all(&taskstore).expect("dirs");
+    let row =
+        r#"{"id":"pl-old01","updated_at":1700000000000,"created_at":1700000000000,"goal":"g","status":"stalled"}"#;
+    std::fs::write(taskstore.join("plans.jsonl"), format!("{row}\n")).expect("write");
+
+    let store = Store::open(dir.path()).await.expect("open");
+    let id = PlanId::from_str("pl-old01").expect("infallible");
+    let plan = store.plans().get(&id).await.expect("get");
+    assert_eq!(plan.status, PlanStatus::Stalled);
+    assert_eq!((plan.background, plan.stalled_reason), (None, None));
 }

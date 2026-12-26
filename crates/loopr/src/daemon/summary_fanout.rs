@@ -25,8 +25,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use agents::DirectorStore;
 use domain::{
-    Bundle, BundleId, CheckRun, CheckRunId, Plan, PlanStatus, Review, ReviewId, Role, TargetKind, Work, WorkStatus,
+    Bundle, BundleId, CheckRun, CheckRunId, NoteId, OperatorNote, Plan, PlanId, PlanStatus, Review, ReviewId, Role,
+    TargetKind, Work, WorkId, WorkStatus,
 };
 use ipc::DaemonEvent;
 use store::{
@@ -112,6 +114,15 @@ impl<S> SummaryFanout<S> {
                 "failure_reason": work.failure_reason.as_ref().map(|r| format!("{r:?}")),
             }),
         );
+    }
+
+    /// Write the summary of a saved Plan, best-effort, and surface a terminal
+    /// or Stalled one on the `DaemonEvent` bus.
+    fn publish_plan(&self, plan: &Plan, children: &[Work]) {
+        if let Err(e) = summary::write_plan(&self.target, plan, children) {
+            warn!(plan_id = %plan.id, error = %e, "summary::write_plan failed (non-fatal)");
+        }
+        self.emit_plan_event(plan);
     }
 
     /// Emit a Plan lifecycle event on a terminal or Stalled transition.
@@ -288,17 +299,60 @@ where
             .update(plan.clone(), children, expected_updated_at, role, kind)
             .await?;
         plan.updated_at = persisted;
-        let plan_for_summary = plan;
-        if let Err(e) = summary::write_plan(&self.target, &plan_for_summary, &children_for_summary) {
-            warn!(
-                plan_id = %plan_for_summary.id,
-                error = %e,
-                "summary::write_plan failed (non-fatal)"
-            );
-        }
-        // Surface terminal/Stalled transitions on the DaemonEvent bus.
-        self.emit_plan_event(&plan_for_summary);
+        self.publish_plan(&plan, &children_for_summary);
         Ok(persisted)
+    }
+}
+
+/// The Director writes a Plan only to stall it. Through the decorator, its
+/// reason reaches the summary and the event bus, like that of every other step
+/// that stalls a Plan. Everything else goes straight to the `Store`.
+impl<S> DirectorStore for SummaryFanout<S>
+where
+    S: Send + Sync + 'static,
+{
+    async fn list_works_for_plan(&self, plan_id: &PlanId) -> Result<Vec<Work>, StoreError> {
+        self.store.list_works_for_plan(plan_id).await
+    }
+
+    async fn list_bundles_for_plan(&self, plan_id: &PlanId) -> Result<Vec<Bundle>, StoreError> {
+        self.store.list_bundles_for_plan(plan_id).await
+    }
+
+    async fn get_work(&self, work_id: &WorkId) -> Result<Work, StoreError> {
+        self.store.get_work(work_id).await
+    }
+
+    async fn get_plan(&self, plan_id: &PlanId) -> Result<Plan, StoreError> {
+        self.store.get_plan(plan_id).await
+    }
+
+    async fn update_plan(&self, plan: Plan, expected_updated_at: i64) -> Result<(), StoreError> {
+        self.store.update_plan(plan.clone(), expected_updated_at).await?;
+        match self.store.list_works_for_plan(&plan.id).await {
+            Ok(children) => self.publish_plan(&plan, &children),
+            Err(e) => {
+                warn!(plan_id = %plan.id, error = %e, "Works not readable; Plan summary not refreshed (non-fatal)");
+                self.emit_plan_event(&plan);
+            }
+        }
+        Ok(())
+    }
+
+    async fn list_unread_notes_for_plan(&self, plan_id: &PlanId) -> Result<Vec<OperatorNote>, StoreError> {
+        self.store.list_unread_notes_for_plan(plan_id).await
+    }
+
+    async fn mark_notes_read(&self, note_ids: &[NoteId]) -> Result<(), StoreError> {
+        self.store.mark_notes_read(note_ids).await
+    }
+
+    async fn list_reviews_for_bundle(&self, bundle_id: &BundleId) -> Result<Vec<Review>, StoreError> {
+        self.store.list_reviews_for_bundle(bundle_id).await
+    }
+
+    async fn list_check_runs_for_bundle(&self, bundle_id: &BundleId) -> Result<Vec<CheckRun>, StoreError> {
+        self.store.list_check_runs_for_bundle(bundle_id).await
     }
 }
 

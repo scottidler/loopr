@@ -349,3 +349,57 @@ fn plan_status_stalled_display_lowercase() {
     // wire form. Locks the kebab/lowercase contract for the new variant.
     assert_eq!(format!("{}", PlanStatus::Stalled), "stalled");
 }
+
+// ---------------------------------------------------------------------------
+// Background and stalled reason
+// ---------------------------------------------------------------------------
+
+#[test]
+fn plan_row_without_background_and_reason_loads() {
+    let old = r#"{
+        "id": "pl-k7m2p",
+        "updated_at": 1700000000000,
+        "created_at": 1700000000000,
+        "goal": "test",
+        "status": "stalled"
+    }"#;
+    let plan: Plan = serde_json::from_str(old).unwrap();
+    assert_eq!(plan.background, None, "not recorded, which is not the same as none");
+    assert_eq!(plan.stalled_reason, None);
+}
+
+#[test]
+fn plan_stall_keeps_the_first_reason() {
+    let mut plan = Plan::new("g".to_string());
+    assert_eq!(
+        plan.stall("no reply".to_string(), Role::Reactor).unwrap(),
+        Transition::Changed
+    );
+    assert_eq!(plan.status, PlanStatus::Stalled);
+    let again = plan.stall("later".to_string(), Role::Director).unwrap();
+    assert_eq!(again, Transition::Unchanged);
+    assert_eq!(plan.stalled_reason.as_deref(), Some("no reply"));
+}
+
+#[test]
+fn plan_stall_that_is_refused_leaves_no_reason() {
+    let mut plan = Plan::new("g".to_string());
+    plan.transition(PlanStatus::Abandoned, Role::Director).unwrap();
+    plan.stall("too late".to_string(), Role::Reactor).unwrap_err();
+    assert_eq!(plan.stalled_reason, None);
+}
+
+#[test]
+fn plan_loses_its_stalled_reason_only_when_it_is_active_again() {
+    let mut stalled = Plan::new("g".to_string());
+    stalled.stall("no reply".to_string(), Role::Reactor).unwrap();
+
+    let mut abandoned = stalled.clone();
+    abandoned
+        .override_status(PlanStatus::Abandoned, Role::Director)
+        .unwrap();
+    assert_eq!(abandoned.stalled_reason.as_deref(), Some("no reply"));
+
+    stalled.override_status(PlanStatus::Active, Role::Director).unwrap();
+    assert_eq!(stalled.stalled_reason, None);
+}

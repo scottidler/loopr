@@ -6,7 +6,7 @@ use std::fmt::Write;
 use std::io;
 use std::path::Path;
 
-use domain::{Plan, PlanStatus, Work};
+use domain::{BackgroundItem, Plan, PlanStatus, Work};
 
 use crate::summary::{atomic_write, records_root};
 
@@ -23,6 +23,16 @@ pub fn render_plan(plan: &Plan, children: &[Work]) -> String {
     let _ = writeln!(s, "**Status:** {}", status_str(plan.status));
     let _ = writeln!(s, "**Children:** {}", children.len());
     s.push('\n');
+
+    // A reason of several lines needs room of its own.
+    let stalled_reason = match (&plan.stalled_reason, plan.status) {
+        (Some(reason), _) => Some(reason.as_str()),
+        (None, PlanStatus::Stalled) => Some("Not recorded."),
+        (None, _) => None,
+    };
+    if let Some(reason) = stalled_reason {
+        let _ = writeln!(s, "## Stalled\n{reason}\n");
+    }
 
     s.push_str("## Goal\n");
     s.push_str(&plan.goal);
@@ -46,7 +56,29 @@ pub fn render_plan(plan: &Plan, children: &[Work]) -> String {
         s.push('\n');
     }
 
+    s.push_str("## Background\n");
+    match plan.background.as_deref() {
+        None => s.push_str("Not recorded.\n"),
+        Some([]) => s.push_str("None. Every item of the plan has a Work.\n"),
+        Some(items) => {
+            s.push_str("Items of the plan that no Work owns.\n");
+            for item in items {
+                push_background_item(&mut s, item);
+            }
+        }
+    }
+
     s
+}
+
+/// The text is quoted, so that a table or a fence of the plan keeps its shape
+/// and a heading in it does not become one of the summary.
+fn push_background_item(s: &mut String, item: &BackgroundItem) {
+    let _ = writeln!(s, "\n- [{}] {}", item.number, item.headings.join(" > "));
+    let _ = writeln!(s, "  Reason: {}\n", item.reason);
+    for line in item.text.lines() {
+        let _ = writeln!(s, "  > {line}");
+    }
 }
 
 fn status_str(status: PlanStatus) -> &'static str {
@@ -129,6 +161,40 @@ mod tests {
         assert!(out.contains("## Children"));
         assert!(out.contains("| [wk-1](../../works/wk-1/summary.md) | Done | title wk-1 |"));
         assert!(out.contains("| [wk-2](../../works/wk-2/summary.md) | Blocked | title wk-2 |"));
+    }
+
+    #[test]
+    fn render_plan_tells_no_background_from_one_that_is_not_recorded() {
+        let mut p = sample_plan();
+        assert!(render_plan(&p, &[]).ends_with("## Background\nNot recorded.\n"));
+        p.background = Some(Vec::new());
+        assert!(render_plan(&p, &[]).ends_with("## Background\nNone. Every item of the plan has a Work.\n"));
+    }
+
+    #[test]
+    fn render_plan_lists_the_background_with_place_and_reason() {
+        let mut p = sample_plan();
+        p.background = Some(vec![BackgroundItem {
+            number: 7,
+            text: "| a |\n| - |".to_string(),
+            headings: vec!["Alternatives".to_string(), "Option 2".to_string()],
+            reason: "not chosen".to_string(),
+        }]);
+        let out = render_plan(&p, &[]);
+        assert!(
+            out.ends_with("\n- [7] Alternatives > Option 2\n  Reason: not chosen\n\n  > | a |\n  > | - |\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn render_plan_says_why_it_stalled() {
+        let mut p = sample_plan();
+        assert!(!render_plan(&p, &[]).contains("## Stalled"));
+        p.status = PlanStatus::Stalled;
+        assert!(render_plan(&p, &[]).contains("## Stalled\nNot recorded.\n"));
+        p.stalled_reason = Some("no reply".to_string());
+        assert!(render_plan(&p, &[]).contains("## Stalled\nno reply\n"));
     }
 
     #[test]

@@ -19,6 +19,7 @@ use worktree::AttemptCleanupPolicy;
 use super::*;
 use crate::daemon::DaemonContext;
 
+mod background;
 mod chat;
 
 /// Build a dummy `AnthropicClient` whose `api_base_url` points at a

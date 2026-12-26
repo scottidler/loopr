@@ -1,0 +1,15 @@
+use serde::{Deserialize, Serialize};
+
+/// An item of the plan that no Work owns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackgroundItem {
+    /// Counts from 1 over the whole plan. Not a line number.
+    pub number: usize,
+    /// The plan's own words.
+    pub text: String,
+    /// The headings above it, outermost first, without the title of the plan.
+    pub headings: Vec<String>,
+    /// Why the decomposer gave it to no Work.
+    pub reason: String,
+}

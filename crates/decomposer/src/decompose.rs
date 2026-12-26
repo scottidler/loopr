@@ -16,7 +16,8 @@
 //!    empty acceptance criteria (falling back to extraction from
 //!    `content` when the LLM didn't populate the array). The items that a
 //!    Work owns are copied behind its `content`, as `brief`, and behind
-//!    its criteria (`copy`).
+//!    its criteria (`copy`). The items that no Work owns are returned as
+//!    the background, with their reasons.
 //!
 //! The function is pure with respect to the store: no persistence.
 //! The caller (`loopr`'s `plan.create` handler) is responsible for
@@ -28,11 +29,11 @@ use std::path::Path;
 use tracing::{info, instrument, warn};
 
 use context::PromptLoader;
-use domain::{AcceptanceCriteria, GraphError, Plan, Work, WorkGraph, WorkId};
+use domain::{AcceptanceCriteria, BackgroundItem, GraphError, Plan, Work, WorkGraph, WorkId};
 use llm::{CallContext, LlmClient, ToolCall};
 
 use crate::config::DecomposerConfig;
-use crate::copy::{copy_into_brief, copy_into_criteria};
+use crate::copy::{copy_into_brief, copy_into_criteria, headings_below_title};
 use crate::error::DecomposerError;
 use crate::items::{PlanItem, number_items, plan_items};
 use crate::owners::{OwnedItems, Owners, assign_items};
@@ -40,6 +41,15 @@ use crate::prompt::{FailedAttempt, assemble_system, assemble_user};
 use crate::resolve::{normalize, resolve_deps};
 use crate::tool::{DecomposeChild, DecomposeResponse, submit_decomposition_schema};
 use crate::tree::collect_workspace_tree;
+
+/// What became of the plan's items.
+#[derive(Debug)]
+pub struct Decomposition {
+    pub works: Vec<Work>,
+    /// The items that no Work owns, in the order of the plan. Empty for a goal
+    /// with one item, which is the job of its Works.
+    pub background: Vec<BackgroundItem>,
+}
 
 /// Decompose a `Plan` into a batch of child `Work`s.
 ///
@@ -52,6 +62,8 @@ use crate::tree::collect_workspace_tree;
 ///   siblings in the same batch
 /// - `acceptance_criteria` non-empty (LLM-provided, extracted from
 ///   content's `## Acceptance Criteria` section, then its plan criteria)
+///
+/// The caller saves the Works and the background.
 ///
 /// On any failure, returns without side effects. A single retry covers
 /// BOTH a transient LLM error and a post-parse validation error: the
@@ -70,7 +82,7 @@ pub async fn decompose<L: LlmClient>(
     target: &Path,
     llm: &L,
     config: &DecomposerConfig,
-) -> Result<Vec<Work>, DecomposerError> {
+) -> Result<Decomposition, DecomposerError> {
     let span = tracing::Span::current();
 
     let tree = match collect_workspace_tree(target) {
@@ -95,11 +107,17 @@ pub async fn decompose<L: LlmClient>(
         CallContext::begin_iteration(attempt);
         let (error, outcome, reply) = match try_llm_once(llm, &system, &user).await {
             Ok(tool_call) => match parse_and_validate(&tool_call.input, plan, &items, config.max_children) {
-                Ok(works) => {
+                Ok(decomposition) => {
+                    let child_count = decomposition.works.len();
                     span.record("outcome", "ok");
-                    span.record("child_count", works.len());
-                    info!(child_count = works.len(), attempt, "decompose: produced works");
-                    return Ok(works);
+                    span.record("child_count", child_count);
+                    info!(
+                        child_count,
+                        background_count = decomposition.background.len(),
+                        attempt,
+                        "decompose: produced works"
+                    );
+                    return Ok(decomposition);
                 }
                 Err(failure) => (failure.error, failure.outcome, Some(tool_call.input)),
             },
@@ -165,7 +183,7 @@ fn parse_and_validate(
     plan: &Plan,
     items: &[PlanItem],
     max_children: usize,
-) -> Result<Vec<Work>, Box<ValidationFailure>> {
+) -> Result<Decomposition, Box<ValidationFailure>> {
     let response: DecomposeResponse = match serde_json::from_value::<DecomposeResponse>(input.clone()) {
         Ok(r) => r,
         Err(e) => {
@@ -353,7 +371,22 @@ fn parse_and_validate(
         ));
     }
 
-    Ok(works)
+    let background = owners.background.into_iter().map(|(number, reason)| {
+        let item = &items[number - 1];
+        BackgroundItem {
+            number,
+            text: item.text.clone(),
+            headings: headings_below_title(item, items)
+                .iter()
+                .map(|h| h.text.clone())
+                .collect(),
+            reason,
+        }
+    });
+    Ok(Decomposition {
+        works,
+        background: background.collect(),
+    })
 }
 
 #[instrument(level = "debug", skip_all, fields(system_chars = system.len(), user_chars = user.len()), err)]
