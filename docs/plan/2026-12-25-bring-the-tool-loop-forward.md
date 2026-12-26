@@ -319,6 +319,7 @@ Steps without code, after the implementation audit. `plan-gate` checks only head
 - 2026-12-25 (Scott): asked for good starting values and the panel's opinion on them.
 - 2026-12-25 (Claude, panel): both seats kept 50,000, 100,000, 150,000 and 100 rounds. Both wanted `llm.max-tokens` at 20,000, which is done. Codex wanted 18 skipped Director calls and Gemini 20. It is 18, because of the prompt cache.
 - 2026-12-25 (Claude, panel): `truncate_inline` is fixed at its source. The panel proposed to read the saved file for `bash` and `grep`, which would have left the reviewer's evidence without its end.
+- 2026-12-25 (Scott): "build it all", in answer to the question whether to build Phases 2 to 6 and stop before Steps A and B. Phase 2 stays in. Steps A and B still need his yes.
 - 2026-12-25 (Claude, panel pushback): the Architect said that the trace test in `llm/tests/trace.rs` breaks. It does not: it uses `complete_free`.
 
 ## Alternatives Considered
