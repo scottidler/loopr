@@ -2867,3 +2867,211 @@ None.
   }
 ]
 ```
+
+## Phase 3: Copy the items and make them binding, corrected after the implementation audit
+
+### Design decisions
+
+- `crates/decomposer/src/copy.rs:join_lines` puts a criterion, and the headings and context behind it, on one line. It trims the ends of each line and leaves the spaces inside alone.
+- The comparison with the model's own criteria still ignores differences in spaces. Of two that differ only there, the numbered one with the plan's spaces stays.
+- `agents/reviewer/user.pmt` is now `agents/reviewer/bundle.pmt`, with the same text. The old name is in `RETIRED_PROMPTS`: `crates/context/src/loader.rs`.
+- Of the prompts of v0.7.24, the implementer's and the decomposer's both had new names already. The Director's `user.pmt` changed too and keeps its name: it has neither a brief nor items. An old copy of it hides the retry budget and the evidence labels, as before this doc. The researcher's did not change.
+- `plan_text` plants an old copy of every retired name in the target, and checks that no prompt of the decomposer, the implementer or the reviewer comes from one.
+- A parent bullet that is a criterion of the same Work is printed as `(criterion [4]) exit 1`: `copy.rs:copy_into_brief`. `copy.rs:parent_at` finds the number of the parent. It also tells two parents with the same words apart. Before, the children of the second stood under the first.
+- The binding rule is unchanged. It speaks only of `(context)`, and the new mark is not that. The number leads to the criterion.
+
+### Deviations
+
+- M1 of the audit, not disclosed before: every run of spaces in a copied criterion became one space, also inside a command. The doc says word for word, and the notes told only of joined lines.
+- M3 of the audit, not disclosed before: a target with an old copy of the reviewer's `user.pmt` showed the reviewer no Brief, without a warning. The new rule arrived and had nothing to act on. The doc renames only the system prompt.
+- C3 of the audit: a parent bullet that the Work owned as a criterion stood in the brief as `(context)`, which the rule calls no requirement of this Work.
+
+### Tradeoffs
+
+- The number of a parent is looked up in `copy.rs` vs kept in `PlanItem.context`: the splitter stays as it is. A lead-in with the same words as an earlier item in the same place would point to that item, which says the same.
+
+### Open questions
+
+None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "an item loses its number in the brief",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "format!(\"[{number}]{gap}{}\", item.text)",
+    "new": "format!(\"{gap}{}\", item.text)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_copied_into_the_brief_under_their_headings",
+      "plan_items_are_copied_into_the_work_of_their_owner"
+    ]
+  },
+  {
+    "break": "the context of an item is not shown",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "for &(parent, text) in &context[shown..] {",
+    "new": "for &(parent, text) in &context[context.len()..] {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_keep_a_parent_bullet_that_another_work_owns",
+      "plan_items_are_copied_into_the_brief_under_their_headings"
+    ]
+  },
+  {
+    "break": "the other owners are not named",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "others.join(\", \")",
+    "new": "others.len()",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_with_several_owners_show_each_its_part_and_the_others"
+    ]
+  },
+  {
+    "break": "a sole owner is told to build only a part",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "filter(|_| !others.is_empty())",
+    "new": "filter(|_| others.len() < 99)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_with_one_owner_show_no_part"
+    ]
+  },
+  {
+    "break": "a criterion loses its number",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "format!(\"[{}] {}{place}\", item.number, join_lines(&item.text))",
+    "new": "format!(\"{}{place}\", join_lines(&item.text))",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_copied_into_the_criteria_on_one_line_each",
+      "plan_items_can_be_the_only_criteria_of_a_work"
+    ]
+  },
+  {
+    "break": "a criterion in the words of the model is there twice",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "one_line(&item.text) != one_line(text)",
+    "new": "item.number > 0 || text.is_empty()",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_in_the_words_of_the_model_are_one_criterion"
+    ]
+  },
+  {
+    "break": "every heading of level 1 is taken for the title",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "items.iter().all(|i|",
+    "new": "items.iter().any(|i|",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_keep_a_heading_of_level_1_that_is_a_section"
+    ]
+  },
+  {
+    "break": "the brief is the model's text alone",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "Some(copy_into_brief(index, &response.children, &owners.works, items))",
+    "new": "Some(copy_into_brief(index, &response.children, &owners.works, items)).map(|_| child.content.clone())",
+    "run": "cargo test -p loopr --test plan_text",
+    "tests": [
+      "plan_text_reaches_both_agents_word_for_word"
+    ]
+  },
+  {
+    "break": "the rules of the two agents differ",
+    "file": "crates/context/prompts/agents/reviewer/rules.pmt",
+    "old": "Where the two conflict, \"From the Plan\" wins.",
+    "new": "Where the two conflict, the decomposer wins.",
+    "run": "cargo test -p context --lib system_prompt",
+    "tests": [
+      "both_system_prompts_carry_the_same_binding_rule"
+    ]
+  },
+  {
+    "break": "the implementer is not told what (context) marks",
+    "file": "crates/context/prompts/agents/implementer/rules.pmt",
+    "old": "A line marked `(context)` only explains the items under it: it is not a requirement of this Work.",
+    "new": "",
+    "run": "cargo test -p context --lib system_prompt",
+    "tests": [
+      "both_system_prompts_carry_the_same_binding_rule",
+      "system_prompt_carries_the_binding_rule_word_for_word"
+    ]
+  },
+  {
+    "break": "the reviewer is told something else about (context)",
+    "file": "crates/context/prompts/agents/reviewer/rules.pmt",
+    "old": "it is not a requirement of this Work.",
+    "new": "it is a requirement of this Work.",
+    "run": "cargo test -p context --lib system_prompt",
+    "tests": [
+      "both_system_prompts_carry_the_same_binding_rule"
+    ]
+  },
+  {
+    "break": "an old copy of the reviewer's prompt is not reported",
+    "file": "crates/context/src/loader.rs",
+    "old": "(\"agents/reviewer/system.pmt\", Some(\"agents/reviewer/rules.pmt\"))",
+    "new": "(\"agents/reviewer/older.pmt\", Some(\"agents/reviewer/rules.pmt\"))",
+    "run": "cargo test -p loopr --test daemon old_prompt_files",
+    "tests": [
+      "old_prompt_files_are_named_in_a_warning_at_daemon_start"
+    ]
+  },
+  {
+    "break": "a criterion loses the spaces in its command",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "text.lines().map(str::trim)",
+    "new": "text.split_whitespace().map(str::trim)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_keep_the_spaces_inside_a_line_of_a_criterion"
+    ]
+  },
+  {
+    "break": "a parent that is a criterion is only context",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "parent.filter(|p| owners[index].criteria.contains(p))",
+    "new": "parent.filter(|p| *p == 0)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_point_to_a_parent_bullet_that_is_a_criterion_of_the_work",
+      "plan_items_tell_parent_bullets_with_the_same_words_apart"
+    ]
+  },
+  {
+    "break": "two parents with the same words are one",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "take_while(|(a, b)| a == b)",
+    "new": "take_while(|(a, b)| a.1 == b.1)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_tell_parent_bullets_with_the_same_words_apart"
+    ]
+  },
+  {
+    "break": "an old copy of the reviewer's message hides the brief",
+    "file": "crates/context/src/implementer.rs",
+    "old": "\"agents/reviewer/bundle.pmt\"",
+    "new": "\"agents/reviewer/user.pmt\"",
+    "run": "cargo test -p loopr --test plan_text",
+    "tests": [
+      "plan_text_reaches_both_agents_word_for_word"
+    ]
+  },
+  {
+    "break": "the old name of the reviewer's message is still read",
+    "file": "crates/context/src/loader.rs",
+    "old": "(\"agents/reviewer/user.pmt\", Some(\"agents/reviewer/bundle.pmt\"))",
+    "new": "(\"agents/reviewer/older.pmt\", Some(\"agents/reviewer/bundle.pmt\"))",
+    "run": "cargo test -p loopr --test daemon old_prompt_files",
+    "tests": [
+      "old_prompt_files_are_named_in_a_warning_at_daemon_start"
+    ]
+  }
+]
+```

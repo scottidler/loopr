@@ -24,6 +24,8 @@ use common::init_git_repo;
 const PLAN: &str = include_str!("../../decomposer/tests/fixtures/whitespace-goal.md");
 const WALKER: &str = "Phase 1: The walker";
 const END_TO_END: &str = "Phase 2: End-to-end tests";
+/// Every prompt of an earlier version, without a brief or items.
+const OLD_PROMPT: &str = "OLD PROMPT";
 const DIRECTOR_MODEL: &str = "claude-opus-4-7";
 
 /// The number of the item on a line of the plan.
@@ -74,6 +76,7 @@ struct Call {
 /// Plays every role and keeps the prompts.
 #[derive(Clone, Default)]
 struct Agents {
+    decomposer: Arc<Mutex<Vec<Call>>>,
     implementer: Arc<Mutex<Vec<Call>>>,
     reviewer: Arc<Mutex<Vec<Call>>>,
 }
@@ -108,11 +111,15 @@ fn call(system: &str, messages: &[Message]) -> Call {
 impl LlmClient for Agents {
     async fn complete_with_tool(
         &self,
-        _system: &str,
-        _user: &str,
+        system: &str,
+        user: &str,
         _tool: ToolSchema,
         _model: Option<&str>,
     ) -> Result<(ToolCall, Usage), LlmError> {
+        self.decomposer.lock().unwrap().push(Call {
+            system: system.to_string(),
+            user: user.to_string(),
+        });
         let call = ToolCall {
             tool_name: "submit_decomposition".to_string(),
             input: decomposition(),
@@ -171,10 +178,21 @@ fn rule_of(system: &str) -> &str {
 async fn plan_text_reaches_both_agents_word_for_word() {
     let target = TempDir::new().unwrap();
     init_git_repo(target.path());
-    // `loopr init` of an earlier version left it there.
-    let old_copy = target.path().join(".loopr/prompts/agents/reviewer/system.pmt");
-    std::fs::create_dir_all(old_copy.parent().unwrap()).unwrap();
-    std::fs::write(&old_copy, "OLD RULES").unwrap();
+    // What `loopr init` of v0.7.24 left there, except for the Director and the
+    // researcher, whose prompts have neither a brief nor items.
+    for name in [
+        "agents/implementer/system.pmt",
+        "agents/implementer/user.pmt",
+        "agents/reviewer/system.pmt",
+        "agents/reviewer/user.pmt",
+        "decompose/work/system.pmt",
+        "decompose/work/user.pmt",
+        "partials/tools-list.pmt",
+    ] {
+        let old_copy = target.path().join(".loopr/prompts").join(name);
+        std::fs::create_dir_all(old_copy.parent().unwrap()).unwrap();
+        std::fs::write(&old_copy, OLD_PROMPT).unwrap();
+    }
 
     let agents = Agents::default();
     let daemon = spawn_test_daemon_on(target, agents.clone(), |_| {}).await.unwrap();
@@ -192,6 +210,18 @@ async fn plan_text_reaches_both_agents_word_for_word() {
         sleep(Duration::from_millis(50)).await;
     }
     daemon.shutdown().await.unwrap();
+
+    let old_prompt = [&agents.decomposer, &agents.implementer, &agents.reviewer]
+        .into_iter()
+        .flat_map(|calls| calls.lock().unwrap().clone())
+        .find(|call| call.system.contains(OLD_PROMPT) || call.user.contains(OLD_PROMPT));
+    assert!(
+        old_prompt.is_none(),
+        "an old copy was read: {}",
+        old_prompt.unwrap().user
+    );
+    let numbered = format!("[{}] - Never scan", item_on(38));
+    assert!(agents.decomposer.lock().unwrap()[0].user.contains(&numbered));
 
     let rule = rule_of(&Agents::prompt_for(&agents.implementer, WALKER).system).to_string();
     assert!(

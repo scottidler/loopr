@@ -38,7 +38,7 @@ const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
         })
     }),
     ("agents/reviewer/rules.pmt", || json!({})),
-    ("agents/reviewer/user.pmt", || {
+    ("agents/reviewer/bundle.pmt", || {
         json!({
             "work_title": "test",
             "work_id": "wk-test",

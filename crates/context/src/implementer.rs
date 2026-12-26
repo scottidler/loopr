@@ -216,7 +216,7 @@ impl ContextBuilder for InlineContextBuilder {
             .loader
             .render("agents/reviewer/rules.pmt", &serde_json::json!({}))?;
         let user_ctx = build_reviewer_user_ctx(bundle, work, diff, noop_files);
-        let user_message = self.loader.render("agents/reviewer/user.pmt", &user_ctx)?;
+        let user_message = self.loader.render("agents/reviewer/bundle.pmt", &user_ctx)?;
         let token_estimate = (system_prompt.len() + user_message.len()) / CHARS_PER_TOKEN;
         let span = tracing::Span::current();
         span.record("system_chars", system_prompt.len());

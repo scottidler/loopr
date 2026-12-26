@@ -25,8 +25,9 @@ pub(crate) fn copy_into_brief(
 
     let mut brief = format!("{}\n\n{SECTION}", content.trim_end());
     let mut section = None;
-    // The entries that the next one can stand under, outermost first.
-    let mut open: Vec<&str> = Vec::new();
+    // The entries that the next one can stand under, outermost first. The
+    // number tells two parents with the same words apart.
+    let mut open: Vec<(Option<usize>, &str)> = Vec::new();
     for (&number, part) in requirements {
         let item = &items[number - 1];
         let headings = headings_below_title(item, items);
@@ -40,11 +41,20 @@ pub(crate) fn copy_into_brief(
             }
         }
 
-        let shown = open.iter().zip(&item.context).take_while(|(a, b)| *a == b).count();
+        let context: Vec<(Option<usize>, &str)> = (0..item.context.len())
+            .map(|depth| (parent_at(depth, item, items), item.context[depth].as_str()))
+            .collect();
+        let shown = open.iter().zip(&context).take_while(|(a, b)| a == b).count();
         open.truncate(shown);
-        for text in &item.context[shown..] {
-            push_entry(&mut brief, open.len(), &format!("(context) {text}"));
-            open.push(text);
+        for &(parent, text) in &context[shown..] {
+            // The rule of both agents calls a `(context)` line no requirement
+            // of this Work, and a criterion is one.
+            let mark = match parent.filter(|p| owners[index].criteria.contains(p)) {
+                Some(number) => format!("(criterion [{number}])"),
+                None => "(context)".to_string(),
+            };
+            push_entry(&mut brief, open.len(), &format!("{mark} {text}"));
+            open.push((parent, text));
         }
 
         // A block keeps its shape only when its first line stands alone.
@@ -71,7 +81,7 @@ pub(crate) fn copy_into_brief(
             ));
         }
         push_entry(&mut brief, open.len(), &entry);
-        open.push(&item.text);
+        open.push((Some(number), &item.text));
     }
     brief
 }
@@ -87,9 +97,19 @@ pub(crate) fn copy_into_criteria(written: Vec<String>, owned: &OwnedItems, items
         let headings = headings_below_title(item, items).iter().map(|h| h.text.as_str());
         let place = path(headings.chain(item.context.iter().map(String::as_str)));
         let place = if place.is_empty() { place } else { format!(" ({place})") };
-        format!("[{}] {}{place}", item.number, one_line(&item.text))
+        format!("[{}] {}{place}", item.number, join_lines(&item.text))
     }));
     criteria
+}
+
+/// The item that `item.context[depth]` is the text of. `None` for a lead-in,
+/// which is not an item.
+fn parent_at(depth: usize, item: &PlanItem, items: &[PlanItem]) -> Option<usize> {
+    let before = items[..item.number - 1].iter().rev();
+    before
+        .take_while(|i| i.headings == item.headings)
+        .find(|i| i.text == item.context[depth] && i.context == item.context[..depth])
+        .map(|i| i.number)
 }
 
 /// The headings of `item` without the title of the plan. A heading of level 1
@@ -102,7 +122,13 @@ pub(crate) fn headings_below_title<'a>(item: &'a PlanItem, items: &[PlanItem]) -
 }
 
 fn path<'a>(parts: impl Iterator<Item = &'a str>) -> String {
-    parts.map(one_line).collect::<Vec<_>>().join(" > ")
+    parts.map(join_lines).collect::<Vec<_>>().join(" > ")
+}
+
+/// `text` on one line. The spaces inside a line stay: in a command, they count.
+fn join_lines(text: &str) -> String {
+    let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    lines.collect::<Vec<_>>().join(" ")
 }
 
 /// A bullet on a new line, `depth` levels deep, with its further lines aligned.

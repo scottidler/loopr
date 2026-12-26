@@ -221,3 +221,54 @@ fn plan_items_keep_a_heading_of_level_1_that_is_a_section() {
         "{brief}"
     );
 }
+
+#[test]
+fn plan_items_keep_the_spaces_inside_a_line_of_a_criterion() {
+    let plan = "- it was slow\n- When `a  b`:\n  - `rg  'x   y'`  \n      prints\t1";
+    let copied = copy(plan, json!([child("A", json!([]), json!(["2"]))]), &["1"]);
+    assert_eq!(
+        copied[0].1,
+        ["assert it walks", "[2] `rg  'x   y'` prints\t1 (When `a  b`:)"]
+    );
+}
+
+/// "(context)" means "not a requirement of this Work" to both agents.
+#[test]
+fn plan_items_point_to_a_parent_bullet_that_is_a_criterion_of_the_work() {
+    let copied = copy(
+        PLAN,
+        json!([
+            child("A", json!([{"items": ["5"]}]), json!(["4"])),
+            child("B", json!([{"items": ["1-3", "6-9"]}]), json!([])),
+        ]),
+        &[],
+    );
+    let expected = "\
+Build A.
+
+## From the Plan
+
+Design
+- (context) When git fails:
+  - (criterion [4]) exit 1
+    - [5] and name the file";
+    assert_eq!(copied[0].0, expected);
+    assert_eq!(copied[0].1[1], "[4] exit 1 (Design > When git fails:)");
+}
+
+#[test]
+fn plan_items_tell_parent_bullets_with_the_same_words_apart() {
+    let plan = "## Phase\n\n- run it\n  - once\n- run it\n  - twice";
+    let copied = copy(
+        plan,
+        json!([child("A", json!([{"items": ["2", "4"]}]), json!(["1", "3"]))]),
+        &[],
+    );
+    let expected = "\
+Phase
+- (criterion [1]) run it
+  - [2] once
+- (criterion [3]) run it
+  - [4] twice";
+    assert!(copied[0].0.ends_with(expected), "{}", copied[0].0);
+}
