@@ -2,7 +2,7 @@
 
 **Author:** Claude (with Scott)
 **Date:** 2026-04-21
-**Status:** Implemented
+**Status:** Superseded (2026-12-25) by `docs/plan/2026-12-25-bring-the-tool-loop-forward.md`, which replaces this loop with the API's tool calling
 **Crates touched:** `domain`, `store`, `context`, `agents`, `llm` (cross-cutting; lives in top-level `docs/design/` per project rules).
 
 ## Summary

@@ -1,6 +1,6 @@
 # Loopr v5 Roadmap
 
-**Status:** living index of design docs that need to exist. Each stage has an exit criterion that must pass before the next stage begins. Design docs inside each stage are placeholders until their stage's time comes; actual content is written when the stage is ready to ship - whether that's motivated by a failing run, a known gap, or a coherent next-feature plan.
+**Status:** living index of design docs that need to exist. Each stage has an exit criterion that must pass before the next stage begins. Design docs inside each stage are placeholders until their stage's time comes; actual content is written when the stage is ready to ship.
 
 **Build direction: loopr outward.** Stage 1 gets a working binary (`loopr --version`). Each later stage teaches that binary one new trick. First gate (Stage 9) reproduces v4's single successful E2E with v5's typed pipeline.
 
@@ -167,9 +167,9 @@ The daemon decomposes, implements, reviews, integrates, and produces a Tick that
 
 `#[tracing::instrument]` coverage on non-trivial public + crate-private functions ≥95%, scope-field discipline matches each crate's `CLAUDE.md` "Instrumentation" section, per-crate acceptance test asserts representative span names. Added by the 2026-04-24 instrumentation-sweep design doc; applies retroactively to every existing stage and forward to every future stage.
 
-## Beyond First Gate (earned features)
+## Beyond First Gate
 
-Not scheduled. Earn each when a real run fails for lack of it. Cross-reference `docs/vision.md` "Deferred Enhancements" and "Explicitly Not in First Gate."
+Not scheduled. Cross-reference `docs/vision.md` "Deferred Enhancements" and "Explicitly Not in First Gate."
 
 - **TUI** as its own crate. Ratatui app + widgets + event loop. Subscribes to the telemetry stream; can attach to or detach from a session.
 - **Per-Work fanout subscriber.** Split `events.log` by `work_id` span into `<run-dir>/work/<work-id>.log`. (Shipped in Stage 2; listed here historically.)

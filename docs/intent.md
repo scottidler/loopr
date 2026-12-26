@@ -47,7 +47,7 @@ What an agent finds in that doc:
 Written as end-state assertions. A change that weakens one of these needs a design doc that says so.
 
 - **Input is a good plan.** Loopr executes plans. Writing the plan (chat, interview, PRD) is upstream and not loopr's job. See `adr/0001-v5-executes-plans-does-not-coalesce-them.md`.
-- **State lives in the store.** The FSM and TaskStore hold the truth. No agent's memory does. Each agent turn starts from a fresh context (the Ralph Wiggum loop) and reads what it needs.
+- **State lives in the store.** The FSM and TaskStore hold the truth. No agent's memory does. Each attempt starts from a fresh context (the Ralph Wiggum loop) and reads what it needs.
 - **Rust enforces, the LLM proposes.** Illegal transitions, out-of-scope writes and unmet dependencies are rejected in code. A prompt that asks nicely is not enforcement.
 - **Executed proof gates acceptance.** Reviewer checks and integration validation run as subprocesses. The LLM never overrides an exit code. A check that could not run is not a pass.
 - **Every Tick carries its evidence.** A Tick is a merged, validated checkpoint. Reviews, check runs and per-criterion results persist as records, so I can audit a run after the fact.
@@ -61,7 +61,6 @@ Written as end-state assertions. A change that weakens one of these needs a desi
 
 - Loopr completes a Plan on one of my own repos (not a scaffolded toy), with reviewer checks and validation configured and green. That is the Phase 20 gate in `design/2026-07-11-verified-swarm.md`.
 - Then it does it again on a different repo, and I merge the branch after reading the evidence instead of the diff.
-- After that, features are earned: a new capability ships because a run failed without it, with the failing run named in the design doc.
 
 ## Non-goals
 
@@ -70,7 +69,6 @@ Written as end-state assertions. A change that weakens one of these needs a desi
 - A team workflow tool. No tickets, boards or PM views. Conductor covers that niche at work.
 - Running on repos I do not own, until the sandbox is hardened.
 - Merging to main without a human.
-- Speculative features. No design doc without a failing run, a known gap, or a coherent feature behind it.
 
 ## How to decide
 
@@ -80,7 +78,6 @@ When `vision.md` and the design docs do not settle a choice, ask in this order:
 2. Does it move a decision from prompt to code, or from opinion to exit code? Prefer that direction.
 3. Does it narrow an agent's judgment space, or widen it? Widening needs a reason and a check on the far side. A move added outside the state machine counts as widening.
 4. Does it keep the failure visible? A fix that hides a stall, or turns a check off, is not a fix.
-5. Is it the smallest change that a failing run asked for?
 
 Two rules for the builders (human or agent):
 

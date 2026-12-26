@@ -287,6 +287,23 @@ This was known. `docs/plan/2026-12-24-dropped-action-arrays-and-reviewer-test-ow
 - The transcript holds no trace of the solution.
 - The Gemini and Codex audit and the deliberate breaks were skipped again, because the diff is empty.
 
+### Result of the third run
+
+Run on 2026-12-25, `whitespace-run-20261225-190006`, loopr `v0.7.24-146-ge440b77f`. The cost cap ended it after 2,375 seconds, at $18.06 on loopr's ledger. That ledger priced Opus at three times the list price, so at list price the run cost $8.79.
+
+| Role | Ledger |
+|---|---|
+| Director | $13.33 |
+| Implementer | $4.06 |
+| Reviewer | $0.58 |
+| Decomposer | $0.10 |
+
+What was built: one attempt of the first Work, which the reviewer rejected. A second attempt was running when the cap ended the run. Nothing was merged.
+
+**Decision: row 2 of the rules.** Stopped by the cost cap, so the result is inconclusive.
+
+No tool call fetched or read the solution. The audit, the hidden tests and the deliberate breaks were not run.
+
 ## Acceptance Criteria
 
 - [ ] The answer key separates the stages: of the 14 tests, 10, 7, 12 and 14 pass, and of the 5 probes, 5, 1, 4 and 5, on base, built, audited and merged.

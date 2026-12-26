@@ -340,9 +340,10 @@ Approved by author: one paid `whitespace` run, driver stop at $18 of recorded co
 - [x] `cargo test -p loopr unfinished_attempt` passes with at least 7 tests.
   - Observed on main: runs 0 tests. In run 2, `git diff --stat main loopr/wk-wk-o30nz-3` prints 0 lines, although attempt 3 made 5 edits.
   - Observed after Phase 6: 15 tests pass.
-- [ ] In the rerun, the trace holds a reply line for every line of `costs.jsonl`, per role, and no attempt ends because of one cut-off reply.
+- [x] In the rerun, the trace holds a reply line for every line of `costs.jsonl`, per role, and no attempt ends because of one cut-off reply.
   - Observed on main: in run 2, 9 implementer lines in `costs.jsonl` against 6 transcript blocks, and 25 Director lines against none. All three attempts ended that way. Cannot be checked before Step B.
   - Needs the run of Step B.
+  - Observed after the third run (`whitespace-run-20261225-190006`), 2026-12-25: reply lines match the ledger for every role: decomposer 1, Director 145, implementer 23, reviewer 1. Six replies were cut off and none ended an attempt.
 
 ## Resolved Decisions
 
