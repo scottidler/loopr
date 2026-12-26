@@ -770,6 +770,10 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - Approved by author: standing approval in CLAUDE.md, six paid reviews with breaks (2026-12-26)
 - First Work of the fourth run: the two known weak tests are `weak` in at least two of three reviews, and at most one test outside the three weak ones is `weak` in all three together.
 - Second Work: `non_git_dir_check_exits_one` is `weak` in at least two of three reviews, and at most two of its seven tests are `unclear` in each.
+- **Result (2026-12-26, $2.22, at `8450578f`): PASS on both Works, at the first try.**
+  - First Work: the same three tests are `weak` in 3 of 3 reviews, the two known ones and `non_git_dir_scans_everything`. The other six are `caught` in all three.
+  - Second Work: `non_git_dir_check_exits_one` is `weak` in 3 of 3. `tracked_ignored_dirty_file_check_exits_one` is `weak` in one of the three.
+  - No break was `unclear`. Every status of a rule came back, 33 of 33.
 
 #### Operator step 3: the fifth `whitespace` run (after step 2)
 - Approved by author: standing approval in CLAUDE.md, one paid `whitespace` run, capped at $20 (2026-12-26)
