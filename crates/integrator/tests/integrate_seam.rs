@@ -16,7 +16,7 @@ use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
 
-use domain::{AcceptanceCriteria, Bundle, BundleStatus, Plan, Role, TargetKind, Work};
+use domain::{AcceptanceCriteria, Bundle, BundleStatus, Plan, Role, TargetKind, Work, WorkStatus};
 use integrator::{IntegrationError, IntegratorConfig, IntegratorDeps, integrate};
 use store::Store;
 
@@ -97,6 +97,8 @@ async fn setup(plan: &Plan) -> (TempDir, Store, PathBuf, String) {
 
 fn sample_work(plan: &Plan) -> Work {
     let mut w = Work::new(plan.id.clone(), "ship feature X".to_string());
+    w.attempt_count = 1;
+    w.status = WorkStatus::InReview;
     w.acceptance_criteria = AcceptanceCriteria::from_texts(vec!["feature X works".to_string()]);
     w
 }
@@ -172,7 +174,7 @@ async fn happy_path_merges_bundle_and_writes_tick() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head, vec!["feat.rs".to_string()]).await;
 
@@ -219,7 +221,7 @@ async fn double_integration_is_idempotent_returns_existing_tick() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head, vec!["feat.rs".to_string()]).await;
 
@@ -273,7 +275,7 @@ async fn integration_branch_missing_returns_typed_error() {
 
     // Bundle branch doesn't exist either; we'll never reach that check
     // because branch-missing is the first branch check.
-    let mut b = Bundle::new(work.id.clone(), "loopr/wk-fake".to_string(), vec![]);
+    let mut b = Bundle::new(work.id.clone(), format!("loopr/wk-{}-1", work.id), vec![]);
     b.head_commit = Some("deadbeef".to_string());
     store.bundles().create(b.clone()).await.unwrap();
     let current = store.bundles().get(&b.id).await.unwrap();
@@ -320,7 +322,7 @@ async fn empty_branch_detected_before_merge_attempt() {
 
     // Create a bundle branch pointing at the integration branch's HEAD
     // with no extra commits.
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     git(&repo, &["branch", &branch, &format!("loopr/plan-{}", plan.id)]);
 
     let bundle = persist_accepted_bundle(&store, &work, &branch, &sha, vec![]).await;
@@ -362,7 +364,7 @@ async fn retryable_conflict_rolls_back_and_marks_integration_failed() {
 
     // Bundle branch starts from sha (before the integ-side change)
     // and writes the SAME file with DIFFERENT content -> textual conflict.
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     git(&repo, &["checkout", "-q", "-b", &branch, &sha]);
     std::fs::write(repo.join("conflict.rs"), "fn bundle_side() {}\n").unwrap();
     git(&repo, &["add", "-A"]);
@@ -425,7 +427,7 @@ async fn crash_recovery_a_merge_landed_tick_landed_merged_write_lost() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
 
     // Simulate prior call: merge happened on the integration branch.
@@ -498,7 +500,7 @@ async fn crash_recovery_b_merge_landed_tick_never_landed() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
 
     let integ = format!("loopr/plan-{}", plan.id);
@@ -542,7 +544,7 @@ async fn crash_recovery_c_merge_never_landed_falls_through_to_normal_merge() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
 
     // NO merge; integration branch is untouched.
@@ -584,7 +586,7 @@ async fn crash_recovery_d_merge_never_landed_merge_fails_produces_conflict() {
     git(&repo, &["checkout", "-q", "main"]);
 
     // Bundle branch from sha with a DIFFERENT conflict.rs.
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     git(&repo, &["checkout", "-q", "-b", &branch, &sha]);
     std::fs::write(repo.join("conflict.rs"), "fn bundle_side() {}\n").unwrap();
     git(&repo, &["add", "-A"]);
@@ -642,7 +644,7 @@ async fn crash_recovery_trivially_ancestral_head_not_falsely_adopted() {
 
     // Bundle B (re-entry): an EMPTY branch pointing at the original base,
     // which is trivially an ancestor of the post-A integration HEAD.
-    let branch_b = format!("loopr/wk-{}", work.id);
+    let branch_b = format!("loopr/wk-{}-1", work.id);
     git(&repo, &["branch", &branch_b, &base]);
     let bundle = persist_accepted_bundle(&store, &work, &branch_b, &base, vec![]).await;
     let bundle = transition_bundle_via_store(&store, &bundle, BundleStatus::Integrating, Role::Integrator).await;
@@ -694,7 +696,7 @@ async fn dirty_working_tree_refused_in_per_plan_mode() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head, vec!["feat.rs".to_string()]).await;
 
@@ -741,7 +743,7 @@ async fn dirty_tree_from_target_build_artifact_tolerated_in_per_plan_mode() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head, vec!["feat.rs".to_string()]).await;
 
@@ -781,7 +783,7 @@ async fn dirty_tree_from_operator_work_still_refused_in_no_branch_mode() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head, vec!["feat.rs".to_string()]).await;
 
@@ -844,7 +846,7 @@ async fn crash_recovery_aborts_stale_merge_before_reentry() {
     git(&repo, &["commit", "-q", "-m", "integ-side change", "--no-gpg-sign"]);
 
     // Bundle branch from the base sha with a DIFFERENT conflict.rs.
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     git(&repo, &["checkout", "-q", "-b", &branch, &sha]);
     std::fs::write(repo.join("conflict.rs"), "fn bundle_side() {}\n").unwrap();
     git(&repo, &["add", "-A"]);
@@ -917,7 +919,7 @@ async fn validation_failure_after_adopt_is_non_terminal_and_preserves_merge() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
 
     // Simulate the prior call: merge already landed on the integration branch.
@@ -995,7 +997,7 @@ async fn merge_commit_dates_and_identity_are_pinned_for_determinism() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head, vec!["feat.rs".to_string()]).await;
 
@@ -1046,7 +1048,7 @@ async fn merged_bundle_branch_is_deleted_after_tick() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
     // Branch exists before integration.
     let before = StdCommand::new("git")
@@ -1088,8 +1090,8 @@ async fn multi_bundle_partial_crash_reentry_finishes_remaining_merged() {
     store.works().create(work1.clone()).await.unwrap();
     store.works().create(work2.clone()).await.unwrap();
 
-    let branch1 = format!("loopr/wk-{}", work1.id);
-    let branch2 = format!("loopr/wk-{}", work2.id);
+    let branch1 = format!("loopr/wk-{}-1", work1.id);
+    let branch2 = format!("loopr/wk-{}-1", work2.id);
     let head1 = create_bundle_branch(&repo, &plan, &branch1, "feat1.rs", "fn one() {}\n");
     let head2 = create_bundle_branch(&repo, &plan, &branch2, "feat2.rs", "fn two() {}\n");
 
@@ -1194,7 +1196,7 @@ async fn validation_failure_rolls_back_and_marks_bundle_integration_failed() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feature.rs", "pub fn f() {}\n");
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head, vec!["feature.rs".to_string()]).await;
 

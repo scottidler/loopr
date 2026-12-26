@@ -13,10 +13,8 @@ use std::sync::RwLock as StdRwLock;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, RwLock, Semaphore, broadcast};
 use tokio::task::{AbortHandle, JoinSet};
-use tools::env::scrubbed;
 use tracing::{debug, error, info, instrument, warn};
 use uuid::Uuid;
 
@@ -43,7 +41,7 @@ use store::Store;
 use telemetry::digest::process::ProcessSnapshot;
 use telemetry::{ProcessId, SessionId, Trace};
 use tools::{BashDenylist, LaneRouter, SandboxMode, ToolContext};
-use worktree::{AttemptCleanupPolicy, Worktree};
+use worktree::AttemptCleanupPolicy;
 
 use crate::daemon::runner::Runners;
 
@@ -582,7 +580,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// inputs to `run_implementer` are assembled from this context:
     /// LLM client, tool registry, Store as BundleSink, context builder,
     /// and config. The worktree is sandboxed at
-    /// `<target>/.loopr/worktrees/<work-id>-<seq>/`.
+    /// `<target>/.loopr/worktrees/<work-id>-<attempt>/`.
     ///
     /// Sync git and worktree ops run inside `tokio::task::spawn_blocking`
     /// per vision.md:134 so they don't starve the tokio reactor.
@@ -674,21 +672,9 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         }
 
         // From here on every way out leaves the stage's two trace lines.
-        let mut stage = StageRun::new(self.unnumbered_implementer_call(&work), "implement");
+        let mut stage = StageRun::new(self.implementer_call(&work), "implement");
         stage.input("work", &work);
 
-        let sha = match rev_parse_head(&self.target).await {
-            Ok(sha) => sha,
-            Err(e) => {
-                error!(error = %e, "sha lookup failed; Work remains InProgress");
-                stage.fail(format!("sha lookup failed: {e}"));
-                return;
-            }
-        };
-
-        stage.input("base_commit", &sha);
-
-        let worktree_root = self.target.join(".loopr").join("worktrees");
         let persist_base = match telemetry::session_run_dir(&self.session_id, &self.target_slug, &self.process_id) {
             Ok(run_dir) => run_dir.join("work").join(work.id.as_ref()),
             Err(e) => {
@@ -699,35 +685,18 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         };
         let _ = std::fs::create_dir_all(&persist_base);
 
-        let target = self.target.clone();
-        let root = worktree_root.clone();
-        let wid = work.id.clone();
-        let base = sha.clone();
-        let worktree = match tokio::task::spawn_blocking(move || Worktree::create(&target, &root, wid, &base)).await {
-            Ok(Ok(wt)) => wt,
-            Ok(Err(e)) => {
-                error!(error = %e, "Worktree::create failed");
-                stage.fail(format!("the worktree could not be created: {e}"));
-                let _ = transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    false,
-                    &self.snapshot,
-                )
-                .await;
-                self.wake_director(&work.parent_id).await;
-                return;
-            }
-            Err(e) => {
-                error!(error = %e, "spawn_blocking join error on Worktree::create");
-                stage.fail(format!("creating the worktree broke off: {e}"));
+        let worktree = match self.start_attempt(&work).await {
+            Ok(worktree) => worktree,
+            Err(reason) => {
+                error!(%reason, "the attempt could not start; marking Work Blocked");
+                stage.fail(&reason);
+                self.block_work(&mut work, FailureReason::Other(reason.clone()), reason)
+                    .await;
                 return;
             }
         };
 
-        stage.context = self.implementer_call(&work, &worktree);
+        stage.input("base_commit", &worktree.sha());
         stage.input("branch", worktree.branch());
 
         // A retry learns why the last attempts did not pass, and gets the newest
@@ -760,18 +729,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             Err(reason) => {
                 error!(%reason, "retry cannot start; marking Work Blocked");
                 stage.fail(&reason);
-                work.failure_reason = Some(FailureReason::Other(reason.clone()));
-                work.blocked_reason = Some(reason);
-                let _ = transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    false,
-                    &self.snapshot,
-                )
-                .await;
-                self.wake_director(&work.parent_id).await;
+                self.block_work(&mut work, FailureReason::Other(reason.clone()), reason)
+                    .await;
                 return;
             }
         };
@@ -842,17 +801,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 let msg = panic_message(&*panic);
                 error!(panic = %msg, "implementer panicked; marking Work Blocked (FailureReason::Panic)");
                 work.session_failure_count = work.session_failure_count.saturating_add(1);
-                work.failure_reason = Some(FailureReason::Panic);
-                work.blocked_reason = Some(format!("implementer panicked: {msg}"));
-                let _ = transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    false,
-                    &self.snapshot,
-                )
-                .await;
+                self.fail_attempt(&mut work, FailureReason::Panic, format!("implementer panicked: {msg}"))
+                    .await;
             }
             Ok(Ok(bundle)) => {
                 // Phase 6: the canonical "implementer produced bundle" event
@@ -903,33 +853,15 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             Ok(Err(ImplementerError::EscalationNeeded(reason))) => {
                 warn!(%reason, "implementer escalated; marking Work Blocked");
                 work.session_failure_count = work.session_failure_count.saturating_add(1);
-                work.failure_reason = Some(FailureReason::Other(reason.clone()));
-                work.blocked_reason = Some(reason);
-                let _ = transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    false,
-                    &self.snapshot,
-                )
-                .await;
+                self.fail_attempt(&mut work, FailureReason::Other(reason.clone()), reason)
+                    .await;
             }
             Ok(Err(other)) => {
                 let detail = other.to_string();
                 error!(error = %detail, "implementer error; marking Work Blocked");
                 work.session_failure_count = work.session_failure_count.saturating_add(1);
-                work.failure_reason = Some(FailureReason::Other(detail.clone()));
-                work.blocked_reason = Some(detail);
-                let _ = transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    false,
-                    &self.snapshot,
-                )
-                .await;
+                self.fail_attempt(&mut work, FailureReason::Other(detail.clone()), detail)
+                    .await;
             }
         }
 
@@ -992,7 +924,21 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             return;
         }
 
-        // Step 1: triage Proposed -> Triaged. OCC-aware; a second triage
+        // Step 1: load Work. A Bundle that is not from its current attempt is
+        // refused before anything is written, because step 3 would pull a
+        // running newer attempt into `InReview`.
+        let mut work = match self.store.works().get(&bundle.work_id).await {
+            Ok(w) => w,
+            Err(e) => {
+                error!(error = %e, "work lookup failed during review; skipping");
+                return;
+            }
+        };
+        if !worktree::is_current_attempt(&work, &bundle) {
+            return self.refuse_bundle(&bundle.id).await;
+        }
+
+        // Step 2: triage Proposed -> Triaged. OCC-aware; a second triage
         // of the same Bundle (reconcile + Implementer hand-off racing)
         // returns Stale and we exit cleanly. Routed through
         // `transition_and_persist_bundle` (docs/design/2026-07-12-
@@ -1013,15 +959,6 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             }
             return;
         }
-
-        // Step 2: load Work.
-        let mut work = match self.store.works().get(&bundle.work_id).await {
-            Ok(w) => w,
-            Err(e) => {
-                error!(error = %e, "work lookup failed during review; skipping");
-                return;
-            }
-        };
 
         // Step 3: Work state repair BEFORE run_reviewer. If reconcile
         // spawned us against a Bundle whose Implementer crashed before
@@ -1046,40 +983,6 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                     error!(error = %e, work_status = ?work.status, "InProgress -> InReview repair failed");
                     return;
                 }
-            }
-            WorkStatus::Blocked => {
-                // Bullet 15: the Work went Blocked (a prior bundle's
-                // rejection, or a dep terminalized it). A Triaged Bundle
-                // whose Work is Blocked would be re-driven by every
-                // recovery sweep forever — the reviewer exits here, so the
-                // Bundle never reaches a terminal state. Supersede it
-                // (Triaged -> Superseded by Reactor) so the sweep stops.
-                warn!("Work is Blocked at reviewer entry; superseding Bundle to stop recovery re-drive");
-                bundle.failure_reason = Some(FailureReason::Other("work blocked; bundle superseded".to_string()));
-                // Routed through `transition_and_persist_bundle` (same helper
-                // as the triage step) so this hand-rolled site can no longer
-                // discard the floored `updated_at` (docs/design/2026-07-12-
-                // reviewer-occ-stale-race.md). Benign here — this arm returns
-                // immediately — but converted for hygiene: no raw
-                // `.bundles().update` sequence survives in the daemon.
-                if let Err(e) = transition_and_persist_bundle(
-                    &*self.summary_fanout,
-                    &mut bundle,
-                    BundleStatus::Superseded,
-                    Role::Reactor,
-                )
-                .await
-                {
-                    match e {
-                        BundleTransitionError::Fsm(_) => {
-                            error!(error = %e, "Bundle -> Superseded rejected by FSM; skipping");
-                        }
-                        BundleTransitionError::Stale { .. } | BundleTransitionError::Persist(_) => {
-                            warn!(error = %e, "Bundle supersede OCC update failed (another task beat us?); skipping");
-                        }
-                    }
-                }
-                return;
             }
             other => {
                 warn!(?other, "unexpected Work status at reviewer entry; skipping");
@@ -1129,9 +1032,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 // Panic posture: `catch_unwind` so a panic inside `run_reviewer`
                 // records `FailureReason::Panic`, Blocks the Work, and wakes the
                 // Director instead of silently killing this reviewer task (the
-                // JoinSet would otherwise swallow it). The Bundle stays Triaged
-                // and is superseded by the next recovery sweep's Work-Blocked
-                // entry guard.
+                // JoinSet would otherwise swallow it). The Bundle is
+                // superseded with the end of the attempt.
                 std::panic::AssertUnwindSafe(CallContext::scope(
                     stage.context.clone(),
                     run_reviewer(&bundle, &work, &deps),
@@ -1145,18 +1047,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             Err(panic) => {
                 let msg = panic_message(&*panic);
                 error!(panic = %msg, "reviewer panicked; marking Work Blocked (FailureReason::Panic)");
-                work.failure_reason = Some(FailureReason::Panic);
-                work.blocked_reason = Some(format!("reviewer panicked: {msg}"));
-                let _ = transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    true,
-                    &self.snapshot,
-                )
-                .await;
-                self.wake_director(&work.parent_id).await;
+                self.fail_attempt(&mut work, FailureReason::Panic, format!("reviewer panicked: {msg}"))
+                    .await;
                 return;
             }
             Ok(Ok(v)) => v,
@@ -1171,34 +1063,18 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                     %detail,
                     "reviewer: check environment failure; Work -> Blocked (no LLM turn, no ChangeRequested)"
                 );
-                work.failure_reason = Some(FailureReason::Other(format!("check environment failure: {command}")));
-                work.blocked_reason = Some(format!(
-                    "configured check `{command}` gave no verdict (environment): {detail}"
-                ));
-                let _ = transition_and_persist_work(
-                    &*self.summary_fanout,
+                self.fail_attempt(
                     &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    true,
-                    &self.snapshot,
+                    FailureReason::Other(format!("check environment failure: {command}")),
+                    format!("configured check `{command}` gave no verdict (environment): {detail}"),
                 )
                 .await;
-                self.wake_director(&work.parent_id).await;
                 return;
             }
             Ok(Err(ReviewerError::EscalationNeeded(reason))) => {
                 warn!(%reason, "reviewer escalated; marking Work Blocked");
-                let _ = transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    true,
-                    &self.snapshot,
-                )
-                .await;
-                self.wake_director(&work.parent_id).await;
+                self.fail_attempt(&mut work, FailureReason::Other(reason.clone()), reason)
+                    .await;
                 return;
             }
             // F6: an OCC Stale on the reviewer's `Triaged -> Reviewed/Rejected`
@@ -1218,18 +1094,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             Ok(Err(other)) => {
                 let detail = other.to_string();
                 error!(error = %detail, "reviewer error; marking Work Blocked");
-                work.failure_reason = Some(FailureReason::Other(detail.clone()));
-                work.blocked_reason = Some(detail);
-                let _ = transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    true,
-                    &self.snapshot,
-                )
-                .await;
-                self.wake_director(&work.parent_id).await;
+                self.fail_attempt(&mut work, FailureReason::Other(detail.clone()), detail)
+                    .await;
                 return;
             }
         };
@@ -1252,27 +1118,15 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             }
             Verdict::ChangeRequested { summary, reasons } => {
                 warn!(summary = %summary, reason_count = reasons.len(), "reviewer requested changes; Work -> Blocked");
-                let _ = transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    true,
-                    &self.snapshot,
-                )
-                .await;
+                let detail = agents::render_issue_summary(&summary, &reasons);
+                self.fail_attempt(&mut work, FailureReason::ReviewerRejection, detail)
+                    .await;
             }
             Verdict::Reject { reason } => {
                 warn!(reason = %reason, "reviewer rejected bundle; Work -> Blocked");
-                let _ = transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    true,
-                    &self.snapshot,
-                )
-                .await;
+                let detail = format!("Rejected: {reason}");
+                self.fail_attempt(&mut work, FailureReason::ReviewerRejection, detail)
+                    .await;
             }
         }
         // Phase A: the verdict just moved the Bundle to Reviewed (Accept) or
@@ -1314,25 +1168,6 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     }
 }
 
-/// Resolve the current HEAD commit of the target repo. Async via
-/// `tokio::process::Command` so git subprocess spawning doesn't
-/// block the tokio reactor.
-async fn rev_parse_head(target: &std::path::Path) -> Result<String, std::io::Error> {
-    let output = scrubbed(Command::new("git"))
-        .arg("-C")
-        .arg(target)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .await?;
-    if !output.status.success() {
-        return Err(std::io::Error::other(format!(
-            "git rev-parse HEAD failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
 // The FSM-transition-and-persist helpers (~415 lines) and the sibling-Work
 // reaction helpers (~140 lines) live in `transition.rs` / `siblings.rs` next
 // door so this file stays under the per-file line limit (same pattern as
@@ -1371,6 +1206,8 @@ mod integration;
 // and `spawner.rs` (its module siblings) can call it via `super::`.
 mod reap;
 pub(crate) use reap::reap_terminal_work_worktree;
+
+mod attempt;
 
 mod retry;
 use retry::unfinished_attempt;

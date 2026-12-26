@@ -361,7 +361,7 @@ struct AttemptStart {
 }
 
 /// Records the first implementer call of each attempt before it is answered. With `advance_base` it
-/// commits `sibling.txt` to the target during attempt 1, so attempt 2 gets an
+/// commits `sibling.txt` to the Plan's branch during attempt 1, so attempt 2 gets an
 /// advanced base.
 #[derive(Clone)]
 struct RetryProbeLlm {
@@ -433,9 +433,15 @@ impl LlmClient for RetryProbeLlm {
             if self.advance_base && first_attempt {
                 // `<target>/.loopr/worktrees/<attempt>`
                 let target = path.ancestors().nth(3).expect("target of a worktree");
+                let plan_branch = git(
+                    target,
+                    &["branch", "--list", "--format=%(refname:short)", "loopr/plan-*"],
+                );
+                git(target, &["checkout", "-q", &plan_branch]);
                 std::fs::write(target.join("sibling.txt"), "sibling\n").unwrap();
                 git(target, &["add", "sibling.txt"]);
                 git(target, &["commit", "-q", "-m", "sibling"]);
+                git(target, &["checkout", "-q", "main"]);
             }
         }
         self.inner.converse(system, messages, tools, model).await

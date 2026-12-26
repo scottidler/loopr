@@ -24,7 +24,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
 
-use domain::{AcceptanceCriteria, Bundle, BundleStatus, Plan, Role, TargetKind, Work};
+use domain::{AcceptanceCriteria, Bundle, BundleStatus, Plan, Role, TargetKind, Work, WorkStatus};
 use integrator::{IntegratorConfig, IntegratorDeps, integrate};
 use store::Store;
 
@@ -187,10 +187,12 @@ async fn integrator_happy_path_phases_visible() {
     let store = Store::open(&repo).await.unwrap();
     store.plans().create(plan.clone()).await.unwrap();
     let mut work = Work::new(plan.id.clone(), "ship feature X".to_string());
+    work.attempt_count = 1;
+    work.status = WorkStatus::InReview;
     work.acceptance_criteria = AcceptanceCriteria::from_texts(vec!["X works".to_string()]);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feat.rs", "fn feat() {}\n");
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head, vec!["feat.rs".to_string()]).await;
 

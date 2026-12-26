@@ -24,7 +24,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agents::WorkSpawner;
-use domain::{Bundle, BundleId, BundleStatus, CheckRun, Plan, PlanId, Review, Role, TargetKind, Verdict, Work, WorkId};
+use domain::{
+    Bundle, BundleId, BundleStatus, CheckRun, Plan, PlanId, Review, Role, TargetKind, Verdict, Work, WorkId, WorkStatus,
+};
 use llm::ScriptedLlm;
 use loopr::config::Config;
 use loopr::daemon::build_context;
@@ -96,11 +98,13 @@ async fn seed_reviewed_bundle(ctx: &Arc<DaemonContext<ScriptedLlm>>) -> BundleId
     let plan_id: PlanId = plan.id.clone();
     ctx.store.plans().create(plan).await.unwrap();
 
-    let work = Work::new(plan_id, "accept-gate-work".to_string());
+    let mut work = Work::new(plan_id, "accept-gate-work".to_string());
+    (work.status, work.attempt_count) = (WorkStatus::InReview, 1);
     let work_id: WorkId = work.id.clone();
     ctx.store.works().create(work).await.unwrap();
 
-    let mut bundle = Bundle::new(work_id, "accept-gate-branch".to_string(), Vec::new());
+    let branch = format!("loopr/wk-{work_id}-1");
+    let mut bundle = Bundle::new(work_id, branch, Vec::new());
     let bundle_id = bundle.id.clone();
     ctx.store.bundles().create(bundle.clone()).await.unwrap();
 

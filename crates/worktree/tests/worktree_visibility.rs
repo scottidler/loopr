@@ -140,23 +140,19 @@ fn worktree_create_visible() {
 
     {
         let _guard = telemetry::init_for_test(log_dir.path(), "debug").expect("init_for_test");
-        let _wt = Worktree::create(&repo, &worktree_root, work_id.clone(), &sha).expect("create ok");
+        let _wt = Worktree::create(&repo, &worktree_root, work_id.clone(), 1, &sha).expect("create ok");
     }
 
     let events = read_events(log_dir.path());
     // The outer worktree.create span must surface its open-time scope
-    // fields; the post-allocation `seq` and `branch` are recorded after
-    // the seq-loop succeeds.
+    // fields; `branch` is recorded after
+    // the creation.
     assert_event(
         &events,
         "worktree.create",
-        &["work_id", "repo_path", "worktree_root", "base_sha", "seq", "branch"],
+        &["work_id", "repo_path", "worktree_root", "base_sha", "attempt", "branch"],
     );
-    // The inner ops.try_create_at_seq + ops.prune spans must also be
+    // The inner ops.try_create + ops.prune spans must also be
     // grep-able now that they emit inline events.
-    assert_event(
-        &events,
-        "worktree.ops.try_create_at_seq",
-        &["work_id", "seq", "base_sha"],
-    );
+    assert_event(&events, "worktree.ops.try_create", &["work_id", "attempt", "base_sha"]);
 }

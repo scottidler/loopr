@@ -79,7 +79,7 @@ async fn reconcile_cleans_terminal_done_worktree_and_deletes_branch() {
     let wt_root = repo.join(".loopr").join("worktrees");
 
     // Create a worktree, persist a Work in `Done` state with the same id.
-    let wt = worktree::Worktree::create(&repo, &wt_root, domain::WorkId::new(), &sha).unwrap();
+    let wt = worktree::Worktree::create(&repo, &wt_root, domain::WorkId::new(), 1, &sha).unwrap();
     let work_id = wt.work_id().clone();
     let branch = wt.branch().to_string();
     let path = wt.path().to_path_buf();
@@ -130,7 +130,7 @@ async fn reconcile_deletes_branch_for_abandoned_not_only_done() {
     let sha = resolve_head(&repo);
     let wt_root = repo.join(".loopr").join("worktrees");
 
-    let wt = worktree::Worktree::create(&repo, &wt_root, domain::WorkId::new(), &sha).unwrap();
+    let wt = worktree::Worktree::create(&repo, &wt_root, domain::WorkId::new(), 1, &sha).unwrap();
     let work_id = wt.work_id().clone();
     let branch = wt.branch().to_string();
     let path = wt.path().to_path_buf();
@@ -167,7 +167,7 @@ async fn reconcile_carries_forward_non_terminal_worktree() {
     let sha = resolve_head(&repo);
     let wt_root = repo.join(".loopr").join("worktrees");
 
-    let wt = worktree::Worktree::create(&repo, &wt_root, domain::WorkId::new(), &sha).unwrap();
+    let wt = worktree::Worktree::create(&repo, &wt_root, domain::WorkId::new(), 1, &sha).unwrap();
     let work_id = wt.work_id().clone();
     let path = wt.path().to_path_buf();
     std::mem::forget(wt);
@@ -191,7 +191,7 @@ async fn reconcile_logs_orphan_when_store_has_no_work_record() {
     let sha = resolve_head(&repo);
     let wt_root = repo.join(".loopr").join("worktrees");
 
-    let wt = worktree::Worktree::create(&repo, &wt_root, domain::WorkId::new(), &sha).unwrap();
+    let wt = worktree::Worktree::create(&repo, &wt_root, domain::WorkId::new(), 1, &sha).unwrap();
     let path = wt.path().to_path_buf();
     std::mem::forget(wt);
 

@@ -63,7 +63,7 @@ fn branch_exists(repo: &Path, branch: &str) -> bool {
 fn create_leaked_worktree(repo: &Path) -> (domain::WorkId, std::path::PathBuf, String) {
     let sha = resolve_head(repo);
     let wt_root = repo.join(".loopr").join("worktrees");
-    let wt = Worktree::create(repo, &wt_root, domain::WorkId::new(), &sha).unwrap();
+    let wt = Worktree::create(repo, &wt_root, domain::WorkId::new(), 1, &sha).unwrap();
     let work_id = wt.work_id().clone();
     let path = wt.path().to_path_buf();
     let branch = wt.branch().to_string();
@@ -196,13 +196,13 @@ async fn reap_sweeps_every_seq_for_the_same_work_id() {
     let work_id = domain::WorkId::new();
 
     // Attempt 1 (seq 1): failed, orphaned worktree left on disk.
-    let wt1 = Worktree::create(&repo, &wt_root, work_id.clone(), &sha).unwrap();
+    let wt1 = Worktree::create(&repo, &wt_root, work_id.clone(), 1, &sha).unwrap();
     let path1 = wt1.path().to_path_buf();
     let branch1 = wt1.branch().to_string();
     std::mem::forget(wt1);
 
     // Attempt 2 (seq 2): the retry's worktree, also left warm.
-    let wt2 = Worktree::create(&repo, &wt_root, work_id.clone(), &sha).unwrap();
+    let wt2 = Worktree::create(&repo, &wt_root, work_id.clone(), 2, &sha).unwrap();
     let path2 = wt2.path().to_path_buf();
     let branch2 = wt2.branch().to_string();
     std::mem::forget(wt2);

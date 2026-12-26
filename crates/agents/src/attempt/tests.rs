@@ -122,7 +122,7 @@ impl Rig {
         let base = git(&repo, &["rev-parse", "HEAD"]);
         let mut work = Work::new(PlanId::new(), "w".to_string());
         work.files = scope.iter().map(|s| s.to_string()).collect();
-        let worktree = Worktree::create(&repo, &dir.path().join("wts"), work.id.clone(), &base).unwrap();
+        let worktree = Worktree::create(&repo, &dir.path().join("wts"), work.id.clone(), 1, &base).unwrap();
         Self {
             dir,
             work,
@@ -142,7 +142,7 @@ impl Rig {
         let _ = std::fs::remove_file(&trace);
         let context = CallContext {
             work_id: Some(self.work.id.to_string()),
-            attempt: Some(self.worktree.seq()),
+            attempt: Some(self.worktree.attempt()),
             trace: Some(Arc::new(Trace::new(&trace))),
             ..CallContext::default()
         };

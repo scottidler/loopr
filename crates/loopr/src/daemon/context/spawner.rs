@@ -106,6 +106,14 @@ where
                         return;
                     }
                 }
+                match ctx.store.works().get(&bundle.work_id).await {
+                    Ok(work) if worktree::is_current_attempt(&work, &bundle) => {}
+                    Ok(_) => return ctx.refuse_bundle(&bundle_id).await,
+                    Err(e) => {
+                        warn!(error = %e, bundle_id = %bundle_id, "accept_bundle: work lookup failed; refusing accept");
+                        return;
+                    }
+                }
                 // Phase 11 deterministic accept gate (panel must-fix #1). The
                 // prompt is not the gate; THIS is. `Reviewed -> Accepted` is
                 // refused unless the persisted latest Review for the Bundle is
@@ -412,8 +420,8 @@ where
         });
     }
 
-    /// Re-spawn an Integrator task for a Bundle stuck at `Accepted` with
-    /// no live Integrator. Distinct from `accept_bundle`'s already-Accepted
+    /// Re-spawn an Integrator task for a Bundle stuck at `Accepted` or
+    /// `Integrating` with no live Integrator. Distinct from `accept_bundle`'s already-Accepted
     /// no-op branch (which by design does NOT spawn Integrator) so the
     /// reconcile sweep has a deterministic recovery path for the
     /// Accepted-no-Integrator case.
@@ -445,14 +453,12 @@ where
                         return;
                     }
                 };
-                // Accepted-only: spawning on Reviewed would skip the FSM
-                // transition; spawning on Integrating means an Integrator
-                // is already in flight.
-                if bundle.status != BundleStatus::Accepted {
+                // Spawning on Reviewed would skip the FSM transition.
+                if !matches!(bundle.status, BundleStatus::Accepted | BundleStatus::Integrating) {
                     debug!(
                         bundle_id = %bundle_id,
                         status = ?bundle.status,
-                        "spawn_integrator: bundle not in Accepted state; skipping"
+                        "spawn_integrator: bundle not Accepted or Integrating; skipping"
                     );
                     return;
                 }
@@ -460,6 +466,22 @@ where
                 let mut its = ctx.integrator_tasks.lock().await;
                 its.spawn(integrator_ctx.spawn_integrator_for_bundle(bundle));
             });
+        });
+    }
+
+    /// Finish what a crash left between the end of a Bundle and the write of its
+    /// Work. The impl reads both again.
+    fn repair_work_in_review(&self, work_id: WorkId) {
+        let ctx = Arc::clone(&self.0);
+        // Shim: see `accept_bundle` above for the bridging rationale.
+        tokio::spawn(async move {
+            let mut tasks = ctx.work_spawner_tasks.lock().await;
+            // Under the lock: this pool may be drained already.
+            if ctx.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let repairing = Arc::clone(&ctx);
+            tasks.spawn(async move { repairing.repair_work_in_review(&work_id).await });
         });
     }
 
@@ -558,15 +580,10 @@ where
                     reason = %reason,
                     "recover_in_progress_work: applying Reactor-role InProgress -> Ready override"
                 );
-                if let Err(e) = transition_and_persist_work(
-                    &*ctx.summary_fanout,
-                    &mut work,
-                    WorkStatus::Ready,
-                    Role::Reactor,
-                    true, // override
-                    &ctx.snapshot,
-                )
-                .await
+                // The Implementer can have saved a Bundle before it went away.
+                if let Err(e) = ctx
+                    .end_attempt(&mut work, &reason, WorkStatus::Ready, Role::Reactor)
+                    .await
                 {
                     warn!(error = %e, work_id = %work_id, "recover_in_progress_work: persist failed");
                 }

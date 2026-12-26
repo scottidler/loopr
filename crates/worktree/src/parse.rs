@@ -5,7 +5,7 @@
 //! user-created worktrees never show up in reconcile. Detached-HEAD
 //! entries are dropped (ours always carry a `loopr/wk-*` branch).
 //!
-//! `branch` is a strict parser for `loopr/wk-<work-id>-<seq>`. We split on
+//! `branch` is a strict parser for `loopr/wk-<work-id>-<attempt>`. We split on
 //! the **last** `-` so work_ids that contain `-` (e.g. `wk-abc12`) are
 //! handled correctly. Anything that doesn't match the full shape returns
 //! `None`; callers treat that as "not ours" and skip without mutating.
@@ -60,23 +60,28 @@ fn flush(result: &mut Vec<WorktreeInfo>, path: Option<PathBuf>, branch: String, 
     result.push(WorktreeInfo { path, branch, head });
 }
 
-/// Parse `loopr/wk-<work-id>-<seq>` → `(WorkId, seq)`. Returns `None` on
-/// any shape deviation (missing prefix, missing seq, non-numeric seq, zero
-/// seq, empty work-id). Split on the last `-` so work_ids containing `-`
+/// The branch of one attempt. [`branch`] reads it back.
+pub(crate) fn attempt_branch(work_id: &WorkId, attempt: u32) -> String {
+    format!("{BRANCH_PREFIX}{work_id}-{attempt}")
+}
+
+/// Parse `loopr/wk-<work-id>-<attempt>` → `(WorkId, attempt)`. Returns `None` on
+/// any shape deviation (missing prefix, missing or non-numeric attempt, zero,
+/// empty work-id). Split on the last `-` so work_ids containing `-`
 /// work correctly.
 pub(crate) fn branch(b: &str) -> Option<(WorkId, u32)> {
     let rest = b.strip_prefix(BRANCH_PREFIX)?;
     let split = rest.rsplit_once('-')?;
-    let (work_id_str, seq_str) = split;
+    let (work_id_str, attempt_str) = split;
     if work_id_str.is_empty() {
         return None;
     }
-    let seq: u32 = seq_str.parse().ok()?;
-    if seq == 0 {
+    let attempt: u32 = attempt_str.parse().ok()?;
+    if attempt == 0 {
         return None;
     }
     let work_id = WorkId::from_str(work_id_str).ok()?;
-    Some((work_id, seq))
+    Some((work_id, attempt))
 }
 
 #[cfg(test)]

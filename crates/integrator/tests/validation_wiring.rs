@@ -14,7 +14,7 @@ use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
 
-use domain::{AcceptanceCriteria, Bundle, BundleStatus, Plan, Role, TargetKind, Work};
+use domain::{AcceptanceCriteria, Bundle, BundleStatus, Plan, Role, TargetKind, Work, WorkStatus};
 use integrator::{IntegrationError, IntegratorConfig, IntegratorDeps, integrate};
 use store::Store;
 
@@ -67,6 +67,8 @@ async fn setup(plan: &Plan) -> (TempDir, Store, PathBuf) {
 
 fn sample_work(plan: &Plan) -> Work {
     let mut w = Work::new(plan.id.clone(), "implement feature".to_string());
+    w.attempt_count = 1;
+    w.status = WorkStatus::InReview;
     w.acceptance_criteria = AcceptanceCriteria::from_texts(vec!["feature works".to_string()]);
     w
 }
@@ -157,7 +159,7 @@ async fn passing_validation_produces_tick_and_merged_bundle() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feature.rs", "pub fn f() {}\n");
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head).await;
 
@@ -197,7 +199,7 @@ async fn failing_validation_resets_branch_and_no_tick_written() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feature.rs", "pub fn f() {}\n");
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head).await;
 
@@ -253,7 +255,7 @@ async fn second_command_failure_rolls_back() {
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
 
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feature.rs", "pub fn f() {}\n");
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head).await;
 
@@ -301,7 +303,7 @@ async fn validation_env_lacks_the_removed_variables_and_keeps_the_others() {
     store.plans().create(plan.clone()).await.unwrap();
     let work = sample_work(&plan);
     store.works().create(work.clone()).await.unwrap();
-    let branch = format!("loopr/wk-{}", work.id);
+    let branch = format!("loopr/wk-{}-1", work.id);
     let head = create_bundle_branch(&repo, &plan, &branch, "feature.rs", "pub fn f() {}\n");
     let bundle = persist_accepted_bundle(&store, &work, &branch, &head).await;
 

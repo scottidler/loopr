@@ -51,6 +51,15 @@ fn plan_serde_rejects_unknown_fields() {
     assert!(result.is_err(), "deny_unknown_fields must reject extra keys");
 }
 
+/// The fields came later, so an older row has none of them.
+#[test]
+fn a_plan_from_before_the_branch_field_loads() {
+    let old = r#"{"id": "pl-k7m2p", "updated_at": 1, "created_at": 1, "goal": "test", "status": "active"}"#;
+    let plan: Plan = serde_json::from_str(old).unwrap();
+    assert_eq!((plan.branch, plan.base_commit), (None, None));
+    assert_eq!(domain::own_plan_branch(&plan.id), "loopr/plan-pl-k7m2p");
+}
+
 #[test]
 fn plan_serde_status_wire_form_lowercase() {
     // Pins #[serde(rename_all = "lowercase")] on PlanStatus.

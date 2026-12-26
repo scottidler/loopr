@@ -550,6 +550,7 @@ struct RecordingSpawner {
     spawn_reviewer_calls: Mutex<Vec<BundleId>>,
     spawn_integrator_calls: Mutex<Vec<BundleId>>,
     recover_in_progress_calls: Mutex<Vec<(WorkId, String)>>,
+    repair_in_review_calls: Mutex<Vec<WorkId>>,
     live_work_ids: Mutex<Vec<WorkId>>,
     live_reviewer_bundle_ids: Mutex<Vec<BundleId>>,
     live_integrator_bundle_ids: Mutex<Vec<BundleId>>,
@@ -581,6 +582,10 @@ impl WorkSpawner for Arc<RecordingSpawner> {
 
     fn recover_in_progress_work(&self, work_id: WorkId, reason: String) {
         self.recover_in_progress_calls.lock().unwrap().push((work_id, reason));
+    }
+
+    fn repair_work_in_review(&self, work_id: WorkId) {
+        self.repair_in_review_calls.lock().unwrap().push(work_id);
     }
 
     fn list_running_work_ids(&self) -> Vec<WorkId> {

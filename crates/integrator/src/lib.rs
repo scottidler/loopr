@@ -12,6 +12,7 @@ mod classify;
 mod config;
 mod error;
 mod git;
+mod landed;
 mod validation;
 
 use std::path::PathBuf;
@@ -20,11 +21,14 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::{debug, info, instrument, warn};
 
-use domain::{Bundle, BundleId, BundleStatus, CheckRun, Plan, Role, TargetKind, Tick, TickId, Work, WorkId};
+use domain::{
+    Bundle, BundleId, BundleStatus, CheckRun, Plan, Role, TargetKind, Tick, TickId, Work, WorkId, own_plan_branch,
+};
 use store::{BundleUpdateSink, CheckRunSink, StoreError};
 
 pub use config::IntegratorConfig;
 pub use error::IntegrationError;
+pub use landed::{Landed, Validation, adopt, branch_of, find_landed, validation_of};
 
 use crate::classify::{ConflictKind, classify_conflict, is_merge_conflict};
 
@@ -229,14 +233,11 @@ where
     span.record("phase", "git_sequence");
     let _git_guard = deps.git_lock.lock().await;
 
-    // Phase C: per-Plan branch is the default; the no-branch override
-    // integrates onto the currently-checked-out branch (loopr never
-    // creates loopr/plan-<id> in that mode, and never merges to main).
-    let integ_branch = if deps.config.integration_branch {
-        format!("loopr/plan-{}", plan.id)
-    } else {
-        git::current_branch(&deps.target, deps.config.git_timeout).await?
-    };
+    // Under the lock, because whoever ends an attempt holds it until the Work
+    // is blocked. While this call waited, that may have happened.
+    refuse_old_attempts(bundles, &deps.works).await?;
+
+    let integ_branch = branch_of(plan, &deps.target, &deps.config).await?;
     span.record("integration_branch", integ_branch.as_str());
     info!(
         phase = "git_sequence",
@@ -268,11 +269,11 @@ where
     // this is the identical "untracked-non-`.loopr` is disposable"
     // assumption, just applied one step earlier so the guard evaluates
     // the cleaned tree instead of tripping on artifacts the same mode
-    // would delete anyway a few phases later. Gated to
-    // `integration_branch == true`: in the no-branch override the target
+    // would delete anyway a few phases later. Gated to the Plan's own
+    // branch: in the no-branch override the target
     // main tree may legitimately hold operator untracked work, so the
     // guard must stay strict there (fail-closed).
-    if deps.config.integration_branch {
+    if integ_branch == own_plan_branch(&plan.id) {
         git::clean_fd(&deps.target, deps.config.git_timeout).await;
     }
 
@@ -394,13 +395,7 @@ where
                 // commit. `find_adopting_merge` confirms the adopted merge's
                 // SECOND parent is exactly this head_commit; on no match it
                 // returns None and we fall through to the normal merge path.
-                let already_merged =
-                    git::is_ancestor(&deps.target, head_commit, "HEAD", deps.config.git_timeout).await?;
-                let adopted = if already_merged {
-                    git::find_adopting_merge(&deps.target, head_commit, deps.config.git_timeout).await?
-                } else {
-                    None
-                };
+                let adopted = landed::merge_of(&deps.target, head_commit, "HEAD", deps.config.git_timeout).await?;
                 if let Some(sha) = adopted {
                     outcomes.push((b.id.clone(), MergeOutcome::AdoptedExisting { sha }));
                     continue;
@@ -589,14 +584,33 @@ where
         head_sha = %sha,
         "integrator: phase begin"
     );
+    let merges = outcomes.iter().map(|(id, o)| (id.clone(), o.sha())).collect();
+    commit(plan, &bundle_states, merges, integ_branch, sha, deps).await
+}
+
+/// Phase 4: write the Tick, then every Bundle as `Merged`, then delete the
+/// branches. `merges` holds each Bundle with the commit that merged it.
+async fn commit<U, W, T>(
+    plan: &Plan,
+    bundles: &[Bundle],
+    merges: Vec<(BundleId, String)>,
+    branch: String,
+    sha: String,
+    deps: &IntegratorDeps<U, W, T>,
+) -> Result<Tick, IntegrationError>
+where
+    U: BundleUpdateSink + CheckRunSink,
+    W: WorkLookup,
+    T: TickSink,
+{
     // Tick first. On `DuplicateTick`, adopt the existing Tick (prior
     // crashed call wrote it) and continue to the Merged transitions.
     let tick = Tick::new(
         plan.id.clone(),
-        outcomes.iter().map(|(id, _)| id.clone()).collect(),
-        integ_branch,
+        merges.iter().map(|(id, _)| id.clone()).collect(),
+        branch,
         sha,
-        outcomes.iter().map(|(_, o)| o.sha()).collect(),
+        merges.iter().map(|(_, sha)| sha.clone()).collect(),
     )?;
     let tick = match deps.ticks.create(tick).await {
         Ok(t) => t,
@@ -625,13 +639,13 @@ where
     };
 
     // Transition every successfully-merged Bundle to Merged.
-    // Sources from `bundle_states` (the post-prologue Bundles), not the
+    // Sources from `bundles` (the post-prologue Bundles), not the
     // input slice, so OCC expected_updated_at matches the on-disk state.
     // Bundles already Merged (a partial-crash re-entry finished them in
     // a prior call) are skipped - re-transitioning Merged->Merged is a
     // redundant write.
-    for (bundle_id, _) in &outcomes {
-        let bundle = bundle_states
+    for (bundle_id, _) in &merges {
+        let bundle = bundles
             .iter()
             .find(|b| &b.id == bundle_id)
             .expect("outcome refers to a Bundle from the input slice");
@@ -647,8 +661,8 @@ where
     // is dead clutter (vision.md: the integrator deletes them post-Tick).
     // Best-effort - a failed delete (e.g. branch still checked out in a
     // lingering worktree) must not fail an otherwise-successful Tick.
-    for (bundle_id, _) in &outcomes {
-        let branch = match bundle_states.iter().find(|b| &b.id == bundle_id) {
+    for (bundle_id, _) in &merges {
+        let branch = match bundles.iter().find(|b| &b.id == bundle_id) {
             Some(b) => b.branch_name.clone(),
             None => continue,
         };
@@ -733,6 +747,29 @@ async fn preflight_plan_consistency<W: WorkLookup>(
         }
     }
     debug!(bundle_count = bundles.len(), "integrator: preflight ok");
+    Ok(())
+}
+
+/// Every Bundle has to be from the current attempt of its Work.
+async fn refuse_old_attempts<W: WorkLookup>(bundles: &[Bundle], works: &W) -> Result<(), IntegrationError> {
+    for bundle in bundles {
+        let work = works
+            .get(&bundle.work_id)
+            .await?
+            .ok_or_else(|| IntegrationError::WorkNotFound {
+                bundle_id: bundle.id.to_string(),
+                work_id: bundle.work_id.to_string(),
+            })?;
+        if !worktree::is_current_attempt(&work, bundle) {
+            return Err(IntegrationError::NotCurrentAttempt {
+                bundle_id: bundle.id.to_string(),
+                branch: bundle.branch_name.clone(),
+                work_id: work.id.to_string(),
+                attempt_count: work.attempt_count,
+                work_status: work.status,
+            });
+        }
+    }
     Ok(())
 }
 

@@ -9,6 +9,7 @@ Records + FSM transition tables. The pure symbol layer of v5. No I/O, no persist
 - `Record` trait impls (the trait itself lives in `taskstore-traits`)
 - `UnfinishedAttempt` on `Work`: why the last attempt without a Bundle ended, and where its changes are
 - `BackgroundItem` on `Plan`: an item of the plan that no Work owns, with its headings, its lead-ins and parent bullets, and the reason. `Plan.background` is `None` when it was not recorded, and an empty list when there is none.
+- `Plan.branch` is the branch that its Works start from and are merged into, and `Plan.base_commit` where that branch was at the start. Both are `None` on a Plan from before them. `own_plan_branch` makes the name of a branch that loopr creates.
 - Stalling a Plan goes through `Plan::stall`, which takes the reason. `transition` would leave `stalled_reason` empty. The reason goes when the Plan is active again.
 - Shared enums: `Status`, `Role`, `Tier`
 - Typed IDs: `PlanId`, `WorkId`, `SessionId`, `BundleId`, etc.

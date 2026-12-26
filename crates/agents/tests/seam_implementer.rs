@@ -83,7 +83,7 @@ async fn full_roundtrip_bundle_persists_in_real_store() {
     // Real worktree via the worktree crate, using the Work's ID.
     let worktree_root = repo_path.parent().unwrap().join("seam-wts");
     std::fs::create_dir_all(&worktree_root).unwrap();
-    let wt = Worktree::create(&repo_path, &worktree_root, work.id.clone(), &sha).unwrap();
+    let wt = Worktree::create(&repo_path, &worktree_root, work.id.clone(), 1, &sha).unwrap();
 
     // Finding 1: propose_bundle rejects a propose with no new commits.
     // RecordedTools is a fake (the echo writes nothing), so seed a dirty

@@ -1,9 +1,10 @@
 //! Handle tests. Phase 3: real-git integration tests that exercise
-//! `Worktree::create`, the seq-retry loop, and Drop cleanup, plus
+//! `Worktree::create`, the number of an attempt, and Drop cleanup, plus
 //! unit-style assertions on the accessors and `consumed` flag.
 
 #![allow(clippy::unwrap_used)]
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -61,7 +62,7 @@ fn accessors_return_stored_fields() {
     );
     assert_eq!(wt.branch(), "loopr/wk-wk-abc12-1");
     assert_eq!(wt.work_id().as_ref(), "wk-abc12");
-    assert_eq!(wt.seq(), 1);
+    assert_eq!(wt.attempt(), 1);
 }
 
 #[test]
@@ -78,16 +79,16 @@ fn drop_with_consumed_is_a_noop() {
 }
 
 #[test]
-fn create_succeeds_at_seq_1_on_fresh_repo() {
+fn create_succeeds_on_fresh_repo() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
     let sha = seed_repo(&repo);
 
     let wt_root = repo.join(".loopr").join("worktrees");
-    let wt = Worktree::create(&repo, &wt_root, wk("wk-abc12"), &sha).unwrap();
+    let wt = Worktree::create(&repo, &wt_root, wk("wk-abc12"), 1, &sha).unwrap();
 
-    assert_eq!(wt.seq(), 1);
+    assert_eq!(wt.attempt(), 1);
     assert_eq!(wt.branch(), "loopr/wk-wk-abc12-1");
     assert_eq!(wt.path(), wt_root.join("wk-abc12-1"));
     assert!(wt.path().exists());
@@ -95,47 +96,26 @@ fn create_succeeds_at_seq_1_on_fresh_repo() {
     wt.cleanup().unwrap();
 }
 
+/// The number is the caller's. A name that is taken fails that attempt and is no
+/// reason to take the next number.
 #[test]
-fn create_allocates_next_seq_when_prior_branch_survives() {
+fn create_uses_the_number_it_is_given_or_fails() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
     let sha = seed_repo(&repo);
     let wt_root = repo.join(".loopr").join("worktrees");
+    let create = |attempt| Worktree::create(&repo, &wt_root, wk("wk-abc12"), attempt, &sha);
 
-    // Create first attempt; cleanup keeps the branch alive.
-    let wt1 = Worktree::create(&repo, &wt_root, wk("wk-abc12"), &sha).unwrap();
-    assert_eq!(wt1.seq(), 1);
-    wt1.cleanup().unwrap();
-    assert!(branch_exists(&repo, "loopr/wk-wk-abc12-1"));
+    let third = create(3).unwrap();
+    assert_eq!((third.attempt(), third.branch()), (3, "loopr/wk-wk-abc12-3"));
+    third.cleanup().unwrap();
+    assert!(branch_exists(&repo, "loopr/wk-wk-abc12-3"), "cleanup keeps the branch");
 
-    // Second attempt: branch-name collision on seq=1 forces seq=2.
-    let wt2 = Worktree::create(&repo, &wt_root, wk("wk-abc12"), &sha).unwrap();
-    assert_eq!(wt2.seq(), 2, "branch collision on seq=1 must bump to seq=2");
-    assert_eq!(wt2.branch(), "loopr/wk-wk-abc12-2");
-    wt2.cleanup().unwrap();
-}
-
-#[test]
-fn two_sequential_creates_without_cleanup_both_coexist() {
-    // Parallel/queued attempt for the same work_id while the first is
-    // still live must allocate to seq=2.
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    std::fs::create_dir(&repo).unwrap();
-    let sha = seed_repo(&repo);
-    let wt_root = repo.join(".loopr").join("worktrees");
-
-    let wt1 = Worktree::create(&repo, &wt_root, wk("wk-abc12"), &sha).unwrap();
-    let wt2 = Worktree::create(&repo, &wt_root, wk("wk-abc12"), &sha).unwrap();
-
-    assert_eq!(wt1.seq(), 1);
-    assert_eq!(wt2.seq(), 2);
-    assert!(wt1.path().exists());
-    assert!(wt2.path().exists());
-
-    wt2.cleanup().unwrap();
-    wt1.cleanup().unwrap();
+    let taken = create(3).err().expect("the branch is taken");
+    assert!(taken.to_string().contains("already exists"), "{taken}");
+    assert!(!branch_exists(&repo, "loopr/wk-wk-abc12-4"));
+    create(4).unwrap().cleanup().unwrap();
 }
 
 #[test]
@@ -149,7 +129,7 @@ fn drop_cleans_worktree_keeps_branch() {
     let path;
     let branch;
     {
-        let wt = Worktree::create(&repo, &wt_root, wk("wk-abc12"), &sha).unwrap();
+        let wt = Worktree::create(&repo, &wt_root, wk("wk-abc12"), 1, &sha).unwrap();
         path = wt.path().to_path_buf();
         branch = wt.branch().to_string();
         // wt drops here
@@ -166,7 +146,7 @@ fn cleanup_removes_worktree_keeps_branch() {
     let sha = seed_repo(&repo);
     let wt_root = repo.join(".loopr").join("worktrees");
 
-    let wt = Worktree::create(&repo, &wt_root, wk("wk-abc12"), &sha).unwrap();
+    let wt = Worktree::create(&repo, &wt_root, wk("wk-abc12"), 1, &sha).unwrap();
     let path = wt.path().to_path_buf();
     let branch = wt.branch().to_string();
 
@@ -184,43 +164,13 @@ fn create_sha_becomes_worktree_head() {
     let sha = seed_repo(&repo);
     let wt_root = repo.join(".loopr").join("worktrees");
 
-    let wt = Worktree::create(&repo, &wt_root, wk("wk-abc12"), &sha).unwrap();
+    let wt = Worktree::create(&repo, &wt_root, wk("wk-abc12"), 1, &sha).unwrap();
 
     let out = ops::git_cmd(wt.path()).args(["rev-parse", "HEAD"]).output().unwrap();
     let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
     assert_eq!(head, sha, "worktree HEAD must match the sha we passed");
 
     wt.cleanup().unwrap();
-}
-
-#[test]
-fn concurrent_creates_for_same_work_id_all_get_distinct_seqs() {
-    // 10 threads race to create worktrees for the same work_id.
-    // Git's internal serialization of `worktree add` + the SeqTaken retry
-    // loop must produce 10 distinct seq values without any error.
-    use std::sync::Arc;
-    use std::thread;
-
-    let tmp = Arc::new(tempfile::tempdir().unwrap());
-    let repo = Arc::new(tmp.path().join("repo"));
-    std::fs::create_dir(repo.as_ref()).unwrap();
-    let sha = Arc::new(seed_repo(&repo));
-    let wt_root = Arc::new(repo.join(".loopr").join("worktrees"));
-
-    const THREADS: u32 = 10;
-    let handles: Vec<_> = (0..THREADS)
-        .map(|_| {
-            let repo = Arc::clone(&repo);
-            let wt_root = Arc::clone(&wt_root);
-            let sha = Arc::clone(&sha);
-            thread::spawn(move || Worktree::create(&repo, &wt_root, wk("wk-seqtest"), &sha).unwrap())
-        })
-        .collect();
-
-    let mut seqs: Vec<u32> = handles.into_iter().map(|h| h.join().unwrap().seq()).collect();
-    seqs.sort_unstable();
-    // All 10 succeed; seqs are contiguous 1..=10 (no gaps, no duplicates).
-    assert_eq!(seqs, (1..=THREADS).collect::<Vec<_>>());
 }
 
 // ---------- carry ----------
@@ -259,6 +209,7 @@ struct CarryRepo {
     tmp: tempfile::TempDir,
     repo: PathBuf,
     base: String,
+    attempts: Cell<u32>,
 }
 
 impl CarryRepo {
@@ -285,12 +236,20 @@ impl CarryRepo {
         write(&repo, "doomed.txt", "doomed\n");
         write(&repo, ".gitignore", ".loopr/\n");
         let base = commit_all(&repo);
-        Self { tmp, repo, base }
+        let attempts = Cell::new(0);
+        Self {
+            tmp,
+            repo,
+            base,
+            attempts,
+        }
     }
 
+    /// The next attempt, on `sha`.
     fn attempt(&self, sha: &str) -> Worktree {
         let root = self.repo.join(".loopr").join("worktrees");
-        Worktree::create(&self.repo, &root, wk("wk-carry"), sha).unwrap()
+        self.attempts.set(self.attempts.get() + 1);
+        Worktree::create(&self.repo, &root, wk("wk-carry"), self.attempts.get(), sha).unwrap()
     }
 
     /// Attempt 1 on `self.base`: `edit` runs in its worktree and is committed.

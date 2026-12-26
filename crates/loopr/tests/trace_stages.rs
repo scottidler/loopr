@@ -302,7 +302,7 @@ async fn saved_work(ctx: &DaemonContext<StageLlm>, status: WorkStatus) -> Work {
     let plan = Plan::new("stages".to_string());
     git(&ctx.target, &["branch", &format!("loopr/plan-{}", plan.id)]);
     let mut work = Work::new(plan.id.clone(), "w".to_string());
-    work.status = status;
+    (work.status, work.attempt_count) = (status, 1);
     ctx.store.plans().create(plan).await.unwrap();
     ctx.store.works().create(work.clone()).await.unwrap();
     work
@@ -499,10 +499,9 @@ async fn trace_stage_ends_when_the_worktree_cannot_be_made() {
     let runs = runs_of(dir.path(), "implement");
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].input["work"], work.id.to_string());
-    assert_eq!(runs[0].input["attempt"], Value::Null);
-    assert!(runs[0].input["data"]["input"]["base_commit"].is_string());
+    assert_eq!(runs[0].input["attempt"], 1);
     assert_eq!(runs[0].outcome(), "error");
-    assert!(runs[0].error().contains("the worktree could not be created"));
+    assert!(runs[0].error().contains("the worktree could not be created on "));
 }
 
 /// The rejected Bundle has nothing to apply, and a hook dirties each new
@@ -570,6 +569,7 @@ async fn trace_stage_has_one_pair_for_each_try_of_the_integrator() {
     let mut bundle = Bundle::new(work.id.clone(), format!("loopr/wk-{}-1", work.id), Vec::new());
     bundle.status = BundleStatus::Accepted;
     ctx.store.bundles().create(bundle.clone()).await.unwrap();
+    // The second try reads it again and finds a Bundle without a commit.
     bundle.updated_at -= 1000;
     let task = tokio::spawn(Arc::clone(&ctx).spawn_integrator_for_bundle(bundle));
     wait_for_run(dir.path(), |run| run.input["data"]["try"] == 2).await;
@@ -578,10 +578,9 @@ async fn trace_stage_has_one_pair_for_each_try_of_the_integrator() {
     let runs = runs_of(dir.path(), "integrate");
     let tries: Vec<_> = runs.iter().map(|r| r.output["data"]["try"].as_u64().unwrap()).collect();
     assert_eq!(tries, [1, 2]);
-    assert!(
-        runs.iter()
-            .all(|r| r.outcome() == "error" && r.error().contains("update failed"))
-    );
+    assert!(runs.iter().all(|r| r.outcome() == "error"));
+    assert!(runs[0].error().contains("update failed"), "{}", runs[0].error());
+    assert!(runs[1].error().contains("has no head_commit"), "{}", runs[1].error());
 }
 
 /// The tool layer passes on 32,000 bytes of a check's output and writes the

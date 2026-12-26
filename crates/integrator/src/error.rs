@@ -2,7 +2,7 @@
 //!
 //! Variants are grouped by pipeline position:
 //! - pre-flight: NoBundles, MultiBundleNotSupported, BundleNotAccepted,
-//!   WorkNotFound, PlanBundleMismatch, IntegrationBranchMissing
+//!   WorkNotFound, PlanBundleMismatch, NotCurrentAttempt, IntegrationBranchMissing
 //! - git sequence: EmptyBranch, ConflictStructural, ConflictRetryable, Git
 //! - commit: Store, Update, Transition
 //! - wrappers: Io
@@ -11,7 +11,7 @@
 //! enqueueing the `Integrating` Bundle (see "Wiring retry contract for
 //! Integrating" in docs/design/2026-04-22-integrator.md).
 
-use domain::BundleStatus;
+use domain::{BundleStatus, WorkStatus};
 use store::{BundleUpdateError, StoreError};
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +33,18 @@ pub enum IntegrationError {
         bundle_id: String,
         work_plan_id: String,
         plan_id: String,
+    },
+
+    #[error(
+        "bundle {bundle_id} ({branch}) is not from the current attempt of work {work_id}, \
+         which is {work_status} on attempt {attempt_count}"
+    )]
+    NotCurrentAttempt {
+        bundle_id: String,
+        branch: String,
+        work_id: String,
+        attempt_count: u32,
+        work_status: WorkStatus,
     },
 
     #[error("integration branch {branch} does not exist")]

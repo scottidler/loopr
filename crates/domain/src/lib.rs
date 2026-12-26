@@ -33,7 +33,7 @@ pub use fsm::{FsmError, FsmErrorKind, TargetKind, Transition};
 pub use graph::{GraphError, WorkGraph};
 pub use id::{BundleId, CheckRunId, NoteId, PlanId, ReviewId, TickId, WorkId, generate_id, now_millis};
 pub use note::OperatorNote;
-pub use plan::{Plan, PlanStatus};
+pub use plan::{PLAN_BRANCH_PREFIX, Plan, PlanStatus, own_plan_branch};
 pub use review::{AcceptDecision, CriterionResult, CriterionStatus, Review, decide_accept, verdict_kind};
 pub use role::Role;
 pub use tick::{Tick, TickError};

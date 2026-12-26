@@ -4,7 +4,7 @@ use tempfile::TempDir;
 
 use domain::PlanId;
 
-use super::ensure_integration_branch;
+use super::{checked_out, ensure_integration_branch};
 
 /// Initialize a git repo at `path` with one commit so HEAD exists.
 fn init_repo_with_commit(path: &std::path::Path) {
@@ -47,7 +47,7 @@ async fn creates_branch_from_head() {
     let branch = format!("loopr/plan-{plan_id}");
 
     assert!(!branch_exists(dir.path(), &branch), "precondition: no branch");
-    ensure_integration_branch(dir.path(), &plan_id)
+    ensure_integration_branch(dir.path(), &plan_id, "HEAD")
         .await
         .expect("create branch");
     assert!(branch_exists(dir.path(), &branch), "branch now exists");
@@ -60,10 +60,10 @@ async fn idempotent_second_call_is_noop() {
     let plan_id = PlanId::new();
     let branch = format!("loopr/plan-{plan_id}");
 
-    ensure_integration_branch(dir.path(), &plan_id)
+    ensure_integration_branch(dir.path(), &plan_id, "HEAD")
         .await
         .expect("first call");
-    ensure_integration_branch(dir.path(), &plan_id)
+    ensure_integration_branch(dir.path(), &plan_id, "HEAD")
         .await
         .expect("second call is Ok");
     assert!(branch_exists(dir.path(), &branch));
@@ -81,13 +81,25 @@ async fn fresh_repo_without_head_returns_err() {
         .expect("git init");
     assert!(out.status.success());
 
-    let plan_id = PlanId::new();
-    let err = ensure_integration_branch(dir.path(), &plan_id)
-        .await
-        .expect_err("unborn HEAD should fail");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("git branch") || msg.contains("HEAD"),
-        "error references git: {msg}"
-    );
+    let err = checked_out(dir.path()).await.expect_err("unborn HEAD should fail");
+    assert!(err.to_string().contains("refs/heads/main"), "{err}");
+}
+
+#[tokio::test]
+async fn checked_out_names_the_branch_and_its_commit() {
+    let dir = TempDir::new().expect("tempdir");
+    init_repo_with_commit(dir.path());
+    let on_main = checked_out(dir.path()).await.expect("read");
+    assert_eq!(on_main.branch.as_deref(), Some("main"));
+    assert_eq!(on_main.commit.len(), 40);
+
+    let detach = SyncCommand::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["checkout", "-q", "--detach"])
+        .status()
+        .expect("git checkout");
+    assert!(detach.success());
+    let detached = checked_out(dir.path()).await.expect("read");
+    assert_eq!((detached.branch, detached.commit), (None, on_main.commit));
 }

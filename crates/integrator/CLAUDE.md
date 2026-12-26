@@ -5,10 +5,12 @@ Deterministic, non-LLM merge-publish. Accepted Bundles into Tick.
 ## In scope
 
 - `fn integrate(bundles: &[Bundle], plan: &Plan, deps: &IntegratorDeps<...>) -> Result<Tick, IntegrationError>`
-- Sequential git merge of bundle branches into the integration branch (`loopr/plan-<plan-id>`)
+- Sequential git merge of bundle branches into the integration branch (`branch_of`: `Plan.branch`, for an older Plan `loopr/plan-<plan-id>` or, without an integration branch, the one that is checked out)
+- Refusing a Bundle that is not from the current attempt of its Work (`NotCurrentAttempt`), under `git_lock`, before anything is written
+- What is left of an integration that did not finish (`landed.rs`): `find_landed` asks git whether the merge is on the branch, `validation_of` reads the stored runs, `adopt` writes the Tick and `Merged`. `loopr` decides which of them to use.
 - Conflict detection and classification (structural vs retryable) using `bundle.paths`
 - Tick record creation, SHA capture, and persistence via `store::TicksStore` (including `DuplicateTick` short-circuit on crash-recovery)
-- Crash-recovery idempotency: Bundles in `Integrating` are a re-entry point; `git merge-base --is-ancestor` distinguishes "merge already landed" from "merge never landed"
+- Crash-recovery idempotency: Bundles in `Integrating` are a re-entry point; `git merge-base --is-ancestor` with the second parent of the merge (`landed::merge_of`) distinguishes "merge already landed" from "merge never landed"
 - Intra-daemon `git_lock` serialization of checkout/merge/rollback against the single working tree
 - This crate's own `Config` struct (`IntegratorConfig`: `git_timeout`, `allow_multi_bundle`)
 

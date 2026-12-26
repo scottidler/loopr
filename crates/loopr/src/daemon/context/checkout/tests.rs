@@ -115,7 +115,7 @@ async fn unrecreatable_checkout_blocks_the_work_without_a_review() {
     let plan = Plan::new("lost checkout".to_string());
     ctx.store.plans().create(plan.clone()).await.unwrap();
     let mut work = Work::new(plan.id.clone(), "w".to_string());
-    work.status = WorkStatus::InReview;
+    (work.status, work.attempt_count) = (WorkStatus::InReview, 1);
     ctx.store.works().create(work.clone()).await.unwrap();
     let id = ctx
         .store
@@ -135,7 +135,7 @@ async fn unrecreatable_checkout_blocks_the_work_without_a_review() {
     assert!(reason.contains("cannot recreate the Bundle's checkout"), "{reason}");
     assert_eq!(
         ctx.store.bundles().get(&id).await.unwrap().status,
-        BundleStatus::Triaged
+        BundleStatus::Superseded
     );
     assert!(ctx.store.reviews().list_by_bundle(&id).await.unwrap().is_empty());
 }

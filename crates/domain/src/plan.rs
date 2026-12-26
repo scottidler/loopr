@@ -15,6 +15,15 @@ use crate::background::BackgroundItem;
 use crate::id::{PlanId, now_millis};
 use crate::{FsmError, Role, Transition};
 
+/// What the name of every Plan's own branch starts with.
+pub const PLAN_BRANCH_PREFIX: &str = "loopr/plan-";
+
+/// The branch that loopr creates for a Plan when `integrator.integration-branch`
+/// is on.
+pub fn own_plan_branch(plan_id: &PlanId) -> String {
+    format!("{PLAN_BRANCH_PREFIX}{plan_id}")
+}
+
 /// Lifecycle state for `Plan`. Copies v4's proven `hierarchy.yml` transition
 /// table (Draft/Pending/Active terminalized to Complete/Superseded/Abandoned).
 ///
@@ -89,6 +98,13 @@ pub struct Plan {
     /// active again.
     #[serde(default)]
     pub stalled_reason: Option<String>,
+    /// The branch that the Works of this Plan start from and are merged into.
+    /// `None` on a Plan from before this field.
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// The commit that `branch` was on when the Plan was created.
+    #[serde(default)]
+    pub base_commit: Option<String>,
 }
 
 impl Plan {
@@ -107,6 +123,8 @@ impl Plan {
             status: PlanStatus::Active,
             background: None,
             stalled_reason: None,
+            branch: None,
+            base_commit: None,
         }
     }
 

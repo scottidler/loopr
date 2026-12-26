@@ -68,7 +68,7 @@ Design doc: [`docs/design/2026-05-09-director-phase-1-followups.md`](../../docs/
 
 Three layers gate `Work.attempt_count` so a Plan's retry budget can't loop indefinitely:
 
-1. **Layer 1 — increment.** `transition_and_persist_work` (`crates/loopr/src/daemon/context.rs`) bumps `Work.attempt_count` by 1 on any successful transition into `WorkStatus::Ready`, before the persist write. 1-based: a Work that has run once has `attempt_count == 1`. Fires for both initial `Pending -> Ready` dispatch and Director-issued `Blocked -> Ready` retries.
+1. **Layer 1 — increment.** `transition_and_persist_work` (`crates/loopr/src/daemon/context/transition.rs`) bumps `Work.attempt_count` by 1 on any successful transition into `WorkStatus::Ready`, before the persist write. 1-based: a Work that has run once has `attempt_count == 1`. Fires for both initial `Pending -> Ready` dispatch and Director-issued `Blocked -> Ready` retries.
 2. **Layer 2 — Director-layer soft cap.** `run_director_inner`'s `OverrideWork { target_status: "Ready" }` arm checks `work.attempt_count >= deps.config.max_work_attempts` (default 3, operator-tunable via `agents.director.max-work-attempts`). On exhaustion, the Director transitions the Plan to `PlanStatus::Stalled` and returns `DirectorError::NeedHelp` without dispatching the override. Persist precedes NeedHelp so a daemon restart's `resume_active_plans` skips the Stalled Plan and the cold-boot loop closes.
 3. **Layer 3 — spawner-layer hard cap.** `MAX_WORK_ATTEMPTS_HARD_CAP = 100` in `transition_and_persist_work` refuses the persist when `attempt_count >= HARD_CAP`. Defense-in-depth backstop behind Layer 2's soft cap; should never fire in well-behaved deployments.
 
@@ -92,9 +92,28 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - `transport/handler.rs:decompose_and_dispatch` is a job of `daemon/runner.rs`. It reads the Plan again after the decomposition. When it is no longer active, nothing is saved. Else the background is saved first and then the Works, because a Plan without Works is decomposed again at start. `save_and_start_works` reads the status again right before the Works are saved, and again before the first one starts.
 - A second decomposition begins without a background: the revival of a Plan without Works empties it, and `decompose_and_dispatch` does so first of all through `forget_background`. When that write fails, the Plan stalls.
 - When only the background cannot be saved, the Plan goes on. The list is in the output of the `decompose` stage in the trace.
-- Three steps stall a Plan, and each leaves a reason through `Plan::stall`: the runner (`try_to_stall`, also for a failed decomposition), the Director, and `plan override --to stalled`. A new one needs `daemon/context/transition.rs:stall_and_persist_plan`.
+- Four steps stall a Plan, and each leaves a reason through `Plan::stall`: the runner (`try_to_stall`, also for a failed decomposition), a merge that landed without a green validation (`attempt.rs:stall_plan`), the Director, and `plan override --to stalled`. A new one needs `daemon/context/transition.rs:stall_and_persist_plan`.
 - The Director writes through `SummaryFanout` as well (`DirectorStore`), so its stall reaches `summary.md` and the event bus.
 - `loopr show <plan-id>` and `summary.md` print both. "Not recorded" is `null` in `show`, and "none" is `[]`.
+
+## An attempt owns its Bundle
+
+`daemon/context/attempt.rs`. `Work.attempt_count` is the only number of an attempt: the branch, the Bundle (through its branch name) and the trace use it.
+
+- **Start.** `start_attempt` makes the worktree on the tip of the Plan's branch (`integrator::branch_of`), never on what the target has checked out. The git lock is held from reading the branch until the worktree exists, and never across a model call. A Work that starts during a validation waits for it.
+- **End.** An attempt that can have a Bundle ends through `fail_attempt` or `end_attempt`, never through a bare transition to `Blocked` or `Ready`. Its open Bundles are settled first and then the Work is written, both under the git lock:
+
+  | The merge | Result |
+  |---|---|
+  | has not landed | `Superseded` |
+  | has landed, validation green | `integrator::adopt`, the Work is done |
+  | has landed, validation red or without a result | the Plan stalls and names the commit; Bundle and Work stay, and a revival validates again |
+  | cannot be told, or a record cannot be read | nothing changes; the next sweep integrates it again |
+
+  Only a Bundle in `Integrating` needs git: the status is written before the merge begins. The validation is read from the `CheckRun`s and not run again.
+- **Old Bundles.** The Reviewer, `accept_bundle` and the integrator refuse a Bundle that is not from the current attempt (`worktree::is_current_attempt`), and `refuse_bundle` settles it, so that no sweep brings it again. One that landed stalls the Plan once.
+- **Repair.** `repair_work_in_review` finishes a Work in `InReview` whose newest Bundle has ended: `Blocked` with the cause from the records, or done. It runs at the start of the daemon before anything is requeued, and in the Director's sweep. It skips a Bundle that a live task works on.
+- **A new Plan** keeps its branch and its base commit (`transport/handler.rs:give_branch`). `plan create` refuses a target that has a `loopr/plan-*` branch checked out, which is where the integrator leaves it.
 
 ## What a retry starts from
 
@@ -123,7 +142,7 @@ The newest Bundle (highest attempt number in `branch_name`):
 - `Worktree::carry` runs in `spawn_blocking`, right after `Worktree::create`. `NotClean` blocks the Work with the reason; any other error starts clean, and the prompt says so.
 - `retry/unfinished.rs:unfinished_attempt` builds the field from `agents::KeptAttempt`, before the match on the result in `spawn_implementer_for_work`, so the transition to `Blocked` saves it. An attempt that changed nothing, or whose edits could not be committed, leaves the older `changes` in place. One that ended equal to the base has nothing to lose, so its undo counts even when the commit failed. The reason names lost edits and files out of scope. It is capped and indented there, once.
 - Nothing clears the field: a Bundle of a later attempt wins by its number.
-- `record_integration_failure` writes the integration error on an `IntegrationFailed` Bundle before the Work goes `Blocked`, so the retry can read it.
+- `record_integration_failure` writes the integration error on an `IntegrationFailed` Bundle before the Work goes `Blocked`, so the retry can read it. A `Superseded` Bundle has its reason from `supersede`.
 - Bundles that cannot be read block the Work: a retry must not pass for a first attempt.
 - Log lines: `info!("retry: newest Bundle read", bundle_id, branch, bundle_status)`, then `info!("retry: planned", source, carry)`.
 
@@ -133,7 +152,7 @@ The newest Bundle (highest attempt number in `branch_name`):
 
 ## Where a review's checks run
 
-`daemon/context/checkout.rs`. With checks configured: the Work's warm implementer worktree, else an ephemeral detached worktree at the Bundle's `head_commit` (its branch for a no-op Bundle). When neither can be had, the result is `ReviewerError::CheckEnvironment` and the Work goes `Blocked` with no Review, never a run against the target repo. With no check configured, nothing is executed and the target is returned.
+`daemon/context/checkout.rs`. With checks configured: the Work's warm implementer worktree, else an ephemeral detached worktree at the Bundle's `head_commit` (its branch for a no-op Bundle). When neither can be had, the result is `ReviewerError::CheckEnvironment`: the Bundle is superseded and the Work goes `Blocked` with no Review, never a run against the target repo. With no check configured, nothing is executed and the target is returned.
 
 ## Operator intervention (Director Phase 2)
 

@@ -18,18 +18,13 @@ use domain::WorkId;
 
 use crate::carry::{self, CarryOutcome};
 use crate::error::WorktreeError;
-use crate::ops::{self, CreateOutcome};
-
-/// Upper bound on the internal seq-retry loop. In practice a Work tops out
-/// well under 10 attempts; 1000 is defensive against a stuck loop consuming
-/// the full machine-side retry budget.
-const MAX_SEQ: u32 = 1000;
+use crate::ops;
 
 pub struct Worktree {
     path: PathBuf,
     branch: String,
     work_id: WorkId,
-    seq: u32,
+    attempt: u32,
     repo_path: PathBuf,
     sha: String,
     carried: Vec<String>,
@@ -49,8 +44,8 @@ impl Worktree {
         &self.work_id
     }
 
-    pub fn seq(&self) -> u32 {
-        self.seq
+    pub fn attempt(&self) -> u32 {
+        self.attempt
     }
 
     /// The commit SHA the worktree was branched from. Preserved for
@@ -67,7 +62,7 @@ impl Worktree {
         name = "worktree.cleanup",
         level = "info",
         skip_all,
-        fields(work_id = %self.work_id, branch = %self.branch, worktree_path = %self.path.display(), seq = self.seq),
+        fields(work_id = %self.work_id, branch = %self.branch, worktree_path = %self.path.display(), attempt = self.attempt),
         err,
     )]
     pub fn cleanup(mut self) -> Result<(), WorktreeError> {
@@ -88,19 +83,16 @@ impl Worktree {
         self.consumed = true;
     }
 
-    /// Provision a fresh worktree + branch for `work_id`. The seq suffix is
-    /// allocated internally by looping from 1 and retrying on git's
-    /// "already exists" class of errors (locale-stable via `LC_ALL=C` in
-    /// `ops::git_cmd`).
+    /// Provision the worktree and the branch of attempt `attempt` of `work_id`.
+    /// The number is the Work's `attempt_count`, so that the branch, the Bundle
+    /// and the trace say the same. When its names are taken, nothing is created:
+    /// that attempt failed, and the next one has the next number.
     ///
-    /// Callers pass an already-resolved `sha` (not a ref) — the
-    /// Reactor in `loopr` resolves it in repo context, NEVER inside a
-    /// worktree, because `HEAD` inside a worktree resolves to the worktree's
-    /// own branch tip rather than the intended base (D10; v4
-    /// commit `120c29b`).
+    /// Callers pass an already-resolved `sha` (not a ref): `HEAD` inside a
+    /// worktree resolves to the worktree's own branch tip rather than the
+    /// intended base (D10; v4 commit `120c29b`).
     ///
-    /// `git worktree prune` runs ONCE at entry (D9). It is NOT called inside
-    /// the retry loop: pruning mid-loop would create new race conditions.
+    /// `git worktree prune` runs once at entry (D9).
     #[instrument(
         name = "worktree.create",
         level = "info",
@@ -110,50 +102,43 @@ impl Worktree {
             repo_path = %repo_path.display(),
             worktree_root = %worktree_root.display(),
             base_sha = sha,
-            seq = tracing::field::Empty,
+            attempt = attempt,
             branch = tracing::field::Empty,
         ),
         err,
     )]
-    pub fn create(repo_path: &Path, worktree_root: &Path, work_id: WorkId, sha: &str) -> Result<Self, WorktreeError> {
+    pub fn create(
+        repo_path: &Path,
+        worktree_root: &Path,
+        work_id: WorkId,
+        attempt: u32,
+        sha: &str,
+    ) -> Result<Self, WorktreeError> {
         std::fs::create_dir_all(worktree_root)?;
 
         // D9: clear crashed-session registrations left behind under
         // $GIT_DIR/worktrees/. Non-fatal; logs-only on failure.
         ops::prune(repo_path)?;
 
-        let span = tracing::Span::current();
-        for seq in 1..=MAX_SEQ {
-            match ops::try_create_at_seq(repo_path, worktree_root, &work_id, seq, sha)? {
-                CreateOutcome::Created { path, branch } => {
-                    verify_branch(&path, &branch)?;
-                    span.record("seq", seq);
-                    span.record("branch", branch.as_str());
-                    info!(
-                        seq,
-                        branch = %branch,
-                        worktree_path = %path.display(),
-                        base_sha = sha,
-                        "worktree: allocated"
-                    );
-                    return Ok(Self {
-                        path,
-                        branch,
-                        work_id,
-                        seq,
-                        repo_path: repo_path.to_path_buf(),
-                        sha: sha.to_string(),
-                        carried: Vec::new(),
-                        consumed: false,
-                    });
-                }
-                CreateOutcome::SeqTaken => continue,
-            }
-        }
-
-        Err(WorktreeError::SeqAllocExhausted {
-            attempts: MAX_SEQ,
-            dir: worktree_root.to_path_buf(),
+        let (path, branch) = ops::try_create(repo_path, worktree_root, &work_id, attempt, sha)?;
+        verify_branch(&path, &branch)?;
+        tracing::Span::current().record("branch", branch.as_str());
+        info!(
+            attempt,
+            branch = %branch,
+            worktree_path = %path.display(),
+            base_sha = sha,
+            "worktree: allocated"
+        );
+        Ok(Self {
+            path,
+            branch,
+            work_id,
+            attempt,
+            repo_path: repo_path.to_path_buf(),
+            sha: sha.to_string(),
+            carried: Vec::new(),
+            consumed: false,
         })
     }
 
@@ -173,7 +158,7 @@ impl Worktree {
         fields(
             work_id = %self.work_id,
             branch = %self.branch,
-            seq = self.seq,
+            attempt = self.attempt,
             base_sha = %self.sha,
             rejected_base = rejected_base,
             rejected_head = rejected_head,
@@ -196,7 +181,7 @@ impl Worktree {
         span.record("outcome", outcome.name());
         span.record("paths", outcome.paths().len());
         info!(
-            seq = self.seq,
+            attempt = self.attempt,
             branch = %self.branch,
             outcome = outcome.name(),
             paths = outcome.paths().len(),
@@ -218,7 +203,7 @@ impl Worktree {
         path: PathBuf,
         branch: String,
         work_id: WorkId,
-        seq: u32,
+        attempt: u32,
         repo_path: PathBuf,
         consumed: bool,
     ) -> Self {
@@ -226,7 +211,7 @@ impl Worktree {
             path,
             branch,
             work_id,
-            seq,
+            attempt,
             repo_path,
             sha: String::new(),
             carried: Vec::new(),

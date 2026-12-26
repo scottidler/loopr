@@ -195,9 +195,9 @@ fn newest_is_the_highest_attempt_not_the_latest_write() {
         b.updated_at = updated_at;
         b
     };
-    let picked = newest(vec![at(2, 900), at(10, 100), at(9, 500)]).unwrap();
+    let picked = newest_bundle(vec![at(2, 900), at(10, 100), at(9, 500)]).unwrap();
     assert_eq!(picked.branch_name, "loopr/wk-wk-abcde-10");
-    assert!(newest(Vec::new()).is_none());
+    assert!(newest_bundle(Vec::new()).is_none());
 }
 
 fn unfinished(last: u32, changes: Option<(u32, Option<&str>)>) -> UnfinishedAttempt {
@@ -338,10 +338,11 @@ async fn a_worktree_that_cannot_be_cleaned_blocks_the_work() {
     git(&target, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
 
     let ctx = ctx_for_test(target.clone()).await;
-    let plan = Plan::new("unusable worktree".to_string());
+    let mut plan = Plan::new("unusable worktree".to_string());
+    plan.branch = Some("main".to_string());
     ctx.store.plans().create(plan.clone()).await.unwrap();
     let mut work = Work::new(plan.id.clone(), "w".to_string());
-    work.status = WorkStatus::Ready;
+    (work.status, work.attempt_count) = (WorkStatus::Ready, 2);
     ctx.store.works().create(work.clone()).await.unwrap();
     let sha = git(&target, &["rev-parse", "HEAD"]);
     let mut b = Bundle::new(work.id.clone(), format!("loopr/wk-{}-1", work.id), Vec::new());
@@ -373,9 +374,10 @@ async fn a_retry_whose_bundles_cannot_be_read_blocks_the_work() {
     git(&target, &["config", "user.name", "t"]);
     git(&target, &["config", "commit.gpgsign", "false"]);
     git(&target, &["commit", "--allow-empty", "-q", "-m", "initial"]);
-    let plan = Plan::new("unreadable bundle".to_string());
+    let mut plan = Plan::new("unreadable bundle".to_string());
+    plan.branch = Some("main".to_string());
     let mut work = Work::new(plan.id.clone(), "w".to_string());
-    work.status = WorkStatus::Ready;
+    (work.status, work.attempt_count) = (WorkStatus::Ready, 2);
     let prior = Bundle::new(work.id.clone(), format!("loopr/wk-{}-1", work.id), Vec::new());
     // The first write registers the `work_id` index that the lookup uses.
     let first_run = ctx_for_test(target.clone()).await;

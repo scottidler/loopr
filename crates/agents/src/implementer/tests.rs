@@ -83,7 +83,7 @@ pub(crate) fn run_capture(path: &Path, args: &[&str]) -> String {
 pub(crate) fn fake_worktree(repo_path: &Path, sha: &str, work_id: WorkId) -> Worktree {
     let worktree_root = repo_path.parent().unwrap().join("wts");
     std::fs::create_dir_all(&worktree_root).unwrap();
-    Worktree::create(repo_path, &worktree_root, work_id, sha).unwrap()
+    Worktree::create(repo_path, &worktree_root, work_id, 1, sha).unwrap()
 }
 
 pub(crate) fn make_work() -> Work {

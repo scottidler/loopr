@@ -127,7 +127,7 @@ fn delete_branch_tolerated_git_failure_does_not_log_error() {
     // Create the worktree OUTSIDE the captured-log scope so `Worktree::create`'s
     // own spans/events don't pollute the ERROR-event assertion below.
     let wk = WorkId::from_str("wk-abc12").unwrap();
-    let wt = Worktree::create(&repo, &wt_root, wk, &sha).unwrap();
+    let wt = Worktree::create(&repo, &wt_root, wk, 1, &sha).unwrap();
     let branch = wt.branch().to_string();
 
     let writer = VecWriter::default();
@@ -251,10 +251,33 @@ fn git_hook_does_not_get_the_key_from_a_new_worktree() {
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let root = repo.path().join(".loopr/worktrees");
-    let error = Worktree::create(repo.path(), &root, WorkId::new(), &sha)
+    let error = Worktree::create(repo.path(), &root, WorkId::new(), 1, &sha)
         .err()
         .expect("the hook makes it fail")
         .to_string();
     assert!(error.contains("PATH="), "the hook did not run: {error}");
     assert!(!error.contains("CARGO_MANIFEST_DIR"), "{error}");
+}
+
+#[test]
+fn a_bundle_belongs_to_the_attempt_in_its_branch_name() {
+    let mut work = Work::new(domain::PlanId::new(), "a Work".to_string());
+    let bundle = |attempt: u32| Bundle::new(work.id.clone(), format!("loopr/wk-{}-{attempt}", work.id), Vec::new());
+    let (first, second, odd) = (bundle(1), bundle(2), {
+        let mut odd = bundle(1);
+        odd.branch_name = "main".to_string();
+        odd
+    });
+    work.attempt_count = 2;
+    for (status, current) in [
+        (WorkStatus::InProgress, true),
+        (WorkStatus::InReview, true),
+        (WorkStatus::Blocked, false),
+        (WorkStatus::Ready, false),
+        (WorkStatus::Abandoned, false),
+    ] {
+        work.status = status;
+        assert_eq!(is_current_attempt(&work, &second), current, "{status}");
+        assert!(!is_current_attempt(&work, &first) && !is_current_attempt(&work, &odd));
+    }
 }

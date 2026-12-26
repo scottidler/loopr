@@ -173,15 +173,17 @@ struct Daemon {
 }
 
 /// A target whose store holds `plan` with one Work per status.
-async fn target_with(plan: Plan, statuses: &[WorkStatus]) -> (TempDir, PlanId, Vec<Work>) {
+async fn target_with(mut plan: Plan, statuses: &[WorkStatus]) -> (TempDir, PlanId, Vec<Work>) {
     let dir = TempDir::new().unwrap();
     init_git_repo(dir.path());
+    plan.branch = Some("main".to_string());
     let store = Store::open(dir.path()).await.unwrap();
     let mut works = Vec::new();
     for status in statuses {
         let mut work = Work::new(plan.id.clone(), format!("a Work that is {status}"));
         work.acceptance_criteria = AcceptanceCriteria::from_texts(vec!["it is there".to_string()]);
         work.status = *status;
+        work.attempt_count = u32::from(*status != WorkStatus::Pending);
         store.works().create(work.clone()).await.unwrap();
         works.push(work);
     }

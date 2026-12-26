@@ -278,3 +278,356 @@ None of the bugs had been reproduced before. Each break takes one fix out again.
   }
 ]
 ```
+
+## Phase 1: answers to the open questions
+
+- `budget reset` stays as it is: `loopr init` already documents that the cap has to be raised too, and a cap that is re-read at runtime is not part of this plan.
+- The integrator's backoff, the accept loop, the client connections and the pool reaper keep the bare `Notify`: none of them pays for a model call while it misses a shutdown, and the doc names only the Director.
+
+## Phase 2: An attempt owns its Bundle
+
+### Design decisions
+
+- `daemon/context/attempt.rs` owns the start and the end of an attempt. Every arm that blocked a Work whose attempt can have a Bundle now goes through `fail_attempt`, and the operator's abort and the recovery of a lost Implementer through `end_attempt`. Both writes happen under the git lock.
+- Only a Bundle in `Integrating` is looked up in git. The status is saved before the merge begins, so an earlier status proves that nothing landed, also when git does not answer.
+- Whether a merge that landed is green comes from the stored `CheckRun`s (`integrator/src/landed.rs:validation_of`), against the commands that are configured now. A command without a run is "unknown". Nothing is validated again while an attempt ends.
+- The next sweep tries a Bundle that could not be told by integrating it again. The integrator adopts a merge that landed and validates it, which is also what a restart does. So a revival of a Plan that stalled over a red merge validates it again and goes on when it is green.
+- The integrator checks the attempt under the git lock (`lib.rs:refuse_old_attempts`), because it can wait for the lock while the attempt ends. The daemon settles a Bundle that was refused, so that no sweep brings it again.
+- A repair reads which tasks are alive before it reads the records. A task that is gone has written its Work.
+- `Plan.branch` holds the name also when loopr made the branch, and `integrator::branch_of` is the only place that knows what a Plan without the field had.
+- `plan create` reads the name of the branch first and then the commit of that name, not of `HEAD`. The integrator can check out another branch in between, and waiting for the git lock could take longer than the client waits.
+
+### Deviations
+
+- The Reviewer's refusal is in `daemon/context.rs:spawn_reviewer_for_bundle` and not in `agents/src/reviewer.rs`. It has to come before the triage and before the repair of the Work, which would pull a running attempt into `InReview`. `run_reviewer` follows at once, so a second check there would find nothing. `accept_bundle` refuses too.
+- "The branch of another Plan" is one that starts with `loopr/plan-`. Without an integration branch, every Plan is on the operator's own branch, and a comparison with `Plan.branch` would refuse each second Plan for ever.
+- Without an integration branch, a target with a detached `HEAD` is refused, because a Work could not start from the branch by name. Before, the Plan was merged onto the detached commit.
+- A merge that landed for an attempt that is over (possible only in records of an older loopr, or when the operator gives the Work up during the merge) stalls the Plan whatever its validation says, and its Bundle becomes `Superseded`. The table does not name this case. It is said once, because every revival would stall the Plan again.
+- The integrator reads the Bundle again between two tries. It tried again with the old version, which was stale for ever after a first write. With the new table, one failed write of a validation run would have stalled the Plan.
+- The sweep brings back a Bundle in `Integrating` without an integrator, not only an `Accepted` one.
+- `Worktree::seq` is now `attempt`, also in the spans. `Worktree::create` gets the number and no longer looks for a free one. Three tests that pinned the search for a free number are replaced by `create_uses_the_number_it_is_given_or_fails`.
+- `change_requested_retry_carries_the_rejected_work` advanced the base through the checkout of the target. It now commits to the Plan's branch. `unrecreatable_checkout_blocks_the_work_without_a_review` pinned a Bundle that stays `Triaged`, and now expects `Superseded`.
+- A blocked Work now always has a reason of its own attempt. After a review, or after the integrator, `blocked_reason` kept the one of an earlier attempt.
+- `WorkSpawner` moved to `agents/src/director/spawner.rs`, because `director.rs` was close to the line limit.
+
+### Tradeoffs
+
+- A Work that starts during a validation waits for it, vs. a lock only around the merge: the doc asks for the lock, and a worktree from before the merge would miss that Work.
+- An `InReview` Work stays there when its records cannot be read, vs. blocking it anyway: a retry would start next to a Bundle that can still be merged.
+- The retry reads its feedback from the Review and not from the new status, so the table of `retry.rs` is unchanged.
+
+### Open questions
+
+- After a Plan, the target stays on `loopr/plan-<id>`, so the next `loopr plan create` is refused until the operator checks out another branch. That is what the doc asks for. Shall the integrator go back to the earlier branch when a Plan is complete?
+
+### Tests proven to fail
+
+None of the bugs had been reproduced before. Each break takes one fix out again.
+
+```bite
+[
+  {
+    "break": "every attempt gets the branch of attempt 1",
+    "file": "crates/worktree/src/parse.rs",
+    "old": "format!(\"{BRANCH_PREFIX}{work_id}-{attempt}\")",
+    "new": "format!(\"{BRANCH_PREFIX}{work_id}-{}\", attempt.min(1))",
+    "run": "cargo test -p worktree --lib -- create_uses_the_number",
+    "tests": [
+      "create_uses_the_number_it_is_given_or_fails"
+    ]
+  },
+  {
+    "break": "the folder of a worktree does not name its attempt",
+    "file": "crates/worktree/src/ops.rs",
+    "old": "worktree_root.join(format!(\"{work_id}-{attempt}\"))",
+    "new": "worktree_root.join(format!(\"{work_id}\"))",
+    "run": "cargo test -p worktree --lib -- create_creates create_succeeds",
+    "tests": [
+      "try_create_creates_worktree_and_branch",
+      "create_succeeds_on_fresh_repo"
+    ]
+  },
+  {
+    "break": "every Bundle counts as one of the current attempt",
+    "file": "crates/worktree/src/lib.rs",
+    "old": "== Some(work.attempt_count)",
+    "new": ".is_some()",
+    "run": "cargo test -p worktree --lib -- a_bundle_belongs",
+    "tests": [
+      "a_bundle_belongs_to_the_attempt_in_its_branch_name"
+    ]
+  },
+  {
+    "break": "the branch of a Plan has another name",
+    "file": "crates/domain/src/plan.rs",
+    "old": "pub const PLAN_BRANCH_PREFIX: &str = \"loopr/plan-\";",
+    "new": "pub const PLAN_BRANCH_PREFIX: &str = \"loopr/p-\";",
+    "run": "cargo test -p domain --test plan -- a_plan_from_before",
+    "tests": [
+      "a_plan_from_before_the_branch_field_loads"
+    ]
+  },
+  {
+    "break": "every ancestor counts as a merge of the Bundle",
+    "file": "crates/integrator/src/landed.rs",
+    "old": "git::find_adopting_merge(target, head, ref_name, git_timeout).await",
+    "new": "Ok(Some(head.to_string()))",
+    "run": "cargo test -p integrator --lib -- only_a_merge",
+    "tests": [
+      "only_a_merge_of_this_bundle_on_the_branch_of_the_plan_counts"
+    ]
+  },
+  {
+    "break": "the Tick of an adopted merge does not name it",
+    "file": "crates/integrator/src/landed.rs",
+    "old": "vec![(bundle.id.clone(), merge_commit.clone())]",
+    "new": "vec![(bundle.id.clone(), String::new())]",
+    "run": "cargo test -p integrator --lib -- adopting_writes",
+    "tests": [
+      "adopting_writes_the_tick_and_the_merged_bundle"
+    ]
+  },
+  {
+    "break": "the stored branch of a Plan is not used",
+    "file": "crates/integrator/src/landed.rs",
+    "old": "Some(branch) => Ok(branch.clone()),",
+    "new": "Some(_) => Ok(own_plan_branch(&plan.id)),",
+    "run": "cargo test -p integrator --lib -- integrate_merges a_plan_from_before",
+    "tests": [
+      "integrate_merges_into_the_branch_of_the_plan",
+      "a_plan_from_before_the_field_has_the_branch_it_had"
+    ]
+  },
+  {
+    "break": "the integrator takes a Bundle of any attempt",
+    "file": "crates/integrator/src/lib.rs",
+    "old": "if !worktree::is_current_attempt(&work, bundle) {",
+    "new": "if !worktree::is_current_attempt(&work, bundle) && false {",
+    "run": "cargo test -p integrator --lib -- integrate_refuses",
+    "tests": [
+      "integrate_refuses_a_bundle_that_is_not_from_the_current_attempt"
+    ]
+  },
+  {
+    "break": "the oldest run of a command counts",
+    "file": "crates/integrator/src/landed.rs",
+    "old": ".max_by_key(|r| r.created_at)",
+    "new": ".min_by_key(|r| r.created_at)",
+    "run": "cargo test -p integrator --lib -- validation_reads",
+    "tests": [
+      "validation_reads_the_newest_run_of_every_command"
+    ]
+  },
+  {
+    "break": "the sweep orders no repair",
+    "file": "crates/agents/src/director/reconcile.rs",
+    "old": "spawner.repair_work_in_review(w.id.clone());",
+    "new": "",
+    "run": "cargo test -p agents --lib -- reconcile_repairs",
+    "tests": [
+      "reconcile_repairs_a_work_in_review_whose_bundle_has_ended"
+    ]
+  },
+  {
+    "break": "the sweep leaves an integrating Bundle",
+    "file": "crates/agents/src/director/reconcile.rs",
+    "old": "matches!(b.status, BundleStatus::Accepted | BundleStatus::Integrating)",
+    "new": "matches!(b.status, BundleStatus::Accepted)",
+    "run": "cargo test -p agents --lib -- reconcile_brings_back",
+    "tests": [
+      "reconcile_brings_back_an_integrating_bundle_without_an_integrator"
+    ]
+  },
+  {
+    "break": "a detached target is read as a branch",
+    "file": "crates/loopr/src/daemon/git.rs",
+    "old": "[\"symbolic-ref\", \"--quiet\", \"--short\", \"HEAD\"]",
+    "new": "[\"rev-parse\", \"--abbrev-ref\", \"HEAD\"]",
+    "run": "cargo test -p loopr --lib -- checked_out_names",
+    "tests": [
+      "checked_out_names_the_branch_and_its_commit"
+    ]
+  },
+  {
+    "break": "a failed validation without a reason is not named",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "r.executor == Role::Integrator && !r.passed()",
+    "new": "r.executor == Role::Integrator && r.passed()",
+    "run": "cargo test -p loopr --lib -- the_cause_of",
+    "tests": [
+      "the_cause_of_a_repaired_work_comes_from_the_records"
+    ]
+  },
+  {
+    "break": "the start of the daemon repairs nothing",
+    "file": "crates/loopr/src/daemon/startup.rs",
+    "old": "Box::pin(repair_works_in_review(ctx)).await;",
+    "new": "drop(Box::pin(repair_works_in_review(ctx)));",
+    "run": "cargo test -p loopr --test attempt_ownership -- a_crash_after_the_first_write_is_repaired_at_the_start_once",
+    "tests": [
+      "a_crash_after_the_first_write_is_repaired_at_the_start_once"
+    ]
+  },
+  {
+    "break": "the order of the sweep repairs nothing",
+    "file": "crates/loopr/src/daemon/context/spawner.rs",
+    "old": "tasks.spawn(async move { repairing.repair_work_in_review(&work_id).await });",
+    "new": "tasks.spawn(async move { drop(repairing.repair_work_in_review(&work_id)) });",
+    "run": "cargo test -p loopr --test attempt_ownership -- the_sweep_of_the_director_repairs_it_too_once",
+    "tests": [
+      "the_sweep_of_the_director_repairs_it_too_once"
+    ]
+  },
+  {
+    "break": "a failed attempt leaves its Bundles open",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "Ok(open) if open.is_empty() => return Ok((None, Settled::All)),",
+    "new": "Ok(open) if open.is_empty() || true => return Ok((None, Settled::All)),",
+    "run": "cargo test -p loopr --test attempt_ownership -- a_bundle_that_has_not_landed_is_superseded_and_never_merged an_attempt_that_is_stopped_settles_the_bundle_it_had_saved",
+    "tests": [
+      "a_bundle_that_has_not_landed_is_superseded_and_never_merged",
+      "an_attempt_that_is_stopped_settles_the_bundle_it_had_saved"
+    ]
+  },
+  {
+    "break": "an abort by the operator settles nothing",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "let written = if is_abort {",
+    "new": "let written = if is_abort && false {",
+    "run": "cargo test -p loopr --test attempt_ownership -- an_attempt_that_is_stopped_settles_the_bundle_it_had_saved",
+    "tests": [
+      "an_attempt_that_is_stopped_settles_the_bundle_it_had_saved"
+    ]
+  },
+  {
+    "break": "a green merge that landed is not adopted",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "Validation::Green => return self.adopt(work, &bundle, branch, merge_commit).await,",
+    "new": "Validation::Green => return Settled::No,",
+    "run": "cargo test -p loopr --test attempt_ownership -- a_green_bundle_that_has_landed_is_adopted",
+    "tests": [
+      "a_green_bundle_that_has_landed_is_adopted"
+    ]
+  },
+  {
+    "break": "a red merge that landed stalls nothing",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "if !self.stall_plan(&work.parent_id, reason.clone()).await || current {",
+    "new": "if current {",
+    "run": "cargo test -p loopr --test attempt_ownership -- a_landed_bundle_that_is_red_or_unknown_stalls_the_plan",
+    "tests": [
+      "a_landed_bundle_that_is_red_or_unknown_stalls_the_plan"
+    ]
+  },
+  {
+    "break": "a Bundle that landed and was given up is brought again",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "self.supersede(bundle, &reason).await",
+    "new": "Settled::No",
+    "run": "cargo test -p loopr --test attempt_ownership -- a_landed_bundle_of_a_work_that_was_given_up_stalls_the_plan_once",
+    "tests": [
+      "a_landed_bundle_of_a_work_that_was_given_up_stalls_the_plan_once"
+    ]
+  },
+  {
+    "break": "what cannot be told counts as not landed",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "the Bundle stays as it is\");\n                    return Settled::No;",
+    "new": "the Bundle stays as it is\");",
+    "run": "cargo test -p loopr --test attempt_ownership -- a_bundle_of_which_it_cannot_be_told_waits_for_the_next_sweep",
+    "tests": [
+      "a_bundle_of_which_it_cannot_be_told_waits_for_the_next_sweep"
+    ]
+  },
+  {
+    "break": "the Reviewer takes a Bundle of any attempt",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "if !worktree::is_current_attempt(&work, &bundle) {",
+    "new": "if !worktree::is_current_attempt(&work, &bundle) && false {",
+    "run": "cargo test -p loopr --test attempt_ownership -- an_old_bundle_does_not_touch_the_running_attempt",
+    "tests": [
+      "an_old_bundle_does_not_touch_the_running_attempt"
+    ]
+  },
+  {
+    "break": "a refused Bundle stays open",
+    "file": "crates/loopr/src/daemon/context/integration.rs",
+    "old": "self.refuse_bundle(&bundle.id).await;",
+    "new": "",
+    "run": "cargo test -p loopr --test attempt_ownership -- an_old_bundle_does_not_touch_the_running_attempt",
+    "tests": [
+      "an_old_bundle_does_not_touch_the_running_attempt"
+    ]
+  },
+  {
+    "break": "the integrator tries again with the old Bundle",
+    "file": "crates/loopr/src/daemon/context/integration.rs",
+    "old": "Ok(current) => bundle = current,",
+    "new": "Ok(_) => {}",
+    "run": "cargo test -p loopr --test attempt_ownership -- the_integrator_tries_again_with_the_bundle_as_it_is_now",
+    "tests": [
+      "the_integrator_tries_again_with_the_bundle_as_it_is_now"
+    ]
+  },
+  {
+    "break": "a Work starts from what the target has checked out",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "format!(\"refs/heads/{branch}\")",
+    "new": "\"HEAD\".to_string()",
+    "run": "cargo test -p loopr --test attempt_ownership -- a_work_starts_from_the_branch_of_its_plan",
+    "tests": [
+      "a_work_starts_from_the_branch_of_its_plan"
+    ]
+  },
+  {
+    "break": "the start of a Work does not wait for the git lock",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "let _git = self.git_lock.lock().await;\n        let branch",
+    "new": "let branch",
+    "run": "cargo test -p loopr --test attempt_ownership -- the_start_of_a_work_holds_the_git_lock_until_the_worktree_exists",
+    "tests": [
+      "the_start_of_a_work_holds_the_git_lock_until_the_worktree_exists"
+    ]
+  },
+  {
+    "break": "the lock is given back before the worktree exists",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "let _git = self.git_lock.lock().await;\n        let branch",
+    "new": "drop(self.git_lock.lock().await);\n        let branch",
+    "run": "cargo test -p loopr --test attempt_ownership -- the_start_of_a_work_holds_the_git_lock_until_the_worktree_exists",
+    "tests": [
+      "the_start_of_a_work_holds_the_git_lock_until_the_worktree_exists"
+    ]
+  },
+  {
+    "break": "the number is the next free one",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "(work.id.clone(), work.attempt_count);",
+    "new": "(work.id.clone(), work.attempt_count.saturating_sub(1).max(1));",
+    "run": "cargo test -p loopr --test attempt_ownership -- a_worktree_that_cannot_be_created_does_not_shift_the_numbers",
+    "tests": [
+      "a_worktree_that_cannot_be_created_does_not_shift_the_numbers"
+    ]
+  },
+  {
+    "break": "a Plan starts on the branch of another one",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "&& branch.starts_with(domain::PLAN_BRANCH_PREFIX)",
+    "new": "&& false",
+    "run": "cargo test -p loopr --test attempt_ownership -- a_new_plan_keeps_its_branch_and_does_not_start_on_another_plan",
+    "tests": [
+      "a_new_plan_keeps_its_branch_and_does_not_start_on_another_plan"
+    ]
+  },
+  {
+    "break": "a Plan takes a target without a branch",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "checked_out.branch.ok_or_else(|| {",
+    "new": "checked_out.branch.or(Some(\"HEAD\".to_string())).ok_or_else(|| {",
+    "run": "cargo test -p loopr --test attempt_ownership -- a_plan_without_any_branch_is_refused",
+    "tests": [
+      "a_plan_without_any_branch_is_refused"
+    ]
+  }
+]
+```

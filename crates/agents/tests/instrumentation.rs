@@ -164,7 +164,7 @@ async fn agents_smoke_spans_lifeguard_escalation() {
 
     let worktree_root = repo_path.parent().unwrap().join("instr-wts");
     std::fs::create_dir_all(&worktree_root).unwrap();
-    let wt = Worktree::create(&repo_path, &worktree_root, work.id.clone(), &sha).unwrap();
+    let wt = Worktree::create(&repo_path, &worktree_root, work.id.clone(), 1, &sha).unwrap();
 
     // The LLM emits the same action three times; with max_repeat_action=3
     // the lifeguard escalates on the third occurrence.

@@ -76,7 +76,7 @@ async fn propose_bundle_emits_manifest_event() {
         "README.md".to_string(),
         "oldfile.txt".to_string(),
     ];
-    let wt = Worktree::create(&repo_path, &worktree_root, work.id.clone(), &sha).unwrap();
+    let wt = Worktree::create(&repo_path, &worktree_root, work.id.clone(), 1, &sha).unwrap();
     let wt_path = wt.path();
 
     // Stage one of each: a new file (added), an edit (modified), and a

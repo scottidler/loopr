@@ -8,9 +8,6 @@ pub enum WorktreeError {
     #[error("worktree not found at {0}")]
     NotFound(PathBuf),
 
-    #[error("failed to allocate seq after {attempts} attempts under {dir}")]
-    SeqAllocExhausted { attempts: u32, dir: PathBuf },
-
     #[error("invalid branch name {0:?}: not a loopr-managed branch")]
     InvalidBranchName(String),
 

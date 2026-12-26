@@ -12,7 +12,7 @@ use domain::{
 use llm::LlmClient;
 use store::{BundleUpdateSink, StoreError};
 use tracing::{debug, info, instrument, warn};
-use worktree::{CarryOutcome, Worktree, WorktreeError};
+use worktree::{CarryOutcome, Worktree, WorktreeError, attempt_number, newest_bundle};
 
 use super::DaemonContext;
 
@@ -51,11 +51,6 @@ enum CarryPlan {
     },
     /// No attempt left any changes.
     Nothing,
-}
-
-/// The number in the name of an attempt's branch.
-fn attempt_number(branch: &str) -> Option<u32> {
-    worktree::parse_branch(branch).map(|(_, seq)| seq)
 }
 
 /// Decide the retry. `judged` is what the newest Bundle alone would mean, with
@@ -210,14 +205,6 @@ fn head(text: &str, cap: usize) -> &str {
     &text[..end]
 }
 
-/// The Bundle of the highest attempt. The attempt number is in the branch name;
-/// `updated_at` would not do, because a late write moves an older Bundle up.
-fn newest(bundles: Vec<Bundle>) -> Option<Bundle> {
-    bundles
-        .into_iter()
-        .max_by_key(|b| (attempt_number(&b.branch_name), b.created_at))
-}
-
 /// What the implementer is told about a carry. `Err` is the reason the Work
 /// must go `Blocked`: the worktree is not equal to its base and must not be used.
 fn prior_work_state(result: Result<CarryOutcome, WorktreeError>) -> Result<PriorWorkState, String> {
@@ -252,7 +239,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 return Err(format!("cannot read this Work's prior Bundles: {e}"));
             }
         };
-        let judged = match newest(bundles) {
+        let judged = match newest_bundle(bundles) {
             Some(bundle) => Some((attempt_number(&bundle.branch_name), self.judge(&bundle).await)),
             None => None,
         };

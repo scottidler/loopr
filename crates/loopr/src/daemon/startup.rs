@@ -37,7 +37,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use domain::{Bundle, BundleStatus, FailureReason, PlanStatus, Role, TargetKind};
+use domain::{Bundle, BundleStatus, FailureReason, PlanStatus, Role, TargetKind, WorkStatus};
 use llm::LlmClient;
 use store::Store;
 
@@ -98,8 +98,8 @@ fn log_corruption(record_kind: &'static str, corruption: &[store::CorruptionEntr
 /// 2. **Corruption gate** — mirror the count onto the snapshot, then
 ///    refuse to proceed (return `CorruptionGate`) unless
 ///    `accept_corruption`.
-/// 3. **Spawn phase** — `requeue_bundles` (consumes the already-scanned
-///    Bundles), `settle_finished_works`, `runner::resume_active_plans`.
+/// 3. **Spawn phase**: `repair_works_in_review`, `requeue_bundles` (consumes
+///    the already-scanned Bundles), `settle_finished_works`, `runner::resume_active_plans`.
 ///    Runs BEFORE `accept_loop` binds, so no handler races the spawns.
 #[tracing::instrument(name = "daemon.reconcile", level = "info", skip_all, fields(target = %ctx.target.display()), err)]
 pub async fn reconcile<L>(ctx: &Arc<DaemonContext<L>>, accept_corruption: bool) -> Result<ReconcileReport, LooprError>
@@ -137,6 +137,7 @@ where
     }
 
     // ---- Spawn phase ----
+    Box::pin(repair_works_in_review(ctx)).await;
     requeue_bundles(ctx, bundles, &mut report).await;
 
     settle_finished_works(ctx).await;
@@ -397,6 +398,24 @@ where
                 report.bundles_terminal += 1;
             }
         }
+    }
+}
+
+/// Finish every Work that a crash left in `InReview` although its newest Bundle
+/// has ended. Before anything else starts, so that no task still works on it.
+async fn repair_works_in_review<L>(ctx: &Arc<DaemonContext<L>>)
+where
+    L: LlmClient + Send + Sync + 'static,
+{
+    let works = match ctx.store.works().list().await {
+        Ok(works) => works,
+        Err(e) => {
+            tracing::warn!(error = %e, "the Works could not be read; the Director's sweep repairs those in review");
+            return;
+        }
+    };
+    for work in works.iter().filter(|w| w.status == WorkStatus::InReview) {
+        ctx.repair_work_in_review(&work.id).await;
     }
 }
 

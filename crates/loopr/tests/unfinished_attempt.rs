@@ -169,7 +169,8 @@ impl Rig {
     ) -> Self {
         let dir = TempDir::new().unwrap();
         init_git_repo(dir.path());
-        let plan = Plan::new("go on".to_string());
+        let mut plan = Plan::new("go on".to_string());
+        plan.branch = Some("main".to_string());
         work.parent_id = plan.id.clone();
         // The Director's override starts every attempt, the first one too.
         work.status = WorkStatus::Blocked;

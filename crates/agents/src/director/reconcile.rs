@@ -1,4 +1,4 @@
-//! Reconcile sweep: promotes `Integrated` Work to `Done`, recovers three
+//! Reconcile sweep: promotes `Integrated` Work to `Done`, recovers four
 //! deterministic stuck-state cases, and reports GoalComplete. Pulled into
 //! its own submodule (mirroring `mode.rs` / `pattern.rs`) to keep the
 //! parent `director.rs` under the 1500-line bloat-task cap.
@@ -7,12 +7,14 @@ use std::collections::HashSet;
 
 use domain::{BundleId, BundleStatus, PlanId, WorkId, WorkStatus, now_millis};
 use tracing::{instrument, warn};
+use worktree::newest_bundle;
 
 use super::{DirectorError, DirectorStore, WorkSpawner};
 
 /// Reconcile sweep. Promotes any `Integrated` Work to `Done`, recovers
-/// three deterministic stuck-state cases (Triaged-no-Reviewer, Accepted-no-
-/// Integrator, InProgress-no-Implementer), and reports whether the Plan has
+/// four deterministic stuck-state cases (Triaged-no-Reviewer, Accepted- or
+/// Integrating-no-Integrator, InProgress-no-Implementer, InReview with a Bundle
+/// that has ended), and reports whether the Plan has
 /// reached GoalComplete (every Work terminal AND at least one Done).
 ///
 /// `grace_ms` is the per-record age threshold under which a stuck-state
@@ -63,7 +65,7 @@ pub async fn reconcile_director<S: DirectorStore, P: WorkSpawner>(
     }
     span.record("promoted_count", promoted);
 
-    // Stuck-state recovery: three deterministic cases. Each guarded by the
+    // Stuck-state recovery: four deterministic cases. The first three are guarded by the
     // grace window against `record.updated_at`. Sidecar-map snapshots come
     // from `WorkSpawner::list_running_*_ids`, which return the alive set;
     // a record whose ID is in that set has a live task and is not stuck.
@@ -88,9 +90,14 @@ pub async fn reconcile_director<S: DirectorStore, P: WorkSpawner>(
         }
     }
 
-    // 2. Accepted Bundle without live Integrator -> spawn_integrator.
+    // 2. Accepted or Integrating Bundle without live Integrator ->
+    //    spawn_integrator. An `Integrating` one is left behind when it could not
+    //    be told whether its merge landed, and when the Plan stalled over it.
     let live_integrator_bundles: HashSet<BundleId> = spawner.list_running_integrator_bundle_ids().into_iter().collect();
-    for b in bundles.iter().filter(|b| b.status == BundleStatus::Accepted) {
+    for b in bundles
+        .iter()
+        .filter(|b| matches!(b.status, BundleStatus::Accepted | BundleStatus::Integrating))
+    {
         let age_ms = now_ms - b.updated_at;
         if age_ms < grace_ms {
             continue;
@@ -99,7 +106,8 @@ pub async fn reconcile_director<S: DirectorStore, P: WorkSpawner>(
             warn!(
                 bundle_id = %b.id,
                 age_ms,
-                "reconcile: Accepted Bundle with no live Integrator; spawning"
+                bundle_status = %b.status,
+                "reconcile: Bundle with no live Integrator; spawning"
             );
             spawner.spawn_integrator(b.id.clone());
             recovered += 1;
@@ -129,6 +137,22 @@ pub async fn reconcile_director<S: DirectorStore, P: WorkSpawner>(
             spawner.recover_in_progress_work(w.id.clone(), "reconcile: InProgress with no live Implementer".into());
             recovered += 1;
         }
+    }
+
+    // 4. InReview Work whose newest Bundle has ended -> repair_work_in_review.
+    //    A crash came between the two writes. No grace window: while a task is
+    //    alive, it still writes the Work itself.
+    for w in works.iter().filter(|w| w.status == WorkStatus::InReview) {
+        let own = bundles.iter().filter(|b| b.work_id == w.id).cloned();
+        let Some(b) = newest_bundle(own).filter(|b| b.status.is_terminal()) else {
+            continue;
+        };
+        if live_reviewer_bundles.contains(&b.id) || live_integrator_bundles.contains(&b.id) {
+            continue;
+        }
+        warn!(work_id = %w.id, bundle_id = %b.id, bundle_status = %b.status, "reconcile: Work in review whose Bundle has ended; repairing");
+        spawner.repair_work_in_review(w.id.clone());
+        recovered += 1;
     }
     span.record("recovered_count", recovered);
 

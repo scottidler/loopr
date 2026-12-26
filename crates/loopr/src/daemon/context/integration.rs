@@ -6,15 +6,13 @@
 
 use std::sync::Arc;
 
-use domain::{Bundle, Role, WorkStatus};
-use integrator::{IntegrationError, IntegratorDeps, integrate};
+use domain::{Bundle, FailureReason};
+use integrator::{IntegrationError, integrate};
 use llm::LlmClient;
 use store::BundleUpdateError;
 use tracing::{debug, error, info, instrument, warn};
 
-use super::{
-    DaemonContext, INTEGRATOR_BACKOFF, ScopedIdGuard, TransitionError, finish_done_work, transition_and_persist_work,
-};
+use super::{DaemonContext, INTEGRATOR_BACKOFF, ScopedIdGuard};
 
 impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// Integrate an Accepted Bundle onto the Plan's integration branch
@@ -25,7 +23,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// return is NOT a terminal failure; the daemon re-enqueues it.
     /// This method honors that by treating `Update(Stale)` and `Store`
     /// errors as retryable, and any other IntegrationError variant as
-    /// terminal (no retry; Work -> Blocked).
+    /// terminal (no retry; the attempt ends, see `attempt.rs`).
     ///
     /// Shutdown-aware: shutdown_notify cuts the backoff sleep so a Ctrl-C
     /// during a retry does not block the daemon for 12.6s.
@@ -35,7 +33,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         skip_all,
         fields(bundle_id = %bundle.id, work_id = %bundle.work_id, session_id = %self.session_id),
     )]
-    pub async fn spawn_integrator_for_bundle(self: Arc<Self>, bundle: Bundle) {
+    pub async fn spawn_integrator_for_bundle(self: Arc<Self>, mut bundle: Bundle) {
         // Phase 2 sidecar-map insert; mirrors the implementer/reviewer wrappers.
         let _id_guard = ScopedIdGuard::new(Arc::clone(&self.integrator_bundle_ids), bundle.id.clone());
 
@@ -61,19 +59,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             }
         };
 
-        let deps = IntegratorDeps {
-            // Phase 6: BundleUpdateSink goes through the fanout so the
-            // Integrator's `Reviewed -> Merged` write produces an
-            // up-to-date Bundle summary in lockstep with the OCC
-            // update. `works` and `ticks` are read paths (resolved on
-            // `Store` directly) and stay on the underlying store.
-            bundle_sink: &*self.summary_fanout,
-            works: &*self.store,
-            ticks: &*self.store,
-            config: self.integrator_config.clone(),
-            target: self.target.clone(),
-            git_lock: Arc::clone(&self.git_lock),
-        };
+        let deps = self.integrator_deps();
 
         // Retry loop with circuit breaker. `attempt` is 0-indexed into
         // INTEGRATOR_BACKOFF; each iteration either integrates or sleeps
@@ -104,6 +90,12 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                                 return;
                             }
                         }
+                        // The failed try may have written the Bundle. With the
+                        // old version, every later try would be stale.
+                        match self.store.bundles().get(&bundle.id).await {
+                            Ok(current) => bundle = current,
+                            Err(e) => warn!(error = %e, "the Bundle could not be read again"),
+                        }
                     }
                     Err(e) => break 'retry Err(e),
                 }
@@ -118,101 +110,21 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         match outcome {
             Ok(tick) => {
                 info!(tick_id = %tick.id, sha = %tick.sha, "integration succeeded");
-                // Phase 4: this Tick-persist site is the loopr-side
-                // observation point for both dead counters. `integrate()`
-                // was called with a single-Bundle slice
-                // (`std::slice::from_ref(&bundle)`), so `Ok(tick)` means
-                // exactly the one `bundle` in scope here got merged to
-                // produce it.
-                if let Ok(mut snap) = self.snapshot.lock() {
-                    snap.ticks_created += 1;
-                    snap.bundles_merged += 1;
-                } else {
-                    warn!("spawn_integrator_for_bundle: snapshot Mutex poisoned; ticks_created/bundles_merged dropped");
-                }
-                // Work: InReview -> Integrated -> Done.
-                if let Err(e) = transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Integrated,
-                    Role::Integrator,
-                    false,
-                    &self.snapshot,
-                )
-                .await
-                {
-                    error!(error = %e, "InReview -> Integrated transition failed after Tick persisted");
-                    return;
-                }
-                match transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Done,
-                    Role::Reactor,
-                    false,
-                    &self.snapshot,
-                )
-                .await
-                {
-                    Ok(()) => finish_done_work(Arc::clone(&self), &work).await,
-                    // The Director's reconcile sweep writes this edge too. It
-                    // won, so it runs `finish_done_work`.
-                    Err(TransitionError::Stale { .. }) => {
-                        info!("Integrated -> Done was written by another writer, which finishes the Work");
-                    }
-                    Err(e) => {
-                        error!(error = %e, "Integrated -> Done transition failed after Tick persisted");
-                        return;
-                    }
-                }
-                // Per-record summaries are now written transactionally
-                // by SummaryFanout inside each transition's `update`
-                // call. The post-Integrator inline `write_*_summary_best_effort`
-                // helpers (and the post-fetch reads used to build them)
-                // are gone — kept as a comment for the historical record.
-                let _ = bundle; // bundle was previously re-fetched here for the inline summary
-                let _ = work;
+                self.count_tick();
+                self.finish_merged_work(&mut work).await;
             }
-            Err(
-                ref e @ IntegrationError::ValidationFailed {
-                    ref command, exit_code, ..
-                },
-            ) => {
-                // Bundles are already IntegrationFailed (integrate() called
-                // fail_all_without_reset before returning). Only Work needs
-                // a state change here.
-                warn!(
-                    command = %command,
-                    exit_code = ?exit_code,
-                    "post-merge validation failed; marking Work Blocked"
-                );
-                self.record_integration_failure(&bundle.id, &e.to_string()).await;
-                let _ = transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    true,
-                    &self.snapshot,
-                )
-                .await;
-                self.wake_director(&work.parent_id).await;
+            // The Work belongs to another attempt, or to none.
+            Err(e @ IntegrationError::NotCurrentAttempt { .. }) => {
+                warn!(error = %e, "the integrator refused an old Bundle");
+                self.refuse_bundle(&bundle.id).await;
             }
             Err(e) => {
-                error!(error = %e, "integrator terminal; marking Work Blocked");
+                error!(error = %e, "the integration failed; the attempt ends");
                 // Before the Work goes Blocked: the retry reads it.
                 self.record_integration_failure(&bundle.id, &e.to_string()).await;
-                // One-step via the Phase 1 InReview -> Blocked override.
-                let _ = transition_and_persist_work(
-                    &*self.summary_fanout,
-                    &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    true,
-                    &self.snapshot,
-                )
-                .await;
-                self.wake_director(&work.parent_id).await;
+                let detail = format!("the integration failed: {e}");
+                self.fail_attempt(&mut work, FailureReason::Other(detail.clone()), detail)
+                    .await;
             }
         }
     }

@@ -130,7 +130,7 @@ fn worktree_smoke_spans_create_then_cleanup() {
     std::fs::create_dir_all(&worktree_root).unwrap();
     let work_id = WorkId::from_str("wk-instr1").unwrap();
 
-    let wt = Worktree::create(&repo, &worktree_root, work_id.clone(), &sha).unwrap();
+    let wt = Worktree::create(&repo, &worktree_root, work_id.clone(), 1, &sha).unwrap();
     let branch_owned = wt.branch().to_string();
     wt.cleanup().unwrap();
 
@@ -140,11 +140,7 @@ fn worktree_smoke_spans_create_then_cleanup() {
         Some(&*work_id.to_string())
     );
     assert!(create.fields.contains_key("base_sha"), "base_sha: {:?}", create.fields);
-    assert!(
-        create.fields.contains_key("seq"),
-        "seq filled post-creation: {:?}",
-        create.fields
-    );
+    assert!(create.fields.contains_key("attempt"), "attempt: {:?}", create.fields);
     assert!(
         create.fields.contains_key("branch"),
         "branch filled post-creation: {:?}",
@@ -162,8 +158,7 @@ fn worktree_smoke_spans_create_then_cleanup() {
     );
     assert!(cleanup.fields.contains_key("worktree_path"));
 
-    cap.find("worktree.ops.try_create_at_seq")
-        .expect("ops.try_create_at_seq span");
+    cap.find("worktree.ops.try_create").expect("ops.try_create span");
     cap.find("worktree.ops.remove_worktree")
         .expect("ops.remove_worktree span");
 }
@@ -180,20 +175,20 @@ fn carry_span_records_outcome_and_path_count() {
     let worktree_root = dir.path().join(".loopr").join("worktrees");
     let work_id = WorkId::from_str("wk-instr2").unwrap();
 
-    let rejected = Worktree::create(&repo, &worktree_root, work_id.clone(), &sha).unwrap();
+    let rejected = Worktree::create(&repo, &worktree_root, work_id.clone(), 1, &sha).unwrap();
     std::fs::write(rejected.path().join("feature.txt"), "feature\n").unwrap();
     git(rejected.path(), &["add", "-A"]);
     git(rejected.path(), &["commit", "-q", "-m", "attempt 1"]);
     let head = git_capture(rejected.path(), &["rev-parse", "HEAD"]);
 
-    let mut retry = Worktree::create(&repo, &worktree_root, work_id, &sha).unwrap();
+    let mut retry = Worktree::create(&repo, &worktree_root, work_id, 2, &sha).unwrap();
     let outcome = retry.carry(&sha, &head).unwrap();
     assert!(matches!(outcome, CarryOutcome::Carried { .. }), "{outcome:?}");
 
     let carry = cap.find("worktree.carry").expect("worktree.carry span");
     let field = |name: &str| carry.fields.get(name).map(String::as_str);
     assert_eq!(field("work_id"), Some("wk-instr2"));
-    assert_eq!(field("seq"), Some("2"));
+    assert_eq!(field("attempt"), Some("2"));
     assert_eq!(field("base_sha"), Some(sha.as_str()));
     assert_eq!(field("rejected_head"), Some(head.as_str()));
     assert_eq!(field("outcome"), Some("carried"));

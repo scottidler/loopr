@@ -4,7 +4,7 @@
 //! - Classifier tests using synthesized `Output` structs against the stderr
 //!   phrases git 2.51 emits.
 //! - Real-git integration tests using `tempfile::TempDir` + `git init` +
-//!   a seed commit; these exercise `try_create_at_seq`, `remove_worktree`,
+//!   a seed commit; these exercise `try_create`, `remove_worktree`,
 //!   `delete_branch`, `prune`, `resolve_sha`, `show_current_branch`,
 //!   and `list_porcelain` against a real repo.
 //!
@@ -56,44 +56,6 @@ fn mk_output(stderr: &str, exit_code: i32) -> Output {
 }
 
 #[test]
-fn is_seq_taken_matches_path_collision_phrasing() {
-    // Git 2.51: `fatal: 'existing' already exists`
-    let out = mk_output("fatal: 'existing' already exists\n", 128);
-    assert!(is_seq_taken(&out));
-}
-
-#[test]
-fn is_seq_taken_matches_branch_collision_phrasing() {
-    // Git 2.51: `fatal: a branch named 'new-branch' already exists`
-    let out = mk_output("fatal: a branch named 'new-branch' already exists\n", 255);
-    assert!(is_seq_taken(&out));
-}
-
-#[test]
-fn is_seq_taken_matches_already_checked_out() {
-    let out = mk_output("fatal: 'some-branch' is already checked out at '/other/path'\n", 128);
-    assert!(is_seq_taken(&out));
-}
-
-#[test]
-fn is_seq_taken_matches_not_an_empty_directory() {
-    let out = mk_output("fatal: '/tmp/wt' is not an empty directory\n", 128);
-    assert!(is_seq_taken(&out));
-}
-
-#[test]
-fn is_seq_taken_does_not_match_disk_full() {
-    let out = mk_output("fatal: write failure: No space left on device\n", 128);
-    assert!(!is_seq_taken(&out));
-}
-
-#[test]
-fn is_seq_taken_does_not_match_permission_denied() {
-    let out = mk_output("fatal: cannot access '/root/wt': Permission denied\n", 128);
-    assert!(!is_seq_taken(&out));
-}
-
-#[test]
 fn format_stderr_shapes_exit_and_body() {
     let out = mk_output("fatal: oh no\n", 128);
     let s = format_stderr(&out);
@@ -101,7 +63,7 @@ fn format_stderr_shapes_exit_and_body() {
 }
 
 #[test]
-fn try_create_at_seq_creates_worktree_and_branch() {
+fn try_create_creates_worktree_and_branch() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
@@ -111,33 +73,10 @@ fn try_create_at_seq_creates_worktree_and_branch() {
     std::fs::create_dir_all(&wt_root).unwrap();
     let wk = WorkId::from_str("wk-abc12").unwrap();
 
-    let outcome = try_create_at_seq(&repo, &wt_root, &wk, 1, &sha).unwrap();
-    match outcome {
-        CreateOutcome::Created { path, branch } => {
-            assert_eq!(path, wt_root.join("wk-abc12-1"));
-            assert_eq!(branch, "loopr/wk-wk-abc12-1");
-            assert!(path.exists());
-            assert_eq!(show_current_branch(&path).unwrap(), "loopr/wk-wk-abc12-1");
-        }
-        CreateOutcome::SeqTaken => panic!("expected Created"),
-    }
-}
-
-#[test]
-fn try_create_at_seq_reports_seq_taken_on_second_attempt_same_seq() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    std::fs::create_dir(&repo).unwrap();
-    let sha = seed_repo(&repo);
-    let wt_root = repo.join(".loopr").join("worktrees");
-    std::fs::create_dir_all(&wt_root).unwrap();
-    let wk = WorkId::from_str("wk-abc12").unwrap();
-
-    let first = try_create_at_seq(&repo, &wt_root, &wk, 1, &sha).unwrap();
-    assert!(matches!(first, CreateOutcome::Created { .. }));
-
-    let second = try_create_at_seq(&repo, &wt_root, &wk, 1, &sha).unwrap();
-    assert_eq!(second, CreateOutcome::SeqTaken);
+    let (path, branch) = try_create(&repo, &wt_root, &wk, 1, &sha).unwrap();
+    assert_eq!(path, wt_root.join("wk-abc12-1"));
+    assert_eq!(branch, "loopr/wk-wk-abc12-1");
+    assert_eq!(show_current_branch(&path).unwrap(), "loopr/wk-wk-abc12-1");
 }
 
 #[test]
@@ -150,9 +89,7 @@ fn remove_worktree_removes_created_worktree() {
     std::fs::create_dir_all(&wt_root).unwrap();
     let wk = WorkId::from_str("wk-abc12").unwrap();
 
-    let CreateOutcome::Created { path, branch } = try_create_at_seq(&repo, &wt_root, &wk, 1, &sha).unwrap() else {
-        panic!("create failed");
-    };
+    let (path, branch) = try_create(&repo, &wt_root, &wk, 1, &sha).unwrap();
     assert!(path.exists());
 
     remove_worktree(&repo, &path).unwrap();
@@ -244,7 +181,7 @@ fn list_porcelain_returns_output_for_repo() {
     let wt_root = repo.join(".loopr").join("worktrees");
     std::fs::create_dir_all(&wt_root).unwrap();
     let wk = WorkId::from_str("wk-abc12").unwrap();
-    try_create_at_seq(&repo, &wt_root, &wk, 1, &sha).unwrap();
+    try_create(&repo, &wt_root, &wk, 1, &sha).unwrap();
 
     let out = list_porcelain(&repo).unwrap();
     assert!(out.contains("worktree "), "expected porcelain output, got {out:?}");

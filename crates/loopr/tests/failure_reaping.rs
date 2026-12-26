@@ -127,11 +127,11 @@ async fn integration_failed_work_worktree_survives_blocked_then_reaps_on_abandon
         create_integration_branch(&target, &plan_id);
 
         let mut work = Work::new(plan_id.clone(), "Add VERSION.md".to_string());
-        work.status = WorkStatus::InReview;
+        (work.status, work.attempt_count) = (WorkStatus::InReview, 1);
         work_id = work.id.clone();
 
         let wt_root = target.join(".loopr").join("worktrees");
-        let wt = worktree::Worktree::create(&target, &wt_root, work_id.clone(), &sha).expect("Worktree::create");
+        let wt = worktree::Worktree::create(&target, &wt_root, work_id.clone(), 1, &sha).expect("Worktree::create");
         wt_path = wt.path().to_path_buf();
         wt_branch = wt.branch().to_string();
         // Retain: the Phase 10 warm-cache contract keeps this worktree on

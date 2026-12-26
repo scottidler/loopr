@@ -19,6 +19,7 @@ use ipc::{
 use llm::LlmClient;
 use store::{PlanUpdateError, PlanUpdateSink, StoreError};
 
+use crate::daemon::git;
 use crate::daemon::runner::{self, Ended};
 use crate::daemon::{DAEMON_VERSION, DaemonContext};
 
@@ -279,22 +280,14 @@ where
     // integration branch BEFORE persisting anything; if git fails we bail
     // without leaving orphan Plan/Work records on disk. Plan::new births
     // PlanStatus::Active, so no Draft->Active transition is needed here.
-    let plan = domain::Plan::new(params.goal);
-    let plan_snapshot = plan.clone();
+    let mut plan = domain::Plan::new(params.goal);
     tracing::Span::current().record("plan_id", plan.id.to_string().as_str());
 
-    // Phase C: only create the per-Plan integration branch in the default
-    // (branch) mode. Under the no-branch override the Integrator merges
-    // onto the checked-out branch, so there is nothing to create here.
-    if ctx.integrator_config.integration_branch
-        && let Err(e) = crate::daemon::git::ensure_integration_branch(&ctx.target, &plan.id).await
-    {
-        warn!(request_id = id, plan_id = %plan.id, error = %e, "plan.create failed at integration-branch creation");
-        return DaemonResponse::err(
-            id,
-            RpcError::Internal(format!("integration branch creation failed: {e}")),
-        );
+    if let Err(reason) = give_branch(ctx, &mut plan).await {
+        warn!(request_id = id, plan_id = %plan.id, %reason, "plan.create refused: the Plan has no branch to start from");
+        return DaemonResponse::err(id, reason);
     }
+    let plan_snapshot = plan.clone();
 
     if let Err(e) = ctx.store.plans().create(plan.clone()).await {
         warn!(request_id = id, error = %e, "plan.create failed at store");
@@ -302,7 +295,7 @@ where
         // a Plan-persist failure would otherwise orphan it. Best-effort
         // delete so a failed plan.create leaves no `loopr/plan-<id>` ref.
         if ctx.integrator_config.integration_branch {
-            crate::daemon::git::delete_integration_branch(&ctx.target, &plan.id).await;
+            git::delete_integration_branch(&ctx.target, &plan.id).await;
         }
         return DaemonResponse::err(id, map_store_error(e));
     }
@@ -333,6 +326,42 @@ where
         Ok(v) => DaemonResponse::ok(id, v),
         Err(e) => DaemonResponse::err(id, RpcError::Internal(format!("serialize plan.create: {e}"))),
     }
+}
+
+/// Set the branch of a new Plan and the commit that it starts from. With an
+/// integration branch, that branch is created here, from what the target has
+/// checked out. Without one, it is what the target has checked out.
+async fn give_branch<L>(ctx: &DaemonContext<L>, plan: &mut domain::Plan) -> Result<(), RpcError>
+where
+    L: LlmClient + Send + Sync + 'static,
+{
+    let checked_out = git::checked_out(&ctx.target)
+        .await
+        .map_err(|e| RpcError::Internal(format!("what the target has checked out could not be read: {e}")))?;
+    // The integrator leaves the target on the branch of its Plan.
+    if let Some(branch) = &checked_out.branch
+        && branch.starts_with(domain::PLAN_BRANCH_PREFIX)
+    {
+        return Err(RpcError::InvalidRequest(format!(
+            "the target has {branch} checked out, the branch of another Plan, and a new Plan would start on top \
+             of it. Check out the branch that it shall start from, for example `git checkout main`"
+        )));
+    }
+    plan.branch = Some(if ctx.integrator_config.integration_branch {
+        git::ensure_integration_branch(&ctx.target, &plan.id, &checked_out.commit)
+            .await
+            .map_err(|e| RpcError::Internal(format!("integration branch creation failed: {e}")))?
+    } else {
+        checked_out.branch.ok_or_else(|| {
+            RpcError::InvalidRequest(
+                "the target has no branch checked out, and `integrator.integration-branch` is off, so there is no \
+                 branch that the Plan could merge into"
+                    .to_string(),
+            )
+        })?
+    });
+    plan.base_commit = Some(checked_out.commit);
+    Ok(())
 }
 
 /// Decompose a persisted Plan into Works, persist them, and start the first
@@ -1058,16 +1087,27 @@ where
         work.blocked_reason = Some("operator abort via work.override".to_string());
     }
 
-    if let Err(e) = crate::daemon::context::transition_and_persist_work(
-        &*ctx.summary_fanout,
-        &mut work,
-        target_status,
-        domain::Role::Director,
-        true, // override
-        &ctx.snapshot,
-    )
-    .await
-    {
+    let written = if is_abort {
+        // The Implementer can have saved a Bundle right before the abort.
+        ctx.end_attempt(
+            &mut work,
+            "the operator stopped the attempt",
+            target_status,
+            domain::Role::Director,
+        )
+        .await
+    } else {
+        crate::daemon::context::transition_and_persist_work(
+            &*ctx.summary_fanout,
+            &mut work,
+            target_status,
+            domain::Role::Director,
+            true, // override
+            &ctx.snapshot,
+        )
+        .await
+    };
+    if let Err(e) = written {
         warn!(
             request_id = id,
             work_id = %work_id,
@@ -1077,6 +1117,14 @@ where
             "work.override: FSM/persist failed"
         );
         return DaemonResponse::err(id, RpcError::InvalidRequest(format!("work override failed: {e}")));
+    }
+    if is_abort && work.status == prior_status {
+        return DaemonResponse::err(
+            id,
+            RpcError::Internal(
+                "the attempt was stopped, but a Bundle of it could not be settled; the log says why".to_string(),
+            ),
+        );
     }
 
     info!(

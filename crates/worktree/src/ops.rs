@@ -1,8 +1,7 @@
 //! Git command wrappers. Every git invocation goes through `git_cmd(repo_path)`
 //! which sets `.current_dir(repo_path)` and `.env("LC_ALL", "C")`. The
 //! `LC_ALL=C` is mandatory (R2 hardening): without it, localized stderr phrases
-//! defeat our `SeqTaken` classifier and a retryable "already exists" error
-//! would bubble up as a fatal `GitCommand`.
+//! defeat the checks here that take "already gone" for a success.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -13,28 +12,7 @@ use tracing::{debug, instrument};
 use domain::WorkId;
 
 use crate::error::WorktreeError;
-
-/// Stderr substrings that mean "retry with seq+1" when returned from
-/// `git worktree add`. Matched case-sensitively against English phrasing
-/// (we force `LC_ALL=C` in `git_cmd`). Git 2.51 on Linux emits:
-///
-/// - `fatal: '<path>' already exists` (path collision)
-/// - `fatal: a branch named '<branch>' already exists` (branch collision)
-///
-/// The design doc's additional phrases (`"already checked out"`,
-/// `"is not an empty directory"`) are historical from older git versions and
-/// kept as defensive partial matches.
-///
-/// We do NOT match on exit code alone: exit 128 is git's generic `fatal:`
-/// code for disk-full / permission-denied and retrying on it would spin-loop.
-const SEQ_TAKEN_PHRASES: &[&str] = &["already exists", "already checked out", "is not an empty directory"];
-
-/// Outcome of one `git worktree add` attempt.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum CreateOutcome {
-    Created { path: PathBuf, branch: String },
-    SeqTaken,
-}
+use crate::parse;
 
 pub(crate) fn git_cmd(repo_path: &Path) -> Command {
     let mut cmd = scrubbed(Command::new("git"));
@@ -42,25 +20,25 @@ pub(crate) fn git_cmd(repo_path: &Path) -> Command {
     cmd
 }
 
-/// One attempt at creating the worktree for `(work_id, seq)`. Returns
-/// `CreateOutcome::SeqTaken` on the retryable "already exists" class; any
-/// other non-zero exit surfaces as `WorktreeError::GitCommand`.
+/// Create the worktree and the branch of attempt `attempt` of `work_id`. A name
+/// that is taken is an error like any other: the number belongs to the attempt,
+/// so no other one is tried.
 #[instrument(
-    name = "worktree.ops.try_create_at_seq",
+    name = "worktree.ops.try_create",
     level = "debug",
     skip_all,
-    fields(work_id = %work_id, seq, base_sha = sha),
+    fields(work_id = %work_id, attempt = attempt, base_sha = sha),
     err,
 )]
-pub(crate) fn try_create_at_seq(
+pub(crate) fn try_create(
     repo_path: &Path,
     worktree_root: &Path,
     work_id: &WorkId,
-    seq: u32,
+    attempt: u32,
     sha: &str,
-) -> Result<CreateOutcome, WorktreeError> {
-    let path = worktree_root.join(format!("{}-{}", work_id, seq));
-    let branch = format!("loopr/wk-{}-{}", work_id, seq);
+) -> Result<(PathBuf, String), WorktreeError> {
+    let path = worktree_root.join(format!("{work_id}-{attempt}"));
+    let branch = parse::attempt_branch(work_id, attempt);
 
     let output = git_cmd(repo_path)
         .args([
@@ -75,17 +53,11 @@ pub(crate) fn try_create_at_seq(
         ])
         .output()?;
 
-    if output.status.success() {
-        debug!(seq, branch = %branch, path = %path.display(), "worktree.ops: try_create_at_seq created");
-        return Ok(CreateOutcome::Created { path, branch });
+    if !output.status.success() {
+        return Err(WorktreeError::GitCommand(format_stderr(&output)));
     }
-
-    if is_seq_taken(&output) {
-        debug!(seq, "worktree.ops: try_create_at_seq seq_taken");
-        return Ok(CreateOutcome::SeqTaken);
-    }
-
-    Err(WorktreeError::GitCommand(format_stderr(&output)))
+    debug!(attempt, branch = %branch, path = %path.display(), "worktree.ops: try_create ok");
+    Ok((path, branch))
 }
 
 /// Remove a worktree registered at `path`. `git worktree remove --force`
@@ -223,11 +195,6 @@ pub(crate) fn list_porcelain(repo_path: &Path) -> Result<String, WorktreeError> 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     debug!(bytes = stdout.len(), "worktree.ops: list_porcelain ok");
     Ok(stdout)
-}
-
-fn is_seq_taken(output: &Output) -> bool {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    SEQ_TAKEN_PHRASES.iter().any(|p| stderr.contains(p))
 }
 
 pub(crate) fn format_stderr(output: &Output) -> String {

@@ -97,7 +97,7 @@ fn fake_worktree(path: &Path, sha: String) -> Worktree {
     // correct path: spin up a real worktree.
     let worktree_root = path.parent().unwrap().join("wts");
     std::fs::create_dir_all(&worktree_root).unwrap();
-    Worktree::create(path, &worktree_root, WorkId::new(), &sha).unwrap()
+    Worktree::create(path, &worktree_root, WorkId::new(), 1, &sha).unwrap()
 }
 
 #[tokio::test]

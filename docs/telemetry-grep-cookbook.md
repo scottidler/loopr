@@ -204,12 +204,12 @@ grep '"message":"integrator: failing all bundles"' events.log \
 
 ## Worktrees
 
-**Which seq + branch did `wk-XXX` land on?**
+**Which attempt + branch did `wk-XXX` land on?**
 
 ```
 grep '"message":"worktree: allocated"' events.log \
   | jq 'select(.spans[]? | (.work_id // "") == "wk-XXX")
-        | {seq: .fields.seq, branch: .fields.branch, base_sha: .fields.base_sha}'
+        | {attempt: .fields.attempt, branch: .fields.branch, base_sha: .fields.base_sha}'
 ```
 
 ## Bundle composition manifest

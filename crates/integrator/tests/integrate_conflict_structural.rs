@@ -18,7 +18,7 @@ use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
 
-use domain::{AcceptanceCriteria, Bundle, BundleStatus, Plan, Role, TargetKind, Work};
+use domain::{AcceptanceCriteria, Bundle, BundleStatus, Plan, Role, TargetKind, Work, WorkStatus};
 use integrator::{IntegrationError, IntegratorConfig, IntegratorDeps, integrate};
 use store::Store;
 
@@ -96,21 +96,25 @@ async fn structural_conflict_two_bundles_touching_readme() {
     // Two Works, two Bundles, each touching README.md with different
     // content.
     let mut work_a = Work::new(plan.id.clone(), "feature A".to_string());
+    work_a.attempt_count = 1;
+    work_a.status = WorkStatus::InReview;
     work_a.acceptance_criteria = AcceptanceCriteria::from_texts(vec!["a works".to_string()]);
     store.works().create(work_a.clone()).await.unwrap();
 
     let mut work_b = Work::new(plan.id.clone(), "feature B".to_string());
+    work_b.attempt_count = 1;
+    work_b.status = WorkStatus::InReview;
     work_b.acceptance_criteria = AcceptanceCriteria::from_texts(vec!["b works".to_string()]);
     store.works().create(work_b.clone()).await.unwrap();
 
-    let branch_a = format!("loopr/wk-{}", work_a.id);
+    let branch_a = format!("loopr/wk-{}-1", work_a.id);
     git(&repo, &["checkout", "-q", "-b", &branch_a, &base]);
     std::fs::write(repo.join("README.md"), "A-side\n").unwrap();
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "A changes readme", "--no-gpg-sign"]);
     let head_a = git_capture(&repo, &["rev-parse", "HEAD"]);
 
-    let branch_b = format!("loopr/wk-{}", work_b.id);
+    let branch_b = format!("loopr/wk-{}-1", work_b.id);
     git(&repo, &["checkout", "-q", "-b", &branch_b, &base]);
     std::fs::write(repo.join("README.md"), "B-side\n").unwrap();
     git(&repo, &["add", "-A"]);

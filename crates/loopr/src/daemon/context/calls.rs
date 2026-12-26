@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use domain::{Bundle, PlanId, Work};
 use llm::{CallContext, LlmClient};
-use worktree::Worktree;
 
 use super::DaemonContext;
 
@@ -19,19 +18,11 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         self.call("director", plan_id)
     }
 
-    /// The implementer before it has a worktree, which gives the attempt its
-    /// number.
-    pub(super) fn unnumbered_implementer_call(&self, work: &Work) -> CallContext {
+    pub(super) fn implementer_call(&self, work: &Work) -> CallContext {
         CallContext {
             work_id: Some(work.id.to_string()),
+            attempt: Some(work.attempt_count),
             ..self.call("implementer", &work.parent_id)
-        }
-    }
-
-    pub(super) fn implementer_call(&self, work: &Work, worktree: &Worktree) -> CallContext {
-        CallContext {
-            attempt: Some(worktree.seq()),
-            ..self.unnumbered_implementer_call(work)
         }
     }
 
@@ -47,7 +38,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         CallContext {
             work_id: Some(work.id.to_string()),
             bundle_id: Some(bundle.id.to_string()),
-            attempt: worktree::parse_branch(&bundle.branch_name).map(|(_, seq)| seq),
+            attempt: worktree::attempt_number(&bundle.branch_name),
             ..self.call(role, &work.parent_id)
         }
     }

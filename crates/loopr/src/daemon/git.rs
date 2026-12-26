@@ -9,23 +9,64 @@ use std::path::Path;
 use tokio::process::Command;
 use tools::env::scrubbed;
 
-use domain::PlanId;
+use domain::{PlanId, own_plan_branch};
 
-/// Create `loopr/plan-<plan-id>` from the target's current HEAD if it does
-/// not already exist. Idempotent: a second call with the same `plan_id`
-/// returns Ok without error.
+/// What a repo has checked out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedOut {
+    /// `None` when `HEAD` is not on a branch.
+    pub branch: Option<String>,
+    pub commit: String,
+}
+
+/// Read what `target` has checked out. The commit is read from the branch and
+/// not from `HEAD`: the integrator can check out another branch in between.
+pub async fn checked_out(target: &Path) -> Result<CheckedOut, std::io::Error> {
+    let head = scrubbed(Command::new("git"))
+        .arg("-C")
+        .arg(target)
+        .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .output()
+        .await?;
+    // Exit 1 is a `HEAD` without a branch. Any other failure shows below.
+    let branch = head
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&head.stdout).trim().to_string());
+    let rev = match &branch {
+        Some(branch) => format!("refs/heads/{branch}"),
+        None => "HEAD".to_string(),
+    };
+    let commit = scrubbed(Command::new("git"))
+        .arg("-C")
+        .arg(target)
+        .args(["rev-parse", "--verify", &format!("{rev}^{{commit}}")])
+        .output()
+        .await?;
+    if !commit.status.success() {
+        return Err(std::io::Error::other(format!(
+            "git rev-parse {rev} failed: {}",
+            String::from_utf8_lossy(&commit.stderr).trim()
+        )));
+    }
+    let commit = String::from_utf8_lossy(&commit.stdout).trim().to_string();
+    Ok(CheckedOut { branch, commit })
+}
+
+/// Create `loopr/plan-<plan-id>` at `base` if it does not already exist, and
+/// return its name. Idempotent: a second call with the same `plan_id` changes
+/// nothing.
 ///
 /// Called from `handle_plan_create` BEFORE persisting the Plan + Works so
-/// that a git failure (e.g. fresh repo with no HEAD) does not leave orphan
-/// records in the taskstore. The branch's HEAD at creation is the
-/// deterministic base SHA the Integrator's "same bundles + same base = same
+/// that a git failure does not leave orphan records in the taskstore. `base` is
+/// the deterministic base SHA the Integrator's "same bundles + same base = same
 /// Tick SHA" contract requires.
 ///
 /// Uses `git -C <target>` per-argument (no shell), so user-controlled
 /// content in `plan_id` is constrained by the `PlanId` type (5-char base36
 /// suffix with a `pl-` prefix; no shell metacharacters possible).
-pub async fn ensure_integration_branch(target: &Path, plan_id: &PlanId) -> Result<(), std::io::Error> {
-    let branch = format!("loopr/plan-{plan_id}");
+pub async fn ensure_integration_branch(target: &Path, plan_id: &PlanId, base: &str) -> Result<String, std::io::Error> {
+    let branch = own_plan_branch(plan_id);
 
     // Existence check: `git rev-parse --verify <branch>` exits 0 if the
     // branch exists, non-zero otherwise. No error on non-existence.
@@ -36,15 +77,15 @@ pub async fn ensure_integration_branch(target: &Path, plan_id: &PlanId) -> Resul
         .output()
         .await?;
     if verify.status.success() {
-        return Ok(());
+        return Ok(branch);
     }
 
-    // Create the branch at current HEAD. No checkout; the branch ref is
-    // sufficient for the Integrator to check out later.
+    // No checkout; the branch ref is sufficient for the Integrator to check out
+    // later.
     let create = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(target)
-        .args(["branch", &branch, "HEAD"])
+        .args(["branch", &branch, base])
         .output()
         .await?;
     if !create.status.success() {
@@ -53,7 +94,7 @@ pub async fn ensure_integration_branch(target: &Path, plan_id: &PlanId) -> Resul
             String::from_utf8_lossy(&create.stderr).trim()
         )));
     }
-    Ok(())
+    Ok(branch)
 }
 
 /// Best-effort delete of `loopr/plan-<plan-id>`. Called when a Plan persist
@@ -63,7 +104,7 @@ pub async fn ensure_integration_branch(target: &Path, plan_id: &PlanId) -> Resul
 /// Failures are logged at `warn!` and swallowed — cleanup must never mask
 /// the original persist error.
 pub async fn delete_integration_branch(target: &Path, plan_id: &PlanId) {
-    let branch = format!("loopr/plan-{plan_id}");
+    let branch = own_plan_branch(plan_id);
     match scrubbed(Command::new("git"))
         .arg("-C")
         .arg(target)

@@ -11,7 +11,7 @@ use std::path::Path;
 
 use tracing::{error, instrument};
 
-use domain::WorkId;
+use domain::{Bundle, Work, WorkId, WorkStatus};
 
 mod carry;
 mod config;
@@ -52,12 +52,32 @@ pub fn list(repo_path: &Path, worktree_root: &Path) -> Result<Vec<WorktreeInfo>,
     Ok(result)
 }
 
-/// Parse `loopr/wk-<work-id>-<seq>` → `(WorkId, seq)`. Returns `None` on
-/// any shape deviation (missing prefix, missing seq, non-numeric seq, zero
-/// seq). Reconcile uses this to identify which `Work` a surviving worktree
+/// Parse `loopr/wk-<work-id>-<attempt>` → `(WorkId, attempt)`. Returns `None`
+/// on any shape deviation (missing prefix, missing or non-numeric attempt,
+/// zero). Reconcile uses this to identify which `Work` a surviving worktree
 /// belongs to.
 pub fn parse_branch(branch: &str) -> Option<(WorkId, u32)> {
     parse::branch(branch)
+}
+
+/// The number of the attempt that owns `branch`.
+pub fn attempt_number(branch: &str) -> Option<u32> {
+    parse_branch(branch).map(|(_, attempt)| attempt)
+}
+
+/// Whether `work` is on the attempt that made `bundle`, and that attempt has not
+/// ended. The Reviewer and the integrator refuse every other Bundle.
+pub fn is_current_attempt(work: &Work, bundle: &Bundle) -> bool {
+    matches!(work.status, WorkStatus::InProgress | WorkStatus::InReview)
+        && attempt_number(&bundle.branch_name) == Some(work.attempt_count)
+}
+
+/// The Bundle of the highest attempt. `updated_at` would not do, because a late
+/// write moves an older Bundle up.
+pub fn newest_bundle(bundles: impl IntoIterator<Item = Bundle>) -> Option<Bundle> {
+    bundles
+        .into_iter()
+        .max_by_key(|b| (attempt_number(&b.branch_name), b.created_at))
 }
 
 /// Remove a worktree at `worktree_path` without a handle. Used by reconcile,

@@ -95,13 +95,13 @@ async fn seed_proposed_bundle(ctx: &Arc<DaemonContext<ScriptedLlm>>) -> (WorkId,
     ctx.store.plans().create(plan).await.unwrap();
 
     let mut work = Work::new(plan_id, "reviewer-occ-work".to_string());
-    work.status = WorkStatus::InReview;
+    (work.status, work.attempt_count) = (WorkStatus::InReview, 1);
     let work_id: WorkId = work.id.clone();
     ctx.store.works().create(work).await.unwrap();
 
     let mut bundle = Bundle::new(
         work_id.clone(),
-        "loopr/reviewer-occ".to_string(),
+        format!("loopr/wk-{work_id}-1"),
         vec!["noop claim".to_string()],
     );
     let future = domain::now_millis() + 1_000_000;

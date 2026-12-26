@@ -4,19 +4,19 @@ use super::*;
 
 #[test]
 fn branch_happy_path_single_segment_work_id() {
-    let (wk, seq) = branch("loopr/wk-abc-3").expect("parses");
+    let (wk, attempt) = branch("loopr/wk-abc-3").expect("parses");
     assert_eq!(wk.as_ref(), "abc");
-    assert_eq!(seq, 3);
+    assert_eq!(attempt, 3);
 }
 
 #[test]
 fn branch_happy_path_compound_work_id_splits_on_last_dash() {
     // Real WorkIds carry a `wk-` prefix (`wk-abc12`), so the branch name
     // looks like `loopr/wk-wk-abc12-3`. The parser must strip the loopr
-    // prefix once, then split on the LAST `-` to separate work_id from seq.
-    let (wk, seq) = branch("loopr/wk-wk-abc12-3").expect("parses");
+    // prefix once, then split on the LAST `-` to separate work_id from attempt.
+    let (wk, attempt) = branch("loopr/wk-wk-abc12-3").expect("parses");
     assert_eq!(wk.as_ref(), "wk-abc12");
-    assert_eq!(seq, 3);
+    assert_eq!(attempt, 3);
 }
 
 #[test]

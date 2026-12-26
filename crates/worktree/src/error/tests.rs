@@ -13,18 +13,6 @@ fn display_not_found() {
 }
 
 #[test]
-fn display_seq_alloc_exhausted() {
-    let e = WorktreeError::SeqAllocExhausted {
-        attempts: 1000,
-        dir: PathBuf::from("/tmp/wts"),
-    };
-    assert_eq!(
-        e.to_string(),
-        "failed to allocate seq after 1000 attempts under /tmp/wts"
-    );
-}
-
-#[test]
 fn display_invalid_branch_name() {
     let e = WorktreeError::InvalidBranchName("main".into());
     assert_eq!(

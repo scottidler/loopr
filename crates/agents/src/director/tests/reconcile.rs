@@ -269,3 +269,60 @@ async fn reconcile_in_progress_work_with_live_implementer_is_skipped() {
         "InProgress Work WITH a live Implementer must NOT trigger recover_in_progress_work"
     );
 }
+
+/// A crash between the two writes leaves the Work in review. The newest attempt
+/// decides, and a live task writes its Work itself.
+#[tokio::test]
+async fn reconcile_repairs_a_work_in_review_whose_bundle_has_ended() {
+    let plan_id = PlanId::new();
+    let ended = [
+        BundleStatus::Rejected,
+        BundleStatus::IntegrationFailed,
+        BundleStatus::Superseded,
+        BundleStatus::Merged,
+    ];
+    for (newest, live, repaired) in ended.map(|status| (status, false, true)).into_iter().chain([
+        (BundleStatus::Rejected, true, false),
+        (BundleStatus::Reviewed, false, false),
+    ]) {
+        let work = make_work(plan_id.clone(), "wk-1", WorkStatus::InReview);
+        let bundle = |attempt: u32, status| {
+            let mut b = make_bundle(work.id.clone(), status);
+            b.branch_name = format!("loopr/wk-{}-{attempt}", work.id);
+            b
+        };
+        let (old, new) = (bundle(9, BundleStatus::Rejected), bundle(10, newest));
+        let spawner = Arc::new(RecordingSpawner::default());
+        if live {
+            spawner.live_reviewer_bundle_ids.lock().unwrap().push(new.id.clone());
+        }
+        let store = FakeStore::with(vec![work.clone()], vec![new, old]);
+        reconcile_director(&plan_id, &store, &spawner, 30_000)
+            .await
+            .expect("ok");
+        let expected = if repaired { vec![work.id] } else { Vec::new() };
+        let calls = spawner.repair_in_review_calls.lock().unwrap();
+        assert_eq!(*calls, expected, "{newest}, live: {live}");
+    }
+}
+
+#[tokio::test]
+async fn reconcile_brings_back_an_integrating_bundle_without_an_integrator() {
+    let plan_id = PlanId::new();
+    let work = make_work(plan_id.clone(), "wk-1", WorkStatus::InReview);
+    let bundle = aged_bundle(work.id.clone(), BundleStatus::Integrating, PAST_GRACE);
+    let store = FakeStore::with(vec![work], vec![bundle.clone()]);
+    let spawner = Arc::new(RecordingSpawner::default());
+    reconcile_director(&plan_id, &store, &spawner, 30_000)
+        .await
+        .expect("ok");
+    assert_eq!(*spawner.spawn_integrator_calls.lock().unwrap(), vec![bundle.id]);
+
+    spawner.spawn_integrator_calls.lock().unwrap().clear();
+    let live = store.bundles.lock().unwrap()[0].id.clone();
+    spawner.live_integrator_bundle_ids.lock().unwrap().push(live);
+    reconcile_director(&plan_id, &store, &spawner, 30_000)
+        .await
+        .expect("ok");
+    assert!(spawner.spawn_integrator_calls.lock().unwrap().is_empty());
+}

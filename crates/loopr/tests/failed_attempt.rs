@@ -133,9 +133,10 @@ async fn failed_attempt(turns: Vec<Does>, customize: impl FnOnce(&Path, &mut Con
     )
     .await
     .unwrap();
-    let plan = Plan::new("fail".to_string());
+    let mut plan = Plan::new("fail".to_string());
+    plan.branch = Some("main".to_string());
     let mut work = Work::new(plan.id.clone(), "w".to_string());
-    work.status = WorkStatus::Ready;
+    (work.status, work.attempt_count) = (WorkStatus::Ready, 1);
     work.files = vec!["src/".to_string()];
     ctx.store.plans().create(plan).await.unwrap();
     ctx.store.works().create(work.clone()).await.unwrap();

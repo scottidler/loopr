@@ -199,7 +199,7 @@ async fn events_of<T: ToolExecutor>(llm: ScriptedLlm, tools: T) -> Vec<Value> {
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "initial"]);
     let base = git(&repo, &["rev-parse", "HEAD"]);
     let work = Work::new(PlanId::new(), "ship a feature".to_string());
-    let worktree = Worktree::create(&repo, &dir.path().join("wts"), work.id.clone(), &base).unwrap();
+    let worktree = Worktree::create(&repo, &dir.path().join("wts"), work.id.clone(), 1, &base).unwrap();
 
     let deps = Deps {
         llm,

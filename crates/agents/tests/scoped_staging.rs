@@ -55,7 +55,7 @@ async fn scoped_staging_end_to_end_drops_out_of_scope_and_populates_bundle_paths
     std::fs::create_dir_all(&worktree_root).unwrap();
     let mut work = Work::new(PlanId::new(), "scoped staging e2e".to_string());
     work.files = vec!["main.py".to_string(), "test_api.py".to_string()];
-    let wt = Worktree::create(&repo_path, &worktree_root, work.id.clone(), &sha).unwrap();
+    let wt = Worktree::create(&repo_path, &worktree_root, work.id.clone(), 1, &sha).unwrap();
     let wt_path = wt.path();
 
     // Implementer creates the in-scope files plus an out-of-scope one.

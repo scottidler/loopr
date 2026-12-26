@@ -175,6 +175,8 @@ The acceptance test `tests/instrumentation.rs::agents_smoke_spans_lifeguard_esca
 - `director: NeedsOperator grace exceeded; transitioning Plan -> Stalled` (`warn!`) — Phase 10 Stalled escalation. Fields: `plan_id`, `iteration`, `needs_operator_iters`, `grace`.
 - `director: operator note observed; mode unchanged (idempotent edge)` (`debug!`) — Phase 9 Normal + OperatorNoteArrived no-op. Fields: `plan_id`, `iteration`, `mode`, `note_count`.
 
+The sweep also orders `repair_work_in_review` for a Work in `InReview` whose newest Bundle has ended, unless a Reviewer or an integrator is still on that Bundle, and brings back an `Integrating` Bundle without an integrator like an `Accepted` one. The `WorkSpawner` trait is in `director/spawner.rs`.
+
 The `reconcile_director` sweep emits one `info!` per recovery action (`director: recovered stuck Triaged bundle, spawned Reviewer` / `director: recovered stuck Accepted bundle, spawned Integrator` / `director: recovered InProgress Work, transitioned to Ready`) with the relevant id and the prior `updated_at` so a reader can correlate against the grace-window threshold.
 
 Per-area contract tests in `tests/agents_visibility.rs`, `tests/reviewer_ac_visibility.rs`, `tests/bundle_manifest_visibility.rs`, `tests/director_visibility.rs` parse the production-shape `events.log` and assert presence + required fields. Operator grep patterns: [`docs/telemetry-grep-cookbook.md`](../../docs/telemetry-grep-cookbook.md).

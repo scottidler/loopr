@@ -61,8 +61,7 @@ pub(crate) async fn rev_parse_head(target: &Path, git_timeout: Duration) -> Resu
 }
 
 /// Return the current branch name via `git rev-parse --abbrev-ref HEAD`.
-/// Used by the no-branch override (Phase C) to integrate onto the
-/// checked-out branch instead of a per-Plan `loopr/plan-<id>` branch.
+/// Only for a Plan that does not say which branch it belongs to.
 pub(crate) async fn current_branch(target: &Path, git_timeout: Duration) -> Result<String, IntegrationError> {
     let out = run_git(target, &["rev-parse", "--abbrev-ref", "HEAD"], git_timeout).await?;
     if !out.status.success() {
@@ -208,7 +207,7 @@ async fn rev_parse_opt(target: &Path, rev: &str, git_timeout: Duration) -> Resul
     }
 }
 
-/// Find the merge commit in `bundle_head..HEAD` that actually absorbed
+/// Find the merge commit in `bundle_head..<ref_name>` that actually absorbed
 /// `bundle_head` via `git merge --no-ff`, identified by its SECOND
 /// parent (`<merge>^2`) resolving to exactly `bundle_head`. Returns
 /// `Ok(Some(sha))` for the first such merge in chronological order,
@@ -227,6 +226,7 @@ async fn rev_parse_opt(target: &Path, rev: &str, git_timeout: Duration) -> Resul
 pub(crate) async fn find_adopting_merge(
     target: &Path,
     bundle_head: &str,
+    ref_name: &str,
     git_timeout: Duration,
 ) -> Result<Option<String>, IntegrationError> {
     // Resolve bundle_head to its canonical full SHA so the second-parent
@@ -235,7 +235,7 @@ pub(crate) async fn find_adopting_merge(
         Some(sha) => sha,
         None => return Ok(None),
     };
-    let range = format!("{bundle_head}..HEAD");
+    let range = format!("{bundle_head}..{ref_name}");
     let out = run_git(
         target,
         &["log", "--merges", "--format=%H", "--ancestry-path", "--reverse", &range],
@@ -244,7 +244,7 @@ pub(crate) async fn find_adopting_merge(
     .await?;
     if !out.status.success() {
         return Err(IntegrationError::Git(format!(
-            "git log --ancestry-path {bundle_head}..HEAD failed: {}",
+            "git log --ancestry-path {range} failed: {}",
             String::from_utf8_lossy(&out.stderr)
         )));
     }

@@ -92,7 +92,7 @@ async fn implementer_writes_bundle_then_reviewer_accepts_it() {
     // Worktree for the Implementer.
     let worktree_root = repo_path.parent().unwrap().join("impl-reviewer-wts");
     std::fs::create_dir_all(&worktree_root).unwrap();
-    let wt = Worktree::create(&repo_path, &worktree_root, work.id.clone(), &sha).unwrap();
+    let wt = Worktree::create(&repo_path, &worktree_root, work.id.clone(), 1, &sha).unwrap();
 
     // Finding 1: propose_bundle rejects a propose with no new commits.
     // Seed a dirty in-scope change for the staging step to commit.
