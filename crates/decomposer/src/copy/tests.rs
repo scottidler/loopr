@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use super::{copy_into_brief, copy_into_criteria};
 use crate::items::plan_items;
-use crate::owners::assign_items;
+use crate::owners::{OwnedItems, assign_items};
 use crate::tool::DecomposeResponse;
 
 const PLAN: &str = "\
@@ -205,9 +205,32 @@ fn plan_items_in_the_words_of_the_model_are_one_criterion() {
     }))
     .expect("reply");
     let owners = assign_items(&items, &response).expect("assigned");
-    let written = ["`otto ci`  exits 0", "`otto ci` exits 0 twice"].map(str::to_string);
+    let written = ["`otto ci`\nexits 0", "`otto ci` exits 0 twice"].map(str::to_string);
     let criteria = copy_into_criteria(written.to_vec(), &owners.works[0], &items);
     assert_eq!(criteria, ["`otto ci` exits 0 twice", "[1] `otto ci` exits 0"]);
+}
+
+#[test]
+fn plan_items_that_differ_in_the_spaces_of_a_command_are_two_criteria() {
+    let items = plan_items("- prints `a b`\n- walk");
+    let owned = OwnedItems {
+        criteria: [1].into(),
+        ..Default::default()
+    };
+    let criteria = copy_into_criteria(vec!["prints `a  b`".to_string()], &owned, &items);
+    assert_eq!(criteria, ["prints `a  b`", "[1] prints `a b`"]);
+}
+
+/// A plan of nothing but non-goals would otherwise tell both agents to build them.
+#[test]
+fn plan_items_keep_a_sole_heading_of_level_1_that_names_non_goals() {
+    let plan = "# Non-Goals\n\n- fly\n- swim\n";
+    let copied = copy(plan, json!([child("A", json!([{"items": ["1-2"]}]), json!([]))]), &[]);
+    assert!(
+        copied[0].0.ends_with("\n\nNon-Goals\n- [1] fly\n- [2] swim"),
+        "{}",
+        copied[0].0
+    );
 }
 
 /// Only the title of the plan is left out. "Non-Goals" says what not to build.

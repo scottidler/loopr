@@ -305,7 +305,7 @@ fn is_named_a_requirement(item: &PlanItem, items: &[PlanItem]) -> bool {
     headings.chain(&item.context).any(|text| names_requirements(text))
 }
 
-fn names_requirements(heading: &str) -> bool {
+pub(crate) fn names_requirements(heading: &str) -> bool {
     let text = heading.to_lowercase();
     let words: Vec<&str> = text
         .split(|c: char| !c.is_alphanumeric())

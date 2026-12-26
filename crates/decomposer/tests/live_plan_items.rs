@@ -1,9 +1,10 @@
 //! Does a live model give every item of a plan to the right Work? Three
-//! decompositions of `fixtures/whitespace-goal.md`, the plan of the fourth
-//! `whitespace` run, scored against `judge/owners.rs`.
+//! decompositions each of `fixtures/whitespace-goal.md`, the plan of the fourth
+//! `whitespace` run, and of `fixtures/eratosthenes-goal.md`, a plan that no rule
+//! of the decomposer was written for. Both are scored against `judge/owners.rs`.
 //!
-//! The live test calls a paid API (three decompositions, up to nine calls) and is
-//! ignored by default:
+//! The live tests call a paid API (three decompositions each, up to nine calls)
+//! and are ignored by default:
 //!
 //! ```text
 //! cargo test -p decomposer --test live_plan_items -- --ignored --nocapture
@@ -30,15 +31,32 @@ use llm::{
 use telemetry::digest::cost::cost_micros;
 use tools::env::scrubbed;
 
-use owners::{Assignment, EXPECTED, OTTO_CI_LINE, Run, SUBSET_LINE, expected, score, verdict};
+use owners::{Assignment, ERATOSTHENES, Key, Run, WHITESPACE, expected, score, verdict};
 
 #[path = "../judge/owners.rs"]
 mod owners;
 
 /// The model that decomposed the plan in the fourth run.
 const DECOMPOSER_MODEL: &str = "claude-sonnet-4-6";
-const RUNS: usize = 3;
 const PLAN: &str = include_str!("fixtures/whitespace-goal.md");
+
+/// A plan, the target that it is for, and who should own its items.
+struct Case {
+    plan: &'static str,
+    workspace: &'static [&'static str],
+    key: Key,
+}
+
+const WHITESPACE_CASE: Case = Case {
+    plan: PLAN,
+    workspace: WORKSPACE,
+    key: WHITESPACE,
+};
+const ERATOSTHENES_CASE: Case = Case {
+    plan: include_str!("fixtures/eratosthenes-goal.md"),
+    workspace: ERATOSTHENES_WORKSPACE,
+    key: ERATOSTHENES,
+};
 
 /// The files of the target at the start of that run. The model sees their names.
 const WORKSPACE: &[&str] = &[
@@ -74,6 +92,75 @@ const WORKSPACE: &[&str] = &[
     "tests/check.rs",
     "tests/version.rs",
     "whitespace.yml",
+];
+
+/// The files of `eratosthenes` before the first commit of its plan.
+const ERATOSTHENES_WORKSPACE: &[&str] = &[
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
+    ".gitignore",
+    ".otto.yml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "LICENSE",
+    "README.md",
+    "build.rs",
+    "clippy.toml",
+    "docs/design/2026-03-29-gmail-api-migration.md",
+    "docs/design/2026-03-29-multi-account-support.md",
+    "docs/design/2026-03-29-subcommand-restructure.md",
+    "docs/design/2026-03-29-unread-gating-and-sanitization.md",
+    "docs/design/2026-06-06-slack-digest-implementation-notes.md",
+    "docs/design/2026-06-06-slack-digest.md",
+    "docs/design/2026-07-06-llm-triage-implementation-notes.md",
+    "docs/design/2026-07-06-llm-triage-shakedown.md",
+    "docs/design/2026-07-06-llm-triage.md",
+    "docs/design/2026-09-03-message-filter-act-once-implementation-notes.md",
+    "docs/design/2026-09-03-message-filter-act-once.md",
+    "docs/design/2026-09-07-handoff.md",
+    "docs/eval/llm-triage-eval.md",
+    "docs/gemini-architecture.md",
+    "docs/linger.md",
+    "docs/shakedown-v0.7.4.md",
+    "docs/syslog-flooding.md",
+    "eratosthenes.example.yml",
+    "rustfmt.toml",
+    "src/cfg/account.rs",
+    "src/cfg/config.rs",
+    "src/cfg/filter.rs",
+    "src/cfg/label.rs",
+    "src/cfg/mod.rs",
+    "src/cfg/state.rs",
+    "src/cfg/triage.rs",
+    "src/cli.rs",
+    "src/digest/blocks.rs",
+    "src/digest/bullets.rs",
+    "src/digest/mod.rs",
+    "src/digest/tests.rs",
+    "src/engine.rs",
+    "src/gmail/auth.rs",
+    "src/gmail/client.rs",
+    "src/gmail/label.rs",
+    "src/gmail/message.rs",
+    "src/gmail/mod.rs",
+    "src/gmail/query.rs",
+    "src/gmail/rate.rs",
+    "src/lib.rs",
+    "src/logging.rs",
+    "src/main.rs",
+    "src/service.rs",
+    "src/slack/mod.rs",
+    "src/slack/tests.rs",
+    "src/triage/body.rs",
+    "src/triage/classify.rs",
+    "src/triage/claude.rs",
+    "src/triage/draft.rs",
+    "src/triage/mod.rs",
+    "src/triage/tests.rs",
+    "src/triage/thread.rs",
+    "tests/no_send_guard.rs",
+    "tests/smoke.rs",
+    "tests/triage_config.rs",
 ];
 
 // ---------------------------------------------------------------------------
@@ -142,6 +229,7 @@ impl<L: LlmClient + Send + Sync> LlmClient for Recording<L> {
 }
 
 struct Decomposed {
+    key: &'static Key,
     items: Vec<PlanItem>,
     calls: Vec<Call>,
     result: Result<Decomposition, DecomposerError>,
@@ -150,7 +238,7 @@ struct Decomposed {
 impl Decomposed {
     fn judge(&self) -> Run {
         match &self.result {
-            Ok(decomposition) => Run::Decomposed(score(&self.items, &Assignment::of(decomposition))),
+            Ok(decomposition) => Run::Decomposed(score(&self.items, &Assignment::of(decomposition), self.key)),
             // A reply that was billed is the model's, however unusable it is.
             Err(DecomposerError::LlmFailed(error)) if error.billed_usage().is_none() => {
                 Run::ApiError(error.to_string())
@@ -213,7 +301,7 @@ impl Decomposed {
             }
         };
         let assignment = Assignment::of(decomposition);
-        let score = score(&self.items, &assignment);
+        let score = score(&self.items, &assignment, self.key);
         line("--- Works".to_string());
         for work in &assignment.works {
             line(format!("{}", json!(work.title)));
@@ -227,10 +315,7 @@ impl Decomposed {
                 line(format!("  {entry}"));
             }
         };
-        list(
-            &format!("lines {SUBSET_LINE} and {OTTO_CI_LINE} misplaced"),
-            &score.misplaced,
-        );
+        list("lines that have to be at one Work and are not", &score.misplaced);
         let item = |number: usize| {
             let item = &self.items[number - 1];
             let text = item.text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -250,7 +335,7 @@ impl Decomposed {
             .background
             .iter()
             .map(|(n, reason)| {
-                let expected = expected(&self.items[n - 1]).unwrap();
+                let expected = expected(&self.items[n - 1], self.key).unwrap();
                 format!("{}\n    reason: {reason}\n    expected: {expected:?}", item(*n))
             })
             .collect();
@@ -290,8 +375,12 @@ fn git(repo: &Path, args: &[&str]) {
 }
 
 async fn decompose_the_plan<L: LlmClient + Send + Sync>(client: L) -> Decomposed {
+    decompose_case(client, &WHITESPACE_CASE).await
+}
+
+async fn decompose_case<L: LlmClient + Send + Sync>(client: L, case: &'static Case) -> Decomposed {
     let dir = TempDir::new().unwrap();
-    for file in WORKSPACE {
+    for file in case.workspace {
         let path = dir.path().join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "").unwrap();
@@ -303,10 +392,11 @@ async fn decompose_the_plan<L: LlmClient + Send + Sync>(client: L) -> Decomposed
         inner: client,
         calls: Mutex::new(Vec::new()),
     };
-    let plan = Plan::new(PLAN.to_string());
+    let plan = Plan::new(case.plan.to_string());
     let result = decompose(&plan, dir.path(), &llm, &DecomposerConfig::default()).await;
     Decomposed {
-        items: plan_items(PLAN),
+        key: &case.key,
+        items: plan_items(case.plan),
         calls: llm.calls.into_inner().unwrap(),
         result,
     }
@@ -316,10 +406,20 @@ async fn decompose_the_plan<L: LlmClient + Send + Sync>(client: L) -> Decomposed
 // Live test
 // ---------------------------------------------------------------------------
 
-/// Every run is printed as it ends, and nothing is asserted before the last.
 #[tokio::test]
 #[ignore = "requires ANTHROPIC_API_KEY and pays for three decompositions; opt-in only"]
 async fn a_live_model_gives_every_item_to_the_right_work() {
+    three_live_runs(&WHITESPACE_CASE).await;
+}
+
+#[tokio::test]
+#[ignore = "requires ANTHROPIC_API_KEY and pays for three decompositions; opt-in only"]
+async fn a_live_model_gives_every_item_of_a_second_plan_to_the_right_work() {
+    three_live_runs(&ERATOSTHENES_CASE).await;
+}
+
+/// The runs go at the same time. All are printed before anything is asserted.
+async fn three_live_runs(case: &'static Case) {
     let api_key = std::env::var("ANTHROPIC_API_KEY").expect("ANTHROPIC_API_KEY must be set for this test");
     let config = LlmConfig {
         model: DECOMPOSER_MODEL.to_string(),
@@ -330,9 +430,11 @@ async fn a_live_model_gives_every_item_to_the_right_work() {
     let mut runs = Vec::new();
     let mut summary = Vec::new();
     let mut cost = 0;
-    for number in 1..=RUNS {
+    let run = || decompose_case(Arc::clone(&client), case);
+    let (first, second, third) = tokio::join!(run(), run(), run());
+    for (index, decomposed) in [first, second, third].into_iter().enumerate() {
+        let number = index + 1;
         println!("\n=== run {number}");
-        let decomposed = decompose_the_plan(Arc::clone(&client)).await;
         print!("{}", decomposed.report());
         let run = decomposed.judge();
         cost += decomposed.calls.iter().map(Call::cost_micros).sum::<u64>();
@@ -456,19 +558,84 @@ async fn judged(reply: Value) -> owners::Score {
 }
 
 #[test]
-fn the_list_judges_every_item_once() {
-    let items = plan_items(PLAN);
-    for item in &items {
-        let matching = EXPECTED
-            .iter()
-            .filter(|(lines, _)| lines.contains(item.lines.start()))
-            .count();
-        assert_eq!(matching, 1, "{item:?}");
-        assert!(expected(item).is_some());
+fn the_keys_judge_every_item_once() {
+    for case in [&WHITESPACE_CASE, &ERATOSTHENES_CASE] {
+        let items = plan_items(case.plan);
+        let ranges = case.key.expected;
+        for item in &items {
+            let matching = ranges
+                .iter()
+                .filter(|(lines, _)| lines.contains(item.lines.start()))
+                .count();
+            assert_eq!(matching, 1, "{item:?}");
+            assert!(expected(item, &case.key).is_some());
+        }
+        for (lines, _) in ranges {
+            assert!(items.iter().any(|i| lines.contains(i.lines.start())), "{lines:?}");
+        }
+        for place in case.key.requirements.iter().chain(case.key.criteria) {
+            assert!(items.iter().any(|i| *i.lines.start() == place.line), "{}", place.line);
+            assert!(case.workspace.contains(&place.file), "{}", place.file);
+        }
     }
-    for (lines, _) in EXPECTED {
-        assert!(items.iter().any(|i| lines.contains(i.lines.start())), "{lines:?}");
-    }
+}
+
+/// The second key against a reply that follows the phases, and against one that
+/// gives a line to the wrong Work.
+#[tokio::test]
+async fn the_second_plan_is_judged_by_its_own_key() {
+    let work = |title: &str, files: Value, requirements: Value, criteria: Value| {
+        json!({
+            "title": title, "content": title, "files": files, "acceptance_criteria": [],
+            "plan_requirements": [{"items": requirements}], "plan_criteria": criteria,
+        })
+    };
+    let reply = |retry_items: Value, engine_items: Value| {
+        json!({
+            "children": [
+                work("Retry", json!(["Cargo.toml", "src/gmail/rate.rs"]), retry_items, json!(["61", "62", "67", "68", "87"])),
+                work(
+                    "Engine",
+                    json!(["src/engine.rs", "src/gmail/rate.rs", "src/cfg/config.rs", "eratosthenes.example.yml"]),
+                    engine_items,
+                    json!(["74-76", "80", "81", "85", "89"])
+                ),
+                work("Triage", json!(["src/triage/mod.rs"]), json!(["26", "83"]), json!(["84"])),
+            ],
+            "background": [{
+                "items": ["1-15", "18", "58", "63", "69", "77", "82", "86", "88", "90-94", "105-118", "120", "124-134"],
+                "reason": "history",
+            }],
+        })
+    };
+    let engine = json!([
+        "19-24", "27", "30-54", "56", "57", "70-73", "78", "79", "95", "97-104", "121-123"
+    ]);
+    let right = reply(
+        json!(["16", "17", "25", "28", "29", "55", "59", "60", "64-66", "96", "119"]),
+        engine,
+    );
+    let decomposed = decompose_case(scripted(&[right]), &ERATOSTHENES_CASE).await;
+    assert_eq!(decomposed.first_try_error(), None);
+    let Run::Decomposed(score) = decomposed.judge() else {
+        panic!("{}", decomposed.report());
+    };
+    assert_eq!(score.failures(), Vec::<String>::new());
+
+    // Item 42 is line 87: a write that fails must not fall through to a later filter.
+    let wrong = reply(
+        json!([
+            "16", "17", "25", "28", "29", "42", "55", "59", "60", "64-66", "96", "119"
+        ]),
+        json!([
+            "19-24", "27", "30-41", "43-54", "56", "57", "70-73", "78", "79", "95", "97-104", "121-123"
+        ]),
+    );
+    let decomposed = decompose_case(scripted(&[wrong]), &ERATOSTHENES_CASE).await;
+    let Run::Decomposed(score) = decomposed.judge() else {
+        panic!("{}", decomposed.report());
+    };
+    assert_eq!(score.failures(), ["line 87 is not a requirement of the engine Work"]);
 }
 
 #[tokio::test]

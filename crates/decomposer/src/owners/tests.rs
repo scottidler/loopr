@@ -232,6 +232,18 @@ Decisions: we wrote them down.
 }
 
 #[test]
+fn plan_items_under_a_sole_heading_of_level_1_for_non_goals_are_rejected_as_background() {
+    let items = plan_items("# Non-Goals\n\n- fly\n- swim\n");
+    let reply = json!({
+        "children": [child("A", json!([{"items": ["1"]}]), json!([]))],
+        "background": [{"items": ["2"], "reason": "not to build"}],
+    });
+    let response = serde_json::from_value(reply).expect("reply");
+    let error = assign_items(&items, &response).expect_err("rejected").to_string();
+    assert!(error.contains("which belong to a Work: 2."), "{error}");
+}
+
+#[test]
 fn plan_items_are_requirements_only_under_a_heading_that_says_so() {
     for heading in [
         "Goals",

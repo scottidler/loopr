@@ -2,7 +2,7 @@
 //! for word. The model decides who owns an item, and never its text.
 
 use crate::items::{Heading, ItemKind, PlanItem};
-use crate::owners::{OwnedItems, one_line};
+use crate::owners::{OwnedItems, names_requirements, one_line};
 use crate::tool::DecomposeChild;
 
 /// Both agents' prompts name this heading in the rule for what binds.
@@ -88,11 +88,12 @@ pub(crate) fn copy_into_brief(
 
 /// `written` by the model, then the criteria that the Work owns, one line
 /// each. Where both have the same words, the numbered one stays, so that every
-/// item can be traced.
+/// item can be traced. Other spaces inside a line make another criterion: one
+/// too many does less harm than one lost.
 pub(crate) fn copy_into_criteria(written: Vec<String>, owned: &OwnedItems, items: &[PlanItem]) -> Vec<String> {
     let own_items = || owned.criteria.iter().map(|number| &items[number - 1]);
     let mut criteria = written;
-    criteria.retain(|text| own_items().all(|item| one_line(&item.text) != one_line(text)));
+    criteria.retain(|text| own_items().all(|item| join_lines(&item.text) != join_lines(text)));
     criteria.extend(own_items().map(|item| {
         let headings = headings_below_title(item, items).iter().map(|h| h.text.as_str());
         let place = path(headings.chain(item.context.iter().map(String::as_str)));
@@ -113,10 +114,17 @@ fn parent_at(depth: usize, item: &PlanItem, items: &[PlanItem]) -> Option<usize>
 }
 
 /// The headings of `item` without the title of the plan. A heading of level 1
-/// is the title only when every item is under it.
+/// is the title only when every item is under it, and it does not name goals,
+/// non-goals or decisions: without "Non-Goals" its items say the opposite.
 pub(crate) fn headings_below_title<'a>(item: &'a PlanItem, items: &[PlanItem]) -> &'a [Heading] {
     match item.headings.split_first() {
-        Some((first, rest)) if first.level == 1 && items.iter().all(|i| i.headings.first() == Some(first)) => rest,
+        Some((first, rest))
+            if first.level == 1
+                && !names_requirements(&first.text)
+                && items.iter().all(|i| i.headings.first() == Some(first)) =>
+        {
+            rest
+        }
         _ => &item.headings,
     }
 }
