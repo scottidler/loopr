@@ -6,6 +6,7 @@ The subprocess-execution and capability-exposure layer. Owns the `Tool` trait, b
 
 - `Tool` trait with typed `Input` / `Output` / `Error` associated types
 - Built-in tool impls: `Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob`, and `List`, `Tree`, `Find`. Later additions per vision.md Deferred Enhancements.
+- When git exits with 0 but wrote to stderr, for example about a folder that it could not open, `list`, `tree` and `find` return a `note` with its words: the list can lack files, and the rest of it is good.
 - `list`, `tree` and `find` see a folder as `git ls-files -co --exclude-standard` does, read through the `Local` lane (`builtin/listing.rs`), so ignored files, `.git` and empty folders do not show up. `.loopr` and files that are gone from the disk are dropped. A `git` that failed is an error, never a short list. At most `MAX_ENTRIES` entries, with a count of the rest.
 - An output over `MAX_INLINE_OUTPUT` keeps its first and its last half, with a line that starts with `CUT_MARKER` between them. Whoever reads output line by line skips that line: what follows the marker on it is the end of a cut line.
 - Lane classification: `fn classify(tool_name: &str) -> Lane` (v4-verbatim pattern)

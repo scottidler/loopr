@@ -60,3 +60,9 @@ pub(crate) fn ctx(root: &Path) -> ToolContext {
         invocation_id: None,
     }
 }
+
+/// Change what may be done with `folder` in `root`: 0 lets nobody open it.
+pub(crate) fn set_mode(root: &Path, folder: &str, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(root.join(folder), std::fs::Permissions::from_mode(mode)).unwrap();
+}

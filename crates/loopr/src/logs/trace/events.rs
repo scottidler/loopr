@@ -46,14 +46,15 @@ pub(super) fn call(request: Option<&Value>, reply: Option<&Value>) -> String {
     };
     let error = text_of(&reply["error"]);
     let stop_reason = reply["stop_reason"].as_str();
-    let what = if stop_reason == Some("max_tokens") {
-        "REPLY CUT OFF at the output limit".to_string()
-    } else if stop_reason == Some("model_context_window_exceeded") {
-        "REPLY CUT OFF, the context window is full".to_string()
-    } else if stop_reason == Some("refusal") {
-        "THE MODEL REFUSED".to_string()
-    } else if reply["outcome"] == "ok" {
-        format!("ok, {}", stop_reason.unwrap_or("no stop reason"))
+    // A stream can break after the event that holds the stop reason, so a reply
+    // that failed says so whatever its stop reason is.
+    let what = if matches!(reply["outcome"].as_str(), Some("ok" | "truncated")) {
+        match stop_reason {
+            Some("max_tokens") => "REPLY CUT OFF at the output limit".to_string(),
+            Some("model_context_window_exceeded") => "REPLY CUT OFF, the context window is full".to_string(),
+            Some("refusal") => "THE MODEL REFUSED".to_string(),
+            other => format!("ok, {}", other.unwrap_or("no stop reason")),
+        }
     } else {
         let status = reply["status"]
             .as_u64()

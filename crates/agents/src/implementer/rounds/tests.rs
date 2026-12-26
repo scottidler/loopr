@@ -16,7 +16,7 @@ use telemetry::Trace;
 use super::*;
 use crate::config::ImplementerConfig;
 use crate::implementer::run_implementer;
-use crate::implementer::tests::model::{Model, cut_off, fatal, says};
+use crate::implementer::tests::model::{Model, cut_off, fatal, says, unusable};
 use crate::implementer::tests::{
     CollectingSink, Tool, bash, fake_worktree, init_repo, make_work, propose, real_tools, run, run_capture, write,
 };
@@ -411,25 +411,25 @@ async fn tool_loop_refused_propose_goes_on() {
     assert_eq!(played.tools_in_trace(), expected);
 }
 
+fn pre_commit_hook(worktree: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let git = run_capture(worktree, &["rev-parse", "--git-common-dir"]);
+    let hook = Path::new(&git).join("hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// A hook of the target that refuses a commit is a failure like any other.
 #[tokio::test]
 async fn tool_loop_gives_a_failed_commit_back_to_the_model() {
-    use std::os::unix::fs::PermissionsExt;
     let model = Model::of([
         asks([write("a.txt"), commit()]),
         asks([write("fixed.txt")]),
         asks([propose()]),
     ]);
     let played = play_with(model, ImplementerConfig::default(), &[], real_tools(), |worktree| {
-        let git = run_capture(worktree, &["rev-parse", "--git-common-dir"]);
-        let hook = Path::new(&git).join("hooks/pre-commit");
-        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(
-            &hook,
-            "#!/bin/sh\n[ -e fixed.txt ] || { echo NOT FIXED >&2; exit 1; }\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        pre_commit_hook(worktree, "[ -e fixed.txt ] || { echo NOT FIXED >&2; exit 1; }");
     })
     .await;
     let (text, is_error) = played.model.results(2).pop().unwrap();
@@ -920,4 +920,132 @@ async fn tool_loop_takes_a_failed_diff_for_an_error() {
         let told = if proposes { deps.llm.results(3)[0].0.clone() } else { error.to_string() };
         assert!(told.contains("git diff --name-only failed"), "{told}");
     }
+}
+
+/// Such a hook formats what it commits. The green run was one of the old code.
+#[tokio::test]
+async fn tool_loop_commit_hook_that_changes_a_file_clears_recorded_runs() {
+    let test_run = || bash("grep -qx new a.txt");
+    let start = || asks([write("a.txt"), test_run()]);
+    let through_a_commit = || vec![start(), asks([commit()]), asks([propose()])];
+    // The hook staged its change in an index of the commit's own. So the first
+    // `propose_bundle` finds a change that is none, and git refuses to commit it.
+    let through_a_staged_commit = || vec![start(), asks([commit()]), asks([propose()]), asks([propose()])];
+    let proposed_twice = || vec![start(), asks([propose()]), asks([propose()])];
+    let proposed_at_once = || vec![start(), asks([propose()])];
+    let refuses = "echo changed > a.txt; exit 1";
+    let stages = "echo changed > a.txt; git add a.txt";
+    let leaves_it = "true";
+    // The rounds, what the hook does to the first commit, and the runs that the
+    // Bundle may hold.
+    let cases = [
+        ("commit_changes, refused", through_a_commit(), refuses, 0),
+        ("commit_changes, staged", through_a_staged_commit(), stages, 0),
+        ("commit_changes, no change", through_a_commit(), leaves_it, 1),
+        ("propose_bundle, refused", proposed_twice(), refuses, 0),
+        ("propose_bundle, staged", proposed_at_once(), stages, 0),
+        ("propose_bundle, no change", proposed_at_once(), leaves_it, 1),
+        ("force-propose, staged", vec![start()], stages, 0),
+        ("force-propose, no change", vec![start()], leaves_it, 1),
+    ];
+    for (case, rounds, hook, runs) in cases {
+        let config = ImplementerConfig {
+            max_iterations: u32::try_from(rounds.len()).unwrap(),
+            ..ImplementerConfig::default()
+        };
+        let played = play_with(Model::of(rounds), config, &["a.txt"], real_tools(), |worktree| {
+            pre_commit_hook(worktree, &format!("if grep -qx new a.txt; then {hook}; fi"));
+        })
+        .await;
+        let bundle = played.bundle();
+        assert_eq!(bundle.recorded_runs.runs.len(), runs, "{case}");
+        let committed = run_capture(played.worktree.path(), &["show", "HEAD:a.txt"]);
+        assert_eq!(committed, if runs == 0 { "changed" } else { "new" }, "{case}");
+        assert_eq!(bundle.force_proposed, case.starts_with("force"), "{case}");
+    }
+}
+
+/// A reply that cannot be used was paid for too.
+#[tokio::test]
+async fn tool_loop_counts_an_unusable_reply_in_the_cost_cap() {
+    // $0.10 each on Sonnet.
+    let cost = || Usage {
+        model: Some("claude-sonnet-4-6".to_string()),
+        cache_read_input_tokens: 333_334,
+        ..Usage::default()
+    };
+    let config = |cap| ImplementerConfig {
+        per_work_cost_cap_usd: Some(cap),
+        ..ImplementerConfig::default()
+    };
+    // Six rounds are $0.60, the failed summary makes it $0.70.
+    for (cap, calls, reason) in [(0.65, 6, "cost cap"), (0.75, 7, "stop")] {
+        let model = (0..6)
+            .fold(Model::default(), |model, n| {
+                model.then_with(asks([bash(&format!("echo {n}"))]), cost())
+            })
+            .summary(Err(unusable(cost())))
+            .then(asks([stop()]));
+        let played = play_with(model, config(cap), &[], real_tools(), |_| {}).await;
+        assert!(played.reason().contains(reason), "{cap}: {}", played.reason());
+        assert_eq!(played.model.calls(), calls, "{cap}");
+    }
+
+    let one = |cap| {
+        play_with(
+            Model::default().fails(unusable(cost())),
+            config(cap),
+            &[],
+            real_tools(),
+            |_| {},
+        )
+    };
+    let capped = one(0.05).await;
+    assert!(capped.reason().contains("spent $0.10"), "{}", capped.reason());
+    let error = one(0.15).await.result.unwrap_err();
+    assert!(matches!(error, ImplementerError::Llm(_)), "{error:?}");
+}
+
+/// A script or a hook can commit a move that `bash` itself refuses.
+#[tokio::test]
+async fn tool_loop_refuses_a_move_out_of_a_place_beyond_the_scope() {
+    let attempt = |scope: &'static [&'static str], rounds: Vec<Turn>| async move {
+        let config = ImplementerConfig {
+            max_iterations: u32::try_from(rounds.len()).unwrap(),
+            ..ImplementerConfig::default()
+        };
+        play_with(Model::of(rounds), config, scope, real_tools(), |worktree| {
+            std::fs::create_dir(worktree.join("src")).unwrap();
+            run(worktree, &["mv", "README.md", "src/README.md"]);
+            run(worktree, &["commit", "-q", "-m", "move"]);
+        })
+        .await
+    };
+    let outside = r#"["README.md"]"#;
+    let proposed = attempt(&["src/"], vec![asks([propose()]), asks([stop()])]).await;
+    let (told, is_error) = &proposed.model.results(2)[0];
+    assert!(*is_error && told.contains(outside), "{told}");
+    let forced = attempt(&["src/"], vec![asks([bash("true")])]).await;
+    assert!(forced.reason().contains(outside), "{}", forced.reason());
+
+    let both = attempt(&["src/", "README.md"], vec![asks([propose()])]).await;
+    assert_eq!(both.bundle().paths, ["README.md", "src/README.md"]);
+}
+
+/// Git cannot be started with this message, which stands for a git that is not
+/// there at all. A git that ran and failed goes back to the model.
+#[tokio::test]
+async fn tool_loop_ends_when_git_cannot_be_started() {
+    let unusable_message = ("commit_changes", json!({ "message": "a\u{0}b" }));
+    let played = play(
+        Model::of([asks([write("a.txt"), unusable_message]), asks([stop()])]),
+        &[],
+    )
+    .await;
+    let error = played.result.as_ref().unwrap_err();
+    assert!(
+        matches!(error, ImplementerError::Dispatch(DispatchError::Io(_))),
+        "{error:?}"
+    );
+    assert_eq!(played.model.calls(), 1);
 }

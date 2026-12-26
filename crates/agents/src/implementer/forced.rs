@@ -12,7 +12,7 @@ use crate::dispatch::{
     CommitContext, ToolExecutor, compute_loc_changed, git_diff_name_only, git_status_porcelain, has_net_diff,
     rev_parse_head, run_git,
 };
-use crate::evidence::RunLog;
+use crate::evidence::{RunLog, ScopeSnapshot};
 
 /// Commit the changes in the Work's scope and return a Bundle with
 /// `force_proposed: true`, because the model never called `propose_bundle`.
@@ -39,7 +39,7 @@ pub(super) async fn propose<L, T, S, C>(
     worktree: &Worktree,
     deps: &Deps<L, T, S, C>,
     commit_ctx: &CommitContext,
-    run_log: RunLog,
+    mut run_log: RunLog,
     reason: &str,
 ) -> Result<Bundle, ImplementerError>
 where
@@ -69,6 +69,7 @@ where
     let head_before = rev_parse_head(worktree.path()).await.ok();
 
     if !in_scope.is_empty() {
+        let before = ScopeSnapshot::take(worktree.path(), &work.files).await;
         let mut add_args: Vec<&str> = vec!["add", "--"];
         add_args.extend(in_scope.iter().map(String::as_str));
         run_git(worktree.path(), &add_args).await?;
@@ -83,6 +84,11 @@ where
         commit_args.extend(in_scope.iter().cloned());
         let arg_refs: Vec<&str> = commit_args.iter().map(String::as_str).collect();
         run_git(worktree.path(), &arg_refs).await?;
+        // A hook of the target can change what it commits.
+        let after = ScopeSnapshot::take(worktree.path(), &work.files).await;
+        if after.changed_since(&before) {
+            run_log.files_changed("force_propose");
+        }
     }
 
     if !worktree.sha().is_empty() && !has_net_diff(worktree.path(), worktree.sha()).await? {

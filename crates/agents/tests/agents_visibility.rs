@@ -187,8 +187,8 @@ async fn attempt_files(worktree: &Worktree) -> AttemptFiles {
     AttemptFiles::begin(CallContext::default(), worktree).await
 }
 
-#[tokio::test]
-async fn failed_tool_and_cut_off_reply_warn_visible() {
+/// The log of one attempt over `llm`, with `tools`.
+async fn events_of<T: ToolExecutor>(llm: ScriptedLlm, tools: T) -> Vec<Value> {
     let dir = TempDir::new().unwrap();
     let repo = dir.path().join("repo");
     fs::create_dir(&repo).unwrap();
@@ -201,20 +201,9 @@ async fn failed_tool_and_cut_off_reply_warn_visible() {
     let work = Work::new(PlanId::new(), "ship a feature".to_string());
     let worktree = Worktree::create(&repo, &dir.path().join("wts"), work.id.clone(), &base).unwrap();
 
-    // The tool before the last one fails, and the last one is cut off.
-    let llm = ScriptedLlm::new();
-    llm.set_usage(Usage {
-        output_tokens: 20_000,
-        ..Usage::default()
-    });
-    llm.queue_turn(Ok(Turn {
-        stop_reason: StopReason::MaxTokens,
-        ..asks([("propose_bundle", json!({})), ("done", json!({ "message": "half" }))])
-    }));
-    llm.queue_turn(Ok(asks([("done", json!({ "message": "no change is needed" }))])));
     let deps = Deps {
         llm,
-        tools: NoTools,
+        tools,
         bundles: NullSink,
         context: InlineContextBuilder::new(),
         config: ImplementerConfig::default(),
@@ -231,7 +220,23 @@ async fn failed_tool_and_cut_off_reply_warn_visible() {
             .expect("run ok");
     }
 
-    let events = read_events(log_dir.path());
+    read_events(log_dir.path())
+}
+
+#[tokio::test]
+async fn failed_tool_and_cut_off_reply_warn_visible() {
+    // The tool before the last one fails, and the last one is cut off.
+    let llm = ScriptedLlm::new();
+    llm.set_usage(Usage {
+        output_tokens: 20_000,
+        ..Usage::default()
+    });
+    llm.queue_turn(Ok(Turn {
+        stop_reason: StopReason::MaxTokens,
+        ..asks([("propose_bundle", json!({})), ("done", json!({ "message": "half" }))])
+    }));
+    llm.queue_turn(Ok(asks([("done", json!({ "message": "no change is needed" }))])));
+    let events = events_of(llm, NoTools).await;
     let warning = |message: &str| {
         let found: Vec<&Value> = events.iter().filter(|ev| ev["fields"]["message"] == message).collect();
         assert_eq!(found.len(), 1, "{message}");
@@ -242,10 +247,49 @@ async fn failed_tool_and_cut_off_reply_warn_visible() {
     let failed = warning("implementer: tool failed; the model is told");
     assert_eq!(failed["tool"], "propose_bundle");
     assert!(
-        failed["error"].as_str().unwrap().contains("missing field `claims`"),
+        failed["error"].as_str().unwrap().contains("did not run, invalid input"),
         "{failed}"
     );
     let cut_off = warning("implementer: your reply was cut off at the limit of 20000 output tokens (`llm.max-tokens`)");
     assert_eq!(cut_off["dropped"], "done");
     assert_eq!((&cut_off["in_a_row"], &cut_off["ran"]), (&json!(1), &json!(1)));
+}
+
+/// Fails as the real tools do on an input that does not fit.
+struct PickyTools;
+
+impl ToolExecutor for PickyTools {
+    async fn execute(&self, _: &str, input: &Value, _: &Path) -> Result<String, agents::DispatchError> {
+        let quoted = tools::ToolError::InvalidInput(format!("invalid type: string {input}, expected u64"));
+        Err(agents::DispatchError::Tool(quoted.to_string()))
+    }
+}
+
+/// The trace holds it, and the model gets it back.
+#[tokio::test]
+async fn input_that_does_not_fit_is_not_in_the_log() {
+    let llm = ScriptedLlm::new();
+    llm.queue_turn(Ok(asks([
+        ("write", json!("{\"content\": \"MARKER")),
+        ("propose_bundle", json!({ "claims": "MARKER" })),
+        ("read", json!({ "offset": "MARKER" })),
+    ])));
+    llm.queue_turn(Ok(asks([("done", json!({ "message": "no change is needed" }))])));
+    let events = events_of(llm, PickyTools).await;
+    let errors: Vec<&str> = events
+        .iter()
+        .filter(|ev| ev["fields"]["message"] == "implementer: tool failed; the model is told")
+        .map(|ev| ev["fields"]["error"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            "`write` did not run, invalid input",
+            "`propose_bundle` did not run, invalid input",
+            "tool read failed: tool execution failed: invalid input",
+        ]
+    );
+    for event in &events {
+        assert!(!event.to_string().contains("MARKER"), "{event}");
+    }
 }

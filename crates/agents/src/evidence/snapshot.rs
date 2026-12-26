@@ -1,5 +1,6 @@
 //! `ScopeSnapshot`: one digest over the Work's in-scope files, taken before and
-//! after a `bash` call to tell whether the command changed any of them.
+//! after a `bash` call or a commit to tell whether the command, or a hook of the
+//! target, changed any of them.
 //!
 //! A command left running in the background can write after the second
 //! snapshot. That is out of reach here.

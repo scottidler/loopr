@@ -184,6 +184,14 @@ fn conversation_lists_say_how_much_is_left_out() {
 }
 
 #[test]
+fn conversation_lists_say_what_git_could_not_read() {
+    for (tool, field) in [("list", "entries"), ("tree", "entries"), ("find", "paths")] {
+        let output = json!({field: ["a"], "omitted": 1, "truncated": true, "note": "git said: no"});
+        assert_eq!(shown(tool, json!({}), output), "a\n1 more are not shown\ngit said: no");
+    }
+}
+
+#[test]
 fn conversation_cut_keeps_the_notes_and_says_how_to_see_the_rest() {
     let content = "l\n".repeat(500);
     let output = json!({"content": content, "lines_shown": 500, "lines_total": 700, "truncated": true});

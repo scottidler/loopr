@@ -59,7 +59,7 @@ fn request_whose_input_is_no_object_quotes_its_first_500_characters() {
     let quoted = |input: Value| {
         let why = refusal("write", input);
         let (start, quote) = why.split_once("The input started with: ").unwrap();
-        assert!(start.contains("`write` did not run") && start.contains("not a JSON object"));
+        assert!(start.starts_with("`write` did not run, invalid input: it is not a JSON object."));
         quote.to_string()
     };
     assert_eq!(quoted(json!("{\"path\": \"a")), "{\"path\": \"a");

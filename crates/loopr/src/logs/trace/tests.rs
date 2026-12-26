@@ -104,6 +104,19 @@ fn refusal_and_full_context_window_stand_out_like_a_cut_off_reply() {
     }
 }
 
+/// The stop reason arrives before the end of the stream.
+#[test]
+fn reply_that_failed_after_its_stop_reason_is_shown_as_failed() {
+    for stop in ["refusal", "model_context_window_exceeded", "max_tokens", "tool_use"] {
+        let lines = [request(1, "wk-a", 1, 1), reply(2, "wk-a", 1, 1, stop, "retryable")];
+        let shown = render(&entries(&lines), false, utc());
+        assert!(
+            shown.contains("call sonnet: FAILED (retryable, HTTP 200): "),
+            "{stop}: {shown}"
+        );
+    }
+}
+
 #[test]
 fn work_filter_leaves_the_other_work_out_and_keeps_the_lost_lines() {
     let mut kept = entries(&two_works());

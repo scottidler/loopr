@@ -6,6 +6,10 @@ use llm::ToolSchema;
 
 use crate::action::AgentAction;
 
+/// Comes before the part of an error that can quote the input. The tools' own
+/// errors have it too (`tools::ToolError::InvalidInput`).
+pub(super) const INVALID_INPUT: &str = "invalid input";
+
 /// How much of an input that is not an object goes back to the model.
 const QUOTED_INPUT_CHARS: usize = 500;
 
@@ -81,7 +85,7 @@ impl Request {
             let written = input.as_str().map_or_else(|| input.to_string(), str::to_string);
             let start: String = written.chars().take(QUOTED_INPUT_CHARS).collect();
             return as_it_came(Some(format!(
-                "`{tool}` did not run, because its input is not a JSON object. The input started with: {start}"
+                "`{tool}` did not run, {INVALID_INPUT}: it is not a JSON object. The input started with: {start}"
             )));
         };
         if !ACTION_TOOLS.contains(&tool) {
@@ -92,7 +96,7 @@ impl Request {
         match serde_json::from_value(Value::Object(tagged)) {
             Ok(action) => Self { action, refusal: None },
             Err(e) => as_it_came(Some(format!(
-                "`{tool}` did not run, because its input does not fit: {e}"
+                "`{tool}` did not run, {INVALID_INPUT}: it does not fit: {e}"
             ))),
         }
     }

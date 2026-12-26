@@ -1,6 +1,6 @@
 use super::*;
 
-use fixture::{ctx, git, repo};
+use fixture::{ctx, git, repo, set_mode};
 
 fn names(folder: &Folder) -> Vec<String> {
     folder.entries.keys().cloned().collect()
@@ -114,4 +114,67 @@ async fn read_folder_works_in_a_linked_worktree() {
     git(main.path(), &["worktree", "add", "-q", "--detach", linked_str]);
     let folder = read_folder(None, &ctx(&linked)).await.unwrap();
     assert_eq!(names(&folder), [".gitignore", "a.txt"]);
+}
+
+/// One folder that git cannot open must not make the root unusable.
+#[tokio::test]
+async fn read_folder_says_what_git_could_not_open() {
+    let td = repo(&["open.txt", "locked/hidden.txt"]);
+    let whole = read_folder(None, &ctx(td.path())).await.unwrap();
+    assert_eq!(whole.note, None);
+
+    set_mode(td.path(), "locked", 0);
+    let folder = read_folder(None, &ctx(td.path())).await;
+    set_mode(td.path(), "locked", 0o755);
+    let folder = folder.unwrap();
+    assert_eq!(names(&folder), [".gitignore", "open.txt"]);
+    let note = folder.note.unwrap();
+    assert!(
+        note.starts_with("this can be incomplete, git said: ") && note.contains("locked"),
+        "{note}"
+    );
+}
+
+/// Git knows a tracked file from its index, also when nobody may look at it.
+#[tokio::test]
+async fn read_folder_keeps_a_tracked_file_that_cannot_be_looked_at() {
+    let td = repo(&["locked/a.txt", "file/b.txt"]);
+    git(td.path(), &["add", "-A"]);
+    // Gone: what was its folder is a file now.
+    std::fs::remove_dir_all(td.path().join("file")).unwrap();
+    std::fs::write(td.path().join("file"), "x\n").unwrap();
+    set_mode(td.path(), "locked", 0);
+    let folder = read_folder(None, &ctx(td.path())).await;
+    set_mode(td.path(), "locked", 0o755);
+    assert_eq!(names(&folder.unwrap()), [".gitignore", "file", "locked/a.txt"]);
+}
+
+#[test]
+fn note_of_git_is_cut_at_500_characters() {
+    let note = |said: &str| note_of(said).map(|note| note.replace("this can be incomplete, git said: ", ""));
+    assert_eq!(note(" \n"), None);
+    let at_the_limit = "\u{e9}".repeat(500);
+    assert_eq!(note(&format!("{at_the_limit}\n")), Some(at_the_limit.clone()));
+    assert_eq!(note(&format!("{at_the_limit}x")), Some(format!("{at_the_limit}...")));
+}
+
+/// `list`, `tree` and `find` hand the note on.
+#[tokio::test]
+async fn note_of_git_is_in_the_result_of_each_tool() {
+    let td = repo(&["open.txt", "locked/hidden.txt"]);
+    set_mode(td.path(), "locked", 0);
+    let mut outputs = Vec::new();
+    for (tool, input) in [
+        ("list", serde_json::json!({})),
+        ("tree", serde_json::json!({})),
+        ("find", serde_json::json!({ "pattern": "*.txt" })),
+    ] {
+        outputs.push((tool, crate::dispatch(tool, input, &ctx(td.path())).await));
+    }
+    set_mode(td.path(), "locked", 0o755);
+    for (tool, output) in outputs {
+        let output = output.unwrap();
+        assert!(output["note"].as_str().unwrap().contains("locked"), "{tool}: {output}");
+        assert_eq!(output["omitted"], 0);
+    }
 }

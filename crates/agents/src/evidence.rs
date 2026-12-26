@@ -1,6 +1,6 @@
 //! `RunLog`: the `bash` runs an implementer attempt made since its last file
-//! change: a successful `write` or `edit`, or a `bash` call that changed an
-//! in-scope file. The harness decides what "after the last change" means; the
+//! change: a successful `write` or `edit`, or a `bash` call or a commit that
+//! changed an in-scope file. The harness decides what "after the last change" means; the
 //! model never reports it.
 
 mod snapshot;
@@ -37,17 +37,20 @@ pub(crate) struct RunLog {
 }
 
 impl RunLog {
-    /// Feed one dispatched action and its result. `changed_files` says a
-    /// `bash` call changed an in-scope file: the earlier runs go, its own run
-    /// stays. A failed tool call (`ActionResult::Error`) has no exit code, so
-    /// it records nothing, and a failed `write` or `edit` changed no file.
-    pub(crate) fn observe(&mut self, action: &AgentAction, result: &ActionResult, changed_files: bool) {
+    /// `action` changed an in-scope file in another way than `write` and `edit`,
+    /// so the runs before it say nothing about the files as they are. Call it
+    /// before `observe`, which adds the run of a `bash` call itself.
+    pub(crate) fn files_changed(&mut self, action: &str) {
+        self.clear(action);
+    }
+
+    /// Feed one dispatched action and its result. A failed tool call
+    /// (`ActionResult::Error`) has no exit code, so it records nothing, and a
+    /// failed `write` or `edit` changed no file.
+    pub(crate) fn observe(&mut self, action: &AgentAction, result: &ActionResult) {
         let AgentAction::RunTool { tool, input } = action else {
             return;
         };
-        if changed_files {
-            self.clear(tool);
-        }
         let ActionResult::ToolOutput(output) = result else {
             return;
         };

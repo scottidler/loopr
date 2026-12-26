@@ -1733,3 +1733,783 @@
   }
 ]
 ```
+
+## Phase 6: The swap
+
+The implementation audit held the merge with three must-fix findings (M1 to M3) and named smaller ones. This entry is the commit that answers it.
+
+### Design decisions
+- M1, stale evidence: `Attempt::dispatch` takes the snapshot of the in-scope files around `commit_changes` and `propose_bundle` too, and `forced::propose` around its commit. When a hook of the target changed a file, the runs before it go, also when the commit was refused. `done` commits nothing, so it has no snapshot.
+- M2, cost: `Spend::billed` adds the usage that an error carries before the error goes on, for `converse` and for a summary. A summary that fails and reaches the cap ends the attempt. Repeated calls had nothing to count: `with_llm_retry` repeats only `Retryable` errors, and those carry no usage.
+- M3, moves: `git_diff_name_only` has `--no-renames`, so both scope checks see the old place of a moved file. `Bundle.paths` names it too. The reviewer uses the paths as a filter for the diff, so it now sees the deletion. The integrator compares the paths of two Bundles, so two that touch the old place now count as a collision. The retry carry reads commits and not these paths.
+- C1, lists: when git exits with 0 but wrote to stderr, `list`, `tree` and `find` return a `note` with its first 500 characters, and the model sees it as the last line. An entry whose metadata cannot be read stays in the list.
+- C2: `DispatchError::Io` ends the attempt, and `DispatchError::Git` still goes back to the model.
+- C3: `loopr logs trace` looks at the outcome before the stop reason.
+- D4: the warning about a failed tool stops where the error would quote the input. That covers the errors of the tools too, because serde quotes a value of the wrong type. The trace and the result keep the whole text. The reason of an attempt that ends after five failed rounds still holds the last error with its quote, because the next attempt reads it, and that reason is logged.
+
+### Deviations
+- `dispatch_observed`, which the plan lists as unchanged, is `Attempt::dispatch` in `crates/agents/src/implementer/rounds.rs` since the first Phase 6 commit. That entry did not say so. It takes its arguments from the attempt, and since this commit it also covers the commits.
+- `cut` in `crates/context/src/cut.rs` computes its two lengths in two lines again. The first Phase 6 commit had joined them, so one break of the Phase 5 block no longer applied. That block was run again.
+- For C1, "not a directory" counts as gone like "not found": a tracked file is gone when its folder has become a file.
+
+### Tradeoffs
+- `propose_bundle` whose hook changed a file gives a Bundle without runs vs refusing it: the reviewer asks for the evidence then, and that costs a review. Refusing it would leave a commit behind and is a new rule that the plan does not have.
+- A Work without a scope is not hashed, so a hook there changes files unnoticed, as a `bash` call does. The reviewer prompt covers that case.
+
+Known and left as they are:
+- D1, a full context window with little history sends the grown conversation again: with the default limits and a window of 1M tokens it cannot be reached. It takes raised limits, and it ends in a visible error.
+- D2, a blank `work.pmt` in an override gives a blank first message: someone would have to empty the file, and what the API does with it is not known without a call.
+- D3, copies of the reviewer prompt in targets still say that `force_proposed` means the iteration cap: the claim in the Bundle has the true reason, and the plan says that targets need nothing.
+- D5, input that is an array is quoted to the model in the spelling of our JSON writer and not as it was written, and a stream delta of an unknown type is dropped with a warning: neither breaks a call that loopr makes today.
+- D6, `rev_parse_head(...).ok()` can lose HEAD: old code, not touched by this plan.
+
+### Open questions
+- After a commit whose hook staged its own change, the worktree's index still has the old text. The next `propose_bundle` then fails once with "nothing to commit", and the one after it works. Should `propose_bundle` refresh the index first?
+- A commit message with a NUL byte is an `Io` error, so it ends the attempt, although the model could fix it. It did so before this plan too. Should the loop refuse such a message?
+- The result of `commit_changes` does not say that a hook changed files and that the runs are gone. The model may then propose without evidence. Should it say so?
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the results do not reach the model",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "conversation.add_round(reply, results, config.result_limits());",
+    "new": "conversation.add_round(reply, Vec::new(), config.result_limits());",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_waits_for_results"
+    ]
+  },
+  {
+    "break": "the tools of a reply run in reverse order",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "for (tool, input) in reply.requests() {",
+    "new": "for (tool, input) in reply.requests().collect::<Vec<_>>().into_iter().rev() {",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_runs_nothing_after_an_ending_tool",
+      "tool_loop_waits_for_results"
+    ]
+  },
+  {
+    "break": "one result shows 4,000 characters, as in run 1",
+    "file": "crates/agents/src/config.rs",
+    "old": "max_result_chars: 50_000,",
+    "new": "max_result_chars: 4_000,",
+    "run": "cargo test -p agents --lib _loop_",
+    "tests": [
+      "tool_loop_keeps_a_file_read_in_round_one",
+      "numbers_of_the_tool_loop_come_from_the_kebab_case_keys"
+    ]
+  },
+  {
+    "break": "the model is not told which request was dropped",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "texts.push(cut_off_text(&why, reply.dropped_request()));",
+    "new": "texts.push(cut_off_text(&why, None));",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_resumes_after_a_cut_off_reply",
+      "tool_loop_adds_no_message_for_a_reply_with_nothing_left",
+      "tool_loop_says_when_the_context_window_is_full"
+    ]
+  },
+  {
+    "break": "four cut-off replies in a row do not end the attempt",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "const MAX_CUT_OFF: u32 = 4;",
+    "new": "const MAX_CUT_OFF: u32 = 5;",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_resumes_after_a_cut_off_reply"
+    ]
+  },
+  {
+    "break": "a summary leaves the results of a request that is gone",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "conversation.messages.drain(1..self.end);",
+    "new": "conversation.messages.drain(1..self.end - 1);",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_never_splits_request_and_result"
+    ]
+  },
+  {
+    "break": "an edit keeps the recorded runs",
+    "file": "crates/agents/src/evidence.rs",
+    "old": "\"write\" | \"edit\" => self.clear(tool),",
+    "new": "\"write\" => self.clear(tool),",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_edit_clears_recorded_runs"
+    ]
+  },
+  {
+    "break": "a write keeps the recorded runs",
+    "file": "crates/agents/src/evidence.rs",
+    "old": "\"write\" | \"edit\" => self.clear(tool),",
+    "new": "\"edit\" => self.clear(tool),",
+    "run": "cargo test -p agents --lib implementer::tests",
+    "tests": [
+      "write_after_a_failed_edit_clears_recorded_runs"
+    ]
+  },
+  {
+    "break": "a bash edit keeps the recorded runs",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": ".changed_since(&before)\n",
+    "new": ".changed_since(&before)\n                && work.files.is_empty()\n",
+    "run": "cargo test -p agents --lib implementer::tests",
+    "tests": [
+      "bash_edit_after_a_failed_edit_clears_earlier_runs"
+    ]
+  },
+  {
+    "break": "the model does not learn what a commit left out",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "format_dropped_note(\"this commit\", dropped, &self.work.files)",
+    "new": "format_dropped_note(\"this commit\", &dropped[..0], &self.work.files)",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_drops_out_of_scope_files"
+    ]
+  },
+  {
+    "break": "a refused propose_bundle ends the attempt",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "Ok(ActionResult::Error(error)) => ResultText::error(error),",
+    "new": "Ok(ActionResult::Error(error)) => return Err(ImplementerError::EscalationNeeded(error)),",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_refused_propose_goes_on"
+    ]
+  },
+  {
+    "break": "a commit that a hook refused ends the attempt",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "Err(e @ DispatchError::Git(_)) => ResultText::error(format!(\"`{tool}` failed: {e}\")),",
+    "new": "Err(e @ DispatchError::Git(_)) => return Err(e.into()),",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_gives_a_failed_commit_back_to_the_model"
+    ]
+  },
+  {
+    "break": "a request with broken input is dispatched",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "let refusal = refusal.or_else(",
+    "new": "let refusal = refusal.and(None).or_else(",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_gives_a_request_that_it_cannot_run_back_as_an_error"
+    ]
+  },
+  {
+    "break": "a refused request has no line in the trace",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "                    self.files.refused(&action, &refusal);\n",
+    "new": "",
+    "run": "cargo test -p agents --lib trace_files",
+    "tests": [
+      "trace_files_has_a_line_for_a_request_that_was_refused"
+    ]
+  },
+  {
+    "break": "a summary costs nothing",
+    "file": "crates/agents/src/implementer/spend.rs",
+    "old": "        self.add(usage, config)?;\n        Ok(reply)",
+    "new": "        let _ = usage;\n        Ok(reply)",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_counts_the_summary_in_the_cost_cap"
+    ]
+  },
+  {
+    "break": "a summary at the limit",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "input_tokens(&usage) > config.compact_at_tokens",
+    "new": "input_tokens(&usage) >= config.compact_at_tokens",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_summarizes_only_over_the_limit"
+    ]
+  },
+  {
+    "break": "a full context window leads to no summary",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "stop_reason == StopReason::ContextFull || ",
+    "new": "",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_summarizes_only_over_the_limit"
+    ]
+  },
+  {
+    "break": "only uncached input counts for the summary",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": " + usage.cache_creation_input_tokens + usage.cache_read_input_tokens",
+    "new": "",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_summarizes_only_over_the_limit"
+    ]
+  },
+  {
+    "break": "an ending tool runs after a failure in the same reply",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "Some(earlier) if builds_on_the_earlier_tools(&action) =>",
+    "new": "Some(earlier) if earlier.is_empty() && builds_on_the_earlier_tools(&action) =>",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_refuses_to_end_after_a_failure_in_the_same_reply"
+    ]
+  },
+  {
+    "break": "a stopped command counts as good",
+    "file": "crates/agents/src/conversation/result.rs",
+    "old": "is_error: bash.timed_out,",
+    "new": "is_error: false,",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_counts_a_command_that_timed_out_as_failed"
+    ]
+  },
+  {
+    "break": "a red test run counts as a failed tool",
+    "file": "crates/agents/src/conversation/result.rs",
+    "old": "is_error: bash.timed_out,",
+    "new": "is_error: bash.timed_out || bash.exit_code != 0,",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_red_test_run_is_not_a_failed_tool"
+    ]
+  },
+  {
+    "break": "five failed rounds do not end the attempt",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "const MAX_FAILED_ROUNDS: u32 = 5;",
+    "new": "const MAX_FAILED_ROUNDS: u32 = 6;",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_ends_after_five_failed_rounds"
+    ]
+  },
+  {
+    "break": "the hint comes one round late",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "const FAILED_ROUNDS_HINT: u32 = 3;",
+    "new": "const FAILED_ROUNDS_HINT: u32 = 4;",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_ends_after_five_failed_rounds"
+    ]
+  },
+  {
+    "break": "the reason holds a long error whole",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "const LAST_ERROR_CHARS: usize = 500;",
+    "new": "const LAST_ERROR_CHARS: usize = 5_000;",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_cuts_the_last_error_in_the_reason"
+    ]
+  },
+  {
+    "break": "a round may be one character over its limit",
+    "file": "crates/agents/src/config.rs",
+    "old": "max_round_chars: self.max_round_chars,",
+    "new": "max_round_chars: self.max_round_chars + 1,",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_limits_the_results_of_one_round"
+    ]
+  },
+  {
+    "break": "a result may be one character over its limit",
+    "file": "crates/agents/src/config.rs",
+    "old": "max_result_chars: self.max_result_chars,",
+    "new": "max_result_chars: self.max_result_chars + 1,",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_limits_the_results_of_one_round"
+    ]
+  },
+  {
+    "break": "a partial read does not say where to go on",
+    "file": "crates/agents/src/conversation/result.rs",
+    "old": "go on with offset {next}\"",
+    "new": "go on\"",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_says_when_a_read_is_not_the_whole_file"
+    ]
+  },
+  {
+    "break": "a failed summary is tried again before every call",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "conversation.wait_until = conversation.messages.len() + MIN_OLDER_MESSAGES;",
+    "new": "conversation.wait_until = 0;",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_does_not_repeat_a_failed_summary"
+    ]
+  },
+  {
+    "break": "a cut-off summary counts as failed",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "Ok(reply::Reply::Whole(text) | reply::Reply::CutOff { text, .. }) => older.replace(&text),",
+    "new": "Ok(reply::Reply::Whole(text)) => older.replace(&text),\n            Ok(reply::Reply::CutOff { .. }) => older.summary_failed(),",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_uses_a_summary_that_was_cut_off"
+    ]
+  },
+  {
+    "break": "force-propose does not check the scope",
+    "file": "crates/agents/src/implementer/forced.rs",
+    "old": "if !committed_out_of_scope.is_empty() {",
+    "new": "if committed_out_of_scope.len() > 99 {",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_force_propose_refuses_out_of_scope_commits"
+    ]
+  },
+  {
+    "break": "one tool is not offered",
+    "file": "crates/agents/src/implementer/request.rs",
+    "old": "work_tools.chain(action_tools).collect()",
+    "new": "work_tools.skip(1).chain(action_tools).collect()",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_offers_thirteen_tools"
+    ]
+  },
+  {
+    "break": "the first reply without a tool ends the attempt",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "const MAX_STOPS: u32 = 2;",
+    "new": "const MAX_STOPS: u32 = 1;",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_reminds_once_and_then_proposes_what_is_there"
+    ]
+  },
+  {
+    "break": "a refusal is a normal reply",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "if stop_reason == StopReason::Refusal {",
+    "new": "if stop_reason == StopReason::Refusal && round == 0 {",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_ends_when_the_model_refuses"
+    ]
+  },
+  {
+    "break": "the notice about the rounds comes every time",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "config.max_iterations - round == ROUNDS_LEFT_NOTICE",
+    "new": "config.max_iterations - round <= ROUNDS_LEFT_NOTICE",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_says_when_ten_rounds_are_left"
+    ]
+  },
+  {
+    "break": "the third identical request is allowed",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "Lifeguard::new(deps.config.max_repeat_action)",
+    "new": "Lifeguard::new(deps.config.max_repeat_action + 1)",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_ends_on_the_third_identical_request"
+    ]
+  },
+  {
+    "break": "propose_bundle takes a failed diff for an empty one",
+    "file": "crates/agents/src/dispatch.rs",
+    "old": "git_diff_name_only(worktree.path(), worktree.sha()).await?",
+    "new": "git_diff_name_only(worktree.path(), worktree.sha()).await.unwrap_or_default()",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_takes_a_failed_diff_for_an_error"
+    ]
+  },
+  {
+    "break": "force-propose takes a failed diff for an empty one",
+    "file": "crates/agents/src/implementer/forced.rs",
+    "old": "git_diff_name_only(worktree.path(), worktree.sha()).await?",
+    "new": "git_diff_name_only(worktree.path(), worktree.sha()).await.unwrap_or_default()",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_takes_a_failed_diff_for_an_error"
+    ]
+  },
+  {
+    "break": "the input can name another action",
+    "file": "crates/agents/src/implementer/request.rs",
+    "old": "tagged.insert(\"type\".to_string(), json!(tool));",
+    "new": "tagged.entry(\"type\").or_insert(json!(tool));",
+    "run": "cargo test -p agents --lib request",
+    "tests": [
+      "request_of_an_action_tool_is_that_action"
+    ]
+  },
+  {
+    "break": "the model does not learn what does not fit",
+    "file": "crates/agents/src/implementer/request.rs",
+    "old": "it does not fit: {e}\"",
+    "new": "it does not fit: {}\", e.is_eof()",
+    "run": "cargo test -p agents --lib request",
+    "tests": [
+      "request_whose_input_does_not_fit_says_what_is_wrong"
+    ]
+  },
+  {
+    "break": "499 characters are quoted",
+    "file": "crates/agents/src/implementer/request.rs",
+    "old": "QUOTED_INPUT_CHARS: usize = 500",
+    "new": "QUOTED_INPUT_CHARS: usize = 499",
+    "run": "cargo test -p agents --lib request",
+    "tests": [
+      "request_whose_input_is_no_object_quotes_its_first_500_characters"
+    ]
+  },
+  {
+    "break": "no field is required",
+    "file": "crates/agents/src/implementer/request.rs",
+    "old": "\"required\": properties",
+    "new": "\"needed\": properties",
+    "run": "cargo test -p agents --lib request",
+    "tests": [
+      "schema_of_every_action_tool_names_its_required_fields"
+    ]
+  },
+  {
+    "break": "a file has the name that the model used",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "let file = asked.canonicalize().unwrap_or(asked);",
+    "new": "let file = asked;",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "a_file_is_named_by_where_it_is_on_disk"
+    ]
+  },
+  {
+    "break": "21 paths are listed",
+    "file": "crates/agents/src/implementer.rs",
+    "old": "const LISTED_PATHS_CAP: usize = 20;",
+    "new": "const LISTED_PATHS_CAP: usize = 21;",
+    "run": "cargo test -p agents --lib implementer::tests",
+    "tests": [
+      "the_note_about_dropped_paths_lists_twenty_and_counts_the_rest"
+    ]
+  },
+  {
+    "break": "the smallest limit is refused",
+    "file": "crates/agents/src/config.rs",
+    "old": "if got < MIN_RESULT_CHARS {",
+    "new": "if got <= MIN_RESULT_CHARS {",
+    "run": "cargo test -p agents --lib config::",
+    "tests": [
+      "validate_refuses_result_sizes_that_show_too_little"
+    ]
+  },
+  {
+    "break": "the Director reads half of a reply",
+    "file": "crates/agents/src/director.rs",
+    "old": "let stripped = strip_markdown_fences(response);",
+    "new": "let stripped = strip_markdown_fences(&response[..response.len() / 2]);",
+    "run": "cargo test -p agents --lib director::tests::director_actions",
+    "tests": [
+      "director_actions_wrapped_in_json_fence",
+      "director_actions_wrapped_in_bare_fence",
+      "director_actions_extracted_from_surrounding_prose"
+    ]
+  },
+  {
+    "break": "the name of the language stays",
+    "file": "crates/agents/src/parse.rs",
+    "old": "trimmed.strip_prefix(\"```json\")",
+    "new": "trimmed.strip_prefix(\"```yaml\")",
+    "run": "cargo test -p agents --lib parse::",
+    "tests": [
+      "fences_are_stripped"
+    ]
+  },
+  {
+    "break": "an array is found only at the start",
+    "file": "crates/agents/src/parse.rs",
+    "old": "if c == '[' { Some(i)",
+    "new": "if c == '[' && i == 0 { Some(i)",
+    "run": "cargo test -p agents --lib parse::",
+    "tests": [
+      "array_is_found_after_brackets_in_prose",
+      "later_arrays_are_counted_as_dropped"
+    ]
+  },
+  {
+    "break": "a bracket in a string ends an array",
+    "file": "crates/agents/src/parse.rs",
+    "old": "b'\"' => in_string = true,",
+    "new": "b'\"' => {}",
+    "run": "cargo test -p agents --lib parse::",
+    "tests": [
+      "brackets_in_strings_do_not_end_an_array"
+    ]
+  },
+  {
+    "break": "a failed tool has another log line",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "\"implementer: tool failed; the model is told\"",
+    "new": "\"implementer: tool failed\"",
+    "run": "cargo test -p agents --test agents_visibility",
+    "tests": [
+      "failed_tool_and_cut_off_reply_warn_visible"
+    ]
+  },
+  {
+    "break": "the prompt asks for JSON",
+    "file": "crates/context/prompts/agents/implementer/rules.pmt",
+    "old": "Ask for tools, then stop: the results come in the next message",
+    "new": "Answer with a JSON array of actions",
+    "run": "cargo test -p context --lib implementer",
+    "tests": [
+      "system_prompt_describes_a_conversation_and_no_protocol_of_its_own"
+    ]
+  },
+  {
+    "break": "partials are templates like any other",
+    "file": "crates/context/src/loader.rs",
+    "old": "if name.starts_with(\"partials/\") {",
+    "new": "if name.starts_with(\"partial/\") {",
+    "run": "cargo test -p context --lib loader",
+    "tests": [
+      "partial_of_one_layer_resolves_for_a_template_of_another"
+    ]
+  },
+  {
+    "break": "an old prompt file is read",
+    "file": "crates/context/src/loader.rs",
+    "old": "(!RETIRED_PROMPTS.contains(&name.as_str())).then_some(name)",
+    "new": "Some(name)",
+    "run": "cargo test -p context --lib loader",
+    "tests": [
+      "retired_prompt_is_reported_and_not_read"
+    ]
+  },
+  {
+    "break": "all requests have one id",
+    "file": "crates/llm/src/stub.rs",
+    "old": "NEXT_ID.fetch_add(1, ",
+    "new": "NEXT_ID.fetch_add(0, ",
+    "run": "cargo test -p llm --features stub --lib stub::",
+    "tests": [
+      "asks_gives_every_request_its_own_id"
+    ]
+  },
+  {
+    "break": "the template names another default",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "#       max-iterations: 100",
+    "new": "#       max-iterations: 20",
+    "run": "cargo test -p loopr --lib init::tests::implementer",
+    "tests": [
+      "implementer_numbers_are_in_the_template_with_their_defaults"
+    ]
+  },
+  {
+    "break": "compact-at-tokens is no key",
+    "file": "crates/agents/src/config.rs",
+    "old": "    pub compact_at_tokens: u64,",
+    "new": "    #[serde(skip)]\n    pub compact_at_tokens: u64,",
+    "run": "cargo test -p loopr --lib config::tests",
+    "tests": [
+      "user_config_sets_every_number_of_the_tool_loop",
+      "user_config_numbers_lose_to_the_environment"
+    ]
+  },
+  {
+    "break": "compact-at-tokens is no key",
+    "file": "crates/agents/src/config.rs",
+    "old": "    pub compact_at_tokens: u64,",
+    "new": "    #[serde(skip)]\n    pub compact_at_tokens: u64,",
+    "run": "cargo test -p agents --lib config::",
+    "tests": [
+      "numbers_of_the_tool_loop_come_from_the_kebab_case_keys"
+    ]
+  },
+  {
+    "break": "max-round-chars is no key",
+    "file": "crates/agents/src/config.rs",
+    "old": "    pub max_round_chars: usize,",
+    "new": "    #[serde(skip)]\n    pub max_round_chars: usize,",
+    "run": "cargo test -p loopr --lib config::tests",
+    "tests": [
+      "user_config_result_size_loses_to_the_target_file"
+    ]
+  },
+  {
+    "break": "an unknown key is ignored",
+    "file": "crates/agents/src/config.rs",
+    "old": "#[serde(rename_all = \"kebab-case\", deny_unknown_fields, default)]\npub struct ImplementerConfig {",
+    "new": "#[serde(rename_all = \"kebab-case\", default)]\npub struct ImplementerConfig {",
+    "run": "cargo test -p loopr --lib config::tests",
+    "tests": [
+      "removed_implementer_keys_are_refused_by_name"
+    ]
+  },
+  {
+    "break": "a refusal reads like a good reply",
+    "file": "crates/loopr/src/logs/trace/events.rs",
+    "old": "Some(\"refusal\")",
+    "new": "Some(\"refused\")",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": [
+      "refusal_and_full_context_window_stand_out_like_a_cut_off_reply"
+    ]
+  },
+  {
+    "break": "the daemon says nothing about old prompt files",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "if !retired.is_empty() {",
+    "new": "if retired.len() > 99 {",
+    "run": "cargo test -p loopr --test daemon old_prompt",
+    "tests": [
+      "old_prompt_files_are_named_in_a_warning_at_daemon_start"
+    ]
+  },
+  {
+    "break": "a hook that changes a file keeps the recorded runs",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "AgentAction::CommitChanges { .. } | AgentAction::ProposeBundle { .. } => true,",
+    "new": "AgentAction::CommitChanges { .. } | AgentAction::ProposeBundle { .. } => false,",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_commit_hook_that_changes_a_file_clears_recorded_runs"
+    ]
+  },
+  {
+    "break": "only commit_changes is watched",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "AgentAction::CommitChanges { .. } | AgentAction::ProposeBundle { .. } => true,",
+    "new": "AgentAction::CommitChanges { .. } => true,\n            AgentAction::ProposeBundle { .. } => false,",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_commit_hook_that_changes_a_file_clears_recorded_runs"
+    ]
+  },
+  {
+    "break": "a hook that changes a file and refuses keeps the recorded runs",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "if let Some(before) = before\n",
+    "new": "if let Some(before) = before\n            && result.is_ok()\n",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_commit_hook_that_changes_a_file_clears_recorded_runs"
+    ]
+  },
+  {
+    "break": "force-propose hands over the runs from before its hook",
+    "file": "crates/agents/src/implementer/forced.rs",
+    "old": "if after.changed_since(&before) {",
+    "new": "if after.changed_since(&before) && reason.is_empty() {",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_commit_hook_that_changes_a_file_clears_recorded_runs"
+    ]
+  },
+  {
+    "break": "a billed error costs nothing",
+    "file": "crates/agents/src/implementer/spend.rs",
+    "old": "            self.add(usage.clone(), config)?;\n        }\n        Ok(sent?)",
+    "new": "            let _ = (usage, config);\n        }\n        Ok(sent?)",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_counts_an_unusable_reply_in_the_cost_cap"
+    ]
+  },
+  {
+    "break": "a move names only its new place",
+    "file": "crates/agents/src/dispatch.rs",
+    "old": "\"--name-only\", \"--no-renames\", \"-z\"",
+    "new": "\"--name-only\", \"-z\"",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_refuses_a_move_out_of_a_place_beyond_the_scope"
+    ]
+  },
+  {
+    "break": "the attempt goes on without git",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "Err(e) => return Err(e.into()),",
+    "new": "Err(e) => ResultText::error(e.to_string()),",
+    "run": "cargo test -p agents --lib tool_loop",
+    "tests": [
+      "tool_loop_ends_when_git_cannot_be_started"
+    ]
+  },
+  {
+    "break": "the log quotes the input",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "Some(at) => &error[..at + INVALID_INPUT.len()],",
+    "new": "Some(_) => error,",
+    "run": "cargo test -p agents --test agents_visibility",
+    "tests": [
+      "input_that_does_not_fit_is_not_in_the_log"
+    ]
+  },
+  {
+    "break": "a failed reply is shown by its stop reason",
+    "file": "crates/loopr/src/logs/trace/events.rs",
+    "old": "Some(\"ok\" | \"truncated\")",
+    "new": "Some(_)",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": [
+      "reply_that_failed_after_its_stop_reason_is_shown_as_failed"
+    ]
+  },
+  {
+    "break": "what git said is lost",
+    "file": "crates/tools/src/builtin/listing.rs",
+    "old": "note: listing.note,",
+    "new": "note: listing.note.filter(|_| false),",
+    "run": "cargo test -p tools --lib builtin::listing",
+    "tests": [
+      "read_folder_says_what_git_could_not_open",
+      "note_of_git_is_in_the_result_of_each_tool"
+    ]
+  },
+  {
+    "break": "a file that cannot be looked at counts as gone",
+    "file": "crates/tools/src/builtin/listing.rs",
+    "old": "!matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)",
+    "new": "e.kind() == ErrorKind::Other",
+    "run": "cargo test -p tools --lib builtin::listing",
+    "tests": [
+      "read_folder_keeps_a_tracked_file_that_cannot_be_looked_at"
+    ]
+  },
+  {
+    "break": "499 characters of git's words are kept",
+    "file": "crates/tools/src/builtin/listing.rs",
+    "old": "NOTE_CHARS: usize = 500",
+    "new": "NOTE_CHARS: usize = 499",
+    "run": "cargo test -p tools --lib builtin::listing",
+    "tests": [
+      "note_of_git_is_cut_at_500_characters"
+    ]
+  },
+  {
+    "break": "the model does not see what git said",
+    "file": "crates/agents/src/conversation/result.rs",
+    "old": "count.into_iter().chain(note).collect()",
+    "new": "count.into_iter().chain(note.filter(|_| false)).collect()",
+    "run": "cargo test -p agents --lib conversation",
+    "tests": [
+      "conversation_lists_say_what_git_could_not_read"
+    ]
+  }
+]
+```

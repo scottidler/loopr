@@ -39,23 +39,25 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 
 ## Stale runs
 
-`RunLog` holds only the runs made since the last file change. A successful `write` or `edit` empties it. So does a `bash` call that changes an in-scope file, except that the call's own run is kept: `run_implementer` takes a `ScopeSnapshot` (`evidence/snapshot.rs`) before and after it. Both reset the "not shown" count.
+`RunLog` holds only the runs made since the last file change. A successful `write` or `edit` empties it. So does everything else that changes an in-scope file: a `bash` call, whose own run is kept, and a commit, because a hook of the target can rewrite what it commits. `Attempt::dispatch` takes a `ScopeSnapshot` (`evidence/snapshot.rs`) before and after `bash`, `commit_changes` and `propose_bundle`, and `forced::propose` around its commit. A change counts also when the action failed. All of them reset the "not shown" count.
 
 - The snapshot covers `git ls-files -co --exclude-standard`, filtered by `scope::partition_by_scope`: content, executable bit and symlink target text. Ignored files do not count. A submodule or nested repository is not read.
 - A snapshot that fails counts as a change.
+- A new action that commits or runs something of the target needs the snapshot too.
 - A Work with no scope is not hashed, and a command left in the background can write after the second snapshot. The reviewer prompt covers the first, nothing covers the second.
 
 ## The tool loop of the Implementer
 
 `implementer/rounds.rs` runs one conversation per attempt. A round is one reply and the results of its tools, and a `turn` line of the trace.
 
-- **Files:** `request.rs` has the schemas of the four action tools and turns a request into an `AgentAction`. `forced.rs` proposes what is in the worktree when the model did not end the attempt. `spend.rs` counts the cost of every call, summaries too, and checks the cap of the Work before the caller sees the reply.
+- **Files:** `request.rs` has the schemas of the four action tools and turns a request into an `AgentAction`. `forced.rs` proposes what is in the worktree when the model did not end the attempt. `spend.rs` counts the cost of every call, summaries too, and checks the cap of the Work before the caller sees the reply. An error that was billed (`LlmError::billed_usage`) counts too.
 - **Order:** tools run one at a time, because evidence depends on the order of edits and runs. Nothing runs after an ending tool that succeeded.
-- **A failure is a result.** A tool that fails, a refused `propose_bundle`, an unknown tool, input that does not fit and a git error all go back with `is_error`. There is no second request for a correction. A command that exited nonzero is not a failure; one that was stopped at its time limit is.
+- **A failure is a result.** A tool that fails, a refused `propose_bundle`, an unknown tool, input that does not fit and a git command that failed all go back with `is_error`. Git that could not be started or read (`DispatchError::Io`) ends the attempt. There is no second request for a correction. A command that exited nonzero is not a failure; one that was stopped at its time limit is.
 - **No ending on a failure that the model has not seen:** `commit_changes`, `propose_bundle` and `done` are refused when an earlier tool of the same reply failed (`builds_on_the_earlier_tools`). `need_help` always works.
 - **What ends an attempt without the model:** the third identical action in a row (`Lifeguard`), four cut-off replies in a row, five rounds in a row in which every tool failed, a refusal, the cost cap, and an LLM error after its retries. Two stops in a row without a tool and the last round lead to `forced::propose`, whose reason goes into the claim and the commit.
 - **The reason is all that the next attempt reads** of this one, so it names the limit or the last error, and it is short.
 - **Limits:** `max-result-chars` per result, `max-round-chars` for all of a round. The trace, `RunLog` and `AttemptFiles` keep the whole JSON.
+- The warning about a failed tool does not quote what the model wrote as input: `without_input` cuts it off the error. It is in the trace and in the result.
 - Paths in a note go through `list_paths`, because no limit cuts a note.
 
 ## The conversation with tools

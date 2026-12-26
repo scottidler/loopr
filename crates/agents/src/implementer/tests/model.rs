@@ -30,6 +30,16 @@ pub(crate) fn fatal(message: &str) -> LlmError {
     }
 }
 
+/// A reply that the client could not use, although it was paid for.
+pub(crate) fn unusable(usage: Usage) -> LlmError {
+    LlmError::Fatal {
+        reason: FatalReason::SchemaValidation {
+            message: "no text block".to_string(),
+            usage,
+        },
+    }
+}
+
 /// A reply without a tool.
 pub(crate) fn says(text: &str, stop_reason: StopReason) -> Turn {
     Turn {
@@ -64,6 +74,11 @@ impl Model {
 
     pub(crate) fn then_with(self, turn: Turn, usage: Usage) -> Self {
         self.replies.lock().unwrap().push_back(Ok((turn, usage)));
+        self
+    }
+
+    pub(crate) fn fails(self, error: LlmError) -> Self {
+        self.replies.lock().unwrap().push_back(Err(error));
         self
     }
 

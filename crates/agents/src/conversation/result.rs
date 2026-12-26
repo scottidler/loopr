@@ -41,9 +41,12 @@ impl ResultText {
             }),
             "bash" => parse(output).map(of_bash),
             "grep" => parse(output).map(of_grep),
-            "glob" | "find" => parse(output).map(|Found { paths, omitted }| of_names(paths, omitted, "no matches")),
-            "list" | "tree" => parse(output)
-                .map(|Listed { entries, omitted }| of_names(entries, omitted, "nothing here, or it is all ignored")),
+            "glob" | "find" => {
+                parse(output).map(|Found { paths, omitted, note }| of_names(paths, omitted, note, "no matches"))
+            }
+            "list" | "tree" => parse(output).map(|Listed { entries, omitted, note }| {
+                of_names(entries, omitted, note, "nothing here, or it is all ignored")
+            }),
             _ => None,
         };
         text.unwrap_or_else(|| {
@@ -139,6 +142,7 @@ struct Found {
     paths: Vec<String>,
     #[serde(default)]
     omitted: usize,
+    note: Option<String>,
 }
 
 /// `list` and `tree`.
@@ -146,6 +150,7 @@ struct Found {
 struct Listed {
     entries: Vec<String>,
     omitted: usize,
+    note: Option<String>,
 }
 
 fn of_read(input: &Value, read: Read) -> ResultText {
@@ -227,14 +232,14 @@ fn of_grep(grep: Grep) -> ResultText {
     }
 }
 
-fn of_names(names: Vec<String>, omitted: usize, none: &str) -> ResultText {
-    let note = match (names.is_empty(), omitted) {
+fn of_names(names: Vec<String>, omitted: usize, note: Option<String>, none: &str) -> ResultText {
+    let count = match (names.is_empty(), omitted) {
         (true, _) => Some(none.to_string()),
         (false, 0) => None,
         (false, _) => Some(format!("{omitted} more are not shown")),
     };
     ResultText {
-        notes: note.into_iter().collect(),
+        notes: count.into_iter().chain(note).collect(),
         how: NARROWER,
         ..ResultText::plain(names.join("\n"))
     }

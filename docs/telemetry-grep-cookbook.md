@@ -105,6 +105,9 @@ grep '"message":"implementer: tool failed; the model is told"' events.log \
   | jq -r '"\(.fields.tool): \(.fields.error)"'
 ```
 
+When the input did not fit, the error stops before it would quote the input. The
+whole text is in the trace: `select(.kind == "tool" and .data.result == "error")`.
+
 An attempt ends after five rounds in a row in which every tool failed.
 
 **Which replies of the implementer were cut off?**

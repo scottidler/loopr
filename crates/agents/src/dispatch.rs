@@ -573,7 +573,8 @@ pub(crate) async fn git_status_porcelain(path: &Path) -> Result<Vec<String>, Dis
     Ok(scope::parse_porcelain_status(&text))
 }
 
-/// Run `git diff --name-only -z <base_sha>..HEAD`. Used by `propose_bundle`
+/// Run `git diff --name-only --no-renames -z <base_sha>..HEAD`. A move has two
+/// paths, and the scope counts for both. Used by `propose_bundle`
 /// to populate `bundle.paths` with the canonical set of paths the
 /// branch touched across all of the implementer's commits, not just
 /// the final staging step.
@@ -583,7 +584,7 @@ pub(crate) async fn git_diff_name_only(path: &Path, base_sha: &str) -> Result<Ve
     let output = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(path)
-        .args(["diff", "--name-only", "-z", &spec])
+        .args(["diff", "--name-only", "--no-renames", "-z", &spec])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()

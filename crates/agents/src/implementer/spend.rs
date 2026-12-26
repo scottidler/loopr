@@ -2,7 +2,7 @@
 
 use tracing::{debug, warn};
 
-use llm::{LlmClient, Message, ToolSchema, Turn, Usage};
+use llm::{LlmClient, LlmError, Message, ToolSchema, Turn, Usage};
 
 use super::{ImplementerError, MICROS_PER_USD, over_work_budget};
 use crate::config::ImplementerConfig;
@@ -31,10 +31,11 @@ impl Spend {
         messages: &[Message],
         tools: &[ToolSchema],
     ) -> Result<(Turn, Usage), ImplementerError> {
-        let (turn, usage) = with_llm_retry(&RetryPolicy::default(), || {
+        let sent = with_llm_retry(&RetryPolicy::default(), || {
             llm.converse(system, messages, tools, Some(config.model.as_str()))
         })
-        .await?;
+        .await;
+        let (turn, usage) = self.billed(sent, config)?;
         self.add(usage.clone(), config)?;
         Ok((turn, usage))
     }
@@ -47,9 +48,22 @@ impl Spend {
         system: &str,
         messages: &[Message],
     ) -> Result<Reply, ImplementerError> {
-        let (reply, usage) = reply::call(llm, system, messages, config.model.as_str()).await?;
+        let sent = reply::call(llm, system, messages, config.model.as_str()).await;
+        let (reply, usage) = self.billed(sent, config)?;
         self.add(usage, config)?;
         Ok(reply)
+    }
+
+    /// A reply that cannot be used was paid for too, so its cost counts before
+    /// the error goes on. A call that `with_llm_retry` repeated has none: only an
+    /// error that ends the retries can carry usage (`LlmError::billed_usage`).
+    fn billed<T>(&mut self, sent: Result<T, LlmError>, config: &ImplementerConfig) -> Result<T, ImplementerError> {
+        if let Err(e) = &sent
+            && let Some(usage) = e.billed_usage()
+        {
+            self.add(usage.clone(), config)?;
+        }
+        Ok(sent?)
     }
 
     /// An error when the cost cap of the Work is reached.

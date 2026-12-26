@@ -12,7 +12,7 @@ use domain::{Bundle, Work};
 use llm::{CallContext, LlmClient, Message, StopReason, Usage};
 use worktree::Worktree;
 
-use super::request::{self, Request};
+use super::request::{self, INVALID_INPUT, Request};
 use super::spend::Spend;
 use super::{BundleSink, Deps, ImplementerError, commit_context, forced, format_dropped_note};
 use crate::action::AgentAction;
@@ -205,13 +205,15 @@ where
                     Ok(ActionResult::Error(error)) => ResultText::error(error),
                     // Such as a commit that a hook of the target refused: the
                     // model can fix that.
-                    Err(e) => ResultText::error(format!("`{tool}` failed: {e}")),
+                    Err(e @ DispatchError::Git(_)) => ResultText::error(format!("`{tool}` failed: {e}")),
+                    // Git could not be started or read.
+                    Err(e) => return Err(e.into()),
                 },
             };
             if result.is_error() {
                 warn!(
                     tool,
-                    error = result.shown(LAST_ERROR_CHARS),
+                    error = without_input(&result.shown(LAST_ERROR_CHARS)),
                     "implementer: tool failed; the model is told"
                 );
                 failed.get_or_insert(tool);
@@ -226,13 +228,18 @@ where
         ResultText::plain(format!("{what}\n{note}").trim_end())
     }
 
-    /// `dispatch_action` plus the trace and the run log. A `bash` call is
-    /// bracketed by hashes of the in-scope files, because it can change one
-    /// without `write` or `edit`.
+    /// `dispatch_action` plus the trace and the run log. What can change a file
+    /// without `write` or `edit` is bracketed by hashes of the in-scope files: a
+    /// `bash` call, and a commit, whose hooks belong to the target. A change
+    /// makes the earlier runs stale, also when the action failed.
     async fn dispatch(&mut self, action: &AgentAction) -> Result<ActionResult, DispatchError> {
         let (work, worktree) = (self.work, self.worktree);
-        let is_bash = matches!(action, AgentAction::RunTool { tool, .. } if tool == "bash");
-        let before = if is_bash {
+        let may_change_files = match action {
+            AgentAction::RunTool { tool, .. } => tool == "bash",
+            AgentAction::CommitChanges { .. } | AgentAction::ProposeBundle { .. } => true,
+            AgentAction::Done { .. } | AgentAction::NeedHelp { .. } => false,
+        };
+        let before = if may_change_files {
             Some(ScopeSnapshot::take(worktree.path(), &work.files).await)
         } else {
             None
@@ -240,14 +247,15 @@ where
         let started = Instant::now();
         let result = dispatch_action(action.clone(), work, worktree, &self.deps.tools, &self.commit_ctx).await;
         self.files.ran(action, &result, started.elapsed());
-        let result = result?;
-        let changed_files = match before {
-            Some(before) => ScopeSnapshot::take(worktree.path(), &work.files)
+        if let Some(before) = before
+            && ScopeSnapshot::take(worktree.path(), &work.files)
                 .await
-                .changed_since(&before),
-            None => false,
-        };
-        self.run_log.observe(action, &result, changed_files);
+                .changed_since(&before)
+        {
+            self.run_log.files_changed(action.kind());
+        }
+        let result = result?;
+        self.run_log.observe(action, &result);
         Ok(result)
     }
 
@@ -364,6 +372,15 @@ fn builds_on_the_earlier_tools(action: &AgentAction) -> bool {
     match action {
         AgentAction::CommitChanges { .. } | AgentAction::ProposeBundle { .. } | AgentAction::Done { .. } => true,
         AgentAction::RunTool { .. } | AgentAction::NeedHelp { .. } => false,
+    }
+}
+
+/// `error` up to where it quotes what the model wrote as input. That belongs in
+/// the trace and not in the log.
+fn without_input(error: &str) -> &str {
+    match error.find(INVALID_INPUT) {
+        Some(at) => &error[..at + INVALID_INPUT.len()],
+        None => error,
     }
 }
 

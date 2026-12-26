@@ -26,6 +26,9 @@ pub struct Output {
     /// Entries that are not shown.
     pub omitted: usize,
     pub truncated: bool,
+    /// Why something can be missing, in git's words. Not an error, because the
+    /// rest of the list is good.
+    pub note: Option<String>,
 }
 
 #[instrument(
@@ -59,6 +62,7 @@ pub async fn execute(input: Input, ctx: &ToolContext) -> Result<Output, ToolErro
         entries,
         omitted,
         truncated: omitted > 0,
+        note: folder.note,
     })
 }
 

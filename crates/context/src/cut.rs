@@ -21,9 +21,10 @@ pub fn cut(text: &str, keep: usize, how: &str) -> String {
     if chars <= keep {
         return text.to_string();
     }
-    let half = keep / 2;
+    let head = keep / 2;
+    let tail = keep - head;
     let at = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
-    let (head, tail) = (&text[..at(half)], &text[at(chars - (keep - half))..]);
+    let (head, tail) = (&text[..at(head)], &text[at(chars - tail)..]);
     let missing = chars - keep;
     let how = if how.is_empty() { String::new() } else { format!(". {how}") };
     format!("{head}\n[... {missing} of {chars} characters are missing here{how} ...]\n{tail}")
