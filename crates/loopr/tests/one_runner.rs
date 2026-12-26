@@ -299,6 +299,16 @@ impl Daemon {
         .await;
     }
 
+    /// Let the Director make a few more passes.
+    async fn passes(&self, count: u32) {
+        let iteration = || {
+            let statuses = self.ctx.director_statuses.read().unwrap();
+            statuses.get(&self.plan_id).map_or(0, |s| s.iteration)
+        };
+        let before = iteration();
+        wait_until("the Director has passed", async || iteration() >= before + count).await;
+    }
+
     fn plan_to(&self, target: &str) -> serde_json::Value {
         json!({"plan_id": self.plan_id.to_string(), "target_status": target})
     }
@@ -616,7 +626,62 @@ async fn a_plan_over_the_budget_waits_for_the_reset() {
     daemon.stop().await;
 }
 
+/// A decomposition is a model call too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plan_without_works_over_the_budget_is_not_decomposed() {
+    let model = Model {
+        decomposer: Answers::always(Reply::Fail),
+        ..Model::default()
+    };
+    let target = target_with(active(), &[]).await;
+    let daemon = serve(target, &model, 2, |config| config.budgets.per_run_cost_usd = Some(1.0)).await;
+    let decompositions = daemon.ctx.plan_create_tasks.lock().await.len();
+    assert_eq!((decompositions, model.decomposer.begun()), (0, 0));
+    assert_eq!(daemon.plan().await.status, PlanStatus::Active);
+
+    daemon.ctx.snapshot.lock().unwrap().llm_cost_micros = 0;
+    let resp = daemon.ask(MethodName::BudgetReset, json!(null)).await;
+    assert!(resp.error.is_none(), "{:?}", resp.error);
+    let reason = daemon.stalled_reason().await;
+    assert!(reason.contains("the test says no"), "{reason}");
+    daemon.stop().await;
+}
+
 // ---------- Implementers ----------
+
+/// A revival and the Director can both order the same Work. The store lets one
+/// order begin, and the other one ends at once. The sweep then has to see that
+/// the first one still runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_losing_order_does_not_make_the_running_attempt_look_dead() {
+    let model = Model {
+        director: Answers::always(DONE),
+        implementer: Answers::default(),
+        ..Model::default()
+    };
+    let target = target_with(active(), &[WorkStatus::Ready]).await;
+    let daemon = serve(target, &model, 0, |config| {
+        config.agents.director.reconcile_grace_secs = 0
+    })
+    .await;
+    wait_until("the attempt begins", async || model.implementer.begun() == 1).await;
+
+    let order = daemon.works[0].clone();
+    daemon.ctx.spawn_implementer_registered(order).await;
+    wait_until("the second order has ended", async || {
+        let mut tasks = daemon.ctx.implementer_tasks.lock().await;
+        while tasks.try_join_next().is_some() {}
+        tasks.len() == 1
+    })
+    .await;
+    daemon.passes(3).await;
+
+    let work = daemon.ctx.store.works().get(&daemon.works[0].id).await.unwrap();
+    assert_eq!((work.status, work.attempt_count), (WorkStatus::InProgress, 1));
+    assert_eq!(model.implementer.begun(), 1);
+    model.implementer.answer(0, Reply::Fail);
+    daemon.stop().await;
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_work_marked_ready_on_a_stalled_plan_starts_with_the_revival() {

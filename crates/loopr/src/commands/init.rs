@@ -212,7 +212,8 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #
 #   `per-run-cost-usd` / `per-work-cost-usd` cap cumulative LLM spend
 #   (unlimited by default). A tripped per-run cap soft-pauses new agent
-#   spawns until `loopr budget reset` is run AND this cap is raised:
+#   spawns. Raise the cap and restart the daemon: the cap is read at its
+#   start, so `loopr budget reset` alone does not help:
 #
 #     per-run-cost-usd: 25.0
 #     per-work-cost-usd: 2.0

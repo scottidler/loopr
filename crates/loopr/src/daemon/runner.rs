@@ -29,6 +29,9 @@ use crate::daemon::context::{
 };
 use crate::transport::handler::decompose_and_dispatch;
 
+const WAITS_FOR_THE_BUDGET: &str = "the Plan waits for the budget. Raise `budgets.per-run-cost-usd` and restart the \
+     daemon; `loopr budget reset` alone does not change the cap";
+
 type BoxedFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// The Plans that have a runner, and whether it has to run again.
@@ -277,13 +280,17 @@ async fn look<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<DaemonContext<L>>,
         Err(e) => return Some(Job::Stall(format!("the Works of the Plan could not be read: {e}"))),
     };
     if works.is_empty() {
+        if ctx.budget_blocks_spawn("decomposer", plan_id.as_ref()) {
+            warn!(plan_id = %plan_id, "{WAITS_FOR_THE_BUDGET}");
+            return None;
+        }
         return Some(Job::Decompose(Box::new(plan)));
     }
     if is_finished(&works) {
         return Some(Job::Complete);
     }
     if ctx.budget_blocks_spawn("director", plan_id.as_ref()) {
-        warn!(plan_id = %plan_id, "the Plan waits for the budget; `loopr budget reset` starts it");
+        warn!(plan_id = %plan_id, "{WAITS_FOR_THE_BUDGET}");
         return None;
     }
     Some(Job::Direct)

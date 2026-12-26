@@ -1,15 +1,14 @@
 //! Unit tests for `daemon/context.rs` — Phase 2 sidecar-map RAII guard.
 
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock as StdRwLock};
+use std::sync::Arc;
 
 use domain::WorkId;
 
-use super::ScopedIdGuard;
+use super::{LiveIds, ScopedIdGuard};
 
 #[test]
 fn scoped_id_guard_inserts_on_construction() {
-    let map: Arc<StdRwLock<HashMap<WorkId, ()>>> = Arc::new(StdRwLock::new(HashMap::new()));
+    let map: LiveIds<WorkId> = Arc::default();
     let key = WorkId::new();
     let _guard = ScopedIdGuard::new(Arc::clone(&map), key.clone());
 
@@ -20,7 +19,7 @@ fn scoped_id_guard_inserts_on_construction() {
 
 #[test]
 fn scoped_id_guard_removes_on_normal_drop() {
-    let map: Arc<StdRwLock<HashMap<WorkId, ()>>> = Arc::new(StdRwLock::new(HashMap::new()));
+    let map: LiveIds<WorkId> = Arc::default();
     let key = WorkId::new();
     {
         let _guard = ScopedIdGuard::new(Arc::clone(&map), key.clone());
@@ -34,7 +33,7 @@ fn scoped_id_guard_removes_on_normal_drop() {
 
 #[test]
 fn scoped_id_guard_removes_on_panic_unwind() {
-    let map: Arc<StdRwLock<HashMap<WorkId, ()>>> = Arc::new(StdRwLock::new(HashMap::new()));
+    let map: LiveIds<WorkId> = Arc::default();
     let key = WorkId::new();
     let map_for_thread = Arc::clone(&map);
     let key_for_thread = key.clone();
@@ -58,7 +57,7 @@ fn scoped_id_guard_removes_on_panic_unwind() {
 
 #[test]
 fn scoped_id_guards_keep_independent_keys() {
-    let map: Arc<StdRwLock<HashMap<WorkId, ()>>> = Arc::new(StdRwLock::new(HashMap::new()));
+    let map: LiveIds<WorkId> = Arc::default();
     let k1 = WorkId::new();
     let k2 = WorkId::new();
     let k3 = WorkId::new();
@@ -83,6 +82,19 @@ fn scoped_id_guards_keep_independent_keys() {
     assert!(snap.contains_key(&k2));
     assert!(!snap.contains_key(&k1));
     assert!(!snap.contains_key(&k3));
+}
+
+/// Two orders for one Work: the one that loses ends while the other one runs.
+#[test]
+fn a_key_with_two_guards_stays_until_both_are_gone() {
+    let map: LiveIds<WorkId> = Arc::default();
+    let key = WorkId::new();
+    let running = ScopedIdGuard::new(Arc::clone(&map), key.clone());
+    let losing = ScopedIdGuard::new(Arc::clone(&map), key.clone());
+    drop(losing);
+    assert!(map.read().unwrap().contains_key(&key));
+    drop(running);
+    assert!(map.read().unwrap().is_empty());
 }
 
 #[test]

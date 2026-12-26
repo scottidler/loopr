@@ -68,9 +68,13 @@ pub const INTEGRATOR_BACKOFF: &[Duration] = &[
 /// from the v4 value of 64.
 pub const EVENTS_CAPACITY: usize = 1024;
 
-/// Phase 2 sidecar-map presence guard. Inserts `key` into `map` on
-/// construction; removes on `Drop` so `panic!` or normal exit both clean
-/// up. Owns an `Arc` clone of the map (no borrow lifetime) so it can be
+/// The ids that tasks work on now, each with the number of its tasks.
+pub type LiveIds<K> = Arc<StdRwLock<HashMap<K, usize>>>;
+
+/// Counts one task for `key` in `map`, until it is dropped, so `panic!` or
+/// normal exit both clean up. Counted, because two orders for one Work can
+/// overlap: the store refuses the second one, and its end must not make the
+/// first look dead. Owns an `Arc` clone of the map (no borrow lifetime) so it can be
 /// moved into a `tokio::spawn` body that requires `'static`.
 ///
 /// Used by the three task-body wrappers (`spawn_implementer_for_work`,
@@ -79,15 +83,14 @@ pub const EVENTS_CAPACITY: usize = 1024;
 /// surface. The `Drop` write uses blocking `write()`; the lock is held
 /// for one `HashMap::remove` call and never crosses an `.await`.
 pub struct ScopedIdGuard<K: Hash + Eq + Clone> {
-    map: Arc<StdRwLock<HashMap<K, ()>>>,
+    map: LiveIds<K>,
     key: K,
 }
 
 impl<K: Hash + Eq + Clone> ScopedIdGuard<K> {
-    /// Insert `key` into `map`, returning a guard that removes it on `Drop`.
-    pub fn new(map: Arc<StdRwLock<HashMap<K, ()>>>, key: K) -> Self {
+    pub fn new(map: LiveIds<K>, key: K) -> Self {
         if let Ok(mut m) = map.write() {
-            m.insert(key.clone(), ());
+            *m.entry(key.clone()).or_default() += 1;
         }
         Self { map, key }
     }
@@ -100,8 +103,13 @@ impl<K: Hash + Eq + Clone> Drop for ScopedIdGuard<K> {
         // microseconds. Poison (writer panicked while holding the lock)
         // degrades to a leaked entry; that's acceptable - the worst case
         // is the reconcile sweep skipping a phantom-live ID once.
-        if let Ok(mut m) = self.map.write() {
-            m.remove(&self.key);
+        if let Ok(mut m) = self.map.write()
+            && let Some(tasks) = m.get_mut(&self.key)
+        {
+            *tasks -= 1;
+            if *tasks == 0 {
+                m.remove(&self.key);
+            }
         }
     }
 }
@@ -263,7 +271,7 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     /// Implementer panicked. Uses `std::sync::RwLock` (sync) so the
     /// `WorkSpawner` trait's sync `list_running_*_ids` methods do not
     /// need an async bridge.
-    pub implementer_work_ids: Arc<StdRwLock<HashMap<WorkId, ()>>>,
+    pub implementer_work_ids: LiveIds<WorkId>,
     /// Phase 18 (verified-swarm): keyed cancellation handles for live
     /// Implementer tasks, indexed by `WorkId`. A `JoinSet` has no
     /// per-task abort-by-key, so the daemon records each Implementer's
@@ -280,9 +288,9 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     /// queue, the store lets one of them begin. An abort fires them all.
     pub implementer_abort_handles: Arc<StdMutex<HashMap<WorkId, Vec<AbortHandle>>>>,
     /// Phase 2 sidecar map: live Reviewer tasks indexed by `BundleId`.
-    pub reviewer_bundle_ids: Arc<StdRwLock<HashMap<BundleId, ()>>>,
+    pub reviewer_bundle_ids: LiveIds<BundleId>,
     /// Phase 2 sidecar map: live Integrator tasks indexed by `BundleId`.
-    pub integrator_bundle_ids: Arc<StdRwLock<HashMap<BundleId, ()>>>,
+    pub integrator_bundle_ids: LiveIds<BundleId>,
     /// Phase 9 (Director Phase 2): per-Plan operator-note wake-up
     /// channels. The `director.chat` IPC handler resolves the Plan's
     /// `Arc<Notify>` from this map and calls `notify_one()` after the
