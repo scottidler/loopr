@@ -123,9 +123,10 @@ pub struct Work {
     pub updated_at: i64,
     pub created_at: i64,
     pub title: String,
-    /// What the decomposer told the implementer to build: the full markdown
-    /// it wrote for this Work. Written once at decompose time, never
-    /// regenerated. `None` only on rows written before the field existed.
+    /// What to build: the full markdown that the decomposer wrote for this
+    /// Work, then a section "From the Plan" with the plan's items that the Work
+    /// owns, word for word. A goal of one item has no such section. Written once
+    /// at decompose time, never regenerated. `None` only on rows written before the field existed.
     #[serde(default)]
     pub brief: Option<String>,
     #[serde(default)]

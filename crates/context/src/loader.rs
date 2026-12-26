@@ -39,10 +39,11 @@ pub fn baked_prompts() -> &'static Dir<'static> {
 /// with the file that took its place. `loopr init` copies prompts into the
 /// target and that copy wins, so the new ones got new names. A copy of an old
 /// one is not read.
-const RETIRED_PROMPTS: [(&str, Option<&str>); 5] = [
+const RETIRED_PROMPTS: [(&str, Option<&str>); 6] = [
     ("agents/implementer/system.pmt", Some("agents/implementer/rules.pmt")),
     ("agents/implementer/user.pmt", Some("agents/implementer/work.pmt")),
     ("partials/tools-list.pmt", None),
+    ("agents/reviewer/system.pmt", Some("agents/reviewer/rules.pmt")),
     ("decompose/work/system.pmt", Some("decompose/work/rules.pmt")),
     ("decompose/work/user.pmt", Some("decompose/work/plan.pmt")),
 ];

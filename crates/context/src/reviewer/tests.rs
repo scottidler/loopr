@@ -35,7 +35,7 @@ fn sample_bundle(work_id: WorkId, head_commit: Option<&str>) -> Bundle {
 fn rendered_reviewer_system() -> String {
     let loader = PromptLoader::new(None, None).unwrap();
     loader
-        .render("agents/reviewer/system.pmt", &serde_json::json!({}))
+        .render("agents/reviewer/rules.pmt", &serde_json::json!({}))
         .unwrap()
 }
 

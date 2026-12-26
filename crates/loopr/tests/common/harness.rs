@@ -139,7 +139,19 @@ where
 {
     let tempdir = TempDir::new().expect("tempdir");
     init_git_repo(tempdir.path());
+    spawn_test_daemon_on(tempdir, llm, customize).await
+}
 
+/// Same as [`spawn_test_daemon_with_config`], on a target that the test has
+/// prepared: a git repo with a first commit (`init_git_repo`).
+pub async fn spawn_test_daemon_on<L>(
+    tempdir: TempDir,
+    llm: L,
+    customize: impl FnOnce(&mut Config),
+) -> Result<TestDaemon<L>, LooprError>
+where
+    L: LlmClient + Send + Sync + 'static,
+{
     let target = tempdir.path().to_path_buf();
     let session_id = SessionId::parse("20260422-000000").expect("SessionId::parse");
     let process_id = ProcessId::parse("pc-test01").expect("ProcessId::parse");

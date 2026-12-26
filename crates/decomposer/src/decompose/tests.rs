@@ -679,6 +679,21 @@ async fn plan_items_are_asked_for_again_after_an_api_error() {
 }
 
 #[tokio::test]
+async fn plan_items_are_copied_into_the_work_of_their_owner() {
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(ok(tool_call(walker_reply())));
+    let work = &run_plan(PLAN, &llm).await.expect("ok")[0];
+    let brief = work.brief.as_deref().expect("brief");
+    assert!(
+        brief.starts_with("Build the walker.\n\n## From the Plan\n\nGoals\n- [1] Skip what git ignores\n- [2] Never"),
+        "{brief}"
+    );
+    assert!(!brief.contains("in the past"), "background is nobody's: {brief}");
+    let criteria: Vec<&str> = work.acceptance_criteria.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(criteria, ["assert the walker walks", "[3] `otto ci` exits 0 (Goals)"]);
+}
+
+#[tokio::test]
 async fn plan_items_can_be_the_only_criteria_of_a_work() {
     let mut reply = walker_reply();
     reply["children"][0]["acceptance_criteria"] = json!([]);
@@ -686,7 +701,7 @@ async fn plan_items_can_be_the_only_criteria_of_a_work() {
     llm.queue_tool(ok(tool_call(reply)));
     let works = run_plan(PLAN, &llm).await.expect("ok");
     let criteria: Vec<&str> = works[0].acceptance_criteria.iter().map(|c| c.text.as_str()).collect();
-    assert_eq!(criteria, ["`otto ci` exits 0"]);
+    assert_eq!(criteria, ["[3] `otto ci` exits 0 (Goals)"]);
 }
 
 #[tokio::test]

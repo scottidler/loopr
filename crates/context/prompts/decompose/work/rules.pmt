@@ -31,12 +31,14 @@ And once, for the whole Plan:
 
 The items of the Plan have numbers in front: `[23]`. They are not line numbers. A reply that leaves out an item is rejected. A Plan without such numbers has nothing to assign: leave out plan_requirements, plan_criteria and background.
 
+- loopr copies each item, word for word, into every Work that owns it: a requirement to the end of the brief, a criterion to the end of the acceptance criteria. So do not repeat the items in `content` or `acceptance_criteria`. Write there what they do not say, such as which files to change and how the pieces fit together.
+- Where your text contradicts an item, the item wins.
 - Every numbered item goes to each Work that must meet it, or to `background` with a reason. Never both.
 - An item is a criterion only when one command can show it. Everything else is a requirement. A table, a quote or a fenced block is never a criterion.
 - A command over the whole repo goes to every Work whose own files can make it fail.
 - A note on the scope of the whole Plan goes to every Work.
 - Goals, non-goals and decisions are requirements. Background is history, recorded observations, alternatives that were not chosen, and work that the Plan puts elsewhere.
-- When several Works own a requirement, each one says its `part` in one line, or "all of it". When one Work owns it whole, leave `part` out.
+- When several Works own a requirement, each one says its `part` in one line, or "all of it". When one Work owns it whole, leave `part` out: a Work that is the only owner has to build all of it, whatever its `part` says.
 
 ## Parallelism
 

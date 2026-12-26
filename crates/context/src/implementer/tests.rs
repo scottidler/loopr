@@ -139,15 +139,21 @@ fn system_prompt_ships_only_once_every_criterion_has_its_run_and_the_brief_is_bu
 }
 
 /// The exact text that both agents' system prompts carry
-/// (`docs/plan/2026-12-25-work-brief-and-criteria-coverage.md`, "The binding
-/// rule").
+/// (`docs/plan/2026-12-25-every-plan-item-gets-an-owner.md`, "What the agents
+/// see"), with one sentence more: what `(context)` marks.
 pub(crate) const BINDING_RULE: &str = r#"This applies when the user message has a Brief section. Without one, the criteria alone specify the Work.
 
-The acceptance criteria and the Brief together specify this Work. Apply both. Where they conflict, the criterion wins on that point only. A criterion that is silent does not cancel the Brief.
+The acceptance criteria and the Brief together specify this Work. Apply both. A criterion that is silent does not cancel the Brief.
 
-Binding: behaviour visible from outside the program; where persistent data lives and its schema; a module the code must use or must not use; a public name, signature or file that the Brief explicitly asks for.
+The Brief can end with a section "From the Plan": the user's own words. The text before it was written by the decomposer. Where the two conflict, "From the Plan" wins. Where a criterion conflicts with the decomposer's text, the criterion wins on that point only. Where a criterion conflicts with "From the Plan", do not choose: quote both sentences, the Implementer in `need_help`, the Reviewer in an `error` issue. Where two sentences of "From the Plan" conflict, meeting either one is enough.
 
-Advice: sample code, suggested algorithms, private helper names, code structure, anything offered as an option or as "simplest". When the Brief corrects itself, the correction replaces the earlier text.
+An item can say "This Work's part". Then only that part is this Work's job.
+
+A line marked `(context)` only explains the items under it: it is not a requirement of this Work.
+
+Binding, everywhere in the Brief: behaviour visible from outside the program; where persistent data lives and its schema; a module the code must use or must not use; a public name, signature or file that the Brief explicitly asks for. Binding in "From the Plan" as well: every goal, non-goal, decision and success criterion. The headings say which is which, and a non-goal says what not to build.
+
+Advice: sample code, examples, suggested algorithms, private helper names, code structure, anything offered as an option or as "simplest". When the Brief corrects itself, the correction replaces the earlier text.
 
 An implementation that reaches the stated result another way is fine, unless the Brief names the module, interface or mechanism to use. If you cannot tell whether a sentence is binding, treat it as advice.
 

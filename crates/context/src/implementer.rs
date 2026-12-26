@@ -214,7 +214,7 @@ impl ContextBuilder for InlineContextBuilder {
     ) -> Result<AssembledContext, ContextError> {
         let system_prompt = self
             .loader
-            .render("agents/reviewer/system.pmt", &serde_json::json!({}))?;
+            .render("agents/reviewer/rules.pmt", &serde_json::json!({}))?;
         let user_ctx = build_reviewer_user_ctx(bundle, work, diff, noop_files);
         let user_message = self.loader.render("agents/reviewer/user.pmt", &user_ctx)?;
         let token_estimate = (system_prompt.len() + user_message.len()) / CHARS_PER_TOKEN;

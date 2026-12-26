@@ -14,9 +14,9 @@
 //!    resolution.
 //! 7. Build `Vec<Work>` with pre-minted ids, resolved deps, and non-
 //!    empty acceptance criteria (falling back to extraction from
-//!    `content`, then to its plan criteria, when the LLM didn't
-//!    populate the array). Each Work keeps
-//!    its `content`, unchanged, as `brief`.
+//!    `content` when the LLM didn't populate the array). The items that a
+//!    Work owns are copied behind its `content`, as `brief`, and behind
+//!    its criteria (`copy`).
 //!
 //! The function is pure with respect to the store: no persistence.
 //! The caller (`loopr`'s `plan.create` handler) is responsible for
@@ -32,9 +32,10 @@ use domain::{AcceptanceCriteria, GraphError, Plan, Work, WorkGraph, WorkId};
 use llm::{CallContext, LlmClient, ToolCall};
 
 use crate::config::DecomposerConfig;
+use crate::copy::{copy_into_brief, copy_into_criteria};
 use crate::error::DecomposerError;
 use crate::items::{PlanItem, number_items, plan_items};
-use crate::owners::{OwnedItems, Owners, assign_items, one_line};
+use crate::owners::{OwnedItems, Owners, assign_items};
 use crate::prompt::{FailedAttempt, assemble_system, assemble_user};
 use crate::resolve::{normalize, resolve_deps};
 use crate::tool::{DecomposeChild, DecomposeResponse, submit_decomposition_schema};
@@ -50,7 +51,7 @@ use crate::tree::collect_workspace_tree;
 /// - `dependencies` resolved to concrete `WorkId`s pointing at
 ///   siblings in the same batch
 /// - `acceptance_criteria` non-empty (LLM-provided, extracted from
-///   content's `## Acceptance Criteria` section, or its plan criteria)
+///   content's `## Acceptance Criteria` section, then its plan criteria)
 ///
 /// On any failure, returns without side effects. A single retry covers
 /// BOTH a transient LLM error and a post-parse validation error: the
@@ -322,17 +323,14 @@ fn parse_and_validate(
     // ends before `response` is moved into the error below.
     let mut works: Vec<Work> = Vec::with_capacity(response.children.len());
     let mut empty_ac_title: Option<String> = None;
-    for (((child, norm_title), deps), owned) in response
+    for (index, ((child, norm_title), deps)) in response
         .children
         .iter()
         .zip(normalized_titles.iter())
         .zip(resolved_deps)
-        .zip(&owners.works)
+        .enumerate()
     {
-        let mut ac = non_empty_ac_for(child);
-        if ac.is_empty() {
-            ac = owned.criteria.iter().map(|n| one_line(&items[n - 1].text)).collect();
-        }
+        let ac = copy_into_criteria(non_empty_ac_for(child), &owners.works[index], items);
         if ac.is_empty() {
             empty_ac_title = Some(child.title.clone());
             break;
@@ -345,7 +343,7 @@ fn parse_and_validate(
         // `CriterionResult`s on downstream.
         work.acceptance_criteria = AcceptanceCriteria::from_texts(ac);
         work.files = child.files.clone();
-        work.brief = Some(child.content.clone());
+        work.brief = Some(copy_into_brief(index, &response.children, &owners.works, items));
         works.push(work);
     }
     if let Some(title) = empty_ac_title {

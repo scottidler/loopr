@@ -24,14 +24,15 @@ pub(crate) struct Owners {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct OwnedItems {
     /// Item number to the part that this Work builds. `None` is the whole item,
-    /// and then no other Work owns it.
+    /// and then no other Work owns it. A sole owner can have a part too, and has
+    /// to build the whole item all the same.
     pub requirements: BTreeMap<usize, Option<String>>,
     /// Never in `requirements` as well.
     pub criteria: BTreeSet<usize>,
 }
 
 impl OwnedItems {
-    fn owns(&self, number: usize) -> bool {
+    pub fn owns(&self, number: usize) -> bool {
         self.requirements.contains_key(&number) || self.criteria.contains(&number)
     }
 }

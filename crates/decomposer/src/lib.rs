@@ -1,6 +1,7 @@
 //! Goal into Plan into Spec into Phase into Work DAG. The middle-end of the pipeline.
 
 mod config;
+mod copy;
 mod decompose;
 mod error;
 mod items;

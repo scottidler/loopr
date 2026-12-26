@@ -10,6 +10,7 @@ Goal into validated Plan into Spec/Phase/Work DAG. The middle-end of the pipelin
 - Dependency resolution and cycle detection on the produced DAG
 - The plan's items (`items.rs`): the goal is split into numbered items, and the model sees each number in its place in the plan.
 - Their owners (`owners.rs`): the model assigns every item to a Work, as `plan_requirements` or `plan_criteria`, or to `background` with a reason. `assign_items` rejects a reply that leaves one out. Whether an item went to the right Work is not checked. A goal with one item has nothing to assign, so its item gets no number and the check is skipped.
+- The copies (`copy.rs`): a Work's requirements go behind the model's text in `brief`, as the section "From the Plan", and its plan criteria behind the model's own. Each keeps its number, headings and context. `This Work's part` is shown only when several Works own the item: a sole owner builds all of it.
 - The one retry shows the model its rejected reply and every fault at once. The error names the missing numbers first, because it is cut at `RETRY_ERROR_MAX_BYTES`.
 - The decomposer's prompts, `decompose/work/rules.pmt` and `plan.pmt`. The files live in `context`; `prompt.rs` renders them.
 - This crate's own `Config` struct

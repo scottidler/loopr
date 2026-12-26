@@ -37,7 +37,7 @@ const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
             "rejected_bundle_reason": null,
         })
     }),
-    ("agents/reviewer/system.pmt", || json!({})),
+    ("agents/reviewer/rules.pmt", || json!({})),
     ("agents/reviewer/user.pmt", || {
         json!({
             "work_title": "test",
