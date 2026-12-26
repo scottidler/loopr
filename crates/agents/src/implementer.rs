@@ -26,7 +26,6 @@ use tracing::{debug, info, instrument, warn};
 use context::{ContextBuilder, StateSummary};
 use domain::{Bundle, BundleId, Work};
 use llm::{CallContext, LlmClient, Message};
-use telemetry::transcript::{TranscriptIteration, append_iteration, implementer_path};
 use worktree::Worktree;
 
 use self::turns::TurnLog;
@@ -125,34 +124,6 @@ fn format_drop_note(dropped: &DropReport) -> String {
         dropped.actions,
         dropped.kinds.join(", "),
     )
-}
-
-/// Append one iteration's transcript block. Best-effort: failures emit
-/// a warn and continue. Capturing this in a helper lets every return
-/// path inside `run_implementer` write the transcript cheaply.
-fn write_implementer_transcript(
-    target: &Path,
-    work_id: &str,
-    iteration: u32,
-    system_prompt: &str,
-    user_prompt: &str,
-    raw_response: &str,
-    parsed_actions: &[AgentAction],
-    dispatcher_outcomes: &[String],
-    lifeguard_decision: Option<String>,
-) {
-    let mut iter = TranscriptIteration::new_single_turn(String::new(), String::new());
-    iter.iteration = iteration;
-    iter.system_prompt = system_prompt.to_string();
-    iter.user_prompt = user_prompt.to_string();
-    iter.response = raw_response.to_string();
-    iter.parsed_actions = parsed_actions.iter().map(|a| a.kind().to_string()).collect();
-    iter.dispatcher_outcomes = dispatcher_outcomes.to_vec();
-    iter.lifeguard_decision = lifeguard_decision;
-    let path = implementer_path(target, work_id);
-    if let Err(e) = append_iteration(&path, &iter) {
-        warn!(error = %e, path = %path.display(), "implementer transcript append failed");
-    }
 }
 
 /// Minimal store-write interface. Abstracting just the
@@ -345,14 +316,6 @@ where
         )?;
         log.begin(iteration);
 
-        // Track the last raw LLM response of this iteration. The parse-
-        // retry sub-loop overwrites it on each call; whichever was
-        // last is what the iteration's transcript records. The empty
-        // initial assignment is overwritten on the first LLM call
-        // below.
-        #[allow(unused_assignments)]
-        let mut last_raw = String::new();
-
         // Self-correction sub-loop: parse failures append to this
         // vec and re-prompt; reset_parse_failures ONLY on Ok.
         let mut messages = assembled.messages.clone();
@@ -392,7 +355,6 @@ where
                 warn!(work_id = %work.id, iteration, %reason, "per-work budget exceeded; escalating");
                 return Err(ImplementerError::EscalationNeeded(reason));
             }
-            last_raw = raw.clone();
             match parse_actions(&raw) {
                 Ok(parsed) => {
                     lifeguard.reset_parse_failures();
@@ -416,17 +378,6 @@ where
                     requeries_used += 1;
                     if requeries_used >= deps.config.max_requeries {
                         if let Decision::Escalate(reason) = lifeguard.record_parse_failure() {
-                            write_implementer_transcript(
-                                worktree.repo_path(),
-                                work.id.as_ref(),
-                                iteration,
-                                &assembled.system_prompt,
-                                assembled.first_user_text().unwrap_or_default(),
-                                &last_raw,
-                                &[],
-                                &[],
-                                Some(format!("Escalate (parse-failures): {reason}")),
-                            );
                             return Err(ImplementerError::EscalationNeeded(reason));
                         }
                         break (Vec::new(), DropReport::default());
@@ -437,17 +388,6 @@ where
 
         if actions.is_empty() {
             log.note("(all parse attempts failed this iteration)".to_string());
-            write_implementer_transcript(
-                worktree.repo_path(),
-                work.id.as_ref(),
-                iteration,
-                &assembled.system_prompt,
-                assembled.first_user_text().unwrap_or_default(),
-                &last_raw,
-                &[],
-                log.outcomes(),
-                None,
-            );
             continue;
         }
 
@@ -457,20 +397,8 @@ where
             log.note(format_drop_note(&dropped));
         }
         let mut broke_loop = false;
-        let parsed_actions_snapshot = actions.clone();
         for action in actions {
             if let Decision::Escalate(reason) = lifeguard.check_action(&action) {
-                write_implementer_transcript(
-                    worktree.repo_path(),
-                    work.id.as_ref(),
-                    iteration,
-                    &assembled.system_prompt,
-                    assembled.first_user_text().unwrap_or_default(),
-                    &last_raw,
-                    &parsed_actions_snapshot,
-                    log.outcomes(),
-                    Some(format!("Escalate (lifeguard): {reason}")),
-                );
                 return Err(ImplementerError::EscalationNeeded(reason));
             }
             let result =
@@ -484,17 +412,6 @@ where
                     if !note.is_empty() {
                         log.note(note);
                     }
-                    write_implementer_transcript(
-                        worktree.repo_path(),
-                        work.id.as_ref(),
-                        iteration,
-                        &assembled.system_prompt,
-                        assembled.first_user_text().unwrap_or_default(),
-                        &last_raw,
-                        &parsed_actions_snapshot,
-                        log.outcomes(),
-                        None,
-                    );
                     let id = deps.bundles.persist(bundle.clone()).await?;
                     bundle.id = id;
                     return Ok(bundle);
@@ -503,34 +420,12 @@ where
                     bundle.model = last_response_model.clone();
                     bundle.recorded_runs = run_log.into_recorded();
                     log.note("done".to_string());
-                    write_implementer_transcript(
-                        worktree.repo_path(),
-                        work.id.as_ref(),
-                        iteration,
-                        &assembled.system_prompt,
-                        assembled.first_user_text().unwrap_or_default(),
-                        &last_raw,
-                        &parsed_actions_snapshot,
-                        log.outcomes(),
-                        None,
-                    );
                     let id = deps.bundles.persist(bundle.clone()).await?;
                     bundle.id = id;
                     return Ok(bundle);
                 }
                 ActionResult::NeedHelp(reason) => {
                     log.note(format!("need_help: {reason}"));
-                    write_implementer_transcript(
-                        worktree.repo_path(),
-                        work.id.as_ref(),
-                        iteration,
-                        &assembled.system_prompt,
-                        assembled.first_user_text().unwrap_or_default(),
-                        &last_raw,
-                        &parsed_actions_snapshot,
-                        log.outcomes(),
-                        Some(format!("Escalate (need_help): {reason}")),
-                    );
                     return Err(ImplementerError::EscalationNeeded(reason));
                 }
                 ActionResult::Committed { sha, dropped } => {
@@ -603,17 +498,6 @@ where
                                     if !note.is_empty() {
                                         log.note(note);
                                     }
-                                    write_implementer_transcript(
-                                        worktree.repo_path(),
-                                        work.id.as_ref(),
-                                        iteration,
-                                        &assembled.system_prompt,
-                                        assembled.first_user_text().unwrap_or_default(),
-                                        &last_raw,
-                                        &parsed_actions_snapshot,
-                                        log.outcomes(),
-                                        None,
-                                    );
                                     let id = deps.bundles.persist(bundle.clone()).await?;
                                     bundle.id = id;
                                     return Ok(bundle);
@@ -622,34 +506,12 @@ where
                                     bundle.model = last_response_model.clone();
                                     bundle.recorded_runs = run_log.into_recorded();
                                     log.note("corrected -> done".to_string());
-                                    write_implementer_transcript(
-                                        worktree.repo_path(),
-                                        work.id.as_ref(),
-                                        iteration,
-                                        &assembled.system_prompt,
-                                        assembled.first_user_text().unwrap_or_default(),
-                                        &last_raw,
-                                        &parsed_actions_snapshot,
-                                        log.outcomes(),
-                                        None,
-                                    );
                                     let id = deps.bundles.persist(bundle.clone()).await?;
                                     bundle.id = id;
                                     return Ok(bundle);
                                 }
                                 ActionResult::NeedHelp(reason) => {
                                     log.note(format!("corrected -> need_help: {reason}"));
-                                    write_implementer_transcript(
-                                        worktree.repo_path(),
-                                        work.id.as_ref(),
-                                        iteration,
-                                        &assembled.system_prompt,
-                                        assembled.first_user_text().unwrap_or_default(),
-                                        &last_raw,
-                                        &parsed_actions_snapshot,
-                                        log.outcomes(),
-                                        Some(format!("Escalate (corrected -> need_help): {reason}")),
-                                    );
                                     return Err(ImplementerError::EscalationNeeded(reason));
                                 }
                                 ActionResult::ToolOutput(out) => {
@@ -690,20 +552,6 @@ where
                 }
             }
         }
-
-        // Iteration completes naturally (continuing to next iteration).
-        // Write a transcript covering this iteration's full story.
-        write_implementer_transcript(
-            worktree.repo_path(),
-            work.id.as_ref(),
-            iteration,
-            &assembled.system_prompt,
-            assembled.first_user_text().unwrap_or_default(),
-            &last_raw,
-            &parsed_actions_snapshot,
-            log.outcomes(),
-            None,
-        );
 
         if broke_loop {
             debug!(iteration, "action loop broke out; continuing outer loop");

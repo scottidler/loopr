@@ -50,5 +50,6 @@ fn render_yaml_emits_readable_parseable() {
     let out = render(&sample(), Format::Yaml).unwrap();
     assert!(out.contains("id: pl-abc"));
     assert!(out.contains("status: draft"));
+    assert_eq!(render(&sample(), Format::Text).unwrap(), out);
     let _: serde_yaml::Value = serde_yaml::from_str(&out).expect("yaml round-trip");
 }

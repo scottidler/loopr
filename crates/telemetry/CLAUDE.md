@@ -10,12 +10,13 @@ Observability for v5. First-class concern; owns `tracing` subscriber composition
 - **Span naming conventions.** Stable names: `stage.<name>`, `ralph.<role>`, `tool.<name>`. Every span carries `session_id`; nested spans inherit and add `plan_id` / `work_id` when entering their scope. Provide helper macros if they reduce repetition meaningfully; otherwise raw `#[tracing::instrument]` with structured fields.
 - **Per-Work fanout subscriber** (built Stage 2; activates Stage 7). Watches the `work_id` span, splits events into `<run-dir>/work/<work-id>.log`. `WorkFanoutLayer` ships in Stage 2 and runs inert until Stage 7 emits the first `work_id`-bearing span.
 - **Per-Session fanout subscriber.** Mirror of the Work fanout for session-id routing: events carrying `session_id` or `client_session_id` (daemon's post-handshake field) append to `<xdg>/sessions/<id>/targets/<slug>/session-fanout.log`. LRU-capped writer cache prevents file-handle exhaustion on long-lived daemons handling many sessions.
-- **Log-query helpers.** Back-end functions for `loopr logs tail`, `loopr logs runs` (sessions listing under XDG). The CLI surface lives in `loopr`; the actual log reading and filtering lives here.
+- **The trace.** `trace.rs` writes `trace.jsonl` in a process's run directory; `trace/query.rs` finds the trace of a run, reads it and filters it by Work. Both know the envelope of a line only, not what `data` holds.
+- **Log-query helpers.** Back-end functions for `loopr logs tail`, `loopr logs runs` (sessions listing under XDG) and `loopr logs trace`. The CLI surface lives in `loopr`; the actual log reading and filtering lives here.
 
 ## Out of scope
 
 - **Metrics and tracing export** (OpenTelemetry, Prometheus, OTLP). Not first-gate. If it lands later, it extends this crate; don't speculate yet.
-- **LLM call logging per se.** LLM call logs are just `tracing` events emitted by the `llm` crate; this crate doesn't know what an LLM is.
+- **What a call, stage or tool line holds.** The crates that record them decide, and `loopr` renders them; this crate doesn't know what an LLM is.
 - **Permission/audit events.** Those belong wherever the permission decisions are made; this crate just gives them somewhere to go.
 - **TUI rendering.** The TUI, when it lands, subscribes to the same event stream this crate produces; it does not live here.
 

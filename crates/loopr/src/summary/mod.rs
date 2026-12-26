@@ -4,8 +4,8 @@
 //! "every structured event in time order" but is not optimized for a reader
 //! asking "what happened to record X?" Summaries are derived markdown views,
 //! one file per record kind, written under `<target>/.loopr/records/<kind>/<id>/summary.md`.
-//! A future reader (human or LLM agent) lands here first; transcripts and
-//! events.log are linked from the summary's "Raw" section for deep-dive.
+//! A future reader (human or LLM agent) lands here first; the trace and
+//! events.log are named in the summary's "Raw" section for deep-dive.
 //!
 //! Writes are atomic via write-to-temp + rename. Renderers are pure given
 //! the input record + (optional) extra context loaded from the store. Failures

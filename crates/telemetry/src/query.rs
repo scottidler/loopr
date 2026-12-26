@@ -119,6 +119,8 @@ pub fn list_sessions(target: &Path, exclude: Option<&SessionId>) -> Result<Vec<S
 pub enum QueryError {
     #[error("no runs found at {path}", path = .path.display())]
     NoRunsFound { path: PathBuf },
+    #[error("no trace found in {searched}", searched = .searched.display())]
+    NoTrace { searched: PathBuf },
     #[error("failed to read {path}: {source}", path = .path.display())]
     Io { path: PathBuf, source: io::Error },
     #[error("xdg_root: {0}")]

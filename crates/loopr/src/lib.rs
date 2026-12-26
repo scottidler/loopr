@@ -254,6 +254,9 @@ fn dispatch(
             // are listed; current session is implicit.
             LogsCmd::Tail { lines } => logs::handle_tail(target, lines, Some(process_id)),
             LogsCmd::Runs => logs::handle_runs(target, Some(session_id)),
+            LogsCmd::Trace { run, work, full } => {
+                logs::handle_trace(target, run.as_deref(), work.as_deref(), full, output_format)
+            }
         },
         Command::Sessions { cmd } => commands::sessions::run(target, cmd),
         Command::Director { cmd } => commands::director::run(target, cmd, output_format),

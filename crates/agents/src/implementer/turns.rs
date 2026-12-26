@@ -1,5 +1,4 @@
-//! `TurnLog`: what each turn of one attempt did, for the next prompt and for
-//! the transcript.
+//! `TurnLog`: what each turn of one attempt did, for the next prompt.
 //!
 //! It also knows which reads are old. The content of a file is hashed right
 //! after a `read` of it and compared with the disk before a prompt is built, so
@@ -27,8 +26,6 @@ pub(super) struct TurnLog {
     limits: HistoryLimits,
     turns: Vec<TurnRecord>,
     reads: Vec<ReadOnDisk>,
-    /// The current turn in the order that it happened, uncut.
-    outcomes: Vec<String>,
 }
 
 /// The file behind `turns[turn].results[result]`.
@@ -50,7 +47,6 @@ impl TurnLog {
             limits,
             turns: Vec::new(),
             reads: Vec::new(),
-            outcomes: Vec::new(),
         }
     }
 
@@ -64,7 +60,6 @@ impl TurnLog {
                 .as_ref()
                 .is_some_and(|file| !file.changed && shown.contains(&file.path));
         }
-        self.outcomes.clear();
         self.turns.push(TurnRecord {
             iteration,
             ..TurnRecord::default()
@@ -95,13 +90,8 @@ impl TurnLog {
         paths
     }
 
-    pub(super) fn outcomes(&self) -> &[String] {
-        &self.outcomes
-    }
-
     /// Harness text about the current turn.
     pub(super) fn note(&mut self, text: String) {
-        self.outcomes.push(text.clone());
         if let Some(turn) = self.turns.last_mut() {
             turn.notes.push(text);
         }
@@ -112,13 +102,11 @@ impl TurnLog {
     pub(super) async fn ran(&mut self, action: &AgentAction, output: String) {
         let finished = !timed_out(action, &output);
         self.record(action, finished, &output).await;
-        self.outcomes.push(output);
     }
 
     /// The error of an action that nothing corrected.
     pub(super) async fn failed(&mut self, action: &AgentAction, error: String) {
         self.record(action, false, &error).await;
-        self.outcomes.push(error);
     }
 
     async fn record(&mut self, action: &AgentAction, succeeded: bool, output: &str) {

@@ -10,6 +10,8 @@
 //! and never the run. The file is opened again on the next line, which is then
 //! preceded by a `lost` line with the number of missing ones.
 
+pub(crate) mod query;
+
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;

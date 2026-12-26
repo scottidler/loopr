@@ -13,6 +13,46 @@ The events file lives at:
 
 It is line-oriented JSONL; pipe through `jq` to project specific fields.
 
+## The trace
+
+For what a run did (model calls, stages, tools, files), read the trace, not
+`events.log`. It does not depend on the log level, and nothing in it is cut.
+
+```
+loopr -C <target> logs trace                        # timeline of the newest run that has a trace
+loopr -C <target> logs trace --work <work-id>        # one Work
+loopr -C <target> logs trace --full                  # with prompts, replies and outputs
+loopr -C <target> logs trace --run <process-id>      # an earlier run
+loopr -C <target> -o text logs trace | less          # the timeline through a pipe
+```
+
+Piped without `-o text`, it prints the lines of `trace.jsonl` unchanged, one
+JSON object each, with `ts`, `kind`, the ids (`plan`, `work`, `attempt`,
+`bundle`, `role`, `iteration`) and `data`. The kinds are `call`, `stage`,
+`check`, `tool`, `turn`, `attempt` and `lost`.
+
+**What did the model reply when it was cut off?**
+
+```
+loopr -C <target> logs trace \
+  | jq 'select(.kind == "call" and .data.stop_reason == "max_tokens") | .data.body.content'
+```
+
+**Which files did each attempt change or create?**
+
+```
+loopr -C <target> logs trace \
+  | jq 'select(.kind == "attempt")
+        | {work, attempt, changed: .data.changed, created: .data.created, deleted: .data.deleted}'
+```
+
+**What was a retry told?**
+
+```
+loopr -C <target> logs trace --work <work-id> \
+  | jq 'select(.kind == "stage" and .data.stage == "implement" and .data.event == "input") | .data.input'
+```
+
 ## Tools
 
 **Which tool calls did the implementer make on `wk-XXX`?**

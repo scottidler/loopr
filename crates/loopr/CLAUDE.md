@@ -136,23 +136,11 @@ When a budget elapses, the relevant call returns an error and the path logs a `w
 
 Design doc: [`docs/design/2026-05-09-ipc-timeouts.md`](../../docs/design/2026-05-09-ipc-timeouts.md).
 
-## Transcripts
+## The trace
 
-The LLM round-trip transcript writers live in `crates/telemetry/src/transcript/` (moved from this crate on 2026-04-24 so agents/decomposer can depend on them — `loopr` is the binary crate and cannot be a dependency of library crates). The agents and decomposer crates wire `append_iteration` calls themselves; this crate no longer has a transcript module. Layout:
+Each daemon process writes `trace.jsonl` into its run directory: every model call (`llm`), every handoff between stages (`llm::StageRun`), every check, and every tool call and file of an attempt (`agents`). `DaemonContext` holds the writer and builds the `CallContext` of each role (`daemon/context/calls.rs`).
 
-- `model.rs` — `TranscriptIteration` struct (model, started_at, latency_ms, prompt/completion tokens, session/process ids, events.log path, system prompt, user prompt, response, parsed actions, dispatcher outcomes, lifeguard decision).
-- `render.rs` — `render_iteration(&TranscriptIteration) -> String` produces the markdown block; `redact_paths(text, &[String]) -> String` replaces lines containing any deny-pattern substring with `[redacted: pattern=<p>]`. Per-section cap: `ITERATION_BYTE_CAP / 4` (25 KB), enforced at render time. Truncation marker is the literal `>[truncated: N KB original; sha=<8>]<` from the design doc Q5.
-- `mod.rs` — `append_iteration(path, &iter)` opens the file with `create+append`, writes the rendered block, and emits a `tracing::debug!("transcript_appended", path, iteration, bytes)` event after each append.
-
-Paths under `<target>/.loopr/records/`:
-
-- Decomposer: `plans/<plan-id>/decomposition.md`
-- Implementer: `works/<work-id>/transcript.md` (append-only across iterations)
-- Reviewer: `bundles/<bundle-id>/review.md`
-
-`.git/info/exclude` is updated by `worktree::ensure_loopr_excludes` to cover `.loopr/records/`. Transcripts never get committed.
-
-**Wiring status:** `agents::implementer::run_implementer`, `agents::reviewer::run_reviewer`, AND `decomposer::decompose` all construct a `TranscriptIteration` and call `append_iteration` at every iteration / return-path. Decomposer transcripts land at `plans/<plan-id>/decomposition.md` (one block per LLM call; success + every validation-error variant + retry path + final llm-failed). Failures emit a `warn!` and the agent/decomposer continues.
+`loopr logs trace [--run <process-id>] [--work <id>] [--full]` reads it. `telemetry` finds and parses the trace; `logs/trace.rs` renders the timeline as a pure function of the lines. A terminal, or `-o text`, gets the timeline; a pipe, or `-o json`, gets the lines unchanged; `-o yaml` gets them as YAML documents. Without `--run` it takes the newest run of the target that has a trace, because client commands make run directories without one.
 
 **System-prompt elision via Anthropic prompt caching:** the system block now ships with `cache_control: { "type": "ephemeral" }`. Cache-creation tokens land on the first call; cache-read tokens on subsequent matching calls. Both surfaces (`llm.anthropic` and `llm.anthropic.free` spans, plus the `llm.anthropic.cache` debug event) record `cache_creation_input_tokens`, `cache_read_input_tokens`, and `cache_hit_ratio`. Below-threshold prompts no-op silently — Anthropic charges and reads the cache only above 1024 tokens (Haiku) / 2048 tokens (Sonnet+Opus 4.x).
 
@@ -160,7 +148,7 @@ Paths under `<target>/.loopr/records/`:
 
 Per-record markdown digests live under `<target>/.loopr/records/<kind>/<id>/summary.md`. The renderers in `crates/loopr/src/summary/` are pure (input record + extra context = `String`); the writers atomic (write-to-temp + rename). Renderers covered: `render_bundle`, `render_work`, `render_plan(plan, &[Work])`. Each has a unit test asserting required sections + post-write file existence.
 
-Best-effort `write_<kind>_summary_best_effort` helpers in `crates/loopr/src/daemon/context.rs` log a `warn!` on failure and return; transcripts and FSM transitions never propagate a summary error.
+Best-effort `write_<kind>_summary_best_effort` helpers in `crates/loopr/src/daemon/context.rs` log a `warn!` on failure and return; FSM transitions never propagate a summary error.
 
 **Wiring status:** `WorkUpdateSink` and `PlanUpdateSink` ship alongside `BundleUpdateSink`. The `SummaryFanout<S>` decorator (in `crates/loopr/src/daemon/summary_fanout.rs`) implements all three sink traits and writes the matching `summary.md` after every successful inner update. Per option (c-extended) the Work-update path also re-renders the parent Plan summary so child-Work transitions are reflected without waiting on a Plan-level FSM change. `DaemonContext` constructs the fanout in `new()` and threads `&*self.summary_fanout` into every `transition_and_persist_*` call site plus the `IntegratorDeps::bundle_sink` and `ReviewerDeps::store` injections.
 

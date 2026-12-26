@@ -1,0 +1,246 @@
+//! The words for each kind of trace line.
+
+use serde_json::Value;
+
+/// Longest text from a reply, a command or an error that goes on one line.
+const ONE_LINE_CHARS: usize = 160;
+
+/// `text` as one line of limited length. `--full` shows it whole.
+pub(super) fn one_line(text: &str) -> String {
+    let joined: String = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    match joined.char_indices().nth(ONE_LINE_CHARS) {
+        Some((end, _)) => format!("{}...", &joined[..end]),
+        None => joined,
+    }
+}
+
+/// A value as one line: a string without quotes.
+fn text_of(value: &Value) -> String {
+    match value.as_str() {
+        Some(text) => one_line(text),
+        None => one_line(&value.to_string()),
+    }
+}
+
+fn seconds(ms: u64) -> String {
+    format!("{:.1}s", ms as f64 / 1000.0)
+}
+
+fn short(sha: &Value) -> &str {
+    let sha = sha.as_str().unwrap_or("unknown");
+    sha.get(..8).unwrap_or(sha)
+}
+
+/// One model call, from its request and its reply line.
+pub(super) fn call(request: Option<&Value>, reply: Option<&Value>) -> String {
+    let model = request
+        .and_then(|r| r["body"]["model"].as_str())
+        .or_else(|| reply.and_then(|r| r["body"]["model"].as_str()))
+        .unwrap_or("unknown model");
+    let Some(reply) = reply else {
+        return format!("call {model}: NO REPLY");
+    };
+    let error = text_of(&reply["error"]);
+    let what = if reply["stop_reason"] == "max_tokens" {
+        "REPLY CUT OFF at the output limit".to_string()
+    } else if reply["outcome"] == "ok" {
+        format!("ok, {}", reply["stop_reason"].as_str().unwrap_or("no stop reason"))
+    } else {
+        let status = reply["status"]
+            .as_u64()
+            .map_or_else(|| "no HTTP status".to_string(), |s| format!("HTTP {s}"));
+        format!("FAILED ({}, {status}): {error}", text_of(&reply["outcome"]))
+    };
+
+    let mut numbers = Vec::new();
+    let usage = &reply["body"]["usage"];
+    if let (Some(input), Some(output)) = (usage["input_tokens"].as_u64(), usage["output_tokens"].as_u64()) {
+        let cached: u64 = ["cache_creation_input_tokens", "cache_read_input_tokens"]
+            .iter()
+            .filter_map(|key| usage[*key].as_u64())
+            .sum();
+        let cached = match cached {
+            0 => String::new(),
+            n => format!(" +{n} cached"),
+        };
+        numbers.push(format!("in {input}{cached} out {output} tokens"));
+    }
+    if let Some(ms) = reply["latency_ms"].as_u64() {
+        numbers.push(seconds(ms));
+    }
+    format!("call {model}: {what}  ({})", numbers.join(", "))
+}
+
+/// One `stage` line. `took` is known for an output line with an input line.
+pub(super) fn stage(data: &Value, took: Option<u64>, unended: bool) -> String {
+    let mut name = data["stage"].as_str().unwrap_or("unknown").to_string();
+    if let Some(number) = data["try"].as_u64() {
+        name.push_str(&format!(" (try {number})"));
+    }
+    if data["event"] == "input" {
+        let end = if unended { ", NO END RECORDED" } else { "" };
+        return format!("stage {name} started{end}");
+    }
+    let took = took.map_or_else(String::new, |ms| format!("  ({})", seconds(ms)));
+    let error = text_of(&data["error"]);
+    let ended = match data["outcome"].as_str() {
+        Some("ok") => return format!("stage {name} ok{}{took}", result_of(&data["output"])),
+        Some("panic") => "PANICKED",
+        Some("stopped") => "STOPPED",
+        _ => "FAILED",
+    };
+    format!("STAGE {name} {ended}: {error}{took}")
+}
+
+/// What a stage that went well came to, in a few words.
+fn result_of(output: &Value) -> String {
+    let words = if let Some(works) = output["works"].as_array() {
+        format!("{} Works", works.len())
+    } else if let Some(id) = output["bundle"]["id"].as_str() {
+        format!("Bundle {id}")
+    } else if let Some(verdict) = output["verdict"]["kind"].as_str() {
+        verdict.to_string()
+    } else if let Some(actions) = output["actions"].as_array() {
+        actions
+            .iter()
+            .map(|a| a["action"].as_str().unwrap_or("unknown"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else if output["goal_done"] == true {
+        "the goal is done".to_string()
+    } else if let Some(id) = output["tick"]["id"].as_str() {
+        format!("Tick {id}")
+    } else {
+        return String::new();
+    };
+    format!(": {words}")
+}
+
+/// One executed check of the reviewer.
+pub(super) fn check(data: &Value) -> String {
+    let command = text_of(&data["command"]);
+    let took = data["duration_ms"].as_u64().map(seconds).unwrap_or_default();
+    let file = data["output_file"]
+        .as_str()
+        .map_or_else(String::new, |f| format!(", whole output in {f}"));
+    if !data["environment_error"].is_null() {
+        let error = text_of(&data["environment_error"]);
+        return format!("CHECK GAVE NO VERDICT `{command}`: {error}  ({took}{file})");
+    }
+    match data["exit_code"].as_i64() {
+        Some(0) => format!("check `{command}`: ok  ({took}{file})"),
+        code => {
+            let code = code.map_or_else(|| "unknown".to_string(), |c| c.to_string());
+            format!("CHECK FAILED `{command}`: exit {code}  ({took}{file})")
+        }
+    }
+}
+
+/// One action of the implementer.
+pub(super) fn tool(data: &Value) -> String {
+    let action = &data["action"];
+    let input = &action["input"];
+    let what = match action["type"].as_str() {
+        Some("run_tool") => {
+            let tool = action["tool"].as_str().unwrap_or("unknown");
+            let target = ["path", "command", "pattern"]
+                .iter()
+                .find(|key| input[**key].is_string())
+                .map_or_else(|| text_of(input), |key| text_of(&input[*key]));
+            format!("{tool} {target}")
+        }
+        Some("commit_changes") => format!("commit_changes \"{}\"", text_of(&action["message"])),
+        other => other.unwrap_or("unknown action").to_string(),
+    };
+    let output = &data["output"];
+    let result = match data["result"].as_str() {
+        Some("tool_output") if output["timed_out"] == true => "TIMED OUT".to_string(),
+        Some("tool_output") => match output["exit_code"].as_i64() {
+            Some(code) if code != 0 => format!("exit {code}"),
+            _ => "ok".to_string(),
+        },
+        Some("committed") => format!("committed {}", short(&output["sha"])),
+        Some("nothing_to_commit") => "nothing to commit".to_string(),
+        Some("bundle_created") => "Bundle created".to_string(),
+        Some("done") => "done".to_string(),
+        Some("need_help") => format!("NEEDS HELP: {}", text_of(output)),
+        Some("dispatch_error") => format!("FAILED: {}", text_of(output)),
+        _ => format!("ERROR: {}", text_of(output)),
+    };
+    let took = data["duration_ms"].as_u64().map(seconds).unwrap_or_default();
+    format!("tool {what}: {result}  ({took})")
+}
+
+/// The names in a list of strings, all of them.
+fn names(list: &Value) -> Option<String> {
+    let names: Vec<&str> = list.as_array()?.iter().filter_map(Value::as_str).collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// The file lists of a turn or an attempt, one line per list that names one.
+fn files(data: &Value) -> Vec<String> {
+    let matched = if data["matched_partial"] == true {
+        "matched (partial list)"
+    } else {
+        "matched"
+    };
+    let mut lines: Vec<String> = [
+        ("read", "read"),
+        ("matched", matched),
+        ("changed", "changed"),
+        ("created", "created"),
+        ("deleted", "deleted"),
+    ]
+    .iter()
+    .filter_map(|(key, label)| names(&data[*key]).map(|names| format!("{label}: {names}")))
+    .collect();
+    if data["matched_partial"] == true && names(&data["matched"]).is_none() {
+        lines.push(format!("{matched}: none could be read"));
+    }
+    if !data["error"].is_null() {
+        lines.push(format!("FILES CHANGED UNKNOWN: {}", text_of(&data["error"])));
+    }
+    lines
+}
+
+pub(super) fn turn(data: &Value) -> (String, Vec<String>) {
+    let under = files(data);
+    let what = if under.is_empty() { "turn ended, no files" } else { "turn ended" };
+    (what.to_string(), under)
+}
+
+pub(super) fn attempt(data: &Value) -> (String, Vec<String>) {
+    let reason = text_of(&data["reason"]);
+    let what = match data["outcome"].as_str() {
+        Some("bundle") => "attempt ended with a Bundle".to_string(),
+        Some("panic") => format!("ATTEMPT PANICKED: {reason}"),
+        _ => format!("ATTEMPT FAILED: {reason}"),
+    };
+    let mut under = files(data);
+    under.push(format!(
+        "branch: {}, base {}, head {}",
+        data["branch"].as_str().unwrap_or("unknown"),
+        short(&data["base_commit"]),
+        short(&data["head_commit"]),
+    ));
+    if let Some(left_out) = names(&data["left_out"]) {
+        under.push(format!("left out of the commit: {left_out}"));
+    }
+    if !data["not_kept"].is_null() {
+        under.push(format!("EDITS NOT KEPT: {}", text_of(&data["not_kept"])));
+    }
+    if data["large_files"].as_array().is_some_and(|l| !l.is_empty()) {
+        under.push(format!(
+            "too large for the patch: {}",
+            one_line(&data["large_files"].to_string())
+        ));
+    }
+    if !data["patch_error"].is_null() {
+        under.push(format!("NO PATCH: {}", text_of(&data["patch_error"])));
+    }
+    (what, under)
+}

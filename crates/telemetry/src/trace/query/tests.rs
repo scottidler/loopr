@@ -1,0 +1,81 @@
+#![allow(clippy::unwrap_used)]
+
+use std::fs::File;
+use std::time::{Duration, SystemTime};
+
+use tempfile::TempDir;
+
+use super::*;
+
+/// A run directory with a trace that was written `age` seconds ago.
+fn run(runs: &Path, process: &str, content: &str, age: u64) -> PathBuf {
+    let dir = runs.join(process);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(TRACE_FILENAME);
+    std::fs::write(&path, content).unwrap();
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(age))
+        .unwrap();
+    path
+}
+
+#[test]
+fn newest_trace_is_picked_over_all_sessions_and_runs_without_one_are_passed_over() {
+    let dir = TempDir::new().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    let older = run(&a, "pc-old", "{}\n", 100);
+    let newer = run(&b, "pc-new", "{}\n", 50);
+    run(&b, "pc-empty", "", 0);
+    std::fs::create_dir_all(a.join("pc-client")).unwrap();
+    let dirs = [a, b];
+
+    assert_eq!(newest_trace(&dirs, None), Some(newer));
+    assert_eq!(newest_trace(&dirs, Some("pc-old")), Some(older));
+    assert_eq!(newest_trace(&dirs, Some("pc-client")), None);
+    assert_eq!(newest_trace(&dirs, Some("../a/pc-old")), None);
+}
+
+#[test]
+fn trace_that_is_not_there_is_an_error_that_names_the_directory() {
+    let dir = TempDir::new().unwrap();
+    let err = find_trace(dir.path(), Some("pc-absent")).unwrap_err().to_string();
+    let slug = target_slug(dir.path()).unwrap();
+    assert!(err.contains(&format!("targets/{slug}/runs/pc-absent")), "{err}");
+}
+
+#[test]
+fn broken_line_keeps_its_number_and_does_not_end_the_reading() {
+    let dir = TempDir::new().unwrap();
+    let path = run(
+        dir.path(),
+        "pc-a",
+        "{\"kind\":\"call\"}\n{\"kind\":\n[1]\n{\"kind\":\"tool\"}",
+        0,
+    );
+    let entries = read_trace(&path).unwrap();
+    let read: Vec<(usize, bool)> = entries.iter().map(|e| (e.number, e.line.is_ok())).collect();
+    assert_eq!(read, [(1, true), (2, false), (3, false), (4, true)]);
+    assert_eq!(entries[1].raw, b"{\"kind\":");
+}
+
+#[test]
+fn work_filter_keeps_the_lines_of_the_work_and_what_could_be_one() {
+    let lines = [
+        r#"{"kind":"call","work":"wk-a"}"#,
+        r#"{"kind":"call","work":"wk-b"}"#,
+        r#"{"kind":"stage","work":null}"#,
+        r#"{"kind":"lost","work":null}"#,
+        "half a li",
+    ];
+    let kept: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .map(|(at, l)| TraceEntry::parse(at + 1, l.as_bytes()))
+        .filter(|e| e.matches(Some("wk-a")))
+        .map(|e| e.number)
+        .collect();
+    assert_eq!(kept, [1, 4, 5]);
+}

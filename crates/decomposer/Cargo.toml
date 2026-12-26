@@ -11,13 +11,13 @@ domain = { path = "../domain" }
 store = { path = "../store" }
 llm = { path = "../llm" }
 context = { path = "../context" }
-telemetry = { path = "../telemetry" }
 thiserror = "2.0.18"
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+telemetry = { path = "../telemetry" }
 tempfile = "3.27.0"
 tokio = { version = "1.52.1", features = ["rt", "macros"] }
 llm = { path = "../llm", features = ["stub"] }

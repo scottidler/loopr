@@ -55,7 +55,7 @@ pub fn render_work(work: &Work) -> String {
     }
 
     s.push_str("## Raw\n");
-    s.push_str("- transcript: `transcript.md`\n");
+    let _ = writeln!(s, "- trace: `loopr logs trace --work {}`", work.id);
     s
 }
 

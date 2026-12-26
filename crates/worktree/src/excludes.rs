@@ -18,7 +18,7 @@
 //! `# loopr-managed` marker line is written for readability, but membership
 //! is decided line-by-line so a list that GROWS in a later release reaches
 //! already-init'd targets (the old marker-gate skipped them, leaving
-//! e.g. `.loopr/records/` — multi-MB transcripts — committable forever).
+//! e.g. `.loopr/records/` committable forever).
 //! Whatever the user already has stays; only genuinely-missing patterns are
 //! appended. A read error other than `NotFound` propagates rather than
 //! clobbering the user's exclude file.
@@ -41,9 +41,8 @@ const LOOPR_EXCLUDES: &[&str] = &[
     ".loopr/config.yml",
     // The per-target active-session pointer is run-local state.
     ".loopr/active-session",
-    // `.loopr/records/` holds derived markdown summaries and append-only
-    // LLM transcripts. Transcripts can run to multiple MB and may capture
-    // redacted-but-still-debug-grade prompt text; never commit.
+    // `.loopr/records/` holds derived markdown summaries, rewritten by the
+    // daemon as records change; never commit.
     ".loopr/records/",
     // `.loopr/costs.jsonl` is the per-run append-only LLM cost ledger
     // (Phase 6 cost audit). Run-local telemetry; never commit.

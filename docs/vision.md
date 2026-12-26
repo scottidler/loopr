@@ -31,7 +31,7 @@ Explicit non-goals, extracted from v1–v4 post-mortems:
 - **Not a durable workflow engine.** Loopr is reactive: the daemon holds state, receives events, runs relevant stages incrementally. No Temporal-style suspend/resume, no saga rollback. Self-healing comes from the daemon re-evaluating state each tick, same as v3/v4.
 - **Not a coexistence migration.** v1 to v2 was a rewrite. v2 to v3 was a rewrite. v3 to v4 was a coexistence migration and it failed. v5 does not dual-path with v4. If v5 earns its place, v4 gets archived.
 - **Not a pre-designed spec for every stage.** One shape doc (this one). Detailed design docs are written when needed - to plan a non-trivial change, fix a real defect, or ship a coherent feature. Self-reviewed "5/5 review passes" on speculative specs are the failure mode to avoid; design docs against real, identified problems (failing runs, wired-but-broken behavior, lying-by-omission code) are the failure mode to embrace.
-- **Not a rebuild of everything from first principles.** Worktree management, TUI rendering, IPC framing, tool registry, LLM streaming, context budgeting — these were v3 wins and they carry over inside `runtime` without reargument.
+- **Not a rebuild of everything from first principles.** Worktree management, TUI rendering, IPC framing, tool registry, context budgeting — these were v3 wins and they carry over inside `runtime` without reargument.
 
 ## Crate Layout
 
@@ -41,7 +41,7 @@ Explicit non-goals, extracted from v1–v4 post-mortems:
 | `telemetry` | Tracing subscriber init, run-id allocation, span conventions, log-query helpers | - |
 | `store` | Typed wrapper around `scottidler/taskstore`; JSONL + SQLite cache + git-hooks install; anti-corruption layer | `derive`, `taskstore` |
 | `domain` | Records + FSM const transition tables only; no I/O, no persistence | `derive`, `taskstore-traits` (trait-only; no I/O transitively) |
-| `llm` | `LlmClient` trait + Anthropic backend with SSE streaming; model tier resolution. **No prompt assembly** — that's `agents`. | `domain`, `telemetry` |
+| `llm` | `LlmClient` trait + Anthropic backend (whole replies, no streaming); model tier resolution. **No prompt assembly** — that's `agents`. | `domain`, `telemetry` |
 | `tools` | `Tool` trait + built-in tool impls (`Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob`) + lane classification (`Local`/`Net`/`Heavy`) + bwrap sandbox integration | `domain`, `telemetry` |
 | `worktree` | Sibling git worktree lifecycle + registry + daemon-startup crash recovery | `domain`, `telemetry` |
 | `ipc` | Typed daemon-client wire protocol (messages + framing, no transport) | `domain` |
@@ -86,7 +86,7 @@ Observability foundation. First-class, its own crate.
 - `fn init(target_dir: &Path, run_id: RunId) -> Result<Guard>` — composes the `tracing-subscriber` layers (JSON file, pretty file, console mirror at INFO+) and returns a drop-guard that flushes on shutdown.
 - `RunId` — newtype wrapping a `YYYYMMDD-HHMMSS[-N]` string; allocated atomically by the daemon.
 - Span naming conventions: `stage.<name>`, `ralph.<role>`, `tool.<name>`. `run_id` / `plan_id` / `work_id` carried as span fields.
-- Log-query back-end for `loopr logs` CLI subcommands.
+- The trace writer (`trace.jsonl`), and the log-query back-end for `loopr logs` CLI subcommands.
 - No `tokio`, no LLM, no network deps.
 
 ### store
@@ -111,7 +111,7 @@ The pure symbol layer. Records and invariants only.
 
 The LLM API-bounds crate. Agnostic of what we say; owns how we say it on the wire.
 
-- `LlmClient` trait — swappable LLM backends. Default impl is Anthropic Messages API with SSE streaming, retry on transient errors.
+- `LlmClient` trait — swappable LLM backends. Default impl is Anthropic Messages API: one request, one whole reply, retry on transient errors.
 - Model tier resolution: given a tier name (`primary`, `lightweight`, `advisor`) or a literal model ID, returns the concrete model to call. Records the concrete returned model ID on every span.
 - Cost accounting: emits `tracing` spans with `input_tokens`, `output_tokens`, `cost_usd`, and the concrete model ID.
 - **Does NOT do prompt assembly.** `llm` takes ready-to-send `Message` vectors. `agents::ContextBuilder` is the only place that assembles them (because it's the only crate that sees `domain` + `store` + `llm` + `tools` simultaneously).
@@ -315,6 +315,7 @@ $XDG_DATA_HOME/loopr/             user-global; process-level telemetry and sessi
         └── runs/<process-id>/
             ├── events.log        structured JSON stream (source of truth)
             ├── loopr.log         pretty human-readable stream
+            ├── trace.jsonl       model calls, stages, tools and files, whole (`loopr logs trace`)
             └── work/<work-id>.log   per-Work fanout (activates when work_id spans exist)
 ```
 

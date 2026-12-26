@@ -43,13 +43,13 @@ use domain::{
 };
 use llm::{CallContext, LlmClient, Message};
 use store::{BundleUpdateError, BundleUpdateSink, CheckRunSink, ReviewSink};
-use telemetry::transcript::{TranscriptIteration, append_iteration, reviewer_path};
 
 use crate::check::{CheckOutcome, CheckRunner};
 use crate::config::ReviewerConfig;
 use crate::retry::{RetryPolicy, with_llm_retry};
 
 mod citation;
+mod redact;
 
 use citation::Citable;
 
@@ -327,23 +327,6 @@ where
         verdict = verdict_kind(&verdict),
         "reviewer: Review record persisted"
     );
-
-    // Best-effort transcript write. Reviewer is single-turn (modulo
-    // parse-retry sub-loop, which we collapse to "the verdict that
-    // came out"). Failures emit a warn and continue.
-    let mut iter = TranscriptIteration::new_single_turn(String::new(), String::new());
-    iter.system_prompt = assembled.system_prompt.clone();
-    iter.user_prompt = user_text.clone();
-    iter.response = render_verification(&verdict);
-    iter.parsed_actions = vec![match &verdict {
-        Verdict::Accept { .. } => "verdict=accept".to_string(),
-        Verdict::ChangeRequested { reasons, .. } => format!("verdict=change_requested ({} reasons)", reasons.len()),
-        Verdict::Reject { .. } => "verdict=reject".to_string(),
-    }];
-    let transcript_path = reviewer_path(&deps.target, bundle.id.as_ref());
-    if let Err(e) = append_iteration(&transcript_path, &iter) {
-        warn!(error = %e, path = %transcript_path.display(), "reviewer transcript append failed");
-    }
 
     // OCC snapshot BEFORE mutation: the snapshot freezes the on-disk
     // updated_at the caller last observed; `Bundle::transition` below
@@ -887,7 +870,7 @@ fn evaluate_and_emit_criteria(
             CriterionStatus::Unmet => "unmet",
         };
         let evidence_display = result.evidence.as_deref().unwrap_or("");
-        let evidence_redacted = telemetry::transcript::redact_paths(evidence_display, path_deny_patterns);
+        let evidence_redacted = redact::redact_paths(evidence_display, path_deny_patterns);
         debug!(
             target: "reviewer.ac",
             bundle_id = %bundle_id,

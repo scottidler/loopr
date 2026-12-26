@@ -79,8 +79,8 @@ pub struct AssembledContext {
 
 impl AssembledContext {
     /// Returns the text content of the first message if it is a
-    /// single-`Text`-block user message. Used by the Implementer's
-    /// transcript writer. Returns `None` if `messages` is empty or
+    /// single-`Text`-block user message. The Reviewer appends its check
+    /// evidence to it. Returns `None` if `messages` is empty or
     /// the first content block is not `Text`.
     pub fn first_user_text(&self) -> Option<&str> {
         use llm::MessageContent;

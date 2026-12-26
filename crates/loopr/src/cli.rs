@@ -182,6 +182,7 @@ impl Command {
             Command::Logs { cmd } => match cmd {
                 LogsCmd::Tail { .. } => "logs-tail",
                 LogsCmd::Runs => "logs-runs",
+                LogsCmd::Trace { .. } => "logs-trace",
             },
             Command::Sessions { cmd } => match cmd {
                 SessionsCmd::List => "sessions-list",
@@ -345,6 +346,26 @@ pub enum LogsCmd {
     },
     /// List known runs.
     Runs,
+    /// Show what a run did: every model call, stage, tool and file.
+    ///
+    /// On a terminal this prints a timeline, one line per event. Piped, it
+    /// prints the lines of `trace.jsonl` unchanged. `-o text` prints the
+    /// timeline through a pipe, `-o json` prints the lines on a terminal.
+    Trace {
+        /// Process id of the run, as in the run directory (`pc-...`).
+        /// Default: the newest run of this target that has a trace.
+        #[arg(long, value_name = "PROCESS_ID")]
+        run: Option<String>,
+
+        /// Only the lines of one Work.
+        #[arg(long, value_name = "WORK_ID")]
+        work: Option<String>,
+
+        /// Print prompts, replies and outputs whole in the timeline. The
+        /// plain lines always hold them whole.
+        #[arg(long)]
+        full: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

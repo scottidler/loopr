@@ -22,14 +22,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::Instant;
 
 use tracing::{info, instrument, warn};
 
 use context::PromptLoader;
 use domain::{AcceptanceCriteria, GraphError, Plan, Work, WorkGraph, WorkId};
 use llm::{CallContext, LlmClient, ToolCall};
-use telemetry::transcript::{TranscriptIteration, append_iteration, decomposer_path};
 
 use crate::config::DecomposerConfig;
 use crate::error::DecomposerError;
@@ -37,67 +35,6 @@ use crate::prompt::{assemble_system, assemble_user};
 use crate::resolve::{normalize, resolve_deps};
 use crate::tool::{DecomposeChild, DecomposeResponse, submit_decomposition_schema};
 use crate::tree::collect_workspace_tree;
-
-/// Render one `DecomposeResponse` summary line per child, the way the
-/// transcript's "Parsed Actions" section expects: `<title> (deps: [...]) ac=<n>`.
-/// On the failure paths (no parsed response yet) this returns an empty
-/// vec; the caller passes whatever it has.
-fn render_decompose_response(response: &DecomposeResponse) -> Vec<String> {
-    response
-        .children
-        .iter()
-        .map(|c| {
-            let deps_joined = c.dependencies.join(", ");
-            let ac_count = c.acceptance_criteria.len();
-            format!("{} (deps: [{}]) ac={}", c.title, deps_joined, ac_count)
-        })
-        .collect()
-}
-
-/// Append one iteration's transcript block. Best-effort: failures emit
-/// `warn!` and continue. Mirrors `agents::implementer::write_implementer_transcript`
-/// but writes to `<target>/.loopr/records/plans/<plan-id>/decomposition.md`.
-#[allow(clippy::too_many_arguments)]
-fn write_decomposer_transcript(
-    target: &Path,
-    plan_id: &str,
-    iteration: u32,
-    system_prompt: &str,
-    user_prompt: &str,
-    raw_response: &str,
-    parsed_actions: Vec<String>,
-    outcome: &str,
-    started_at: &str,
-    latency_ms: u64,
-) {
-    let mut iter = TranscriptIteration::new_single_turn(String::new(), started_at);
-    iter.iteration = iteration;
-    iter.latency_ms = latency_ms;
-    iter.system_prompt = system_prompt.to_string();
-    iter.user_prompt = user_prompt.to_string();
-    iter.response = raw_response.to_string();
-    iter.parsed_actions = parsed_actions;
-    iter.dispatcher_outcomes = vec![outcome.to_string()];
-    let path = decomposer_path(target, plan_id);
-    if let Err(e) = append_iteration(&path, &iter) {
-        warn!(error = %e, path = %path.display(), "decomposer transcript append failed");
-    }
-}
-
-/// Format an instant as a coarse ISO-8601-ish timestamp without pulling
-/// `chrono` into the decomposer just for the transcript's `started_at`
-/// field. Telemetry already owns the precise timestamp via the spans;
-/// this is the human-readable convenience field on the rendered block.
-fn now_iso8601() -> String {
-    let now = std::time::SystemTime::now();
-    let unix = now
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    // Coarse format: seconds-since-epoch is enough for the "Raw" link in
-    // the rendered iteration. Tests do not assert on the exact string.
-    format!("{unix}")
-}
 
 /// Decompose a `Plan` into a batch of child `Work`s.
 ///
@@ -142,8 +79,6 @@ pub async fn decompose<L: LlmClient>(
     let system = assemble_system(&loader, &tree)?;
     let first_user = assemble_user(&loader, &plan.goal, None)?;
 
-    let plan_id_str = plan.id.as_ref().to_string();
-
     // Unified attempt loop. A single retry covers BOTH a transient LLM
     // error and a post-parse validation error (bullet 12): the first
     // failure re-prompts with the error text interpolated into the user
@@ -152,106 +87,36 @@ pub async fn decompose<L: LlmClient>(
     // immediately, never triggering the retry the error machinery,
     // comments, and design doc all promised.
     let mut user: String = first_user;
-    let mut started_at = now_iso8601();
     let mut attempt: u32 = 1;
     CallContext::begin_iteration(attempt);
 
     // Labeled block (not a loop — it runs once and either returns on
     // success/terminal-bail or yields the error text to re-prompt with).
     let retry_err: String = 'first_attempt: {
-        let t0 = Instant::now();
-        let llm_result = try_llm_once(llm, &system, &user).await;
-        let latency_ms = t0.elapsed().as_millis() as u64;
-
-        match llm_result {
-            Ok(tool_call) => {
-                let raw_response =
-                    serde_json::to_string_pretty(&tool_call.input).unwrap_or_else(|_| tool_call.input.to_string());
-                match parse_and_validate(&tool_call.input, plan, config.max_children) {
-                    Ok((works, response)) => {
-                        span.record("outcome", "ok");
-                        span.record("child_count", works.len());
-                        info!(child_count = works.len(), attempt, "decompose: produced works");
-                        write_decomposer_transcript(
-                            target,
-                            &plan_id_str,
-                            attempt,
-                            &system,
-                            &user,
-                            &raw_response,
-                            render_decompose_response(&response),
-                            "ok",
-                            &started_at,
-                            latency_ms,
-                        );
-                        return Ok(works);
-                    }
-                    Err(failure) => {
-                        span.record("outcome", failure.outcome);
-                        let parsed = failure.rendered.clone();
-                        if attempt >= MAX_DECOMPOSE_ATTEMPTS {
-                            warn!(outcome = failure.outcome, error = %failure.error, "decompose: validation failed after retry; bailing");
-                            write_decomposer_transcript(
-                                target,
-                                &plan_id_str,
-                                attempt,
-                                &system,
-                                &user,
-                                &raw_response,
-                                parsed,
-                                failure.outcome,
-                                &started_at,
-                                latency_ms,
-                            );
-                            return Err(failure.error);
-                        }
-                        warn!(outcome = failure.outcome, error = %failure.error, "decompose: validation failed; retrying with error in prompt");
-                        write_decomposer_transcript(
-                            target,
-                            &plan_id_str,
-                            attempt,
-                            &system,
-                            &user,
-                            &raw_response,
-                            parsed,
-                            failure.outcome,
-                            &started_at,
-                            latency_ms,
-                        );
-                        break 'first_attempt failure.error.to_string();
-                    }
+        match try_llm_once(llm, &system, &user).await {
+            Ok(tool_call) => match parse_and_validate(&tool_call.input, plan, config.max_children) {
+                Ok(works) => {
+                    span.record("outcome", "ok");
+                    span.record("child_count", works.len());
+                    info!(child_count = works.len(), attempt, "decompose: produced works");
+                    return Ok(works);
                 }
-            }
+                Err(failure) => {
+                    span.record("outcome", failure.outcome);
+                    if attempt >= MAX_DECOMPOSE_ATTEMPTS {
+                        warn!(outcome = failure.outcome, error = %failure.error, "decompose: validation failed after retry; bailing");
+                        return Err(failure.error);
+                    }
+                    warn!(outcome = failure.outcome, error = %failure.error, "decompose: validation failed; retrying with error in prompt");
+                    break 'first_attempt failure.error.to_string();
+                }
+            },
             Err(llm_err) => {
                 if attempt >= MAX_DECOMPOSE_ATTEMPTS {
                     span.record("outcome", "llm_failed");
-                    write_decomposer_transcript(
-                        target,
-                        &plan_id_str,
-                        attempt,
-                        &system,
-                        &user,
-                        &llm_err.to_string(),
-                        Vec::new(),
-                        "llm_failed",
-                        &started_at,
-                        latency_ms,
-                    );
                     return Err(DecomposerError::LlmFailed(Box::new(llm_err)));
                 }
                 warn!(error = %llm_err, "decompose: LLM call failed, retrying once");
-                write_decomposer_transcript(
-                    target,
-                    &plan_id_str,
-                    attempt,
-                    &system,
-                    &user,
-                    &llm_err.to_string(),
-                    Vec::new(),
-                    "llm_failed_retrying",
-                    &started_at,
-                    latency_ms,
-                );
                 break 'first_attempt llm_err.to_string();
             }
         }
@@ -261,68 +126,23 @@ pub async fn decompose<L: LlmClient>(
     attempt += 1;
     CallContext::begin_iteration(attempt);
     user = assemble_user(&loader, &plan.goal, Some(&retry_err))?;
-    started_at = now_iso8601();
 
-    let t0 = Instant::now();
-    let llm_result = try_llm_once(llm, &system, &user).await;
-    let latency_ms = t0.elapsed().as_millis() as u64;
-    match llm_result {
-        Ok(tool_call) => {
-            let raw_response =
-                serde_json::to_string_pretty(&tool_call.input).unwrap_or_else(|_| tool_call.input.to_string());
-            match parse_and_validate(&tool_call.input, plan, config.max_children) {
-                Ok((works, response)) => {
-                    span.record("outcome", "ok");
-                    span.record("child_count", works.len());
-                    info!(child_count = works.len(), attempt, "decompose: produced works");
-                    write_decomposer_transcript(
-                        target,
-                        &plan_id_str,
-                        attempt,
-                        &system,
-                        &user,
-                        &raw_response,
-                        render_decompose_response(&response),
-                        "ok",
-                        &started_at,
-                        latency_ms,
-                    );
-                    Ok(works)
-                }
-                Err(failure) => {
-                    span.record("outcome", failure.outcome);
-                    let parsed = failure.rendered.clone();
-                    warn!(outcome = failure.outcome, error = %failure.error, "decompose: validation failed after retry; bailing");
-                    write_decomposer_transcript(
-                        target,
-                        &plan_id_str,
-                        attempt,
-                        &system,
-                        &user,
-                        &raw_response,
-                        parsed,
-                        failure.outcome,
-                        &started_at,
-                        latency_ms,
-                    );
-                    Err(failure.error)
-                }
+    match try_llm_once(llm, &system, &user).await {
+        Ok(tool_call) => match parse_and_validate(&tool_call.input, plan, config.max_children) {
+            Ok(works) => {
+                span.record("outcome", "ok");
+                span.record("child_count", works.len());
+                info!(child_count = works.len(), attempt, "decompose: produced works");
+                Ok(works)
             }
-        }
+            Err(failure) => {
+                span.record("outcome", failure.outcome);
+                warn!(outcome = failure.outcome, error = %failure.error, "decompose: validation failed after retry; bailing");
+                Err(failure.error)
+            }
+        },
         Err(llm_err) => {
             span.record("outcome", "llm_failed");
-            write_decomposer_transcript(
-                target,
-                &plan_id_str,
-                attempt,
-                &system,
-                &user,
-                &llm_err.to_string(),
-                Vec::new(),
-                "llm_failed",
-                &started_at,
-                latency_ms,
-            );
             Err(DecomposerError::LlmFailed(Box::new(llm_err)))
         }
     }
@@ -332,16 +152,10 @@ pub async fn decompose<L: LlmClient>(
 /// budget is shared across LLM errors and validation errors.
 const MAX_DECOMPOSE_ATTEMPTS: u32 = 2;
 
-/// A validation failure carrying its typed error, the stable transcript
-/// outcome label, and the parsed response (when it deserialized) for
-/// transcript rendering.
+/// A validation failure: its typed error and the stable outcome label.
 struct ValidationFailure {
     error: DecomposerError,
     outcome: &'static str,
-    /// Pre-rendered child lines for the transcript (empty when the
-    /// response did not even deserialize). Stored rendered rather than
-    /// as the full `DecomposeResponse` so the `Err` variant stays small.
-    rendered: Vec<String>,
 }
 
 impl ValidationFailure {
@@ -349,20 +163,11 @@ impl ValidationFailure {
     /// which is large, so the unboxed `Result<_, ValidationFailure>`
     /// trips clippy's `result_large_err`. Validation failures are the
     /// rare path, so the heap allocation is free in the common case.
-    fn boxed(error: DecomposerError, outcome: &'static str, rendered: Vec<String>) -> Box<Self> {
-        Box::new(Self {
-            error,
-            outcome,
-            rendered,
-        })
+    fn boxed(error: DecomposerError, outcome: &'static str) -> Box<Self> {
+        Box::new(Self { error, outcome })
     }
 }
 
-/// Pure parse + validation of one LLM tool-call input. No I/O, no
-/// transcripts, no LLM — the caller owns retry + transcript writing.
-/// Runs the seven post-parse checks (plus the max-children bound) in the
-/// order that yields the clearest operator-facing error, and on success
-/// returns the built `Vec<Work>` alongside the parsed response.
 /// Reject a child `files` scope entry that cannot be a repo-relative
 /// forward-slash path. Returns a static reason on rejection.
 fn invalid_scope_path(p: &str) -> Option<&'static str> {
@@ -379,18 +184,21 @@ fn invalid_scope_path(p: &str) -> Option<&'static str> {
     None
 }
 
+/// Pure parse + validation of one LLM tool-call input. No I/O, no LLM — the
+/// caller owns the retry. Runs the seven post-parse checks (plus the
+/// max-children bound) in the order that yields the clearest operator-facing
+/// error.
 fn parse_and_validate(
     input: &serde_json::Value,
     plan: &Plan,
     max_children: usize,
-) -> Result<(Vec<Work>, DecomposeResponse), Box<ValidationFailure>> {
+) -> Result<Vec<Work>, Box<ValidationFailure>> {
     let response: DecomposeResponse = match serde_json::from_value::<DecomposeResponse>(input.clone()) {
         Ok(r) => r,
         Err(e) => {
             return Err(ValidationFailure::boxed(
                 DecomposerError::MalformedChildren(e.to_string()),
                 "malformed_children",
-                Vec::new(),
             ));
         }
     };
@@ -399,7 +207,6 @@ fn parse_and_validate(
         return Err(ValidationFailure::boxed(
             DecomposerError::ZeroChildren(plan.id.clone()),
             "zero_children",
-            render_decompose_response(&response),
         ));
     }
 
@@ -414,7 +221,6 @@ fn parse_and_validate(
                 max: max_children,
             },
             "too_many_children",
-            render_decompose_response(&response),
         ));
     }
 
@@ -427,7 +233,6 @@ fn parse_and_validate(
             return Err(ValidationFailure::boxed(
                 DecomposerError::EmptyTitle(idx),
                 "empty_title",
-                render_decompose_response(&response),
             ));
         }
     }
@@ -438,7 +243,6 @@ fn parse_and_validate(
         return Err(ValidationFailure::boxed(
             DecomposerError::DuplicateTitles(dupes),
             "duplicate_titles",
-            render_decompose_response(&response),
         ));
     }
 
@@ -448,7 +252,6 @@ fn parse_and_validate(
             return Err(ValidationFailure::boxed(
                 DecomposerError::EmptyBrief(child.title.clone()),
                 "empty_brief",
-                render_decompose_response(&response),
             ));
         }
     }
@@ -463,7 +266,6 @@ fn parse_and_validate(
             return Err(ValidationFailure::boxed(
                 DecomposerError::EmptyFiles(child.title.clone()),
                 "empty_files",
-                render_decompose_response(&response),
             ));
         }
     }
@@ -483,7 +285,6 @@ fn parse_and_validate(
                         why,
                     },
                     "invalid_files",
-                    render_decompose_response(&response),
                 ));
             }
         }
@@ -504,11 +305,7 @@ fn parse_and_validate(
             if let DecomposerError::UnresolvedDeps(msg) = &e {
                 warn!(unresolved = %msg, "decompose: unresolved sibling deps");
             }
-            return Err(ValidationFailure::boxed(
-                e,
-                "unresolved_deps",
-                render_decompose_response(&response),
-            ));
+            return Err(ValidationFailure::boxed(e, "unresolved_deps"));
         }
     };
 
@@ -535,7 +332,6 @@ fn parse_and_validate(
         return Err(ValidationFailure::boxed(
             DecomposerError::CycleDetected(cycle_desc),
             "cycle",
-            render_decompose_response(&response),
         ));
     }
 
@@ -571,11 +367,10 @@ fn parse_and_validate(
         return Err(ValidationFailure::boxed(
             DecomposerError::EmptyAcceptanceCriteria(title),
             "empty_ac",
-            render_decompose_response(&response),
         ));
     }
 
-    Ok((works, response))
+    Ok(works)
 }
 
 #[instrument(level = "debug", skip_all, fields(system_chars = system.len(), user_chars = user.len()), err)]

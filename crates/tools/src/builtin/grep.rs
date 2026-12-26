@@ -68,7 +68,7 @@ pub async fn execute(input: Input, ctx: &ToolContext) -> Result<Output, ToolErro
     // shell-injection vector.
     let mut cmd = tokio::process::Command::new("grep");
     // Finding 6: never descend into `.git` (binary pack garbage) or `.loopr`
-    // (records, transcripts, daemon state) - both pollute agent context with
+    // (records, daemon state) - both pollute agent context with
     // irrelevant matches.
     cmd.arg("-rn")
         .arg("--exclude-dir=.git")

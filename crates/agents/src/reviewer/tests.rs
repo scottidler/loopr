@@ -363,7 +363,7 @@ async fn accept_without_evidence_becomes_change_requested() {
     let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec!["src.rs".to_string()]);
 
     let llm = FakeLlm::repeating(r#"{"kind":"accept","summary":"LGTM"}"#.to_string());
-    let deps = make_deps(llm, CollectingSink::default(), repo.clone(), ReviewerConfig::default());
+    let deps = make_deps(llm, CollectingSink::default(), repo, ReviewerConfig::default());
 
     let verdict = run_reviewer(&bundle, &work, &deps).await.unwrap();
     let Verdict::ChangeRequested { summary, reasons } = &verdict else {
@@ -384,11 +384,6 @@ async fn accept_without_evidence_becomes_change_requested() {
     let persisted = deps.store.persisted.lock().unwrap();
     assert_eq!(persisted[0].0.status, BundleStatus::Rejected);
     assert!(persisted[0].0.verification.starts_with("Changes requested:"));
-    let transcript = std::fs::read_to_string(telemetry::transcript::reviewer_path(&repo, bundle.id.as_ref())).unwrap();
-    assert!(
-        transcript.contains("verdict=change_requested (1 reasons)"),
-        "{transcript}"
-    );
 }
 
 #[tokio::test]

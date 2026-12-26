@@ -1,0 +1,189 @@
+#![allow(clippy::unwrap_used)]
+
+use chrono::{FixedOffset, Offset, Utc};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::*;
+
+/// 2026-01-01 00:00:00 UTC.
+const START: u64 = 1_767_225_600_000;
+
+fn line(second: u64, kind: &str, work: Option<&str>, turn: u32, data: Value) -> String {
+    let (role, attempt) = match work {
+        Some(_) => ("implementer", json!(1)),
+        None => ("director", Value::Null),
+    };
+    json!({
+        "ts": START + second * 1000, "kind": kind, "plan": "pl-1", "work": work,
+        "attempt": attempt, "bundle": null, "role": role, "iteration": turn, "data": data,
+    })
+    .to_string()
+}
+
+fn request(second: u64, work: &str, turn: u32, call: u64) -> String {
+    let body = json!({ "model": "sonnet", "system": "Be brief.\nUse tools." });
+    line(
+        second,
+        "call",
+        Some(work),
+        turn,
+        json!({ "event": "request", "call": call, "body": body }),
+    )
+}
+
+fn reply(second: u64, work: &str, turn: u32, call: u64, stop: &str, outcome: &str) -> String {
+    line(
+        second,
+        "call",
+        Some(work),
+        turn,
+        json!({
+            "event": "reply", "call": call, "status": 200, "latency_ms": 1500,
+            "stop_reason": stop, "outcome": outcome, "error": null,
+            "body": { "usage": { "input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 7 } },
+        }),
+    )
+}
+
+fn entries(lines: &[String]) -> Vec<TraceEntry> {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join(telemetry::TRACE_FILENAME);
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    telemetry::read_trace(&path).unwrap()
+}
+
+fn utc() -> FixedOffset {
+    Utc.fix()
+}
+
+/// Two Works: one reply is cut off, one call got none.
+fn two_works() -> Vec<String> {
+    vec![
+        request(1, "wk-a", 1, 1),
+        request(2, "wk-b", 1, 2),
+        reply(3, "wk-a", 1, 1, "max_tokens", "fatal"),
+        line(
+            4,
+            "turn",
+            Some("wk-a"),
+            1,
+            json!({ "read": ["src/a.rs", "src/b.rs"], "matched": [], "matched_partial": false,
+                    "changed": ["src/a.rs"], "created": [], "deleted": [], "error": null }),
+        ),
+        line(5, "lost", None, 0, json!({ "count": 2 })),
+    ]
+}
+
+#[test]
+fn cut_off_reply_and_missing_reply_stand_out_in_the_timeline() {
+    let expected = "\
+00:00:01  implementer  wk-a  a1  t1    call sonnet: REPLY CUT OFF at the output limit  (in 10 +7 cached out 5 tokens, 1.5s)
+00:00:02  implementer  wk-b  a1  t1    call sonnet: NO REPLY
+00:00:04  implementer  wk-a  a1  t1    turn ended
+          read: src/a.rs, src/b.rs
+          changed: src/a.rs
+00:00:05  director     -     -   -     LOST: 2 trace lines could not be written
+";
+    assert_eq!(render(&entries(&two_works()), false, utc()), expected);
+}
+
+#[test]
+fn work_filter_leaves_the_other_work_out_and_keeps_the_lost_lines() {
+    let mut kept = entries(&two_works());
+    kept.retain(|e| e.matches(Some("wk-b")));
+    let expected = "\
+00:00:02  implementer  wk-b  a1  t1    call sonnet: NO REPLY
+00:00:05  director     -     -   -     LOST: 2 trace lines could not be written
+";
+    assert_eq!(render(&kept, false, utc()), expected);
+}
+
+#[test]
+fn broken_line_is_named_and_the_lines_around_it_are_shown() {
+    let lines = vec![
+        request(1, "wk-a", 1, 1),
+        "{\"ts\": 17".to_string(),
+        request(2, "wk-a", 2, 2),
+    ];
+    let shown = render(&entries(&lines), false, utc());
+    let shown: Vec<&str> = shown.lines().collect();
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert!(
+        shown[1].starts_with("line 2: BROKEN TRACE LINE, not read: "),
+        "{shown:?}"
+    );
+    assert!(shown[2].contains("t2    call sonnet: NO REPLY"), "{shown:?}");
+}
+
+#[test]
+fn stages_that_failed_or_never_ended_say_so() {
+    let stage = |second, turn, data| line(second, "stage", None, turn, data);
+    let lines = vec![
+        stage(0, 1, json!({ "event": "input", "stage": "direct", "input": {} })),
+        stage(
+            2,
+            1,
+            json!({ "event": "output", "stage": "direct", "outcome": "error",
+                    "error": "need help:\n  no way on", "output": {} }),
+        ),
+        stage(3, 2, json!({ "event": "input", "stage": "direct", "input": {} })),
+        // The turn moves on while a stage runs.
+        stage(
+            3,
+            0,
+            json!({ "event": "input", "stage": "integrate", "try": 2, "input": {} }),
+        ),
+        stage(
+            4,
+            3,
+            json!({ "event": "output", "stage": "integrate", "try": 2, "outcome": "ok",
+                    "error": null, "output": { "tick": { "id": "tk-1" } } }),
+        ),
+    ];
+    let shown = render(&entries(&lines), false, utc());
+    let what: Vec<&str> = shown
+        .lines()
+        .map(|l| l.split_at(l.find("  stage").or(l.find("  STAGE")).unwrap() + 2).1)
+        .collect();
+    assert_eq!(
+        what,
+        [
+            "stage direct started",
+            "STAGE direct FAILED: need help: no way on  (2.0s)",
+            "stage direct started, NO END RECORDED",
+            "stage integrate (try 2) started",
+            "stage integrate (try 2) ok: Tick tk-1  (1.0s)",
+        ]
+    );
+}
+
+#[test]
+fn full_prints_the_request_and_the_reply_whole_and_control_characters_spelled_out() {
+    let long = "y".repeat(400);
+    let lines = vec![
+        request(1, "wk-a", 1, 1),
+        reply(2, "wk-a", 1, 1, "end_turn", "ok"),
+        line(
+            3,
+            "tool",
+            Some("wk-a"),
+            1,
+            json!({ "action": { "type": "run_tool", "tool": "bash", "input": { "command": "make" } },
+                    "result": "tool_output", "output": { "exit_code": 2, "stdout": format!("\u{1b}[31m{long}") },
+                    "duration_ms": 20 }),
+        ),
+    ];
+    let entries = entries(&lines);
+    let plain = render(&entries, false, utc());
+    assert!(plain.contains("tool bash make: exit 2  (0.0s)"), "{plain}");
+    assert!(!plain.contains("Use tools.") && !plain.contains(&long), "{plain}");
+
+    let full = render(&entries, true, utc());
+    assert!(
+        full.contains("system: |\n              Be brief.\n              Use tools.\n"),
+        "{full}"
+    );
+    assert!(full.contains("stop_reason: end_turn\n"), "{full}");
+    assert!(full.contains(&format!("stdout: \\u{{1b}}[31m{long}\n")), "{full}");
+}

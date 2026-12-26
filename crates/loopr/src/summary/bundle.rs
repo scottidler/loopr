@@ -64,7 +64,7 @@ pub fn render_bundle(bundle: &Bundle) -> String {
     }
 
     s.push_str("## Raw\n");
-    let _ = writeln!(s, "- review transcript: `review.md`");
+    let _ = writeln!(s, "- trace: `loopr logs trace --work {}`", bundle.work_id);
     s
 }
 

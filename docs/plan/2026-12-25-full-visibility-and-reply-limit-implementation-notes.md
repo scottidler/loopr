@@ -709,3 +709,157 @@ Planning doc: `docs/plan/2026-12-25-full-visibility-and-reply-limit.md`
   }
 ]
 ```
+
+## Phase 4: The reader, and no more transcripts
+
+### Design decisions
+- Finding, parsing and filtering: `crates/telemetry/src/trace/query.rs` (`find_trace`, `read_trace`, `TraceEntry::matches`). The words of the timeline: `crates/loopr/src/logs/trace.rs` and `logs/trace/events.rs`, because they need to know what a `call` or a `stage` holds.
+- `Format` gains `text`, the form for a person. For `logs trace` it is the timeline and the default on a terminal. `json`, the default in a pipe, is the lines unchanged, and `yaml` is one YAML document per line. Every other verb prints YAML for `text`.
+- The newest run is the one whose trace file was written last, over all sessions of the target: `find_trace`.
+- One model call is one line, placed where its request is, with the outcome of its reply. What went wrong is in capital letters: `REPLY CUT OFF`, `NO REPLY`, `FAILED`, `LOST`, `BROKEN TRACE LINE`, `NO END RECORDED`.
+- A cut-off reply is read from `stop_reason`, not from the outcome, so it stays visible when Phase 5 changes the error.
+- The two lines of a stage are paired without the turn number, which moves on while the stage runs: `Timeline::new`.
+- `--work` keeps `lost` lines and broken lines, which can stand for a line of any Work: `TraceEntry::matches`.
+- When the lines are printed unchanged, a broken line is named on stderr and left out of stdout, so that stdout can still be parsed.
+- `--full` prints the data of each line below it, with text that has line breaks printed as it reads and control characters spelled out: `logs/trace/whole.rs`.
+- Times are in the local time zone. `render` takes the offset as a parameter.
+
+### Deviations
+- `redact_paths` and its two tests moved to `crates/agents/src/reviewer/redact.rs`, its one user.
+- `Worktree::repo_path` and `TurnLog::outcomes` are deleted: only the transcripts used them. The test of `outcomes` now checks the notes and results of a turn, under a new name.
+- `telemetry` is a dev-dependency of `decomposer` now: only its tests use it.
+- The decomposer transcript tests are deleted, and the transcript checks in two other tests. Other tests assert the same errors.
+
+### Tradeoffs
+- The test of the success criterion copies the daemon's trace into a temporary XDG folder and runs the binary there, vs giving the test daemon that folder: changing the environment while other tests run is not safe.
+- It leaves the Director's lines out of the comparison: how often the Director polls depends on the clock.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "line numbers start at 0",
+    "file": "crates/telemetry/src/trace/query.rs",
+    "old": "TraceEntry::parse(at + 1, raw)",
+    "new": "TraceEntry::parse(at, raw)",
+    "run": "cargo test -p telemetry --lib trace::query",
+    "tests": ["broken_line_keeps_its_number_and_does_not_end_the_reading"]
+  },
+  {
+    "break": "the oldest trace is picked",
+    "file": "crates/telemetry/src/trace/query.rs",
+    "old": "modified > *at",
+    "new": "modified < *at",
+    "run": "cargo test -p telemetry --lib trace::query",
+    "tests": ["newest_trace_is_picked_over_all_sessions_and_runs_without_one_are_passed_over"]
+  },
+  {
+    "break": "the error does not name the run",
+    "file": "crates/telemetry/src/trace/query.rs",
+    "old": "searched.push(process);",
+    "new": "searched.push(\"\");",
+    "run": "cargo test -p telemetry --lib trace::query",
+    "tests": ["trace_that_is_not_there_is_an_error_that_names_the_directory"]
+  },
+  {
+    "break": "the work filter drops the lost lines",
+    "file": "crates/telemetry/src/trace/query.rs",
+    "old": "line[\"work\"] == work || line[\"kind\"] == LOST_KIND",
+    "new": "line[\"work\"] == work && line[\"kind\"] != LOST_KIND",
+    "run": "cargo test -p telemetry --lib trace::query",
+    "tests": ["work_filter_keeps_the_lines_of_the_work_and_what_could_be_one"]
+  },
+  {
+    "break": "the work filter drops the lost lines, seen in the timeline",
+    "file": "crates/telemetry/src/trace/query.rs",
+    "old": "line[\"work\"] == work || line[\"kind\"] == LOST_KIND",
+    "new": "line[\"work\"] == work && line[\"kind\"] != LOST_KIND",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": ["work_filter_leaves_the_other_work_out_and_keeps_the_lost_lines"]
+  },
+  {
+    "break": "a cut-off reply does not say so",
+    "file": "crates/loopr/src/logs/trace/events.rs",
+    "old": "\"REPLY CUT OFF at the output limit\".to_string()",
+    "new": "\"cut\".to_string()",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": ["cut_off_reply_and_missing_reply_stand_out_in_the_timeline"]
+  },
+  {
+    "break": "a broken line is not called broken",
+    "file": "crates/loopr/src/logs/trace.rs",
+    "old": "BROKEN TRACE LINE, not read",
+    "new": "skipped",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": ["broken_line_is_named_and_the_lines_around_it_are_shown"]
+  },
+  {
+    "break": "a stage without an end looks like any other",
+    "file": "crates/loopr/src/logs/trace/events.rs",
+    "old": "\", NO END RECORDED\"",
+    "new": "\"\"",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": ["stages_that_failed_or_never_ended_say_so"]
+  },
+  {
+    "break": "full cuts text after its first line",
+    "file": "crates/loopr/src/logs/trace/whole.rs",
+    "old": "for line in text.lines() {",
+    "new": "for line in text.lines().take(1) {",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": ["full_prints_the_request_and_the_reply_whole_and_control_characters_spelled_out"]
+  },
+  {
+    "break": "created files are not listed as created",
+    "file": "crates/loopr/src/logs/trace/events.rs",
+    "old": "(\"created\", \"created\"),",
+    "new": "(\"created\", \"added\"),",
+    "run": "cargo test -p loopr --test logs_trace",
+    "tests": ["trace_command_shows_exactly_the_calls_tools_and_files_of_the_script"]
+  },
+  {
+    "break": "a broken line is not reported when the lines are printed",
+    "file": "crates/loopr/src/logs/trace.rs",
+    "old": "is broken and left out",
+    "new": "was left out",
+    "run": "cargo test -p loopr --test logs_trace",
+    "tests": ["newest_run_with_a_trace_is_shown_and_can_be_chosen_and_filtered"]
+  },
+  {
+    "break": "the error names another directory",
+    "file": "crates/telemetry/src/trace/query.rs",
+    "old": ".join(\"targets\")",
+    "new": ".join(\"target\")",
+    "run": "cargo test -p loopr --test logs_trace",
+    "tests": ["missing_trace_is_an_error_that_names_the_directory"]
+  },
+  {
+    "break": "a denied line is not redacted",
+    "file": "crates/agents/src/reviewer/redact.rs",
+    "old": "Some(p) => format!(\"[redacted: pattern={p}]\"),",
+    "new": "Some(_) => line.to_string(),",
+    "run": "cargo test -p agents --lib redact::",
+    "tests": ["redact_replaces_lines_matching_pattern"]
+  },
+  {
+    "break": "no patterns redacts everything",
+    "file": "crates/agents/src/reviewer/redact.rs",
+    "old": "return text.to_string();",
+    "new": "return String::new();",
+    "run": "cargo test -p agents --lib redact::",
+    "tests": ["redact_with_empty_patterns_is_identity"]
+  },
+  {
+    "break": "a note is not kept with its turn",
+    "file": "crates/agents/src/implementer/turns.rs",
+    "old": "turn.notes.push(text);",
+    "new": "drop((turn, text));",
+    "run": "cargo test -p agents --lib turns::",
+    "tests": ["a_turn_keeps_its_own_notes_and_results"]
+  }
+]
+```

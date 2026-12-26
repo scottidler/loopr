@@ -2,6 +2,10 @@ use std::path::Path;
 
 use crate::error::LooprError;
 
+mod trace;
+
+pub use trace::{handle_trace, render};
+
 #[tracing::instrument(
     name = "client.logs_tail",
     level = "info",

@@ -182,16 +182,15 @@ async fn a_command_that_timed_out_did_not_succeed() {
 }
 
 #[tokio::test]
-async fn outcomes_hold_the_current_turn_uncut_and_in_order() {
+async fn a_turn_keeps_its_own_notes_and_results() {
     let (_dir, _, mut log) = log_over_a_worktree();
     log.begin(1);
     log.note("from turn 1".into());
     log.begin(2);
     let long = "x".repeat(50);
-    log.ran(&read("a.rs"), long.clone()).await;
+    log.ran(&read("a.rs"), long).await;
     log.note("committed abc".into());
     log.failed(&read("b.rs"), "gone".into()).await;
-    assert_eq!(log.outcomes(), [long, "committed abc".to_string(), "gone".to_string()]);
     let turns = log.current_turns().await;
     assert_eq!(turns[1].results[0].output.len(), 10);
     assert_eq!(turns[0].notes, vec!["from turn 1"]);

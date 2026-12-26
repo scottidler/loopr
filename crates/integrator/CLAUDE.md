@@ -20,6 +20,10 @@ Deterministic, non-LLM merge-publish. Accepted Bundles into Tick.
 - Decomposition (`decomposer`), domain records (`domain`)
 - What to do when integration fails; this crate returns a typed error and the driver decides
 
+## Environment of validation commands
+
+Validation commands run without the variables in `IntegratorDeps::removed_env`, because their output is stored. `loopr` fills the list (`daemon/env.rs`), so this crate needs no dependency on `tools`.
+
 ## Earned later
 
 - **Validation command execution.** Originally in scope; deferred per `docs/design/2026-04-22-integrator.md`. Reviewer already validates against acceptance criteria, so an integration produces a typed `Tick` as the exit criterion, not a green build. Validation will be earned via its own design doc when a real run shows a Reviewer-approved Bundle breaking the integration branch. Would reintroduce a `ToolExecutor` handle on `IntegratorDeps` and a `ValidationFailed` variant on `IntegrationError`.

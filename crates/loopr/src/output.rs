@@ -1,6 +1,7 @@
 //! Output formatting for CLI verbs that return structured data.
 //!
-//! Two formats: JSON and YAML. Default is chosen based on whether stdout
+//! JSON, YAML and text. Text is the form for a person: the timeline of
+//! `logs trace`, and the same as YAML for every other verb. Default is chosen based on whether stdout
 //! is a TTY: YAML for interactive (readable), JSON for pipes (script-friendly).
 //! An explicit `--output <fmt>` always wins. See
 //! `docs/design/2026-04-23-cli-plumbing-shape.md` §Data Model / Output format.
@@ -11,12 +12,13 @@ use serde::Serialize;
 
 /// Output format for data-returning CLI verbs.
 ///
-/// `clap::ValueEnum` lets `--output json` and `--output yaml` parse directly.
+/// `clap::ValueEnum` lets the names parse directly, as in `--output json`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 #[clap(rename_all = "lower")]
 pub enum Format {
     Json,
     Yaml,
+    Text,
 }
 
 impl Format {
@@ -24,6 +26,15 @@ impl Format {
     /// status of stdout picks: Yaml for interactive, Json for pipes.
     pub fn resolve(explicit: Option<Format>) -> Format {
         resolve_inner(explicit, std::io::stdout().is_terminal())
+    }
+
+    /// [`Format::resolve`] for a verb whose text form is its own: Text for
+    /// interactive, Json for pipes.
+    pub fn resolve_text(explicit: Option<Format>) -> Format {
+        explicit.unwrap_or(match Format::resolve(None) {
+            Format::Json => Format::Json,
+            Format::Yaml | Format::Text => Format::Text,
+        })
     }
 }
 
@@ -35,7 +46,7 @@ fn resolve_inner(explicit: Option<Format>, stdout_is_tty: bool) -> Format {
 pub fn render<T: Serialize>(value: &T, fmt: Format) -> Result<String, OutputError> {
     match fmt {
         Format::Json => serde_json::to_string_pretty(value).map_err(OutputError::Json),
-        Format::Yaml => serde_yaml::to_string(value).map_err(OutputError::Yaml),
+        Format::Yaml | Format::Text => serde_yaml::to_string(value).map_err(OutputError::Yaml),
     }
 }
 

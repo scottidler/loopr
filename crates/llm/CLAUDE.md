@@ -5,7 +5,9 @@ The network boundary for LLM API calls. Agnostic of prompt content, tool schemas
 ## In scope
 
 - `LlmClient` trait: swappable LLM backends, typed request/response
-- `AnthropicClient` default impl: Messages API with SSE streaming, retry on transient errors
+- `AnthropicClient` default impl: Messages API, one request and one whole reply (no streaming), retry on transient errors
+- The `call` lines of the trace, written in `anthropic/exchange.rs`: the request body before it is sent, and the reply or error after it
+- `CallContext` (whose ids a line carries) and `StageRun` (the two `stage` lines of one run of a pipeline stage)
 - Cost accounting: every call emits `tracing` spans with `input_tokens`, `output_tokens`, `cost_usd`, and the concrete model ID returned by the API
 - Model tier resolution: given a tier name (`primary`, `lightweight`, `advisor`) or a literal model ID, return the concrete model to call
 - Config: `LlmConfig` composed into the top-level `Config` by `loopr`
@@ -29,7 +31,7 @@ The Architect's Round 2 finding motivates this boundary: `ContextBuilder` placed
 
 ## Instrumentation
 
-`AnthropicClient::complete_with_tool` and `complete_free` keep their existing manual `info_span!("llm.anthropic", ...)` shape: model, system_len, user_len, system_preview / user_preview (truncated to PROMPT_PREVIEW_MAX_BYTES), duration_ms, outcome (`ok` / `retryable` / `fatal`). Phase 4 of the Tier-1 cleanup added prompt-cache fields: `cache_creation_input_tokens`, `cache_read_input_tokens`, and `cache_hit_ratio` are recorded on every `Ok` outcome. A debug event under target `llm.anthropic.cache` mirrors the same triple so log readers can grep for cache activity without parsing span fields. Never emit tool schemas, ToolCall.input, headers, or the API key.
+`AnthropicClient::complete_with_tool` and `complete_free` keep their existing manual `info_span!("llm.anthropic", ...)` shape: model, system_len, user_len, system_preview / user_preview (truncated to PROMPT_PREVIEW_MAX_BYTES), duration_ms, outcome (`ok` / `retryable` / `fatal`). Phase 4 of the Tier-1 cleanup added prompt-cache fields: `cache_creation_input_tokens`, `cache_read_input_tokens`, and `cache_hit_ratio` are recorded on every `Ok` outcome. A debug event under target `llm.anthropic.cache` mirrors the same triple so log readers can grep for cache activity without parsing span fields. Never emit tool schemas, ToolCall.input, headers, or the API key into a span or event; the trace is where whole bodies go, and the API key is a header, so it is in neither.
 
 `AnthropicClient::new` now opens `llm.anthropic.new` (`info`, `err`) carrying model + api_base_url + max_tokens. Helper functions `validate_api_base_url`, `classify_response`, `classify_free_response` open their own `debug` spans with `err` so an HTTP-level failure carries status + body length on the span without inlining the response body. The existing `tests/span.rs` snapshot covers the manual outer spans; the new `#[instrument]` attributes are exercised via the test suite's mock-server flows.
 

@@ -42,7 +42,7 @@ Notably does NOT depend on `llm` — `context` produces ready-to-send Messages; 
 
 ## Instrumentation
 
-`InlineContextBuilder::build_for_implementer` opens `context.build_for_implementer` at `debug` with `err` carrying `role = "implementer"`, `work_id`, `iteration`, `history_len`, `tool_count`. After rendering, `system_chars`, `user_chars`, and `token_estimate` are recorded via `Span::current().record()` so a reader sees the budget the assembled context consumed. `results_whole`, `results_cut`, `results_left_out` and `history_chars` are recorded too, and logged once per turn at `info` as `context: implementer history assembled`, because the transcript cuts the prompt and cannot show what the agent saw.
+`InlineContextBuilder::build_for_implementer` opens `context.build_for_implementer` at `debug` with `err` carrying `role = "implementer"`, `work_id`, `iteration`, `history_len`, `tool_count`. After rendering, `system_chars`, `user_chars`, and `token_estimate` are recorded via `Span::current().record()` so a reader sees the budget the assembled context consumed. `results_whole`, `results_cut`, `results_left_out` and `history_chars` are recorded too, and logged once per turn at `info` as `context: implementer history assembled`, so that the log says what the agent was shown without reading the whole prompt in the trace.
 
 `build_for_reviewer` mirrors the shape with `role = "reviewer"`, `bundle_id`, `work_id`, `diff_chars`, `noop_files_count`, `recorded_runs` (how many implementer runs the Bundle carries), plus the same post-render `system_chars` / `user_chars` / `token_estimate`.
 

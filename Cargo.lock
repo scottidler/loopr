@@ -1580,6 +1580,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "uuid",
+ "wiremock",
  "worktree",
 ]
 
