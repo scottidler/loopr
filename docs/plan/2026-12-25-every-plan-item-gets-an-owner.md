@@ -58,7 +58,7 @@ Parked:
 goal text
   -> loopr splits it into numbered items
   -> decomposer: Works, and for every item an owner or a reason
-  -> loopr: any item missing? reject, retry once with the numbers
+  -> loopr: any item missing? reject, retry twice at most with the numbers
   -> loopr copies the items into brief and criteria, word for word
   -> implementer and reviewer: the goals, non-goals and decisions in it are binding
 ```
@@ -96,6 +96,7 @@ A reply is rejected when:
 - a fenced block, a table or a quote is a criterion
 - an item has several owners, and one of them does not say its part
 - no item at all is owned by a Work
+- a success criterion under a heading "Phase N" or "Step N" goes only to Works that own nothing else of that phase, while another Work owns something of it. Criteria outside such a heading are not checked this way
 
 Plan criteria count for the existing check that a Work has criteria. An item that a Work lists as requirement and as criterion counts as criterion.
 
@@ -105,7 +106,7 @@ A goal with one item skips the check, and the brief stays as the model wrote it.
 
 - Today the model gets the goal and the error, but not its own reply. It starts over, and can lose another item. The retry will show its last reply too. After an API error or a cut-off reply there is none, and the retry shows only the error, as today.
 - The error is cut at 2,048 bytes (`RETRY_ERROR_MAX_BYTES`). It names all missing numbers first, and then quotes as many items as fit.
-- Still one retry, shared with API errors. After the second failure the Plan stalls, and the reason is stored (see "What I see"). `loopr plan override <plan-id> --to active` decomposes it again.
+- Two retries, shared with API errors. Each shows the last reply and its errors. After the third failure the Plan stalls, and the reason is stored (see "What I see"). `loopr plan override <plan-id> --to active` decomposes it again.
 
 ### What the agents see
 
@@ -222,6 +223,11 @@ Paid steps, not build phases.
   - Run 3: 15 requirements were called background: five non-goals, eight decisions, and lines 220 and 223. Lines 38 and 138 were where they belong.
   - Fixed after it: the lead-in rule for bullets, the check on goals, non-goals and decisions, a sentence on commands, and reading `children` when it arrives as a string.
 
+- **Result, second try (2026-12-26, `b058aa19`, $0.57): FAIL, on one item.** Each run had a usable reply after the retry, no requirement was called background, and line 38 was where it belongs.
+  - Run 3: line 138, a success criterion of the plan's Phase 1, went only to the Work that builds Phase 2.
+  - The first reply was rejected in all three runs again: line 48 had no owner, and decisions were called background.
+  - Changed after it: the check on the success criteria of a phase, and a second retry.
+
 #### Operator step 2: nine reviews
 - Approved by author: standing approval in CLAUDE.md, nine paid reviews (2026-12-25)
 - The review of this Work cost $0.16.
@@ -249,11 +255,12 @@ Paid steps, not build phases.
 
 - 2026-12-25 (Scott): write this plan now. The decision rules of the fourth run name "proof that tests can fail" as next. That stays next after this.
 - 2026-12-25 (Claude): numbered items over the whole goal for both agents, see Alternative 1.
+- 2026-12-26 (Claude, after the second try of operator step 1): two retries instead of one. The panel's second retry waited for how often the first reply passes: never, in six runs. One more call costs about $0.10, a stalled Plan costs a person's time.
 - 2026-12-26 (Claude, after operator step 1): the trigger of the parked second model call was met. A check by heading comes first, because it is code and catches 13 of the 15 items. The second call stays parked until a rerun shows that this is not enough.
 - 2026-12-25 (Claude, panel): both seats keep the numbered items. All six must-fix findings are in the text: one rule instead of an added paragraph, the reviewer's prompt renamed too, a fair step 2, a named part per owner, a stored reason for a stall, and rules for quotes, lead-ins and tables.
 - 2026-12-25 (Claude, panel): in doubt a sentence stays advice, as today. Goals, non-goals, decisions and success criteria are binding by name, and that covers line 38.
 - 2026-12-25 (Claude, panel): of the cheap wins, all ten are in the text.
-- 2026-12-25 (Claude, panel): not done now: a second retry (step 1 reports how often the first try passes), an upgrade procedure for the Plan's fields, and measuring the growth of the prompts.
+- 2026-12-25 (Claude, panel): not done now: a second retry (done on 2026-12-26, see above), an upgrade procedure for the Plan's fields, and measuring the growth of the prompts.
 - 2026-12-25 (Claude, panel pushback): Codex wanted a goal with one item checked as well. With one item there is nothing to assign, and the limit is written down.
 - 2026-12-25 (Claude, panel pushback): Gemini said that the harness runs each criterion and overrides the reviewer. It does not. It runs the configured checks and looks at the evidence that the reviewer cites.
 - 2026-12-25 (Claude): `plan create` does not wait for the decomposition to show the background. That would bring back the request timeouts.
@@ -314,7 +321,7 @@ None added.
 | A criterion can never pass, and the Plan stalls | Med | Med | The rule on whole-repo commands. The reviewer's issue names the criterion |
 | A criterion of the model contradicts the plan, and no code can meet both | Low | Med | Both agents quote the two sentences. The Plan stalls with a stored reason |
 | The run log keeps ten commands, and a Work has more criteria than that | Med | Med | One run can show several criteria. Doubled ones are dropped |
-| One retry is not enough for a long plan | Low | Med | The retry shows the last reply, so only the gaps are left |
+| Two retries are not enough for a long plan | Low | Med | Each retry shows the last reply, so only the gaps are left |
 
 ## Open Questions
 
