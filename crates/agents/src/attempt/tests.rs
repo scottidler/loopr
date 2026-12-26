@@ -443,3 +443,93 @@ async fn kept_attempt_commit_carries_the_trailers_of_the_agent() {
     assert!(message.contains("Loopr-Role: implementer"), "{message}");
     assert!(message.ends_with("Test"), "{message}");
 }
+
+/// A pre-commit hook that writes `paths` and adds them to every commit of the
+/// agent.
+fn add_to_every_commit(rig: &Rig, paths: &[&str]) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = rig.dir.path().join("repo/.git/hooks/pre-commit");
+    let paths = paths.join(" ");
+    let script = format!("#!/bin/sh\nmkdir -p .loopr\nfor f in {paths}; do echo hook > $f; done\ngit add -f {paths}\n");
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn commit() -> Value {
+    json!({ "type": "commit_changes", "message": "step" })
+}
+
+#[tokio::test]
+async fn kept_attempt_puts_committed_files_out_of_scope_back() {
+    // What the agent does after its commit, and the files that differ then.
+    let cases = [("true", "src/a.txt"), ("echo needle one > src/a.txt", "")];
+    for (after, differs) in cases {
+        let rig = Rig::new(&["src/a.txt"]);
+        add_to_every_commit(&rig, &["gen.txt", "src/b.txt"]);
+        let actions = json!([write("src/a.txt", "x\n"), commit(), bash(after)]);
+        let (kept, lines) = rig
+            .attempt(vec![Turn::Say(actions), Turn::Fail], ImplementerConfig::default())
+            .await;
+        let kept = kept.unwrap();
+        assert_eq!(kept.not_kept, None);
+        assert_eq!(kept.left_out, ["gen.txt", "src/b.txt"]);
+        assert_eq!(
+            (kept.changed, kept.equals_base),
+            (!differs.is_empty(), differs.is_empty()),
+            "{after}"
+        );
+        let wt = rig.worktree.path();
+        let head = kept.head_commit.unwrap();
+        assert_eq!(head, git(wt, &["rev-parse", rig.worktree.branch()]));
+        assert_eq!(of_kind(&lines, "attempt")[0]["data"]["head_commit"], head);
+        assert_eq!(git(wt, &["diff", "--name-only", &rig.base, &head]), differs);
+        // The history still holds them.
+        let range = format!("{}..{head}", rig.base);
+        let history = git(wt, &["log", "--format=", "--name-only", &range]);
+        assert!(
+            history.contains("gen.txt") && history.contains("src/b.txt"),
+            "{history}"
+        );
+        assert_eq!(std::fs::read_to_string(rig.file("gen.txt")).unwrap(), "hook\n");
+    }
+}
+
+#[tokio::test]
+async fn kept_attempt_with_no_scope_keeps_every_committed_file() {
+    let rig = Rig::new(&[]);
+    // Files of loopr are out of scope for every Work, also for one without.
+    add_to_every_commit(&rig, &[".loopr/note", "gen.txt", "src/b.txt"]);
+    let actions = json!([write("src/a.txt", "x\n"), commit()]);
+    let (kept, _) = rig
+        .attempt(vec![Turn::Say(actions), Turn::Fail], ImplementerConfig::default())
+        .await;
+    let kept = kept.unwrap();
+    let head = kept.head_commit.unwrap();
+    assert_eq!(
+        git(rig.worktree.path(), &["diff", "--name-only", &rig.base, &head]),
+        ".loopr/note\ngen.txt\nsrc/a.txt\nsrc/b.txt"
+    );
+}
+
+#[tokio::test]
+async fn kept_attempt_says_when_files_out_of_scope_could_not_be_put_back() {
+    let rig = Rig::new(&["src/a.txt"]);
+    add_to_every_commit(&rig, &["gen.txt", "src/b.txt"]);
+    let lock = rig
+        .dir
+        .path()
+        .join(format!("repo/.git/refs/heads/{}.lock", rig.worktree.branch()));
+    let actions = json!([
+        write("src/a.txt", "x\n"),
+        commit(),
+        bash(&format!("touch {}", lock.display()))
+    ]);
+    let (kept, _) = rig
+        .attempt(vec![Turn::Say(actions), Turn::Fail], ImplementerConfig::default())
+        .await;
+    let kept = kept.unwrap();
+    let why = kept.not_kept.unwrap();
+    assert!(why.contains("outside the Work's scope"), "{why}");
+    assert_eq!(kept.left_out, ["gen.txt", "src/b.txt"]);
+    assert!(kept.changed);
+}

@@ -134,14 +134,16 @@ pub fn parse_actions(raw: &str) -> Result<Parsed<AgentAction>, ParseError> {
 /// list. All or nothing: a complete object that is no action, or anything but a
 /// comma between two objects, is an error, as in a complete reply.
 ///
-/// Only the first `[` that is followed by `{` is taken. `parse_actions` tries
-/// every `[`, and here it could find a smaller array inside the unfinished
-/// action, for example in the content of a file.
+/// The first `{` of the text has to follow a `[`, or nothing runs. `parse_actions`
+/// tries every `[`, and here it could find a smaller array inside an unfinished
+/// object, for example in the content of a file. Prose with a `{` before the
+/// array is refused for that reason too.
 #[instrument(level = "debug", skip_all, fields(raw_chars = raw.len()), err)]
 pub(crate) fn parse_cut_off_actions(raw: &str) -> Result<Vec<AgentAction>, ParseError> {
-    let mut rest = bracket_start_positions(raw)
-        .map(|at| raw[at + 1..].trim_start())
-        .find(|after| after.starts_with('{'))
+    let mut rest = raw
+        .find('{')
+        .filter(|&at| raw[..at].trim_end().ends_with('['))
+        .map(|at| &raw[at..])
         .ok_or(ParseError::NoArrayFound)?;
     let mut actions = Vec::new();
     while rest.starts_with('{') {

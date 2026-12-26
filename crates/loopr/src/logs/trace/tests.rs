@@ -187,3 +187,17 @@ fn full_prints_the_request_and_the_reply_whole_and_control_characters_spelled_ou
     assert!(full.contains("stop_reason: end_turn\n"), "{full}");
     assert!(full.contains(&format!("stdout: \\u{{1b}}[31m{long}\n")), "{full}");
 }
+
+#[test]
+fn attempt_names_the_files_that_its_patch_lacks() {
+    let data = json!({
+        "outcome": "error", "reason": "boom", "branch": "b",
+        "large_files": [{ "path": "big.txt", "bytes": 2_000_000 }], "not_utf8": ["latin.txt"],
+    });
+    let shown = render(&entries(&[line(0, "attempt", Some("wk-1"), 1, data)]), false, utc());
+    assert!(
+        shown.contains("too large for the patch: ") && shown.contains("big.txt"),
+        "{shown}"
+    );
+    assert!(shown.contains("not in the patch, not UTF-8: latin.txt"), "{shown}");
+}

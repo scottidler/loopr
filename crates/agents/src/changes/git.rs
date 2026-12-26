@@ -1,8 +1,10 @@
 //! How this crate's file tracking calls git: hooks off, so that a hook of the
 //! target can neither refuse nor react, and pathspecs taken literally.
 
+use std::ffi::OsString;
 use std::io;
-use std::path::Path;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use tokio::io::AsyncWriteExt;
@@ -46,4 +48,14 @@ pub(crate) async fn output(cmd: &mut Command, input: Vec<u8>) -> io::Result<Vec<
         )));
     }
     Ok(done.stdout)
+}
+
+/// The worktree's index, in its git directory.
+pub(crate) async fn index_path(worktree: &Path) -> io::Result<PathBuf> {
+    let path = output(
+        git(worktree).args(["rev-parse", "--path-format=absolute", "--git-path", "index"]),
+        Vec::new(),
+    )
+    .await?;
+    Ok(PathBuf::from(OsString::from_vec(path.trim_ascii_end().to_vec())))
 }

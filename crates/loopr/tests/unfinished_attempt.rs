@@ -40,6 +40,9 @@ struct Start {
     a: Option<String>,
 }
 
+/// As the text of an `Err`: the reply is cut off inside its first action.
+const CUT_OFF: &str = "cut off";
+
 /// `Err` is what a call that fails says.
 type Reply = Result<String, &'static str>;
 
@@ -86,8 +89,15 @@ impl LlmClient for Script {
             .unwrap()
             .pop_front()
             .expect("the script is over");
-        reply.map(|text| (text, Usage::default())).map_err(|e| LlmError::Fatal {
-            reason: FatalReason::BadRequest(e.to_string()),
+        reply.map(|text| (text, Usage::default())).map_err(|e| match e {
+            CUT_OFF => LlmError::Truncated {
+                text: "[{".to_string(),
+                limit: 20_000,
+                usage: Usage::default(),
+            },
+            _ => LlmError::Fatal {
+                reason: FatalReason::BadRequest(e.to_string()),
+            },
         })
     }
 }
@@ -565,4 +575,18 @@ async fn unfinished_attempt_does_not_hold_the_key_that_a_git_hook_prints() {
         assert!(!text.contains("CARGO_MANIFEST_DIR"), "{text}");
         assert!(!text.contains(&key), "{text}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unfinished_attempt_whose_replies_were_cut_off_tells_the_limit() {
+    let mut rig = Rig::new(|c| {
+        c.agents.implementer.max_requeries = 1;
+        c.agents.implementer.max_parse_failures = 2;
+    })
+    .await;
+    rig.attempt(vec![Err(CUT_OFF), Err(CUT_OFF)], None).await;
+    let second = rig.attempt(vec![Err("again")], None).await;
+    let told = why(&second);
+    assert!(told.contains("cut off at the limit of 20000 output tokens"), "{told}");
+    assert!(told.contains("Send fewer or smaller actions per reply"), "{told}");
 }

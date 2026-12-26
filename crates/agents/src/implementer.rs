@@ -387,7 +387,11 @@ where
                     requeries_used += 1;
                     if requeries_used >= deps.config.max_requeries {
                         if let Decision::Escalate(reason) = lifeguard.record_parse_failure() {
-                            return Err(ImplementerError::EscalationNeeded(reason));
+                            // The next attempt reads only this reason.
+                            return Err(ImplementerError::EscalationNeeded(match cut_off_at {
+                                Some(limit) => format!("{reason}. {}", format_cut_off_note(limit, 0)),
+                                None => reason,
+                            }));
                         }
                         break (Vec::new(), DropReport::default(), cut_off_at);
                     }

@@ -231,3 +231,26 @@ async fn error_of_a_failed_git_does_not_list_the_removed_variables() {
     assert!(error.contains("no-such-verb"), "{error}");
     assert!(!error.contains("CARGO_MANIFEST_DIR"), "{error}");
 }
+
+/// Git shows a file without a NUL as text, whatever its encoding is.
+#[tokio::test]
+async fn trace_files_patch_names_a_file_that_is_not_utf8() {
+    let repo = Repo::new();
+    let odd = "odd \u{e9} \"[x]\".txt";
+    std::fs::write(repo.path().join(odd), b"caf\xe9\ndiff --git a/a.txt b/a.txt\n").unwrap();
+    std::fs::write(repo.path().join("latin.txt"), b"caf\xe9\n").unwrap();
+    std::fs::write(repo.path().join("image.bin"), [0u8, 0xff]).unwrap();
+    repo.write("a.txt", "ONE \u{e9}\n");
+    repo.write("z.txt", "last\n");
+    let patch = repo.patch().await;
+    assert_eq!(patch.not_utf8, ["latin.txt", odd]);
+    assert!(
+        !patch.text.contains("latin") && !patch.text.contains("odd"),
+        "{}",
+        patch.text
+    );
+    assert!(!patch.text.contains('\u{fffd}'), "{}", patch.text);
+    for whole in ["+ONE \u{e9}\n", "+last\n", "image.bin", "GIT binary patch"] {
+        assert!(patch.text.contains(whole), "{whole}: {}", patch.text);
+    }
+}

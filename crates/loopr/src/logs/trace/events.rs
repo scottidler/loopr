@@ -239,6 +239,9 @@ pub(super) fn attempt(data: &Value) -> (String, Vec<String>) {
             one_line(&data["large_files"].to_string())
         ));
     }
+    if let Some(not_utf8) = names(&data["not_utf8"]) {
+        under.push(format!("not in the patch, not UTF-8: {not_utf8}"));
+    }
     if !data["patch_error"].is_null() {
         under.push(format!("NO PATCH: {}", text_of(&data["patch_error"])));
     }

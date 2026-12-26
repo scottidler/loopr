@@ -310,6 +310,21 @@ fn cut_off_reply_never_yields_an_array_inside_the_unfinished_action() {
     assert_eq!(kinds(&format!("[{COMMIT},{}", &hidden[1..])), ["commit_changes"]);
 }
 
+/// The first `{` of the text has to be the first action of the array.
+#[test]
+fn cut_off_reply_that_starts_with_an_object_yields_nothing() {
+    for before in [
+        r#"{"type":"run_tool","input":{"actions":"#,
+        r#"{"type":"run_tool","tool":"write","input":{"content":""#,
+        "I will use {braces} here: ",
+        "[1, {}, ",
+    ] {
+        let raw = format!("{before}[{DONE},");
+        let err = parse_cut_off_actions(&raw).unwrap_err();
+        assert!(matches!(err, ParseError::NoArrayFound), "{raw}: {err}");
+    }
+}
+
 #[test]
 fn cut_off_reply_without_an_array_or_a_complete_action_is_an_error() {
     for raw in ["", "I will start by", "[", "[1, 2]", "[\"a\", "] {

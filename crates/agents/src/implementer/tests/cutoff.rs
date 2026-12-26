@@ -142,7 +142,12 @@ async fn cut_off_reply_uses_up_the_requeries_and_counts_for_the_lifeguard() {
     };
     let four = Script::default().cut("[{").cut("[{").cut("[{").cut("[{");
     let played = play(four, config()).await;
-    assert!(played.escalation().contains("unparseable output for 2"));
+    let reason = played.escalation();
+    assert!(reason.contains("unparseable output for 2"), "{reason}");
+    assert!(
+        reason.contains(&format!("{NOTE}Nothing in it ran. Send fewer or smaller actions")),
+        "{reason}"
+    );
     let second_turn = played.llm.last_asked(3);
     assert!(
         second_turn.contains(&format!("{NOTE}Nothing in it ran.")),
@@ -154,6 +159,18 @@ async fn cut_off_reply_uses_up_the_requeries_and_counts_for_the_lifeguard() {
     let script = Script::default().cut("[{").cut("[{").cut(&one).cut("[{").cut("[{");
     let played = play(script.whole(HELP), config()).await;
     assert_eq!(played.escalation(), "stop", "a complete action starts the count again");
+}
+
+#[tokio::test]
+async fn cut_off_reply_is_not_blamed_when_the_last_one_was_whole() {
+    let config = ImplementerConfig {
+        max_requeries: 2,
+        max_parse_failures: 1,
+        ..ImplementerConfig::default()
+    };
+    let played = play(Script::default().cut("[{").whole("junk"), config).await;
+    let reason = played.escalation();
+    assert!(!reason.contains("cut off"), "{reason}");
 }
 
 #[tokio::test]

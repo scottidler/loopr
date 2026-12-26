@@ -5,13 +5,14 @@ use std::path::Path;
 
 use tracing::{debug, instrument};
 
-use crate::changes::git::{git, output};
+use crate::changes::git::{git, index_path, output};
 use crate::config::ImplementerConfig;
 use crate::dispatch::{CommitContext, git_status_porcelain};
 use crate::implementer::over_commit_limit;
 use crate::scope;
 
 const MESSAGE: &str = "partial: the attempt ended without a Bundle";
+const PUT_BACK_MESSAGE: &str = "partial: put the files out of scope back to the base";
 
 /// Where a worktree stands after `commit_edits` or `present`.
 pub(super) struct Commit {
@@ -25,15 +26,17 @@ pub(super) struct Commit {
 /// to block the Work.
 ///
 /// `--only` commits exactly the paths in scope, so nothing that the agent
-/// staged beside them gets in.
+/// staged beside them gets in. What an earlier commit holds out of scope, from
+/// the agent or from a hook of the target, one more commit puts back to `base`.
 #[instrument(level = "debug", skip_all, fields(path = %worktree.display(), scope_count = scope_files.len()))]
 pub(super) async fn commit_edits(
     worktree: &Path,
+    base: &str,
     scope_files: &[String],
     config: &ImplementerConfig,
     commit_ctx: &CommitContext,
 ) -> Commit {
-    let (in_scope, left_out, mut not_kept) = match uncommitted(worktree, scope_files).await {
+    let (in_scope, mut left_out, mut not_kept) = match uncommitted(worktree, scope_files).await {
         Ok((in_scope, left_out)) => (in_scope, left_out, None),
         Err(e) => (Vec::new(), Vec::new(), Some(e)),
     };
@@ -45,6 +48,22 @@ pub(super) async fn commit_edits(
             .err()
             .map(|e| e.to_string());
     }
+    match committed_out_of_scope(worktree, base, scope_files).await {
+        Ok(paths) if paths.is_empty() => {}
+        Ok(paths) => {
+            if let Err(e) = put_back(worktree, base, &paths, commit_ctx).await {
+                not_kept.get_or_insert(format!(
+                    "files outside the Work's scope could not be put back to the base: {e}"
+                ));
+            }
+            left_out.extend(scope::recorded_dropped_paths(&paths));
+        }
+        Err(e) => {
+            not_kept.get_or_insert(format!("the commits could not be compared with the scope: {e}"));
+        }
+    }
+    left_out.sort_unstable();
+    left_out.dedup();
     Commit {
         head: head(worktree).await,
         left_out,
@@ -108,6 +127,65 @@ async fn commit(worktree: &Path, paths: &[String], commit_ctx: &CommitContext) -
     )
     .await?;
     debug!(paths = staged.len(), "attempt: edits committed");
+    Ok(())
+}
+
+/// The paths out of scope that differ between `base` and HEAD. A Work without a
+/// scope has none.
+async fn committed_out_of_scope(worktree: &Path, base: &str, scope_files: &[String]) -> io::Result<Vec<String>> {
+    if scope_files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let committed = output(
+        git(worktree).args(["diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"]),
+        Vec::new(),
+    )
+    .await?;
+    let committed = String::from_utf8(committed).map_err(io::Error::other)?;
+    let committed: Vec<String> = committed.split_terminator('\0').map(str::to_string).collect();
+    Ok(scope::out_of_scope_paths(&committed, scope_files))
+}
+
+/// Commit `paths` as they are in `base`. An index of its own keeps the files on
+/// disk and the worktree's index as they are.
+async fn put_back(worktree: &Path, base: &str, paths: &[String], commit_ctx: &CommitContext) -> io::Result<()> {
+    let index = index_path(worktree).await?.with_extension("loopr-scope");
+    let done = commit_put_back(worktree, base, paths, commit_ctx, &index).await;
+    if let Err(e) = tokio::fs::remove_file(&index).await {
+        debug!(error = %e, path = %index.display(), "attempt: index of the scope commit not removed");
+    }
+    done
+}
+
+async fn commit_put_back(
+    worktree: &Path,
+    base: &str,
+    paths: &[String],
+    commit_ctx: &CommitContext,
+    index: &Path,
+) -> io::Result<()> {
+    let with_index = || {
+        let mut cmd = git(worktree);
+        cmd.env("GIT_INDEX_FILE", index);
+        cmd
+    };
+    output(with_index().args(["read-tree", "HEAD"]), Vec::new()).await?;
+    let listed: Vec<u8> = paths.iter().flat_map(|p| [p.as_bytes(), b"\0"].concat()).collect();
+    output(
+        with_index()
+            .args(["restore", "--staged", "--source", base])
+            .args(["--pathspec-from-file=-", "--pathspec-file-nul"]),
+        listed,
+    )
+    .await?;
+    output(
+        with_index()
+            .args(["commit", "--quiet", "--message", PUT_BACK_MESSAGE])
+            .args(commit_ctx.commit_args()),
+        Vec::new(),
+    )
+    .await?;
+    debug!(paths = paths.len(), "attempt: files out of scope put back");
     Ok(())
 }
 

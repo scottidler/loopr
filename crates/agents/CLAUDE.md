@@ -60,14 +60,14 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 
 `reply::call` is how all three loops call the model. A reply that hit `llm.max-tokens` comes back as `Reply::CutOff`, not as an error, so `?` cannot end an attempt with it.
 
-- The Implementer runs the complete actions at its start, all or nothing (`parse::parse_cut_off_actions`), and a note says how many were dispatched. Never give such text to `parse_actions` or `parse_one`: they could take a smaller array inside the unfinished action.
-- Without a complete action it is a malformed reply. It uses up `max_requeries` and counts for the Lifeguard. The Reviewer and the Director treat every cut-off reply so.
+- The Implementer runs the complete actions at its start, all or nothing (`parse::parse_cut_off_actions`; the first `{` of the text has to follow a `[`), and a note says how many were dispatched. Never give such text to `parse_actions` or `parse_one`: they could take a smaller array inside the unfinished action.
+- Without a complete action it is a malformed reply. It uses up `max_requeries` and counts for the Lifeguard. The Reviewer and the Director treat every cut-off reply so. When the Lifeguard ends the attempt on one, the reason names the limit, because the next attempt reads only the reason.
 - `ask_again` adds the request to the last user message and does not send the text back.
 - `Spend::call` adds the usage and checks the cost cap of the Work before the caller sees the reply.
 
 ## Files and the edits of a failed attempt
 
-`attempt.rs` writes the `tool`, `turn` and `attempt` lines of the trace. `AttemptFiles` compares snapshots of the worktree (`changes.rs`), so what `bash` changed is listed too. The daemon owns the end of an attempt: `finish_attempt` runs on every way out, and without a Bundle it commits the edits in the Work's scope to the attempt's branch (`attempt/keep.rs`). `need_help` commits nothing by itself. The `KeptAttempt` that it returns says what the next attempt can start from; `loopr` decides and saves that (`Work.unfinished_attempt`).
+`attempt.rs` writes the `tool`, `turn` and `attempt` lines of the trace. `AttemptFiles` compares snapshots of the worktree (`changes.rs`), so what `bash` changed is listed too. The daemon owns the end of an attempt: `finish_attempt` runs on every way out, and without a Bundle it commits the edits in the Work's scope to the attempt's branch (`attempt/keep.rs`). Files out of scope that an earlier commit holds, for example from a hook of the target, one more commit puts back to the base. The patch lacks files over 1 MiB and files whose diff is not UTF-8; the `attempt` line names both. `need_help` commits nothing by itself. The `KeptAttempt` that it returns says what the next attempt can start from; `loopr` decides and saves that (`Work.unfinished_attempt`).
 
 ## Git
 

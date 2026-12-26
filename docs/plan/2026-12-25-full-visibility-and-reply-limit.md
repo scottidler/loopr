@@ -159,7 +159,7 @@ Every line:
 - `matched`: paths that `grep` and `glob` returned.
 - `changed`, `created`, `deleted`: from git, because `bash` changes files too. A snapshot holds every path that differs from the base (tracked or untracked), its content hash, its kind and executable bit (as in `evidence/snapshot.rs`), and whether the base has it. Two snapshots give the lists. The first is taken after carried edits are applied, so they do not count as the agent's.
 - `turn` compares with the previous turn. It is written on every way out of a turn, also on an error.
-- `attempt` compares the end with the start. It adds how the attempt ended, the branch and commit of the kept edits, the paths left out of that commit, and the patch against the base. The patch is taken from the working tree before the commit, with new files and files out of scope. A file over 1 MB is named with its size, without its content.
+- `attempt` compares the end with the start. It adds how the attempt ended, the branch and commit of the kept edits, the paths left out of that commit, and the patch against the base. The patch is taken from the working tree before the commit, with new files and files out of scope. A file over 1 MB is named with its size, without its content. A file whose diff is not UTF-8 is named too (`not_utf8`), because the JSON of the trace cannot hold its bytes.
 - `matched` holds the paths that can be read from the output. A `grep` output that was cut gives a partial list, and the line says so.
 
 **A failed attempt's edits are kept.** On every way that `run_implementer` ends without a Bundle, the daemon commits the changes in the Work's scope to the attempt's branch, before the Work goes `Blocked`.
@@ -168,6 +168,7 @@ Every line:
 - It runs with `core.hooksPath=/dev/null`, as `carry.rs` does: a hook of the target can refuse half-done work, and `--no-verify` does not stop all of them.
 - It returns the base, the head and the paths left out. The head counts commits that the agent made itself earlier in the attempt, also when the tree is clean at the end.
 - The limits of `force_propose` apply (100 files, 10 MB per file). A Work without a scope could otherwise commit build output.
+- Files out of scope that an earlier commit of the attempt holds, from the agent or from a hook of the target, are put back to the base by one more commit, and named in `left_out`. The kept head differs from the base only in the scope. If that commit fails, the head is not carried. A Work without a scope is not affected.
 - If the commit fails or a limit is hit, the edits are not carried. The patch in the trace is the copy that stays, and a `warn!` says so. Keeping the worktree would not help: the reaper and the startup sweep delete it.
 
 **The reader.** `loopr logs trace [--run <process-id>] [--work <id>] [--full]`, beside `tail` and `runs`.
@@ -205,7 +206,7 @@ What each role does with it:
 
 **What counts as a complete action.** A new function in `crates/agents/src/parse.rs`, because `parse_actions` needs the closing bracket, and would also find a smaller array inside the unfinished action.
 
-- The array is the first `[` that is followed by `{`. No other place in the text is tried.
+- The first `{` of the text has to follow a `[`, whitespace aside. That `[` opens the array. Otherwise nothing runs, and the agent is asked again. So an array inside an unfinished object never runs. A reply with a `{` in the prose before the array is refused too, on purpose.
 - Objects are read one by one until the text ends inside one, or the array closes. The old key `action` is renamed per object, as for a complete reply.
 - If a complete object is not a valid action, or the text between two objects is not a comma, nothing runs, and the agent is asked again. A complete reply is treated the same way.
 - A wrong tool input is found when the tool runs, as today. `propose_bundle`, `done` and `need_help` end the attempt, as today.
@@ -359,6 +360,8 @@ Approved by author: one paid `whitespace` run, driver stop at $18 of recorded co
 - 2026-12-25 (Claude, panel): trace lines are written synchronously. The Staff Engineer wanted a blocking pool, as in `CostSink`. `events.log` is written on the same threads today, and an aborted task must not lose the line.
 - 2026-12-25 (Claude, panel): not taken: the bytes of a body that breaks off mid-read (status and error are recorded), a call id shared with `costs.jsonl`, and a rollback procedure for a tool with one user.
 - 2026-12-25 (Claude, audit): the implementation audit found three defects, fixed under Phase 6. `git` started with the daemon's environment, so a hook of the target could put the API key into errors, the trace, the Work and the next prompt. Now `tools::env::scrubbed` strips every subprocess, and `llm.api-key-env` is registered there whatever its name is. The files of loopr's own `taskstore sync` hook no longer count as the agent's. An undone carry stays undone when the last commit fails.
+- 2026-12-25 (Claude, audit): the Codex audit of those fixes found four more defects, fixed under Phase 6: a cut-off reply that starts with an object could run a nested action, a kept head could hold committed files out of scope, the reason of an attempt that ended on cut-off replies did not name the limit, and the patch changed bytes that are not UTF-8.
+- 2026-12-25 (Claude, audit): not taken: `git rev-parse` in `crates/loopr/src/target.rs` starts before a custom key name is registered. It runs no hooks, its output is only used as a path, and the config that holds the name cannot be found before the target is.
 
 ## Alternatives Considered
 

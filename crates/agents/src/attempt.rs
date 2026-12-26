@@ -282,8 +282,8 @@ pub struct KeptAttempt {
     /// The worktree's HEAD at the end. It includes commits that the agent made
     /// itself. `None` when git could not tell.
     pub head_commit: Option<String>,
-    /// Changed paths that are not in a commit because they are out of the
-    /// Work's scope.
+    /// Changed paths out of the Work's scope. They are not in `head_commit`,
+    /// also when the agent or a hook had committed them.
     pub left_out: Vec<String>,
     /// The attempt changed a file. Paths in `left_out` do not count. `true`
     /// when that could not be found out.
@@ -291,9 +291,10 @@ pub struct KeptAttempt {
     /// Nothing differs from the base. Paths in `left_out` do not count. With
     /// `changed`, the attempt undid what was carried into it.
     pub equals_base: bool,
-    /// Why the edits that were not committed at the end are not in
-    /// `head_commit`: the commit failed, or it would go over a limit. The
-    /// patch in the trace is then their only copy.
+    /// Why `head_commit` is not what the next attempt can start from: the
+    /// commit at the end failed or would go over a limit, or files out of the
+    /// scope could not be put back. The patch in the trace is then the only
+    /// copy of the edits that were not committed.
     pub not_kept: Option<String>,
 }
 
@@ -332,12 +333,13 @@ where
         AttemptEnd::Panic(message) => ("panic", Some(message)),
     };
     let commit = if reason.is_some() {
-        keep::commit_edits(worktree.path(), &work.files, &deps.config, &commit_context(work, deps)).await
+        let commit_ctx = commit_context(work, deps);
+        keep::commit_edits(worktree.path(), &files.base, &work.files, &deps.config, &commit_ctx).await
     } else {
         keep::present(worktree.path(), &work.files).await
     };
     if let Some(reason) = &commit.not_kept {
-        warn!(%reason, "edits of a failed attempt not kept; the trace holds their patch");
+        warn!(%reason, "edits of a failed attempt not kept; the trace holds their patch, and names the files that it lacks");
     }
 
     let mut data = self::files(&files.attempt, &lists);
@@ -350,6 +352,7 @@ where
     data["not_kept"] = json!(commit.not_kept);
     data["patch"] = json!(patch.as_ref().ok().map(|p| &p.text));
     data["large_files"] = json!(patch.as_ref().ok().map(|p| &p.large_files));
+    data["not_utf8"] = json!(patch.as_ref().ok().map(|p| &p.not_utf8));
     data["patch_error"] = json!(patch.as_ref().err());
     files.context.record(ATTEMPT_KIND, data);
 

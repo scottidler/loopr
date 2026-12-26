@@ -1672,3 +1672,635 @@ Planning doc: `docs/plan/2026-12-25-full-visibility-and-reply-limit.md`
   }
 ]
 ```
+
+## Phase 3: fixes from the second audit
+
+### Design decisions
+- The `attempt` line has a new field `not_utf8`: files that the patch lacks because their diff is not UTF-8. `loopr logs trace` shows it. The code is under "Phase 6: fixes from the second audit".
+
+### Deviations
+- None.
+
+### Tradeoffs
+- None.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+The block replaces the one above. Phase 6 had changed the line in `attempt.rs` that one of its breaks names, and `keep.rs` has two commits now, so the break of the trailers names one line more.
+
+```bite
+[
+  {
+    "break": "changed files are listed as created",
+    "file": "crates/agents/src/changes.rs",
+    "old": "lists.changed.push(name(path))",
+    "new": "lists.created.push(name(path))",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_lists_do_not_depend_on_what_is_committed",
+      "trace_files_lists_a_file_that_comes_back"
+    ]
+  },
+  {
+    "break": "the executable bit is not looked at",
+    "file": "crates/agents/src/evidence/snapshot.rs",
+    "old": "executable: meta.permissions().mode() & 0o111 != 0",
+    "new": "executable: false",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_lists_a_changed_executable_bit"
+    ]
+  },
+  {
+    "break": "the harness's own store counts as the agent's",
+    "file": "crates/agents/src/changes.rs",
+    "old": "!scope::is_harness_store(&name(path))",
+    "new": "!name(path).is_empty()",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_leaves_out_the_harness_store_and_ignored_files"
+    ]
+  },
+  {
+    "break": "a path that only left the index counts as changed",
+    "file": "crates/agents/src/changes.rs",
+    "old": "restored.push(path.clone());",
+    "new": "drop(path.clone());",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_ignores_a_path_that_only_left_the_index"
+    ]
+  },
+  {
+    "break": "new files are not in the patch",
+    "file": "crates/agents/src/changes/patch.rs",
+    "old": "entry.untracked && matches!",
+    "new": "!entry.untracked && matches!",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_patch_holds_everything_and_leaves_the_index_alone"
+    ]
+  },
+  {
+    "break": "large files are in the patch",
+    "file": "crates/agents/src/changes/patch.rs",
+    "old": "1024 * 1024;",
+    "new": "1024 * 1024 * 1024;",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_patch_names_a_large_file_without_its_content"
+    ]
+  },
+  {
+    "break": "a git that fails counts as one that printed nothing",
+    "file": "crates/agents/src/changes/git.rs",
+    "old": "if !done.status.success() {",
+    "new": "if done.status.code().is_none() {",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_snapshot_without_a_base_is_an_error"
+    ]
+  },
+  {
+    "break": "turns leave no line",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "self.context.record(TURN_KIND, files(&touched, &lists));",
+    "new": "drop((touched, lists));",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_of_each_turn_and_of_the_attempt",
+      "trace_files_has_a_line_for_a_turn_that_ends_in_an_error"
+    ]
+  },
+  {
+    "break": "carried edits count as the agent's",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "let lists = lists(&files.start, &now);",
+    "new": "let lists = now.clone().map(|n| n.since(&n)).map(|_| FileLists::default());",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_of_each_turn_and_of_the_attempt",
+      "kept_attempt_says_whether_anything_changed_and_what_is_left"
+    ]
+  },
+  {
+    "break": "a dispatch error passes for a tool error",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "\"dispatch_error\"",
+    "new": "\"error\"",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_keeps_an_action_that_ends_in_a_dispatch_error"
+    ]
+  },
+  {
+    "break": "the output of a tool is not recorded",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "\"output\": output,",
+    "new": "\"output\": output.is_null(),",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_tool_line_holds_the_whole_action_and_output"
+    ]
+  },
+  {
+    "break": "a forced Bundle leaves no line",
+    "file": "crates/agents/src/implementer.rs",
+    "old": "files.force_proposed(&result, started.elapsed());",
+    "new": "let _ = started;",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_force_propose_has_its_own_tool_line"
+    ]
+  },
+  {
+    "break": "a cut list passes for a whole one",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "touched.matched_partial = found.truncated;",
+    "new": "touched.matched_partial = false;",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_says_that_a_cut_grep_output_gives_a_partial_list"
+    ]
+  },
+  {
+    "break": "the single file is looked for in the output",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "Some(file) if file.is_file()",
+    "new": "Some(file) if file.is_dir()",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_names_the_single_file_that_grep_searched"
+    ]
+  },
+  {
+    "break": "the notice about a binary file is not read",
+    "file": "crates/agents/src/attempt.rs",
+    "old": ".strip_prefix(\"grep: \")",
+    "new": ".strip_prefix(\"rg: \")",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "trace_files_grep_path_is_read_from_the_line"
+    ]
+  },
+  {
+    "break": "left out paths count as a difference from the base",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "!now.paths().any(|p| counts(&p))",
+    "new": "now.paths().next().is_none()",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "kept_attempt_says_whether_anything_changed_and_what_is_left"
+    ]
+  },
+  {
+    "break": "a file that was staged and deleted is committed too",
+    "file": "crates/agents/src/attempt/keep.rs",
+    "old": ".args(&staged)",
+    "new": ".args(paths)",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "kept_attempt_commits_deleted_and_staged_files"
+    ]
+  },
+  {
+    "break": "the commit has no trailers",
+    "file": "crates/agents/src/attempt/keep.rs",
+    "old": ".args(commit_ctx.commit_args())\n            .arg(\"--\")",
+    "new": ".args([if commit_ctx.gpg_sign { \"--gpg-sign\" } else { \"--no-gpg-sign\" }])\n            .arg(\"--\")",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "kept_attempt_commit_carries_the_trailers_of_the_agent"
+    ]
+  },
+  {
+    "break": "need_help commits by itself again",
+    "file": "crates/agents/src/dispatch.rs",
+    "old": "AgentAction::NeedHelp { reason } => Ok(ActionResult::NeedHelp(reason)),",
+    "new": "AgentAction::NeedHelp { reason } => {\n            commit_changes(worktree.path(), &work.files, \"partial\", commit_ctx).await?;\n            Ok(ActionResult::NeedHelp(reason))\n        }",
+    "run": "cargo test -p agents --lib need_help",
+    "tests": [
+      "need_help_returns_the_reason_and_commits_nothing",
+      "need_help_escalates_and_leaves_the_edits_to_its_caller"
+    ]
+  },
+  {
+    "break": "the edits of a failed attempt are not committed",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "let commit = if reason.is_some() {",
+    "new": "let commit = if reason.is_some() && work.files.is_empty() {",
+    "run": "cargo test -p loopr --test failed_attempt",
+    "tests": [
+      "failed_attempt_leaves_its_edits_on_the_branch_whatever_ended_it",
+      "failed_attempt_names_what_is_out_of_scope_and_does_not_commit_it"
+    ]
+  },
+  {
+    "break": "the hooks of the target run",
+    "file": "crates/agents/src/changes/git.rs",
+    "old": "core.hooksPath=/dev/null",
+    "new": "core.abbrev=40",
+    "run": "cargo test -p loopr --test failed_attempt",
+    "tests": [
+      "failed_attempt_is_kept_against_a_hook_that_refuses"
+    ]
+  },
+  {
+    "break": "the limits are not applied",
+    "file": "crates/agents/src/attempt/keep.rs",
+    "old": "over_commit_limit(worktree, &in_scope, config).await",
+    "new": "over_commit_limit(worktree, &[], config).await",
+    "run": "cargo test -p loopr --test failed_attempt",
+    "tests": [
+      "failed_attempt_over_a_limit_is_in_the_trace_only"
+    ]
+  },
+  {
+    "break": "the base is given as the head",
+    "file": "crates/agents/src/attempt.rs",
+    "old": "data[\"head_commit\"] = json!(commit.head);",
+    "new": "data[\"head_commit\"] = json!(files.base);",
+    "run": "cargo test -p loopr --test failed_attempt",
+    "tests": [
+      "failed_attempt_that_committed_by_itself_returns_that_commit"
+    ]
+  }
+]
+```
+
+## Phase 6: fixes from the second audit
+
+### Design decisions
+- `parse_cut_off_actions` looks at the first `{` only. It has to follow a `[`, whitespace aside.
+- `keep.rs:committed_out_of_scope` compares base and HEAD with the scope after the last commit. `put_back` makes one more commit through an index of its own, so the files on disk and the worktree's index stay as they are. Hooks are off for it.
+- `changed` and `equals_base` leave out the paths in `left_out`, and the paths that were put back are in it. So both describe the kept head, and a test holds them against it.
+- When the last commit and the put back both fail, `not_kept` gives the first reason.
+- A Lifeguard reason gets the same note as the next turn would, but only when the last reply was cut off.
+- `Patch` cuts the output of git before each `diff --git` line. A part that is not UTF-8 is dropped and its file is named. The name comes from `git diff --name-only`, once quoted and once with `-z`. That runs only when the patch is not UTF-8.
+
+### Deviations
+- None.
+
+### Tradeoffs
+- A file with one byte that is not UTF-8 in its diff is left out whole vs base64 in the trace: a patch that git can apply stays one.
+- Prose with a `{` before the array costs one more call vs a parser that knows about nesting in unfinished text.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the failed attempt is not recorded on the Work",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "work.unfinished_attempt = Some(unfinished_attempt(work.unfinished_attempt.take(), kept));",
+    "new": "let _ = unfinished_attempt(work.unfinished_attempt.take(), kept);",
+    "run": "cargo test -p loopr --test unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_hands_its_edits_to_the_next_one",
+      "unfinished_attempt_after_a_review_adds_its_reason_and_its_edits",
+      "unfinished_attempt_without_edits_does_not_hide_earlier_ones",
+      "unfinished_attempt_that_undid_the_carried_edits_leaves_a_clean_start",
+      "unfinished_attempt_without_any_changes_still_gives_its_reason",
+      "unfinished_attempt_tells_what_it_could_not_hand_over",
+      "unfinished_attempt_in_conflict_with_the_base_is_not_carried"
+    ]
+  },
+  {
+    "break": "the number of the last failure decides, not the one of the changes",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "&& attempt_number(&changes.branch_name) > bundle_attempt",
+    "new": "&& attempt_number(&unfinished.branch_name) > bundle_attempt",
+    "run": "cargo test -p loopr unfinished_attempt_older",
+    "tests": [
+      "unfinished_attempt_older_than_a_rejected_bundle_is_not_carried"
+    ]
+  },
+  {
+    "break": "the changes win over any Bundle",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "&& attempt_number(&changes.branch_name) > bundle_attempt",
+    "new": "&& attempt_number(&changes.branch_name) != bundle_attempt",
+    "run": "cargo test -p loopr --test unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_before_a_done_does_not_come_back"
+    ]
+  },
+  {
+    "break": "a Bundle always wins",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "&& attempt_number(&changes.branch_name) > bundle_attempt",
+    "new": "&& attempt_number(&changes.branch_name) < bundle_attempt",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_and_bundle_are_compared_by_attempt_number"
+    ]
+  },
+  {
+    "break": "a Work without a Bundle gets no reason",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "feedback: Some(unfinished.reason.clone()),",
+    "new": "feedback: None,",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_without_a_bundle_gets_a_plan_of_its_own"
+    ]
+  },
+  {
+    "break": "an old row does not load",
+    "file": "crates/domain/src/work.rs",
+    "old": "    #[serde(default)]\n    pub unfinished_attempt",
+    "new": "    #[serde(deserialize_with = \"Option::deserialize\")]\n    pub unfinished_attempt",
+    "run": "cargo test -p loopr --test unfinished_attempt old_row",
+    "tests": [
+      "unfinished_attempt_is_missing_in_an_old_row_that_still_loads"
+    ]
+  },
+  {
+    "break": "an old row does not load",
+    "file": "crates/domain/src/work.rs",
+    "old": "    #[serde(default)]\n    pub unfinished_attempt",
+    "new": "    #[serde(deserialize_with = \"Option::deserialize\")]\n    pub unfinished_attempt",
+    "run": "cargo test -p domain --test work unfinished_attempt",
+    "tests": [
+      "work_row_without_unfinished_attempt_loads_as_none"
+    ]
+  },
+  {
+    "break": "an undone carry is not told from new changes",
+    "file": "crates/loopr/src/daemon/context/retry/unfinished.rs",
+    "old": "kept.head_commit.filter(|_| !kept.equals_base)",
+    "new": "kept.head_commit",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_replaces_the_changes_only_with_changes_of_its_own"
+    ]
+  },
+  {
+    "break": "lost edits are not told",
+    "file": "crates/loopr/src/daemon/context/retry/unfinished.rs",
+    "old": "reason.push_str(&quote(why));",
+    "new": "let _ = why;",
+    "run": "cargo test -p loopr unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_says_when_its_edits_could_not_be_kept"
+    ]
+  },
+  {
+    "break": "foreign text is not indented",
+    "file": "crates/loopr/src/daemon/context/retry/unfinished.rs",
+    "old": "indent(head(text, CAUSE_BYTES).trim_end())",
+    "new": "text.to_string()",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_reason_is_capped_and_no_heading_of_the_prompt"
+    ]
+  },
+  {
+    "break": "every source reads as the last attempt",
+    "file": "crates/context/src/implementer.rs",
+    "old": "\"an earlier attempt, which",
+    "new": "\"the last attempt, which",
+    "run": "cargo test -p context --lib unfinished_attempt",
+    "tests": [
+      "user_message_names_an_unfinished_attempt_as_the_source"
+    ]
+  },
+  {
+    "break": "a failed commit brings an undone carry back",
+    "file": "crates/loopr/src/daemon/context/retry/unfinished.rs",
+    "old": "!kept.changed || kept.equals_base",
+    "new": "!kept.changed",
+    "run": "cargo test -p loopr --lib unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_replaces_the_changes_only_with_changes_of_its_own"
+    ]
+  },
+  {
+    "break": "a failed commit brings an undone carry back",
+    "file": "crates/loopr/src/daemon/context/retry/unfinished.rs",
+    "old": "!kept.changed || kept.equals_base",
+    "new": "!kept.changed",
+    "run": "cargo test -p loopr --test unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_that_undid_the_carried_edits_wins_over_a_failed_commit"
+    ]
+  },
+  {
+    "break": "the files of the taskstore hook show up in git",
+    "file": "crates/worktree/src/excludes.rs",
+    "old": "    \".taskstore/.version\",\n",
+    "new": "",
+    "run": "cargo test -p worktree --lib excludes",
+    "tests": [
+      "hides_the_files_of_the_taskstore_hook_and_no_others"
+    ]
+  },
+  {
+    "break": "the files of the taskstore hook show up in git",
+    "file": "crates/worktree/src/excludes.rs",
+    "old": "    \".taskstore/.version\",\n",
+    "new": "",
+    "run": "cargo test -p loopr --test unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_is_not_blamed_for_the_files_of_the_taskstore_hook"
+    ]
+  },
+  {
+    "break": "nothing is stripped",
+    "file": "crates/tools/src/env.rs",
+    "old": "cmd.std_mut().env_remove(&name);",
+    "new": "cmd.std_mut();",
+    "run": "cargo test -p tools --lib scrubbed",
+    "tests": [
+      "scrubbed_strips_both_kinds_of_command_and_keeps_what_was_set"
+    ]
+  },
+  {
+    "break": "the registered name is not part of the rule",
+    "file": "crates/tools/src/env.rs",
+    "old": "    names.insert(name.to_string());\n",
+    "new": "    names.remove(name);\n",
+    "run": "cargo test -p tools --lib registered_name",
+    "tests": [
+      "registered_name_does_not_reach_a_lane_command"
+    ]
+  },
+  {
+    "break": "the daemon does not register the name of the key",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "    tools::env::register_secret(&config.llm.api_key_env);\n",
+    "new": "",
+    "run": "cargo test -p loopr --test unfinished_attempt",
+    "tests": [
+      "unfinished_attempt_does_not_hold_the_key_that_a_git_hook_prints"
+    ]
+  },
+  {
+    "break": "the commit of the agent runs hooks with the key",
+    "file": "crates/agents/src/dispatch.rs",
+    "old": "let output = scrubbed(Command::new(\"git\"))\n        .arg(\"-C\")\n        .arg(path)\n        .args(args)",
+    "new": "let output = Command::new(\"git\")\n        .arg(\"-C\")\n        .arg(path)\n        .args(args)",
+    "run": "cargo test -p agents --lib dispatch::",
+    "tests": [
+      "git_hook_does_not_get_the_key_from_an_agent_commit"
+    ]
+  },
+  {
+    "break": "the error lists the removed variables",
+    "file": "crates/agents/src/changes/git.rs",
+    "old": "let args: Vec<_> = cmd.as_std().get_args().collect();",
+    "new": "let args = cmd.as_std();",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "error_of_a_failed_git_does_not_list_the_removed_variables"
+    ]
+  },
+  {
+    "break": "git of the worktree crate gets the key",
+    "file": "crates/worktree/src/ops.rs",
+    "old": "let mut cmd = scrubbed(Command::new(\"git\"));",
+    "new": "let mut cmd = Command::new(\"git\");",
+    "run": "cargo test -p worktree --lib git_hook",
+    "tests": [
+      "git_hook_does_not_get_the_key_from_a_new_worktree"
+    ]
+  },
+  {
+    "break": "git of the integrator gets the key",
+    "file": "crates/integrator/src/git.rs",
+    "old": "let mut cmd = scrubbed(Command::new(\"git\"));",
+    "new": "let mut cmd = Command::new(\"git\");",
+    "run": "cargo test -p integrator --lib git_hook",
+    "tests": [
+      "git_hook_does_not_get_the_key_from_the_integrator"
+    ]
+  },
+  {
+    "break": "git of the decomposer gets the key",
+    "file": "crates/decomposer/src/tree.rs",
+    "old": "let output = scrubbed(Command::new(\"git\"))",
+    "new": "let output = Command::new(\"git\")",
+    "run": "cargo test -p decomposer --lib git_hook",
+    "tests": [
+      "git_hook_does_not_get_the_key_from_the_decomposer"
+    ]
+  },
+  {
+    "break": "the review checkout gets the key",
+    "file": "crates/loopr/src/daemon/context/checkout.rs",
+    "old": "let out = scrubbed(Command::new(\"git\"))",
+    "new": "let out = Command::new(\"git\")",
+    "run": "cargo test -p loopr --lib git_hook",
+    "tests": [
+      "git_hook_does_not_get_the_key_from_a_review_checkout"
+    ]
+  },
+  {
+    "break": "one git command is forgotten",
+    "file": "crates/loopr/src/target.rs",
+    "old": "let output = scrubbed(Command::new(\"git\"))",
+    "new": "let output = Command::new(\"git\")",
+    "run": "cargo test -p loopr --test subprocesses",
+    "tests": [
+      "every_subprocess_is_started_without_the_secrets"
+    ]
+  },
+  {
+    "break": "an array inside an unfinished object is taken",
+    "file": "crates/agents/src/parse.rs",
+    "old": ".filter(|&at| raw[..at].trim_end().ends_with('['))\n        .map(|at| &raw[at..])",
+    "new": ".filter(|&at| at < raw.len())\n        .and_then(|_| bracket_start_positions(raw).map(|at| raw[at + 1..].trim_start()).find(|r| r.starts_with('{')))",
+    "run": "cargo test -p agents --lib cut_off_reply_that_starts",
+    "tests": [
+      "cut_off_reply_that_starts_with_an_object_yields_nothing"
+    ]
+  },
+  {
+    "break": "committed files out of scope stay in the kept head",
+    "file": "crates/agents/src/attempt/keep.rs",
+    "old": "Ok(paths) if paths.is_empty() => {}",
+    "new": "Ok(paths) if paths.len() < 1000 => {}",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "kept_attempt_puts_committed_files_out_of_scope_back",
+      "kept_attempt_says_when_files_out_of_scope_could_not_be_put_back"
+    ]
+  },
+  {
+    "break": "a put back that failed is not told",
+    "file": "crates/agents/src/attempt/keep.rs",
+    "old": "if let Err(e) = put_back(worktree, base, &paths, commit_ctx).await {",
+    "new": "if let Err(e) = put_back(worktree, base, &paths, commit_ctx).await\n                && e.to_string().is_empty()\n            {",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "kept_attempt_says_when_files_out_of_scope_could_not_be_put_back"
+    ]
+  },
+  {
+    "break": "a Work without a scope loses files",
+    "file": "crates/agents/src/attempt/keep.rs",
+    "old": "if scope_files.is_empty() {",
+    "new": "if scope_files.len() > 1000 {",
+    "run": "cargo test -p agents --lib attempt::",
+    "tests": [
+      "kept_attempt_with_no_scope_keeps_every_committed_file"
+    ]
+  },
+  {
+    "break": "the escalation does not name the limit",
+    "file": "crates/agents/src/implementer.rs",
+    "old": "Some(limit) => format!(\"{reason}. {}\", format_cut_off_note(limit, 0)),",
+    "new": "Some(_) => reason,",
+    "run": "cargo test -p agents --lib cut_off_reply",
+    "tests": [
+      "cut_off_reply_uses_up_the_requeries_and_counts_for_the_lifeguard"
+    ]
+  },
+  {
+    "break": "the escalation does not name the limit",
+    "file": "crates/agents/src/implementer.rs",
+    "old": "Some(limit) => format!(\"{reason}. {}\", format_cut_off_note(limit, 0)),",
+    "new": "Some(_) => reason,",
+    "run": "cargo test -p loopr --test unfinished_attempt cut_off",
+    "tests": [
+      "unfinished_attempt_whose_replies_were_cut_off_tells_the_limit"
+    ]
+  },
+  {
+    "break": "every escalation blames the limit",
+    "file": "crates/agents/src/implementer.rs",
+    "old": "                                None => reason,",
+    "new": "                                None => format!(\"{reason}. {}\", format_cut_off_note(0, 0)),",
+    "run": "cargo test -p agents --lib cut_off_reply",
+    "tests": [
+      "cut_off_reply_is_not_blamed_when_the_last_one_was_whole"
+    ]
+  },
+  {
+    "break": "bytes that are not UTF-8 are changed",
+    "file": "crates/agents/src/changes/patch.rs",
+    "old": "Err(e) => self.without_not_utf8(e.as_bytes()).await,",
+    "new": "Err(e) => Ok((String::from_utf8_lossy(e.as_bytes()).into_owned(), Vec::new())),",
+    "run": "cargo test -p agents --lib changes::",
+    "tests": [
+      "trace_files_patch_names_a_file_that_is_not_utf8"
+    ]
+  },
+  {
+    "break": "the timeline does not show files that are not UTF-8",
+    "file": "crates/loopr/src/logs/trace/events.rs",
+    "old": "names(&data[\"not_utf8\"])",
+    "new": "names(&data[\"not_utf\"])",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": [
+      "attempt_names_the_files_that_its_patch_lacks"
+    ]
+  }
+]
+```
