@@ -33,9 +33,10 @@ pub struct BreakResult {
     pub withdrawn: Option<String>,
     /// Whether this break turned the accept into `ChangeRequested`. A `Weak`
     /// one does not when it was withdrawn, or was green for the first time in
-    /// the last attempt.
+    /// the last attempt. `None` on a row from before the field: read it with
+    /// `Review::blocked`.
     #[serde(default)]
-    pub blocking: bool,
+    pub blocking: Option<bool>,
     /// Empty when nothing ran.
     #[serde(default)]
     pub checks: Vec<BreakCheck>,

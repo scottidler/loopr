@@ -14,6 +14,8 @@
 //! - `ask.rs` asks the reviewer for the breaks, runs them here, and asks once
 //!   more for what has no answer.
 //! - `rules.rs` does the same for the goals and non-goals of the Work.
+//! - `baseline.rs` brings the checkout to the commit of the Bundle, before the
+//!   checks.
 //! - `edit.rs` decides whether an edit may be applied, `source.rs` reads the
 //!   source for it.
 //! - `applied.rs` writes the edit and undoes it, also after a kill.
@@ -30,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::time::Instant;
-use tracing::{debug, info, instrument};
+use tracing::{debug, info, instrument, warn};
 
 use crate::changes::git::{git, output};
 use crate::check::{CheckOutcome, CheckRunner};
@@ -42,6 +44,7 @@ use applied::Applied;
 mod added;
 mod applied;
 mod ask;
+mod baseline;
 mod edit;
 mod naming;
 mod paths;
@@ -54,6 +57,7 @@ mod trace;
 pub use added::{NewTest, NewTests, new_tests};
 pub use applied::restore_leftover;
 pub use ask::{AskError, Asker, break_tests};
+pub use baseline::put_back;
 pub use round::{Earlier, Round, Ruling};
 pub use shown::{Sources, sources};
 
@@ -89,18 +93,23 @@ pub enum Unclear {
     NotNamed,
     /// A check could not run, or was stopped at the time limit of its lane.
     NoVerdict { command: String, detail: String },
+    /// A check rewrote or removed the edit, so what passed is not the broken code.
+    Undone { file: String },
     /// The time for all breaks of a review was used up, before or during this
     /// one.
     OutOfTime,
     /// More breaks than one review may run.
     TooMany,
+    /// An edit for a goal or non-goal left the checkout in a state that no later
+    /// run can count on.
+    Spoiled(String),
 }
 
 impl Unclear {
     /// Whether a better break could have given an answer. A limit is not the
     /// fault of the break.
     pub fn is_about_the_break(&self) -> bool {
-        !matches!(self, Self::OutOfTime | Self::TooMany)
+        !matches!(self, Self::OutOfTime | Self::TooMany | Self::Spoiled(_))
     }
 }
 
@@ -110,8 +119,13 @@ impl fmt::Display for Unclear {
             Self::Refused(why) => write!(f, "the edit was not applied: {why}"),
             Self::NotNamed => f.write_str("a check failed, but its output does not show the named test as failed"),
             Self::NoVerdict { command, detail } => write!(f, "`{command}` gave no verdict: {detail}"),
+            Self::Undone { file } => write!(
+                f,
+                "a check rewrote or removed the edit in `{file}` before the last check had ended"
+            ),
             Self::OutOfTime => f.write_str("the time limit for the breaks of one review was reached"),
             Self::TooMany => f.write_str("the limit on breaks of one review was reached"),
+            Self::Spoiled(why) => write!(f, "after an edit for a goal or non-goal, {why}"),
         }
     }
 }
@@ -155,6 +169,8 @@ pub enum BreaksError {
     /// The checks ran on the leftover of a killed review.
     #[error("{0} is left of an earlier review: restore_leftover has to run before the checks")]
     Leftover(PathBuf),
+    #[error("{store} is no leftover that can be restored: {why}")]
+    BadLeftover { store: PathBuf, why: String },
     #[error("io error: {0}")]
     Io(#[from] io::Error),
 }
@@ -171,13 +187,17 @@ pub struct Breaks<'a> {
     left: usize,
     time_left: Duration,
     slowest: Duration,
+    /// Why nothing can run any more.
+    spoiled: Option<String>,
 }
 
 type Tracked = BTreeMap<PathBuf, Option<OnDisk>>;
 
 impl<'a> Breaks<'a> {
-    /// Call it right after `commands` passed in `checkout`: that run is the
-    /// baseline.
+    /// Call it right after `commands` passed in `checkout`, which `put_back` had
+    /// brought to `commit` before: that run is the baseline. What the commands
+    /// themselves changed belongs to it, such as a lock file, because they do the
+    /// same in every run.
     #[instrument(level = "debug", skip_all, fields(checkout = %checkout.display(), commit), err)]
     pub async fn begin(
         checkout: &'a Path,
@@ -201,6 +221,7 @@ impl<'a> Breaks<'a> {
             left: limits.max,
             time_left: limits.timeout,
             slowest: Duration::ZERO,
+            spoiled: None,
         })
     }
 
@@ -211,10 +232,32 @@ impl<'a> Breaks<'a> {
         self.left > others && self.time_left > self.slowest.saturating_mul(runs)
     }
 
+    /// Whether the Bundle has a test that `named` can mean.
+    async fn has_test(&self, named: &str) -> io::Result<bool> {
+        added::has_test(self.checkout, &self.commit, named).await
+    }
+
+    /// `run` for an edit that must never block, so that an error stops the later
+    /// breaks and not the review.
+    async fn run_advisory(&mut self, brk: &Break) -> Trial {
+        match self.run(brk).await {
+            Ok(trial) => trial,
+            Err(e) => {
+                warn!(error = %e, "breaks: an edit for a goal or non-goal spoiled the checkout");
+                let why = e.to_string();
+                self.spoiled = Some(why.clone());
+                Trial::unclear(Unclear::Spoiled(why))
+            }
+        }
+    }
+
     /// Apply `brk`, run the checks, put the file back. Dropping the future
     /// puts it back too, after the checks were killed.
     #[instrument(level = "debug", skip_all, fields(test = %brk.test, file = %brk.file), err)]
     pub async fn run(&mut self, brk: &Break) -> Result<Trial, BreaksError> {
+        if let Some(why) = &self.spoiled {
+            return Ok(Trial::unclear(Unclear::Spoiled(why.clone())));
+        }
         let edit = match edit::check(self.checkout, &self.commit, brk).await? {
             Ok(edit) => edit,
             Err(why) => return Ok(Trial::unclear(Unclear::Refused(why))),
@@ -231,17 +274,21 @@ impl<'a> Breaks<'a> {
         let applied = Applied::write(&self.store, &self.commit, &brk.file, edit)?;
         let run = self.runner.run_untraced(self.checkout, self.commands);
         let checks = tokio::time::timeout(self.time_left, run).await;
+        let in_place = applied.is_in_place();
         let restored = applied.restore();
         let took = started.elapsed();
         self.time_left = self.time_left.saturating_sub(took);
         self.slowest = self.slowest.max(took);
-        let trial = match checks {
+        let mut trial = match checks {
             Ok(checks) => Trial {
                 outcome: judge(&brk.test, &checks, self.commands.len()),
                 checks,
             },
             Err(_) => Trial::unclear(Unclear::OutOfTime),
         };
+        if trial.outcome == Outcome::Weak && !in_place {
+            trial.outcome = Outcome::Unclear(Unclear::Undone { file: brk.file.clone() });
+        }
         // Before anything that can stop the step, so that every run has its line.
         trace::record(brk, &trial, took);
         restored.map_err(|source| BreaksError::NotRestored {

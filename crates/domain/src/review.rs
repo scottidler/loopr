@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use derive::Record;
 
 use crate::id::{BundleId, CheckRunId, ReviewId, now_millis};
-use crate::{BreakResult, CheckRun, ReviewIssue, RuleResult, Verdict};
+use crate::{BreakOutcome, BreakResult, CheckRun, ReviewIssue, RuleResult, Verdict};
 
 /// Per-criterion outcome for one acceptance criterion in a review round.
 ///
@@ -110,6 +110,22 @@ pub struct Review {
 }
 
 impl Review {
+    /// Whether `brk`, one of `breaks`, turned the accept into `ChangeRequested`.
+    /// `None` when an old row does not say it and the verdict leaves it open.
+    pub fn blocked(&self, brk: &BreakResult) -> Option<bool> {
+        let is_green = |brk: &BreakResult| brk.outcome == BreakOutcome::Weak && brk.withdrawn.is_none();
+        if brk.blocking.is_some() {
+            return brk.blocking;
+        }
+        if !is_green(brk) || !matches!(self.verdict, Verdict::ChangeRequested { .. }) {
+            return Some(false);
+        }
+        // Only a break whose test is gone has a reason, and it always blocks. The
+        // others did not in the last attempt, so of several one can be such.
+        let is_the_only_one = self.breaks.iter().filter(|other| is_green(other)).count() == 1;
+        (brk.reason.is_some() || is_the_only_one).then_some(true)
+    }
+
     /// The newest of the reviews of one Bundle.
     pub fn last_of(reviews: &[Review]) -> Option<&Review> {
         reviews.iter().max_by_key(|review| (review.round, review.created_at))

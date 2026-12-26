@@ -18,10 +18,10 @@ pub(super) struct Edit {
     pub(super) broken: String,
 }
 
+/// Whether a break may touch `file`, by its path and by what `commit` has there.
 /// The outer error says that nothing could be checked, the inner one what is
-/// wrong with the edit.
-pub(super) async fn check(checkout: &Path, commit: &str, brk: &Break) -> io::Result<Result<Edit, String>> {
-    let file = &brk.file;
+/// wrong.
+pub(super) async fn check_file(checkout: &Path, commit: &str, file: &str) -> io::Result<Result<(), String>> {
     if !is_plain(file) {
         return Ok(Err(format!("`{file}` is not a plain path inside the repo")));
     }
@@ -50,6 +50,15 @@ pub(super) async fn check(checkout: &Path, commit: &str, brk: &Break) -> io::Res
     }
     if !(entry.starts_with("100644 ") || entry.starts_with("100755 ")) {
         return Ok(Err(format!("`{file}` is not a regular file")));
+    }
+    Ok(Ok(()))
+}
+
+/// The two errors are those of `check_file`.
+pub(super) async fn check(checkout: &Path, commit: &str, brk: &Break) -> io::Result<Result<Edit, String>> {
+    let file = &brk.file;
+    if let Err(why) = check_file(checkout, commit, file).await? {
+        return Ok(Err(why));
     }
     // The checks can have replaced it since.
     let path = checkout.canonicalize()?.join(file);

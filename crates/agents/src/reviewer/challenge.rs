@@ -89,7 +89,7 @@ where
     }
     let mut breaks = breaks?;
     let mut round = Round::start(&tests, &earlier, &mut breaks).await?;
-    round.add_rules(&work.rules, &earlier, &mut breaks).await?;
+    round.add_rules(&work.rules, &earlier, &mut breaks).await;
     if round.is_empty() {
         return Ok(Challenged::unchallenged(accept(summary), Some(nothing)));
     }
@@ -109,9 +109,9 @@ where
         Ruling::StillWeak | Ruling::Lost => true,
     };
     for (result, ruling) in &mut ruled {
-        result.blocking = blocks(*ruling);
+        result.blocking = Some(blocks(*ruling));
     }
-    let weak: Vec<&(BreakResult, Ruling)> = ruled.iter().filter(|(result, _)| result.blocking).collect();
+    let weak: Vec<&(BreakResult, Ruling)> = ruled.iter().filter(|(r, _)| r.blocking == Some(true)).collect();
     info!(
         bundle_id = %bundle.id,
         work_id = %work.id,

@@ -13,7 +13,7 @@ fn weak(test: &str, old: &str, new: &str) -> BreakResult {
         outcome: BreakOutcome::Weak,
         reason: None,
         withdrawn: None,
-        blocking: false,
+        blocking: Some(false),
         checks: Vec::new(),
         output_tail: String::new(),
     }

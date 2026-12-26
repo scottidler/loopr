@@ -4,10 +4,13 @@
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
+use std::process::Stdio;
 
 use context::one_line;
 use tracing::{debug, instrument};
 
+use super::ask::{self, Match, Name};
+use super::naming;
 use super::paths::{is_code, is_test_file};
 use super::source::Language;
 use crate::changes::git::{git, output};
@@ -108,6 +111,56 @@ pub async fn new_tests(repo: &Path, base: &str, head: &str) -> io::Result<NewTes
         "breaks: new tests listed"
     );
     Ok(added)
+}
+
+/// Whether `commit` has a test that `named` can mean. A name in a test file that
+/// is not read here counts.
+#[instrument(level = "debug", skip(repo), fields(repo = %repo.display()), err)]
+pub(super) async fn has_test(repo: &Path, commit: &str, named: &str) -> io::Result<bool> {
+    let words = [naming::bare_name(named), naming::title(named)].map(str::trim);
+    if words.iter().any(|word| word.is_empty()) {
+        return Ok(false);
+    }
+    let found = git(repo)
+        .args(["grep", "-l", "-z", "-F", "-e", words[0], "-e", words[1], commit, "--"])
+        .stdin(Stdio::null())
+        .output()
+        .await?;
+    match found.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(false),
+        _ => return Err(io::Error::other(String::from_utf8_lossy(&found.stderr).into_owned())),
+    }
+    // `<commit>:<path>`
+    for blob in String::from_utf8_lossy(&found.stdout).split_terminator('\0') {
+        let path = blob.split_once(':').map_or(blob, |(_, path)| path);
+        let language = Language::of(path);
+        if !is_code(path) || (language == Language::Other && !is_test_file(path)) {
+            continue;
+        }
+        let tests = tests_of(repo, path, Some(blob)).await?;
+        if language == Language::Other || tests.unnamed > 0 {
+            return Ok(true);
+        }
+        let tests: Vec<NewTest> = tests
+            .tests
+            .iter()
+            .map(|test| NewTest {
+                file: path.to_string(),
+                name: test.full_name(language),
+            })
+            .collect();
+        let labels: Vec<String> = tests.iter().map(NewTest::label).collect();
+        let names = tests.iter().zip(&labels).map(|(test, label)| Name {
+            label,
+            test: &test.name,
+            open: true,
+        });
+        if ask::find(&names.collect::<Vec<_>>(), named) != Match::None {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 async fn tests_of(repo: &Path, path: &str, blob: Option<&str>) -> io::Result<Found> {

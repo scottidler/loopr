@@ -17,7 +17,7 @@ pub(super) fn render(s: &mut String, review: &Review) {
     let _ = writeln!(s, "**Verdict:** {verdict}, round {}", review.round);
     let _ = writeln!(s, "**Summary:** {}", inline(&review.summary));
     s.push('\n');
-    breaks(s, &review.breaks);
+    breaks(s, review);
     rules(s, &review.rules);
     if !review.breaks_notes.is_empty() {
         s.push_str("## What the breaks leave open\n");
@@ -28,18 +28,21 @@ pub(super) fn render(s: &mut String, review: &Review) {
     }
 }
 
-fn breaks(s: &mut String, breaks: &[BreakResult]) {
-    if breaks.is_empty() {
+fn breaks(s: &mut String, review: &Review) {
+    if review.breaks.is_empty() {
         return;
     }
-    let blocked: Vec<&BreakResult> = breaks.iter().filter(|brk| brk.blocking).collect();
+    let that = |blocked: Option<bool>| -> Vec<&BreakResult> {
+        let breaks = review.breaks.iter();
+        breaks.filter(|brk| review.blocked(brk) == blocked).collect()
+    };
+    let (blocked, did_not, not_known) = (that(Some(true)), that(Some(false)), that(None));
     s.push_str("## Breaks of the new tests\n");
-    let _ = writeln!(
-        s,
-        "{} blocked the accept, {} did not.\n",
-        blocked.len(),
-        breaks.len() - blocked.len()
-    );
+    let _ = write!(s, "{} blocked the accept, {} did not", blocked.len(), did_not.len());
+    if !not_known.is_empty() {
+        let _ = write!(s, ", and of {} it is not known", not_known.len());
+    }
+    s.push_str(".\n\n");
     s.push_str("### Blocked\n");
     if blocked.is_empty() {
         s.push_str("Nothing.\n");
@@ -49,12 +52,16 @@ fn breaks(s: &mut String, breaks: &[BreakResult]) {
     }
     s.push('\n');
 
-    let others = |outcome| {
-        breaks
-            .iter()
-            .filter(move |brk| !brk.blocking && brk.outcome == outcome)
-            .peekable()
-    };
+    if !not_known.is_empty() {
+        s.push_str("### Not known whether it blocked\n");
+        s.push_str("This review is from before loopr stored it. At least one of the weak tests did.\n");
+        for brk in not_known {
+            weak(s, brk);
+        }
+        s.push('\n');
+    }
+
+    let others = |outcome| did_not.iter().filter(move |brk| brk.outcome == outcome).peekable();
     let mut green = others(BreakOutcome::Weak);
     if green.peek().is_some() {
         s.push_str("### Did not block: weak\n");
@@ -112,11 +119,12 @@ fn rules(s: &mut String, rules: &[RuleResult]) {
     s.push_str("## Goals and non-goals of the plan (never block)\n");
     for result in rules {
         let rule = &result.rule;
+        let is_shown = result.proof.as_ref().is_some_and(|p| p.outcome == BreakOutcome::Caught);
         let status = match result.status {
-            Some(RuleStatus::Tested) => "tested",
+            Some(RuleStatus::Tested) if is_shown => "tested",
             Some(RuleStatus::Untested) => "UNTESTED",
             Some(RuleStatus::NotTestable) => "not testable",
-            None => "no answer",
+            Some(RuleStatus::Tested) | None => "not known",
         };
         let _ = writeln!(
             s,
@@ -128,7 +136,12 @@ fn rules(s: &mut String, rules: &[RuleResult]) {
         if !result.why.is_empty() {
             let _ = writeln!(s, "  {}", inline(&result.why));
         }
-        let Some(proof) = &result.proof else { continue };
+        let Some(proof) = &result.proof else {
+            if result.status == Some(RuleStatus::Tested) {
+                s.push_str("  The reviewer calls it tested, and no edit has shown it.\n");
+            }
+            continue;
+        };
         match proof.outcome {
             BreakOutcome::Caught => {
                 let _ = writeln!(s, "  {} fails when the rule is violated.", code(&proof.test));

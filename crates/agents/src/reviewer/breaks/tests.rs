@@ -372,6 +372,21 @@ async fn every_file_has_its_old_bytes_and_mode_after_every_outcome() {
     }
 }
 
+/// The first check puts the source back, and the second runs the tests on it.
+#[tokio::test]
+async fn a_run_whose_edit_was_undone_by_a_check_is_never_weak() {
+    let mut repo = Repo::new();
+    let router = Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap());
+    let real = ProductionCheckRunner::new(router, None);
+    repo.commands = vec!["git checkout -q -- src/walk.rs".to_string(), "true".to_string()];
+    let trial = repo.run(&real, &a_break()).await.unwrap();
+    let Outcome::Unclear(why) = trial.outcome else {
+        panic!("{trial:?}")
+    };
+    assert!(why.is_about_the_break());
+    assert!(why.to_string().contains("`src/walk.rs`"), "{why}");
+}
+
 /// A formatter among the checks, or a test that cleans up.
 #[tokio::test]
 async fn the_old_bytes_come_back_when_a_check_rewrote_or_deleted_the_file() {
@@ -380,7 +395,11 @@ async fn the_old_bytes_come_back_when_a_check_rewrote_or_deleted_the_file() {
         std::fs::write(checkout.join("src/walk.rs"), "formatted").unwrap();
         vec![check(0, GREEN)]
     });
-    repo.run(&rewrites, &a_break()).await.unwrap();
+    let trial = repo.run(&rewrites, &a_break()).await.unwrap();
+    assert!(
+        matches!(trial.outcome, Outcome::Unclear(Unclear::Undone { .. })),
+        "{trial:?}"
+    );
     assert_eq!(repo.walk(), WALK);
     let deletes = runner(|checkout| {
         std::fs::remove_file(checkout.join("src/walk.rs")).unwrap();
@@ -468,7 +487,9 @@ async fn the_leftover_of_a_killed_run_is_restored() {
     repo.killed_with(&a_break()).await;
     assert_eq!(repo.walk(), broken_walk());
     // As if it was killed while it wrote the file.
-    repo.write("src/.walk.rs.loopr-break", "half");
+    let stored = std::fs::read(store(repo.path()).await.unwrap()).unwrap();
+    let stored: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+    repo.write(&format!("src/{}", stored["temporary"].as_str().unwrap()), "half");
     let broken_at = std::fs::metadata(&path).unwrap().modified().unwrap();
 
     let green = runner(|_| vec![check(0, GREEN)]);
@@ -488,6 +509,55 @@ async fn the_leftover_of_a_killed_run_is_restored() {
     );
     assert_eq!(restore_leftover(repo.path()).await.unwrap(), None);
     assert!(repo.begin(&green, LIMITS).await.is_ok());
+}
+
+/// A file of the author that has the name which loopr would take first.
+#[tokio::test]
+async fn a_file_that_was_there_before_is_neither_overwritten_nor_removed() {
+    let mine = "src/.walk.rs.loopr-break";
+    let repo = Repo::new();
+    repo.write(mine, "mine");
+    let read = || std::fs::read_to_string(repo.path().join(mine)).ok();
+    repo.run(&runner(|_| vec![check(0, GREEN)]), &a_break()).await.unwrap();
+    assert_eq!(read().as_deref(), Some("mine"), "after a run");
+    repo.killed_with(&a_break()).await;
+    restore_leftover(repo.path()).await.unwrap();
+    assert_eq!(read().as_deref(), Some("mine"), "after a kill");
+}
+
+/// A check can reach the git directory, where the original bytes wait.
+#[tokio::test]
+async fn a_leftover_that_names_no_tracked_file_of_the_repo_is_refused() {
+    let mut repo = Repo::new();
+    let outside = TempDir::new().unwrap();
+    let outside = outside.path().canonicalize().unwrap().join("mine.rs");
+    symlink("walk.rs", repo.path().join("src/link.rs")).unwrap();
+    repo.commit();
+    repo.write("src/untracked.rs", "mine");
+    let store = store(repo.path()).await.unwrap();
+    let files = [
+        outside.to_str().unwrap(),
+        "../mine.rs",
+        "src/untracked.rs",
+        "src/link.rs",
+        ".git/config",
+    ];
+    for file in files {
+        let path = repo.path().join(file);
+        std::fs::write(&outside, "mine").unwrap();
+        repo.killed_with(&a_break()).await;
+        let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+        stored["file"] = file.into();
+        std::fs::write(&store, stored.to_string()).unwrap();
+        let before = std::fs::read(&path).ok();
+        let restored = restore_leftover(repo.path()).await;
+        assert_eq!(std::fs::read(&path).ok(), before, "{file} was written");
+        let error = restored.expect_err(file).to_string();
+        assert!(error.contains(file), "{error}");
+        assert!(store.exists(), "the bytes of the real file are kept");
+        std::fs::remove_file(&store).unwrap();
+        repo.write("src/walk.rs", WALK);
+    }
 }
 
 #[tokio::test]

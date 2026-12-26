@@ -28,7 +28,7 @@ fn known(number: usize, status: RuleStatus, outcome: Option<BreakOutcome>) -> Ru
         outcome,
         reason: None,
         withdrawn: None,
-        blocking: false,
+        blocking: Some(false),
         checks: Vec::new(),
         output_tail: String::new(),
     });
@@ -59,7 +59,7 @@ async fn started(
     let repo = Repo::new();
     let runner = runner(answer);
     let mut breaks = repo.begin(&runner, limits).await.unwrap();
-    let entries = start(&rules, earlier, open_tests, &mut breaks).await.unwrap();
+    let entries = start(&rules, earlier, open_tests, &mut breaks).await;
     let open = entries.iter().map(|entry| entry.open.is_some()).collect();
     let results = entries.into_iter().map(RuleEntry::into_result).collect();
     (results, open, runner.runs.load(Ordering::SeqCst))

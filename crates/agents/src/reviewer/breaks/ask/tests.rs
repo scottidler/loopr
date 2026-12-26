@@ -162,7 +162,7 @@ async fn ask_with_rules(
     let mut asker = Asker::new(&model, config, request);
     let earlier = Earlier::default();
     let mut round = Round::start(tests, &earlier, &mut breaks).await.unwrap();
-    round.add_rules(rules, &earlier, &mut breaks).await.unwrap();
+    round.add_rules(rules, &earlier, &mut breaks).await;
     let results = break_tests(&mut asker, &mut breaks, &mut round).await;
     let rules = round.take_rules();
     let results = results.map(|()| round.finish().into_iter().map(|(result, _)| result).collect());
@@ -209,7 +209,7 @@ async fn every_test_with_an_answer_is_settled_in_one_call() {
         outcome: CAUGHT,
         reason: None,
         withdrawn: None,
-        blocking: false,
+        blocking: Some(false),
         checks: vec![BreakCheck {
             command: "cargo test".to_string(),
             exit_code: Some(101),
@@ -505,7 +505,11 @@ async fn a_tested_rule_without_a_test_or_an_edit_proves_nothing() {
     let asked = ask_with_rules(model, &new_tests(&[]), &plan_rules(&[13, 14]), &config(3), LIMITS).await;
     assert_eq!(asked.runs, 0);
     assert_eq!(asked.asked[1].matches("named no edit or no test").count(), 2);
-    assert_eq!(found(&asked.rules), [(13, TESTED, None), (14, TESTED, None)]);
+    assert_eq!(found(&asked.rules), [(13, None, None), (14, None, None)]);
+    for rule in &asked.rules {
+        assert!(rule.why.contains("named no edit or no test"), "{}", rule.why);
+        assert!(rule.why.contains("it reads the number"), "{}", rule.why);
+    }
 }
 
 #[tokio::test]
@@ -534,27 +538,28 @@ async fn the_tests_get_the_limit_before_the_rules() {
         "{ 1 }",
         "the second edit for the test ran"
     );
-    assert_eq!(found(&asked.rules), [(13, TESTED, Some(UNCLEAR))]);
+    assert_eq!(found(&asked.rules), [(13, None, Some(UNCLEAR))]);
     let reason = asked.rules[0].proof.as_ref().unwrap().reason.as_deref();
     assert_eq!(reason, Some("the limit on breaks of one review was reached"));
 }
 
+/// What can be read beside it counts.
 #[tokio::test]
-async fn a_status_that_does_not_exist_is_an_unusable_reply() {
-    let wrong = both(&[], &[json!({"rule": "13", "status": "maybe"})]);
-    let right = both(
-        &[],
-        &[json!({"rule": "13", "status": "not_testable", "why": "it is about a doc"})],
+async fn a_rule_that_cannot_be_read_is_asked_for_once_more() {
+    let not_testable = |rule: &str| json!({"rule": rule, "status": "not_testable", "why": "it is about a doc"});
+    let wrong = both(
+        &[entry("a_holds")],
+        &[json!({"rule": "13", "status": "maybe"}), not_testable("14")],
     );
-    let model = Model::new([wrong, right]);
-    let asked = ask_with_rules(model, &new_tests(&[]), &plan_rules(&[13]), &config(3), LIMITS).await;
-    assert!(asked.asked[1].contains("unknown variant `maybe`"), "{}", asked.asked[1]);
-    assert!(
-        asked.asked[1].contains("Submit `rules` in the same way"),
-        "{}",
-        asked.asked[1]
-    );
-    assert_eq!(found(&asked.rules), [(13, Some(RuleStatus::NotTestable), None)]);
+    let model = Model::new([wrong, both(&[], &[not_testable("13")])]);
+    let rules = plan_rules(&[13, 14]);
+    let asked = ask_with_rules(model, &new_tests(&["a_holds"]), &rules, &config(0), LIMITS).await;
+    assert_eq!(asked.outcomes(), [("a_holds", CAUGHT, None)]);
+    let again = asked.asked[1].strip_prefix(&asked.asked[0]).unwrap();
+    assert!(again.contains("unknown variant `maybe`"), "{again}");
+    assert!(!again.contains("[14]"), "{again}");
+    let status = Some(RuleStatus::NotTestable);
+    assert_eq!(found(&asked.rules), [(13, status, None), (14, status, None)]);
     assert_eq!(asked.rules[0].why, "it is about a doc");
 }
 
@@ -578,4 +583,34 @@ fn without_rules_the_schema_is_the_measured_one() {
     let with_rules = schema(false, false, true).input_schema;
     assert_eq!(with_rules["required"], json!(["breaks", "rules"]));
     assert_eq!(with_rules["properties"]["breaks"], measured["properties"]["breaks"]);
+}
+
+fn no_key() -> Result<Value, LlmError> {
+    Err(LlmError::Fatal {
+        reason: FatalReason::Auth("no key".to_string()),
+    })
+}
+
+#[tokio::test]
+async fn a_failed_second_request_does_not_lose_a_weak_result() {
+    let tests = new_tests(&["b_holds", "c_holds"]);
+    let asked = ask(&tests, [list([entry("b_holds"), entry("c_holds")]), no_key()]).await;
+    assert_eq!(
+        asked.outcomes(),
+        [("b_holds", WEAK, None), ("c_holds", UNCLEAR, NOT_NAMED)]
+    );
+    // Without one, nothing is known that an accept could stand on.
+    let asked = ask(&tests, [list([entry("c_holds")]), no_key()]).await;
+    assert!(matches!(asked.results, Err(AskError::Llm(_))));
+}
+
+#[tokio::test]
+async fn a_failed_request_that_is_only_about_rules_fails_nothing() {
+    let rules = plan_rules(&[13]);
+    for replies in [vec![no_key()], vec![both(&[], &[]), no_key()]] {
+        let asked = ask_with_rules(Model::new(replies), &new_tests(&[]), &rules, &config(3), LIMITS).await;
+        assert!(asked.results.unwrap().is_empty());
+        assert_eq!(found(&asked.rules), [(13, None, None)]);
+        assert!(!asked.rules[0].why.is_empty());
+    }
 }

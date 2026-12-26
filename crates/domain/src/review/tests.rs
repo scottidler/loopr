@@ -133,7 +133,7 @@ fn breaks_survive_a_round_trip() {
         outcome: BreakOutcome::Weak,
         reason: None,
         withdrawn: Some("the loop above it skips them too".to_string()),
-        blocking: false,
+        blocking: Some(false),
         checks: vec![BreakCheck {
             command: "cargo test".to_string(),
             exit_code: Some(0),
@@ -175,7 +175,33 @@ fn a_break_from_before_the_withdrawal_loads() {
 fn a_break_from_before_it_could_say_that_it_blocked_loads() {
     let row = r#"{"test":"skips","behaviour":"b","file":"f","old":"o","new":"n","outcome":"weak","withdrawn":null}"#;
     let brk: BreakResult = serde_json::from_str(row).unwrap();
-    assert!(!brk.blocking);
+    assert_eq!(brk.blocking, None);
+
+    let of = |verdict: Verdict, breaks: &[BreakResult]| {
+        let mut review = sample();
+        (review.verdict, review.breaks) = (verdict, breaks.to_vec());
+        let blocked = review.breaks.iter().map(|brk| review.blocked(brk));
+        blocked.collect::<Vec<_>>()
+    };
+    let refused = || Verdict::ChangeRequested {
+        summary: String::new(),
+        reasons: Vec::new(),
+    };
+    let accepted = Verdict::Accept {
+        summary: String::new(),
+        evidence: Vec::new(),
+    };
+    let mut withdrawn = brk.clone();
+    withdrawn.withdrawn = Some("dead code".to_string());
+    let mut gone = brk.clone();
+    gone.reason = Some("the test is gone".to_string());
+    let mut said = brk.clone();
+    said.blocking = Some(false);
+    let (yes, no) = (Some(true), Some(false));
+    assert_eq!(of(refused(), &[brk.clone(), withdrawn.clone()]), [yes, no]);
+    assert_eq!(of(accepted, &[brk.clone(), withdrawn]), [no, no]);
+    assert_eq!(of(refused(), &[brk.clone(), gone, brk]), [None, yes, None]);
+    assert_eq!(of(refused(), &[said]), [no], "what the row says counts");
 }
 
 #[test]

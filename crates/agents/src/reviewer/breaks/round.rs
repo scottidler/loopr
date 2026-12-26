@@ -60,6 +60,8 @@ impl Earlier {
 pub(super) struct Lost {
     pub(super) label: String,
     was: BreakResult,
+    /// What came of an entry that should take over.
+    pub(super) open: Option<String>,
 }
 
 impl Lost {
@@ -90,6 +92,10 @@ pub struct Round<'a> {
     pub(super) unlisted: &'a [String],
     pub(super) rules: Vec<RuleEntry<'a>>,
     answered: &'a BTreeSet<Edit>,
+    /// The entries that the last request offers for withdrawal, and those that
+    /// any request offered.
+    on_offer: Vec<usize>,
+    offered: BTreeSet<usize>,
 }
 
 impl<'a> Round<'a> {
@@ -107,6 +113,8 @@ impl<'a> Round<'a> {
             unlisted: &tests.unlisted,
             rules: Vec::new(),
             answered: &earlier.answered,
+            on_offer: Vec::new(),
+            offered: BTreeSet::new(),
         };
         let mut stored: Vec<Vec<&BreakResult>> = vec![Vec::new(); tests.tests.len()];
         let mut unlisted = Vec::new();
@@ -120,6 +128,7 @@ impl<'a> Round<'a> {
                     round.lost.push(Lost {
                         label: label(brk),
                         was: brk.clone(),
+                        open: None,
                     });
                 }
                 None => {}
@@ -168,16 +177,10 @@ impl<'a> Round<'a> {
 
     /// The goals and non-goals of the Work, after `start`: a test can block, and
     /// a rule never does, so the tests get the limits first.
-    pub async fn add_rules(
-        &mut self,
-        plan_rules: &'a [PlanRule],
-        earlier: &Earlier,
-        breaks: &mut Breaks<'_>,
-    ) -> Result<(), BreaksError> {
+    pub async fn add_rules(&mut self, plan_rules: &'a [PlanRule], earlier: &Earlier, breaks: &mut Breaks<'_>) {
         // Each unlisted file has at least one test.
         let open_tests = self.count_open_tests() + self.unlisted.len();
-        self.rules = rules::start(plan_rules, &earlier.rules, open_tests, breaks).await?;
-        Ok(())
+        self.rules = rules::start(plan_rules, &earlier.rules, open_tests, breaks).await;
     }
 
     /// Tests and lost behaviours that still need a break.
@@ -187,6 +190,12 @@ impl<'a> Round<'a> {
 
     pub(super) fn has_open_rules(&self) -> bool {
         self.rules.iter().any(|rule| rule.open.is_some())
+    }
+
+    /// A result that sends the Work back, or that the accept has to name.
+    pub(super) fn has_weak(&self) -> bool {
+        let mut results = self.entries.iter().filter_map(|entry| entry.result.as_ref());
+        !self.lost.is_empty() || results.any(|r| r.outcome == BreakOutcome::Weak && r.withdrawn.is_none())
     }
 
     /// Nothing to break, now or before.
@@ -220,12 +229,28 @@ impl<'a> Round<'a> {
         self.entries.iter().any(|entry| self.is_green(entry))
     }
 
+    /// Put every green break that no request offered yet on offer, and say
+    /// whether there is one. An edit that a renamed test repeats turns out green
+    /// only after the first request.
+    pub(super) fn offer(&mut self) -> bool {
+        self.on_offer = (0..self.entries.len())
+            .filter(|at| self.is_green(&self.entries[*at]) && !self.offered.contains(at))
+            .collect();
+        self.offered.extend(&self.on_offer);
+        !self.on_offer.is_empty()
+    }
+
+    pub(super) fn on_offer(&self) -> Vec<EarlierBreak> {
+        let entries = self.on_offer.iter().map(|at| &self.entries[*at]);
+        entries
+            .filter_map(|entry| Some(shown(&entry.label, entry.result.as_ref()?)))
+            .collect()
+    }
+
     /// Only a break that is still green after another attempt can be withdrawn,
     /// and only with a reason.
     pub(super) fn withdraw(&mut self, test: &str, reason: &str) {
-        let green: Vec<usize> = (0..self.entries.len())
-            .filter(|at| self.is_green(&self.entries[*at]))
-            .collect();
+        let green = &self.on_offer;
         let names: Vec<Name<'_>> = green.iter().map(|at| self.entries[*at].name(true)).collect();
         let reason = one_line(reason.trim());
         let found = match find(&names, test) {

@@ -13,7 +13,7 @@ use tracing::{debug, instrument, warn};
 
 use super::added::NewTest;
 use super::round::Round;
-use super::rules::{self, NamedRule};
+use super::rules::{self, Listed};
 use super::{Break, Breaks, BreaksError, Outcome, Trial, naming};
 use crate::check::CheckOutcome;
 use crate::config::ReviewerConfig;
@@ -69,7 +69,7 @@ struct Withdrawal {
 struct Reply {
     breaks: Vec<Named>,
     withdrawn: Vec<Withdrawal>,
-    rules: Vec<NamedRule>,
+    rules: Listed,
 }
 
 /// The measured schemas, for tests and for rules, in one. What the round has
@@ -111,12 +111,17 @@ fn schema(replaces: bool, withdrawn: bool, rules: bool) -> ToolSchema {
     }
 }
 
-fn read(mut input: Value) -> Result<Reply, String> {
+/// `needs_breaks`: a test is waiting for one, so that a reply without the list
+/// is of no use.
+fn read(mut input: Value, needs_breaks: bool) -> Result<Reply, String> {
+    let breaks = read_list(&mut input, "breaks").and_then(|list| list.ok_or("it has no `breaks`".to_string()));
     Ok(Reply {
-        breaks: read_list(&mut input, "breaks")?.ok_or("it has no `breaks`")?,
+        breaks: if needs_breaks { breaks? } else { breaks.unwrap_or_default() },
         withdrawn: read_list(&mut input, "withdrawn")?.unwrap_or_default(),
-        // A rule without an entry is asked for once more.
-        rules: read_list(&mut input, "rules")?.unwrap_or_default(),
+        rules: input
+            .get_mut("rules")
+            .map(|list| rules::read(list.take()))
+            .unwrap_or_default(),
     })
 }
 
@@ -155,7 +160,7 @@ impl<'a, L: LlmClient> Asker<'a, L> {
     }
 
     /// One readable reply to the request with `addition` at its end.
-    async fn ask(&mut self, tool: ToolSchema, addition: &str) -> Result<Reply, AskError> {
+    async fn ask(&mut self, tool: ToolSchema, addition: &str, needs_breaks: bool) -> Result<Reply, AskError> {
         let request = format!("{}{addition}", self.message);
         let mut message = request.clone();
         let mut calls = 0;
@@ -168,13 +173,13 @@ impl<'a, L: LlmClient> Asker<'a, L> {
             .await;
             calls += 1;
             let problem = match sent {
-                Ok((call, _)) => match read(call.input) {
+                Ok((call, _)) => match read(call.input, needs_breaks) {
                     Ok(reply) => {
                         debug!(
                             calls,
                             breaks = reply.breaks.len(),
                             withdrawn = reply.withdrawn.len(),
-                            rules = reply.rules.len(),
+                            rules = reply.rules.named.len(),
                             "breaks: list received"
                         );
                         return Ok(reply);
@@ -256,7 +261,7 @@ impl<'a> Entry<'a> {
             outcome: BreakOutcome::Unclear,
             reason: Some("the reviewer named no break".to_string()),
             withdrawn: None,
-            blocking: false,
+            blocking: Some(false),
             checks: Vec::new(),
             output_tail: String::new(),
         }
@@ -352,38 +357,71 @@ pub(super) fn unanswered(brk: &Break, trial: &Trial, why: &str) -> String {
 /// answer, for a lost behaviour that no test took over, and in the same way for a
 /// rule. The edits for the rules run last, or earlier when the open tests keep
 /// their room.
+///
+/// A break that turns out to be an old green one is offered for withdrawal in the
+/// next request, so there can be a third one for the breaks of the second.
+///
+/// A request that fails takes no weak result with it, and when no test waits for
+/// it, it fails nothing: a rule never blocks.
 #[instrument(level = "debug", skip_all, err)]
 pub async fn break_tests<L: LlmClient>(
     asker: &mut Asker<'_, L>,
     breaks: &mut Breaks<'_>,
     round: &mut Round<'_>,
 ) -> Result<(), AskError> {
-    let tool = schema(!round.lost.is_empty(), round.has_green(), round.has_open_rules());
-    let reply = asker.ask(tool, "").await?;
+    let needs_breaks = round.count_open_tests() > 0 || !round.unlisted.is_empty();
+    let tool = schema(!round.lost.is_empty(), round.offer(), round.has_open_rules());
+    let reply = match asker.ask(tool, "", needs_breaks).await {
+        Err(e) if !needs_breaks => {
+            give_up(round, &e);
+            return Ok(());
+        }
+        reply => reply?,
+    };
     for Withdrawal { test, reason } in reply.withdrawn {
         round.withdraw(&test, &reason);
     }
     take(reply.breaks, breaks, round, !round.unlisted.is_empty()).await?;
     rules::take(reply.rules, &mut round.rules);
     let open_tests = round.count_open_tests();
-    rules::prove(&mut round.rules, open_tests, breaks).await?;
+    rules::prove(&mut round.rules, open_tests, breaks).await;
 
-    if open_tests > 0 || round.has_open_rules() {
-        let tool = schema(!round.lost.is_empty(), false, round.has_open_rules());
-        match asker.ask(tool, &second_request(round)).await {
+    for only_offers in [false, true] {
+        let needs_breaks = !only_offers && round.count_open_tests() > 0;
+        let asks_rules = !only_offers && round.has_open_rules();
+        let offers = round.offer();
+        if !(needs_breaks || asks_rules || offers) {
+            break;
+        }
+        let tool = schema(needs_breaks && !round.lost.is_empty(), offers, asks_rules);
+        let request = next_request(round, needs_breaks, asks_rules);
+        match asker.ask(tool, &request, needs_breaks).await {
             Ok(again) => {
-                take(again.breaks, breaks, round, false).await?;
-                rules::take(again.rules, &mut round.rules);
+                for Withdrawal { test, reason } in again.withdrawn {
+                    round.withdraw(&test, &reason);
+                }
+                if needs_breaks {
+                    take(again.breaks, breaks, round, false).await?;
+                }
+                if asks_rules {
+                    rules::take(again.rules, &mut round.rules);
+                }
             }
             // The first list was usable, and an unclear break does not block.
-            Err(AskError::Unreadable { calls, problem }) => {
-                warn!(calls, problem = %problem, "breaks: no second list, what is unclear stays unclear");
+            Err(e) if matches!(e, AskError::Unreadable { .. }) || !needs_breaks || round.has_weak() => {
+                give_up(round, &e);
+                break;
             }
             Err(e) => return Err(e),
         }
     }
-    rules::prove(&mut round.rules, 0, breaks).await?;
+    rules::prove(&mut round.rules, 0, breaks).await;
     Ok(())
+}
+
+fn give_up(round: &mut Round<'_>, error: &AskError) {
+    warn!(error = %error, "breaks: no further list, what is open stays open");
+    rules::give_up(&mut round.rules, &error.to_string());
 }
 
 /// Run what the reviewer named for the open tests, the first entry for each.
@@ -408,6 +446,17 @@ async fn take(
             .map(|(e, asked)| e.name(*asked))
             .collect();
         let found = find(&names, &named.test);
+        if let (Match::None, Some(lost)) = (&found, replaced)
+            && !breaks.has_test(&named.test).await?
+        {
+            let test = one_line(named.test.trim());
+            warn!(
+                test,
+                "breaks: ignored an entry for a lost behaviour, its test does not exist"
+            );
+            round.lost[lost].open = Some(format!("There is no test `{test}` in this version."));
+            continue;
+        }
         let at = match found {
             Match::One(at) if asked[at] => at,
             // The behaviour of the lost test is one more break for this one.
@@ -440,9 +489,9 @@ async fn take(
     Ok(())
 }
 
-fn second_request(round: &Round<'_>) -> String {
+fn next_request(round: &Round<'_>, needs_breaks: bool, asks_rules: bool) -> String {
     let mut text = String::new();
-    if round.count_open_tests() > 0 {
+    if needs_breaks {
         text.push_str(
             "\n\n## Submit again, for these tests only\n\nThe harness ran your breaks. The tests below still \
              need one. Every other test is settled: an entry for it is ignored.\n",
@@ -450,22 +499,35 @@ fn second_request(round: &Round<'_>) -> String {
     } else {
         text.push_str("\n\n## Submit again\n\nEvery test is settled: submit an empty `breaks`.\n");
     }
-    for entry in &round.entries {
+    for entry in round.entries.iter().filter(|_| needs_breaks) {
         if let Some(open) = &entry.open {
             let _ = write!(text, "\ntest:\n{}{open}\n", dynamic_fence(&entry.label));
         }
     }
-    for lost in &round.lost {
-        let _ = write!(
-            text,
-            "\nold test:\n{}No entry with an edit has it in `replaces`.\n",
-            dynamic_fence(&lost.label)
+    for lost in round.lost.iter().filter(|_| needs_breaks) {
+        let open = lost.open.as_deref();
+        let open = open.unwrap_or("No entry with an edit has it in `replaces`.");
+        let _ = write!(text, "\nold test:\n{}{open}\n", dynamic_fence(&lost.label));
+    }
+    let offers = round.on_offer();
+    if !offers.is_empty() {
+        text.push_str(
+            "\n### Breaks that are still green\n\nThe author got the edit of each test below before, and had \
+             another try. All checks still pass with it. That usually means that the test is still weak, and you \
+             do nothing: the harness sends the change back. Withdraw a break only when no test could ever notice \
+             it, because the code that it removes changes nothing anyone can observe. It is no reason that the \
+             test does not reach this code. To withdraw one, add an entry to `withdrawn` with the line of its test \
+             and the reason.\n",
         );
     }
-    if round.has_open_rules() {
+    for offer in offers {
+        let (test, behaviour) = (dynamic_fence(&offer.test), dynamic_fence(&offer.behaviour));
+        let _ = write!(text, "\ntest:\n{test}behaviour:\n{behaviour}{}", offer.detail);
+    }
+    if asks_rules {
         text.push_str("\n### Rules\n\nThese rules still need an entry in `rules`. Every other rule is settled.\n");
     }
-    for rule in &round.rules {
+    for rule in round.rules.iter().filter(|_| asks_rules) {
         if let Some(open) = &rule.open {
             let _ = write!(text, "\nrule:\n{}{open}\n", dynamic_fence(&rule.line()));
         }

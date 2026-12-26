@@ -30,6 +30,8 @@ struct Suite {
     /// Says that a break is in place, and never returns.
     hangs_on_a_break: Option<Arc<Notify>>,
     writes: Option<&'static str>,
+    /// Every run does the same, as cargo with a lock file that is out of date.
+    writes_from_the_start: bool,
 }
 
 impl CheckRunner for Suite {
@@ -46,7 +48,7 @@ impl CheckRunner for Suite {
                 broken.notify_one();
                 std::future::pending::<()>().await;
             }
-            if let (Some(file), true) = (self.writes, run > 0) {
+            if let (Some(file), true) = (self.writes, run > 0 || self.writes_from_the_start) {
                 std::fs::write(checkout.join(file), "changed by a check\n").unwrap();
             }
             let mut output = String::new();
@@ -365,6 +367,46 @@ async fn a_bundle_of_tests_only_gets_the_code_of_the_done_works() {
     assert!(!message.contains("an entry for it is ignored"), "{message}");
 }
 
+/// `propose_bundle` leaves what is outside of the Work's files in the warm
+/// checkout, uncommitted. Nobody merges it, so no check may see it.
+#[tokio::test]
+async fn what_the_bundle_leaves_out_is_put_back_before_the_checks() {
+    let case = Case::new();
+    for file in ["changed.txt", "deleted.txt"] {
+        std::fs::write(case.repo().join(file), "of the bundle").unwrap();
+    }
+    let bundle = case.attempt(&[("b_holds", "strong")]);
+    // It would make `b_holds` too weak to notice anything.
+    std::fs::write(case.repo().join(TEST_FILE), "fn b_holds() { weak }").unwrap();
+    std::fs::write(case.repo().join("changed.txt"), "left out").unwrap();
+    std::fs::remove_file(case.repo().join("deleted.txt")).unwrap();
+    std::fs::write(case.repo().join("staged.txt"), "left out").unwrap();
+    git(case.repo(), &["add", "changed.txt", "staged.txt"]);
+
+    let reviewed = case.review(&bundle, [list([brk("b_holds")])]).await;
+    assert_eq!(reviewed.accepted(), "fine");
+    assert_eq!(case.breaks(), [named("b_holds", BreakOutcome::Caught)]);
+    assert_eq!(
+        git_capture(case.repo(), &["status", "--porcelain"]),
+        "?? staged.txt",
+        "a new file is no part of the commit, and it stays"
+    );
+}
+
+#[tokio::test]
+async fn what_the_checks_themselves_change_is_part_of_the_baseline() {
+    let mut case = Case::new();
+    let bundle = case.attempt(&[("b_holds", "strong")]);
+    case.suite = Arc::new(Suite {
+        writes: Some("README.md"),
+        writes_from_the_start: true,
+        ..Suite::default()
+    });
+    let reviewed = case.review(&bundle, [list([brk("b_holds")])]).await;
+    assert_eq!(reviewed.accepted(), "fine");
+    assert_eq!(case.breaks(), [named("b_holds", BreakOutcome::Caught)]);
+}
+
 // ---------- When nothing runs ----------
 
 #[tokio::test]
@@ -663,8 +705,12 @@ async fn a_renamed_test_answers_for_the_old_one_only_when_it_can_fail() {
     for (body, outcome) in [("strong", BreakOutcome::Caught), ("weak", BreakOutcome::Weak)] {
         let case = Case::with_a_weak_test().await;
         let second = case.attempt(&[("a_holds", "strong"), ("b_is_two", body)]);
-        let reply = list([replacing("b_is_two", "tests/abc.rs: b_holds")]);
-        let reviewed = case.review(&second, [reply]).await;
+        let mut lists = vec![list([replacing("b_is_two", "tests/abc.rs: b_holds")])];
+        if outcome == BreakOutcome::Weak {
+            // It is offered for withdrawal.
+            lists.push(list([]));
+        }
+        let reviewed = case.review(&second, lists).await;
         assert_eq!(
             case.breaks(),
             [named("a_holds", BreakOutcome::Caught), named("b_is_two", outcome)]
@@ -674,6 +720,71 @@ async fn a_renamed_test_answers_for_the_old_one_only_when_it_can_fail() {
             _ => assert!(reviewed.issues()[0].message.contains("`b_is_two`")),
         }
     }
+}
+
+/// The author knows that edit already, so the rules for a second green break
+/// hold: also in the last attempt it blocks, and it can be withdrawn.
+#[tokio::test]
+async fn a_renamed_weak_test_with_the_same_green_edit_can_be_withdrawn() {
+    let renamed = || replacing("b_is_two", "tests/abc.rs: b_holds");
+    let tests = [("a_holds", "strong"), ("b_is_two", "weak")];
+    // The entry comes in the first reply, or only in the second one.
+    for first in [vec![list([renamed()])], vec![list([]), list([renamed()])]] {
+        for reason in ["b is never called", ""] {
+            let mut case = Case::with_a_weak_test().await;
+            case.last_attempt = true;
+            let second = case.attempt(&tests);
+            let lists = first.iter().cloned().chain([withdrawing("b_is_two", reason)]);
+            let reviewed = case.review(&second, lists).await;
+            let (message, schema) = reviewed.asked.last().unwrap();
+            assert!(schema.contains("withdrawn"), "{schema}");
+            assert!(message.contains("still green"), "{message}");
+            if reason.is_empty() {
+                assert_eq!(reviewed.issues().len(), 1);
+            } else {
+                assert!(
+                    reviewed
+                        .accepted()
+                        .contains("`b_is_two` was withdrawn: b is never called")
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_test_that_does_not_exist_takes_over_no_behaviour() {
+    let mut misfit = replacing("no_such_test", "b_holds");
+    misfit["old"] = json!("no such text");
+    // The first would be unclear, and the second green for the first time.
+    let mut other = replacing("no_such_test", "b_holds");
+    other["new"] = json!("{ 8 }");
+    for entry in [misfit, other] {
+        let mut case = Case::with_a_weak_test().await;
+        case.last_attempt = true;
+        let second = case.attempt(&[("a_holds", "strong")]);
+        let lists = [list([entry.clone()]), list([entry])];
+        let reviewed = case.review(&second, lists).await;
+        let [issue] = reviewed.issues() else { panic!() };
+        assert!(issue.message.contains("`b_holds` is gone"), "{}", issue.message);
+        let again = &reviewed.asked[1].0;
+        assert!(again.contains("no test `no_such_test`"), "{again}");
+    }
+}
+
+/// One that is older than the Bundle, in a file that the Bundle does not touch.
+#[tokio::test]
+async fn an_older_test_can_take_over_a_behaviour() {
+    let mut case = Case::new();
+    std::fs::write(case.repo().join("tests/old.rs"), "#[test]\nfn b_old() {}\n").unwrap();
+    case.base = case.commit().head_commit.unwrap();
+    let first = case.attempt(&[("b_holds", "weak")]);
+    case.review(&first, [list([brk("b_holds")])]).await;
+    let second = case.attempt(&[]);
+    let mut misfit = replacing("b_old", "b_holds");
+    misfit["old"] = json!("no such text");
+    let reviewed = case.review(&second, [list([misfit.clone()]), list([misfit])]).await;
+    assert_eq!(reviewed.accepted(), "fine [accepted, 1 of 1 breaks unclear]");
 }
 
 /// The stored breaks of a repeated review keep the lost behaviour, and a test
@@ -696,12 +807,14 @@ async fn the_review_says_which_of_its_breaks_blocked() {
     let tests = [("a_holds", "strong"), ("b_holds", "weak")];
     let lists = || [list([brk("a_holds"), brk("b_holds")])];
     case.review(&case.attempt(&tests), lists()).await;
-    let blocking = |case: &Case| -> Vec<bool> { case.last_review().breaks.iter().map(|b| b.blocking).collect() };
-    assert_eq!(blocking(&case), [false, true]);
+    let blocking =
+        |case: &Case| -> Vec<Option<bool>> { case.last_review().breaks.iter().map(|b| b.blocking).collect() };
+    assert_eq!(blocking(&case), [Some(false), Some(true)]);
 
     case = Case::new();
     case.last_attempt = true;
     case.review(&case.attempt(&tests), lists()).await;
     assert_eq!(case.breaks()[1], named("b_holds", BreakOutcome::Weak));
-    assert_eq!(blocking(&case), [false, false], "a first green in the last attempt");
+    let none = [Some(false), Some(false)];
+    assert_eq!(blocking(&case), none, "a first green in the last attempt");
 }

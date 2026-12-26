@@ -15,7 +15,7 @@ fn brk(test: &str, outcome: BreakOutcome, blocking: bool) -> BreakResult {
         outcome,
         reason: None,
         withdrawn: None,
-        blocking,
+        blocking: Some(blocking),
         checks: Vec::new(),
         output_tail: String::new(),
     }
@@ -129,8 +129,10 @@ fn every_rule_shows_its_status_and_none_of_them_blocked() {
             Some(brk("two", BreakOutcome::Weak, false)),
         ),
         rule(3, Some(RuleStatus::NotTestable), "needs a network", None),
-        rule(4, None, "", None),
-        rule(5, Some(RuleStatus::Tested), "", Some(unclear)),
+        rule(4, None, "the reviewer gave no status", None),
+        rule(5, None, "", Some(unclear.clone())),
+        rule(6, Some(RuleStatus::Tested), "", Some(unclear)),
+        rule(7, Some(RuleStatus::Tested), "", None),
     ];
     let out = shown(&review);
     for line in [
@@ -138,8 +140,10 @@ fn every_rule_shows_its_status_and_none_of_them_blocked() {
         "`one` fails when the rule is violated.\n",
         "- UNTESTED: [2] (Goals) rule 2\n  `two` and all checks pass with this edit of `src/two.rs`:\n  ```\n",
         "- not testable: [3] (Goals) rule 3\n  needs a network\n",
-        "- no answer: [4] (Goals) rule 4\n",
-        "The edit for `slow` gave no answer: the time limit was reached\n",
+        "- not known: [4] (Goals) rule 4\n  the reviewer gave no status\n",
+        "- not known: [5] (Goals) rule 5\n  The edit for `slow` gave no answer: the time limit was reached\n",
+        "- not known: [6] (Goals) rule 6\n  The edit for `slow` gave no answer",
+        "- not known: [7] (Goals) rule 7\n  The reviewer calls it tested, and no edit has shown it.\n",
     ] {
         assert!(out.contains(line), "missing {line:?} in {out}");
     }
@@ -172,4 +176,47 @@ fn what_the_reviewer_wrote_opens_no_section_of_its_own() {
         "{out}"
     );
     assert!(out.contains("- \\# Merged\n"), "{out}");
+}
+
+/// As it was stored before a break could say whether it blocked.
+fn from_before_blocking(review: &Review) -> Review {
+    let mut row = serde_json::to_value(review).unwrap();
+    for brk in row["breaks"].as_array_mut().unwrap() {
+        brk.as_object_mut().unwrap().remove("blocking").unwrap();
+    }
+    serde_json::from_value(row).unwrap()
+}
+
+const LAST_ATTEMPT: &str = "Green for the first time in the last attempt";
+const NOT_KNOWN: &str = "Not known whether it blocked";
+
+#[test]
+fn an_old_weak_break_gets_only_the_explanation_that_its_verdict_settles() {
+    let weak = |test| brk(test, BreakOutcome::Weak, false);
+    let one = from_before_blocking(&review(vec![weak("one"), brk("fine", BreakOutcome::Caught, false)]));
+    let out = shown(&one);
+    assert!(
+        out.contains("1 blocked the accept, 1 did not.\n\n### Blocked\n- `one`"),
+        "{out}"
+    );
+    assert!(!out.contains(LAST_ATTEMPT) && !out.contains(NOT_KNOWN), "{out}");
+
+    let mut gone = weak("gone");
+    gone.reason = Some("the test is gone, and no other one protects the behaviour".to_string());
+    let several = shown(&from_before_blocking(&review(vec![weak("one"), gone, weak("two")])));
+    assert!(
+        several.contains("1 blocked the accept, 0 did not, and of 2 it is not known.\n\n### Blocked\n- `gone`"),
+        "{several}"
+    );
+    assert_eq!(several.matches(NOT_KNOWN).count(), 1, "{several}");
+    assert!(!several.contains(LAST_ATTEMPT), "{several}");
+
+    let mut accepted = review(vec![weak("one"), weak("two")]);
+    accepted.verdict = Verdict::Accept {
+        summary: String::new(),
+        evidence: Vec::new(),
+    };
+    let accepted = shown(&from_before_blocking(&accepted));
+    assert!(accepted.contains("0 blocked the accept, 2 did not.\n"), "{accepted}");
+    assert_eq!(accepted.matches(LAST_ATTEMPT).count(), 2, "{accepted}");
 }

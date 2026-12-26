@@ -21,7 +21,8 @@ pub struct PlanRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleStatus {
-    /// The reviewer names a test that protects it.
+    /// The named test failed when an edit violated the rule. What the reviewer
+    /// only says is no `Tested`.
     Tested,
     /// The program could violate it, and no test would notice.
     Untested,
@@ -34,11 +35,11 @@ pub enum RuleStatus {
 #[serde(deny_unknown_fields)]
 pub struct RuleResult {
     pub rule: PlanRule,
-    /// `None` when the reviewer gave no answer. `Untested` also when it named a
-    /// test and `proof` is `Weak`.
+    /// `None` when nothing is shown: `why` or `proof` says what is missing.
+    /// `Untested` also when the reviewer named a test and `proof` is `Weak`.
     #[serde(default)]
     pub status: Option<RuleStatus>,
-    /// The reviewer's reason.
+    /// The reviewer's reason, or why there is no status.
     #[serde(default)]
     pub why: String,
     /// The edit that violates the rule, which the named test has to notice.

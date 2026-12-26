@@ -9,8 +9,9 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use tracing::{error, instrument, warn};
+use uuid::Uuid;
 
-use super::edit::Edit;
+use super::edit::{Edit, check_file};
 use super::{BreaksError, same_head};
 use crate::changes::git::{git, output};
 
@@ -27,6 +28,8 @@ const STEP: Duration = Duration::from_secs(1);
 struct Stored {
     commit: String,
     file: String,
+    /// The name of the temporary file beside `file`.
+    temporary: String,
     mode: u32,
     original: String,
     broken: String,
@@ -42,8 +45,10 @@ pub(super) async fn store(checkout: &Path) -> io::Result<PathBuf> {
 pub(super) struct Applied {
     store: PathBuf,
     path: PathBuf,
+    temporary: PathBuf,
     permissions: Permissions,
     original: String,
+    broken: String,
     /// The time of the broken file.
     broken_at: SystemTime,
     done: bool,
@@ -62,6 +67,7 @@ impl Applied {
         let stored = Stored {
             commit: commit.to_string(),
             file: file.to_string(),
+            temporary: format!("{}{}", temporary_prefix(&path)?, Uuid::now_v7()),
             mode: permissions.mode(),
             original,
             broken,
@@ -69,19 +75,28 @@ impl Applied {
         save(store, &stored)?;
         let mut applied = Self {
             store: store.to_path_buf(),
+            temporary: path.with_file_name(&stored.temporary),
             path,
             permissions,
             original: stored.original,
+            broken: stored.broken,
             broken_at: SystemTime::UNIX_EPOCH,
             done: false,
         };
         applied.broken_at = replace(
             &applied.path,
-            &stored.broken,
+            &applied.temporary,
+            &applied.broken,
             &applied.permissions,
             SystemTime::UNIX_EPOCH,
         )?;
         Ok(applied)
+    }
+
+    /// Whether the file still has exactly the edit.
+    pub(super) fn is_in_place(&self) -> bool {
+        let is_file = std::fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file());
+        is_file && std::fs::read(&self.path).is_ok_and(|now| now == self.broken.as_bytes())
     }
 
     pub(super) fn restore(mut self) -> io::Result<()> {
@@ -92,7 +107,13 @@ impl Applied {
     /// this fails, the stored bytes stay for the next review.
     fn put_back(&mut self) -> io::Result<()> {
         self.done = true;
-        replace(&self.path, &self.original, &self.permissions, self.broken_at)?;
+        replace(
+            &self.path,
+            &self.temporary,
+            &self.original,
+            &self.permissions,
+            self.broken_at,
+        )?;
         std::fs::remove_file(&self.store)
     }
 }
@@ -109,7 +130,8 @@ impl Drop for Applied {
 }
 
 /// Undo the break that a killed review left in `checkout`, and say in which
-/// file. Has to run before the checks of a review.
+/// file. Has to run before the checks of a review. The checks can write where
+/// the leftover is, so what it names is checked like the file of a break.
 #[instrument(level = "debug", skip_all, fields(checkout = %checkout.display()), err)]
 pub async fn restore_leftover(checkout: &Path) -> Result<Option<String>, BreaksError> {
     let store = store(checkout).await?;
@@ -119,7 +141,16 @@ pub async fn restore_leftover(checkout: &Path) -> Result<Option<String>, BreaksE
         Err(e) => return Err(e.into()),
     };
     let stored: Stored = serde_json::from_slice(&raw).map_err(io::Error::other)?;
+    if let Err(why) = check_stored(checkout, &stored).await? {
+        return Err(BreaksError::BadLeftover { store, why });
+    }
     let path = checkout.canonicalize()?.join(&stored.file);
+    let temporary = path.with_file_name(&stored.temporary);
+    // Half written when the kill came while the file was replaced.
+    match std::fs::remove_file(&temporary) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
     let now = std::fs::read(&path).ok();
     let is_broken = now.as_deref() == Some(stored.broken.as_bytes());
     if now.as_deref() != Some(stored.original.as_bytes()) {
@@ -136,17 +167,41 @@ pub async fn restore_leftover(checkout: &Path) -> Result<Option<String>, BreaksE
             }
         }
         let permissions = Permissions::from_mode(stored.mode);
-        replace(&path, &stored.original, &permissions, SystemTime::UNIX_EPOCH).map_err(|source| {
-            BreaksError::NotRestored {
-                file: stored.file.clone(),
-                source,
-            }
+        let restored = replace(
+            &path,
+            &temporary,
+            &stored.original,
+            &permissions,
+            SystemTime::UNIX_EPOCH,
+        );
+        restored.map_err(|source| BreaksError::NotRestored {
+            file: stored.file.clone(),
+            source,
         })?;
     }
-    let _ = std::fs::remove_file(temporary(&path)?);
     std::fs::remove_file(&store)?;
     warn!(file = %stored.file, "breaks: restored the file that a killed review left broken");
     Ok(Some(stored.file))
+}
+
+async fn check_stored(checkout: &Path, stored: &Stored) -> io::Result<Result<(), String>> {
+    let Stored {
+        commit,
+        file,
+        temporary,
+        ..
+    } = stored;
+    if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Ok(Err(format!("`{commit}` is not a commit")));
+    }
+    if let Err(why) = check_file(checkout, commit, file).await? {
+        return Ok(Err(why));
+    }
+    let own = temporary.strip_prefix(&temporary_prefix(Path::new(file))?);
+    if !own.is_some_and(|id| Uuid::parse_str(id).is_ok()) {
+        return Ok(Err(format!("`{temporary}` is not the temporary file of `{file}`")));
+    }
+    Ok(Ok(()))
 }
 
 /// On disk before the break is, or a power loss could keep only the break.
@@ -158,17 +213,25 @@ fn save(store: &Path, stored: &Stored) -> io::Result<()> {
     std::fs::rename(&tmp, store)
 }
 
-fn temporary(path: &Path) -> io::Result<PathBuf> {
+/// The id behind it makes the name one that nobody else has.
+fn temporary_prefix(path: &Path) -> io::Result<String> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::other("the path has no file name"))?;
-    Ok(path.with_file_name(format!(".{}.loopr-break", name.to_string_lossy())))
+    Ok(format!(".{}.loopr-break-", name.to_string_lossy()))
 }
 
 /// Swap the content of `path` in one step and return its new time: at least
 /// `STEP` after `floor` and after the time it had. Never writes through a
-/// symlink that took the place of the file or of a folder above it.
-fn replace(path: &Path, content: &str, permissions: &Permissions, floor: SystemTime) -> io::Result<SystemTime> {
+/// symlink that took the place of the file or of a folder above it, and never
+/// to a `temporary` that is there already.
+fn replace(
+    path: &Path,
+    temporary: &Path,
+    content: &str,
+    permissions: &Permissions,
+    floor: SystemTime,
+) -> io::Result<SystemTime> {
     let folder = path
         .parent()
         .ok_or_else(|| io::Error::other("the path has no folder"))?;
@@ -184,16 +247,14 @@ fn replace(path: &Path, content: &str, permissions: &Permissions, floor: SystemT
         Err(e) => return Err(e),
     };
     let time = SystemTime::now().max(had.max(floor) + STEP);
-    let tmp = temporary(path)?;
-    let _ = std::fs::remove_file(&tmp);
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(temporary)?;
     let written = file
         .write_all(content.as_bytes())
         .and_then(|()| file.set_permissions(permissions.clone()))
         .and_then(|()| file.set_modified(time))
-        .and_then(|()| std::fs::rename(&tmp, path));
+        .and_then(|()| std::fs::rename(temporary, path));
     if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(temporary);
     }
     written.map(|()| time)
 }

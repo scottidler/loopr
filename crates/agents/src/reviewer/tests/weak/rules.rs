@@ -141,3 +141,64 @@ async fn a_work_without_rules_is_asked_as_before() {
     assert!(!schema.contains("rules"), "{schema}");
     assert!(case.last_review().rules.is_empty());
 }
+
+/// Also when the rules are the only reason for the call.
+#[tokio::test]
+async fn rules_that_cannot_be_read_block_nothing() {
+    for rules in [
+        json!("["),
+        json!(7),
+        json!([{ "rule": "[20]", "status": "maybe" }]),
+        json!([3]),
+    ] {
+        for has_tests in [true, false] {
+            let mut case = with_rules(Case::new(), &[20]);
+            let bundle = case.attempt(&[("a_holds", "strong")]);
+            let mut first = list([brk("a_holds")]);
+            if !has_tests {
+                case.base = bundle.head_commit.clone().unwrap();
+                first = json!({});
+            }
+            first["rules"] = rules.clone();
+            let again = json!({ "breaks": [], "rules": rules });
+            let bundle = if has_tests { bundle } else { case.commit() };
+            let reviewed = case.review(&bundle, [first, again]).await;
+            assert_eq!(reviewed.accepted(), "fine", "{rules}");
+            assert_eq!(reviewed.asked.len(), 2);
+            assert!(
+                reviewed.asked[1].0.contains("could not be read"),
+                "{}",
+                reviewed.asked[1].0
+            );
+            let review = case.last_review();
+            assert_eq!(statuses(&review), [(20, None)]);
+            assert!(
+                review.rules[0].why.contains("could not be read"),
+                "{}",
+                review.rules[0].why
+            );
+            assert_eq!(review.breaks.len(), usize::from(has_tests));
+        }
+    }
+}
+
+/// `spoils` is a file of the repo that every run after the first one changes.
+#[tokio::test]
+async fn an_edit_for_a_rule_that_spoils_the_checkout_blocks_nothing() {
+    let mut case = with_rules(Case::new(), &[20, 21]);
+    case.base = case.attempt(&[("a_holds", "strong")]).head_commit.unwrap();
+    let bundle = case.commit();
+    case.suite = Arc::new(Suite {
+        writes: Some("README.md"),
+        ..Suite::default()
+    });
+    let reply = both([], [tested(20, "a_holds"), tested(21, "a_holds")]);
+    let reviewed = case.review(&bundle, [reply]).await;
+    assert_eq!(reviewed.accepted(), "fine");
+    let review = case.last_review();
+    assert_eq!(statuses(&review), [(20, None), (21, None)]);
+    for rule in &review.rules {
+        let reason = rule.proof.as_ref().unwrap().reason.as_deref().unwrap();
+        assert!(reason.contains("README.md"), "{reason}");
+    }
+}

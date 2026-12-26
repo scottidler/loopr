@@ -238,6 +238,9 @@ where
     let has_checks = !deps.config.check_commands.is_empty();
     if has_checks {
         breaks::restore_leftover(&deps.checkout_path).await?;
+        if let Some(head) = &bundle.head_commit {
+            breaks::put_back(&deps.checkout_path, head).await?;
+        }
     }
 
     // Phase 10: executed checks run BEFORE the LLM turn. A spawn-level failure
