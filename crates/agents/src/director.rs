@@ -54,7 +54,7 @@ use llm::{LlmClient, Message, StageRun};
 use store::StoreError;
 
 use crate::config::DirectorConfig;
-use crate::lifeguard::{Decision, Lifeguard};
+use crate::lifeguard::{Decision, ParseFailures};
 use crate::parse::{
     DropReport, Parsed, bracket_start_positions, count_later_arrays, extract_array_substring_from,
     strip_markdown_fences,
@@ -419,7 +419,7 @@ where
 
 /// Parse the LLM response into its first array of `DirectorAction`.
 ///
-/// Mirrors `parse_actions`' pipeline (`crate::parse`): strip markdown
+/// Uses the helpers of `crate::parse`: strip markdown
 /// code fences, try direct deserialization (array shape, then single-
 /// object shape), then fall back to balanced-bracket scanning to
 /// locate a JSON array embedded in prose the model added around the
@@ -452,8 +452,8 @@ pub fn parse_director_actions(response: &str) -> Result<Parsed<DirectorAction>, 
     }
 
     // Scan every `[` position in order; first that yields a balanced
-    // substring parsing cleanly as `Vec<DirectorAction>` wins. Same
-    // rationale as `parse_actions`: `rfind(']')` would greedily capture
+    // substring parsing cleanly as `Vec<DirectorAction>` wins.
+    // `rfind(']')` would greedily capture
     // any trailing `]` in surrounding prose.
     let decode = |block: &str| serde_json::from_str::<Vec<DirectorAction>>(block).ok();
     for start in bracket_start_positions(stripped) {
@@ -830,7 +830,7 @@ pub enum DirectorIterOutcome {
 pub struct DirectorSession {
     plan_id: PlanId,
     history: Vec<Message>,
-    lifeguard: Lifeguard,
+    parse_failures: ParseFailures,
     iteration: u32,
     pattern_tracker: DirectorPatternTracker,
     current_mode: DirectorMode,
@@ -848,13 +848,13 @@ impl DirectorSession {
         // `max_repeat_action` is irrelevant for Director — `check_action`
         // is never invoked. Pass 0 so the field is initialised; only
         // `record_parse_failure` is exercised, governed by `max_parse_failures`.
-        let lifeguard = Lifeguard::new(0, config.max_parse_failures);
+        let parse_failures = ParseFailures::new(config.max_parse_failures);
         let grace_ms: i64 = (config.reconcile_grace_secs as i64).saturating_mul(1000);
         let pattern_tracker = DirectorPatternTracker::new(config.patterns.clone());
         Self {
             plan_id,
             history: Vec::new(),
-            lifeguard,
+            parse_failures,
             iteration: 0,
             pattern_tracker,
             current_mode: DirectorMode::Normal,
@@ -1009,7 +1009,7 @@ impl DirectorSession {
             };
             match parsed {
                 Ok((parsed, raw)) => {
-                    self.lifeguard.reset_parse_failures();
+                    self.parse_failures.reset();
                     self.call_skip.answered(&assembled, &parsed);
                     // Append the successful turn (state user msg + assistant)
                     // to cross-iteration history before breaking.
@@ -1066,7 +1066,7 @@ impl DirectorSession {
                     ask_again(&mut messages, reply, request);
                     requeries_used += 1;
                     if requeries_used >= deps.config.max_requeries {
-                        if let Decision::Escalate(reason) = self.lifeguard.record_parse_failure() {
+                        if let Decision::Escalate(reason) = self.parse_failures.record() {
                             return Err(DirectorError::Lifeguard(reason));
                         }
                         // Lifeguard counts the strike but allows the outer

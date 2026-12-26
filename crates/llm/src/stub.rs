@@ -9,17 +9,18 @@
 //! probe for post-run assertions (e.g. assert the queue was fully drained).
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::client::LlmClient;
 use crate::error::LlmError;
-use crate::message::{Message, MessageContent, Turn};
+use crate::message::{Message, MessageContent, StopReason, Turn};
 use crate::tool::{ToolCall, ToolSchema};
 use crate::usage::Usage;
 
 /// Per-model free-response queues. The key `None` is the default route
-/// for callers that pass `model: None` to `complete_free` (Implementer,
-/// Reviewer, Decomposer); `Some("claude-opus-4-7")` etc. routes the
+/// for callers that pass `model: None` to `complete_free` (Reviewer,
+/// Decomposer); `Some("claude-opus-4-7")` etc. routes the
 /// Director's per-model overrides to a separate queue. Tool-call routing
 /// follows the same shape.
 type ModelKey = Option<String>;
@@ -35,8 +36,7 @@ type TurnMap = HashMap<ModelKey, TurnQueue>;
 /// substring of the incoming prompt haystack (system + user/messages).
 /// Insertion-ordered, first-match-wins. Multi-Work tests use this so a
 /// response binds to the right Work regardless of dispatch or retry
-/// order — `model`-FIFO alone cannot disambiguate Implementer vs.
-/// Reviewer (both call `complete_free` with `model: None`).
+/// order: `model`-FIFO alone cannot tell the calls of two Works apart.
 type ToolKeyed = Vec<(String, Result<ToolCall, LlmError>)>;
 type FreeKeyed = Vec<(String, Result<String, LlmError>)>;
 type TurnKeyed = Vec<(String, Result<Turn, LlmError>)>;
@@ -70,6 +70,20 @@ fn messages_haystack(system: &str, messages: &[Message]) -> String {
         }
     }
     haystack
+}
+
+/// A reply that asks for `tools`, each by its name and input, and then waits.
+pub fn asks<'a>(tools: impl IntoIterator<Item = (&'a str, serde_json::Value)>) -> Turn {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let content = tools.into_iter().map(|(name, input)| MessageContent::ToolUse {
+        id: format!("tu_{}", NEXT_ID.fetch_add(1, Ordering::Relaxed)),
+        name: name.to_string(),
+        input,
+    });
+    Turn {
+        content: content.collect(),
+        stop_reason: StopReason::ToolUse,
+    }
 }
 
 impl ScriptedLlm {
@@ -321,7 +335,6 @@ impl LlmClient for ScriptedLlm {
 mod tests {
     use super::*;
     use crate::error::FatalReason;
-    use crate::message::StopReason;
     use serde_json::json;
 
     fn tool_call(input: serde_json::Value) -> ToolCall {
@@ -365,6 +378,20 @@ mod tests {
             content: vec![MessageContent::Text { text: text.into() }],
             stop_reason: StopReason::EndTurn,
         }
+    }
+
+    #[test]
+    fn asks_gives_every_request_its_own_id() {
+        let turn = asks([("read", json!({"path": "a"})), ("read", json!({"path": "a"}))]);
+        assert_eq!(turn.stop_reason, StopReason::ToolUse);
+        let [
+            MessageContent::ToolUse { id: first, .. },
+            MessageContent::ToolUse { id: second, .. },
+        ] = &turn.content[..]
+        else {
+            panic!("not two requests: {turn:?}");
+        };
+        assert_ne!(first, second);
     }
 
     #[tokio::test]

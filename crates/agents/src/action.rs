@@ -1,30 +1,18 @@
-//! `AgentAction`: the five-variant action set the Implementer emits.
+//! `AgentAction`: what the Implementer can do. Five variants, on purpose:
+//! v3/v4 had over 20, and most were dead code.
 //!
-//! The five-variant subset is intentional (design doc Alternative 3).
-//! v3/v4 shipped 20+ variants; most were dead code at first gate.
-//! Reviewer / Director / Research actions land in Stage 8+ when
-//! their agents materialize.
-//!
-//! The wire form is a JSON array at the prompt boundary:
-//! ```text
-//! [{"type":"run_tool","tool":"bash","input":{"command":"ls"}},
-//!  {"type":"propose_bundle","claims":["tests pass"]}]
-//! ```
-//! `serde(tag = "type", rename_all = "snake_case")` handles the
-//! encoding; callers get typed variants at the dispatch boundary.
+//! The model asks for them as tools (`implementer/request.rs`). `dispatch.rs`
+//! carries them out, the Lifeguard compares them, and the trace shows them, in
+//! the JSON form that `serde(tag = "type")` gives.
 
 use serde::{Deserialize, Serialize};
 
-/// One step the Implementer wants the driver to execute. Emitted as
-/// part of a JSON array; the driver iterates and dispatches each in
-/// order.
+/// One step that the Implementer asks for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentAction {
-    /// Invoke a tool by name with typed JSON input. The tool
-    /// registry validates the input shape; a mismatch surfaces as
-    /// a dispatch error and the Implementer's self-correction path
-    /// can re-prompt.
+    /// Invoke a work tool by name. The tool checks the shape of the
+    /// input, and the model gets a mismatch back as the result.
     RunTool { tool: String, input: serde_json::Value },
 
     /// Commit the current work, restricted to the Work's `files` scope.

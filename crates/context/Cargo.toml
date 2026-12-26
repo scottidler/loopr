@@ -9,7 +9,6 @@ license.workspace = true
 [dependencies]
 domain = { path = "../domain" }
 store = { path = "../store" }
-tools = { path = "../tools" }
 telemetry = { path = "../telemetry" }
 thiserror = "2.0.18"
 tracing.workspace = true

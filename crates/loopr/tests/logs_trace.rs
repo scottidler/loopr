@@ -21,18 +21,19 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 use common::harness::spawn_test_daemon_with_config;
 use common::{init_git_repo, test_trace_path};
 
+/// `content` is the list of blocks.
 fn reply(content: Value, stop_reason: &str, input: u32, output: u32) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "model": "claude-sonnet-4-6",
-        "content": [content],
+        "content": content,
         "stop_reason": stop_reason,
         "usage": { "input_tokens": input, "output_tokens": output },
     }))
 }
 
-fn say(actions: Value, input: u32, output: u32) -> ResponseTemplate {
+fn say(answer: Value, input: u32, output: u32) -> ResponseTemplate {
     reply(
-        json!({ "type": "text", "text": actions.to_string() }),
+        json!([{ "type": "text", "text": answer.to_string() }]),
         "end_turn",
         input,
         output,
@@ -43,8 +44,8 @@ fn say(actions: Value, input: u32, output: u32) -> ResponseTemplate {
 fn scripted(request: &Request) -> ResponseTemplate {
     let body: Value = request.body_json().unwrap();
     let system = body["system"].to_string();
-    let prompt = body["messages"].to_string();
-    let tool = |name: &str, input: Value| json!({ "type": "run_tool", "tool": name, "input": input });
+    let tool =
+        |id: &str, name: &str, input: Value| json!({ "type": "tool_use", "id": id, "name": name, "input": input });
     if system.contains("You are a software architect decomposing") {
         let work = json!({ "children": [{
             "title": "Add VERSION.md",
@@ -53,8 +54,8 @@ fn scripted(request: &Request) -> ResponseTemplate {
             "acceptance_criteria": ["VERSION.md exists"],
             "files": ["VERSION.md"],
         }]});
-        let call = json!({ "type": "tool_use", "id": "tu_1", "name": "submit_decomposition", "input": work });
-        return reply(call, "tool_use", 100, 1);
+        let call = tool("tu_0", "submit_decomposition", work);
+        return reply(json!([call]), "tool_use", 100, 1);
     }
     if system.contains("You are a Reviewer agent") {
         let verdict = json!({ "kind": "accept", "summary": "ok",
@@ -62,21 +63,28 @@ fn scripted(request: &Request) -> ResponseTemplate {
         return say(verdict, 400, 4);
     }
     if system.contains("You are an Implementer agent") {
-        if prompt.contains("Iteration: 1") {
-            let actions = json!([
-                tool("write", json!({ "path": "VERSION.md", "content": "v1\n" })),
-                tool("bash", json!({ "command": "test -f VERSION.md" })),
-            ]);
-            return say(actions, 200, 2);
-        }
-        if prompt.contains("Iteration: 2") {
-            let actions = json!([
-                tool("read", json!({ "path": "VERSION.md" })),
-                tool("glob", json!({ "pattern": "*.md" })),
-            ]);
-            return say(actions, 300, 3);
-        }
-        return say(json!([{ "type": "propose_bundle", "claims": ["added it"] }]), 350, 5);
+        // Two messages per round, on top of the first one.
+        return match body["messages"].as_array().unwrap().len() {
+            1 => {
+                let tools = json!([
+                    tool("tu_1", "write", json!({ "path": "VERSION.md", "content": "v1\n" })),
+                    tool("tu_2", "bash", json!({ "command": "test -f VERSION.md" })),
+                ]);
+                reply(tools, "tool_use", 200, 2)
+            }
+            3 => {
+                let tools = json!([
+                    tool("tu_3", "read", json!({ "path": "VERSION.md" })),
+                    tool("tu_4", "glob", json!({ "pattern": "*.md" })),
+                ]);
+                reply(tools, "tool_use", 300, 3)
+            }
+            5 => {
+                let tools = json!([tool("tu_5", "propose_bundle", json!({ "claims": ["added it"] }))]);
+                reply(tools, "tool_use", 350, 5)
+            }
+            other => panic!("a call with {other} messages"),
+        };
     }
     say(json!([{ "action": "done", "summary": "waiting" }]), 1, 1)
 }
@@ -247,18 +255,18 @@ decomposer - - - stage decompose started
 decomposer - - t1 call claude-sonnet-4-6: ok, tool_use (in 100 out 1 tokens, _s)
 decomposer - - t1 stage decompose ok: 1 Works (_s)
 implementer <wk> a1 - stage implement started
-implementer <wk> a1 t1 call claude-sonnet-4-6: ok, end_turn (in 200 out 2 tokens, _s)
+implementer <wk> a1 t1 call claude-sonnet-4-6: ok, tool_use (in 200 out 2 tokens, _s)
 implementer <wk> a1 t1 tool write VERSION.md: ok (_s)
 implementer <wk> a1 t1 tool bash test -f VERSION.md: ok (_s)
 implementer <wk> a1 t1 turn ended
           created: VERSION.md
-implementer <wk> a1 t2 call claude-sonnet-4-6: ok, end_turn (in 300 out 3 tokens, _s)
+implementer <wk> a1 t2 call claude-sonnet-4-6: ok, tool_use (in 300 out 3 tokens, _s)
 implementer <wk> a1 t2 tool read VERSION.md: ok (_s)
 implementer <wk> a1 t2 tool glob *.md: ok (_s)
 implementer <wk> a1 t2 turn ended
           read: VERSION.md
           matched: VERSION.md
-implementer <wk> a1 t3 call claude-sonnet-4-6: ok, end_turn (in 350 out 5 tokens, _s)
+implementer <wk> a1 t3 call claude-sonnet-4-6: ok, tool_use (in 350 out 5 tokens, _s)
 implementer <wk> a1 t3 tool propose_bundle: Bundle created (_s)
 implementer <wk> a1 t3 turn ended, no files
 implementer <wk> a1 t3 stage implement ok: Bundle <bd> (_s)

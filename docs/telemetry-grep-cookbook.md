@@ -31,7 +31,9 @@ JSON object each, with `ts`, `kind`, the ids (`plan`, `work`, `attempt`,
 `bundle`, `role`, `iteration`) and `data`. The kinds are `call`, `stage`,
 `check`, `tool`, `turn`, `attempt` and `lost`.
 
-A request line with `messages_from` belongs to a conversation with tools. Its
+A request line with `messages_from` belongs to a conversation with tools: every
+call of the implementer except the one for a summary. A `turn` line is one round
+of it, that is one reply and the results of its tools. Its
 `body.messages` holds only the messages that are new, and `messages_from` is the
 position of the first. To put the conversation together, go through the lines of
 one attempt: keep the messages before `messages_from`, drop the rest, add the
@@ -59,7 +61,61 @@ loopr -C <target> logs trace --work <work-id> \
   | jq 'select(.kind == "stage" and .data.stage == "implement" and .data.event == "input") | .data.input'
 ```
 
+**What did an attempt of the implementer say and see, in order?**
+
+```
+loopr -C <target> logs trace --work <work-id> --full
+```
+
+Each call shows only the messages that are new, so the output reads as the
+conversation.
+
+**How big was the conversation at each round?**
+
+```
+loopr -C <target> logs trace --work <work-id> \
+  | jq -c 'select(.kind == "call" and .role == "implementer" and .data.event == "reply")
+           | .data.body.usage as $u
+           | {attempt, iteration, stop: .data.stop_reason,
+              input: ($u.input_tokens + ($u.cache_creation_input_tokens // 0) + ($u.cache_read_input_tokens // 0)),
+              output: $u.output_tokens}'
+```
+
+Over `agents.implementer.compact-at-tokens`, a summary replaces the older
+messages before the next round.
+
+**When were older messages summarized, and what was left of them?**
+
+```
+loopr -C <target> logs trace \
+  | jq -r 'select(.kind == "call" and .role == "implementer" and .data.event == "request")
+           | select(.data.body.system | tostring | contains("context compactor"))
+           | "\(.work) attempt \(.attempt) round \(.iteration)"'
+```
+
+The next call of the attempt has `messages_from` 0 and holds the summary in its
+first message.
+
 ## Tools
+
+**Which tools of the implementer failed, and what was the model told?**
+
+```
+grep '"message":"implementer: tool failed; the model is told"' events.log \
+  | jq -r '"\(.fields.tool): \(.fields.error)"'
+```
+
+An attempt ends after five rounds in a row in which every tool failed.
+
+**Which replies of the implementer were cut off?**
+
+```
+grep '"message":"implementer: your reply was cut off' events.log \
+  | jq '{in_a_row: .fields.in_a_row, dropped: .fields.dropped, ran: .fields.ran}'
+```
+
+The fourth in a row ends the attempt. `dropped` is the tool whose request was not
+complete, `ran` the number of requests before it.
 
 **Which tool calls did the implementer make on `wk-XXX`?**
 
@@ -114,7 +170,7 @@ The escalation message itself is at `WARN`/`ERROR` level and embeds
 `max_repeat=...` directly in the message string for cross-level
 visibility.
 
-**How many parse failures piled up in the implementer loop?**
+**How many parse failures piled up in the Director's loop?**
 
 ```
 grep '"message":"lifeguard: parse failure recorded"' events.log \

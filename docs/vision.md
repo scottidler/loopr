@@ -45,7 +45,7 @@ Explicit non-goals, extracted from v1–v4 post-mortems:
 | `tools` | `Tool` trait + built-in tool impls (`Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob`, `List`, `Tree`, `Find`) + lane classification (`Local`/`Net`/`Heavy`) + bwrap sandbox integration | `domain`, `telemetry` |
 | `worktree` | Sibling git worktree lifecycle + registry + daemon-startup crash recovery | `domain`, `telemetry`, `tools` (environment rule only) |
 | `ipc` | Typed daemon-client wire protocol (messages + framing, no transport) | `domain` |
-| `context` | Prompt assembly (handlebars templates + partials + token budgeting); shared by decomposer and agents | `domain`, `store`, `tools`, `telemetry` |
+| `context` | Prompt assembly (handlebars templates + partials + token budgeting); shared by decomposer and agents | `domain`, `store`, `llm`, `telemetry` |
 | `decomposer` | Goal to Plan to Spec to Phase to Work DAG | `domain`, `store`, `llm`, `context`, `tools` (environment rule only) |
 | `agents` | Ralph loops per role | `domain`, `store`, `llm`, `tools`, `worktree`, `context` |
 | `integrator` | Accepted Bundles to Tick (deterministic, non-LLM); the Cargo graph mechanically forbids an `llm` dep | `domain`, `store`, `worktree`, `tools` (environment rule only) |
@@ -156,16 +156,16 @@ The middle-end. Plan production and decomposition.
 
 Prompt assembly. Shared by `decomposer` and `agents` (the two LLM-calling pipeline crates). Produces ready-to-send `Vec<Message>` from typed inputs; does not talk to the LLM itself.
 
-- `ContextBuilder` — token-budgeted prompt assembly. Renders `domain` records, persisted history from `store`, and `tools` schemas into a `Vec<Message>`. Uses handlebars-rust with partials for SSOT; templates loaded via the three-layer chain `.loopr/prompts/` → `~/.config/loopr/prompts/` → baked-in (via `include_dir!()`).
-- Typed per-role entry points: `build_for_plan(goal)`, `build_for_decompose(plan)`, `build_for_implementer(work, tools_snapshot)`, `build_for_reviewer(bundle)`, etc.
+- `ContextBuilder` — token-budgeted prompt assembly. Renders `domain` records and persisted history from `store` into a `Vec<Message>`. Uses handlebars-rust with partials for SSOT; templates loaded via the three-layer chain `.loopr/prompts/` → `~/.config/loopr/prompts/` → baked-in (via `include_dir!()`).
+- Typed per-role entry points: `build_for_plan(goal)`, `build_for_decompose(plan)`, `build_for_implementer(work, worktree_path, state)`, `build_for_reviewer(bundle)`, etc.
 - Emits `tracing` spans carrying rendered-token counts, template paths resolved, partials invoked.
-- Does NOT depend on `llm` — produces Messages; does not send them.
+- Uses the `Message` type of `llm`, and never calls a model: it produces Messages and does not send them.
 
 ### agents
 
 The backend execute stages. Ralph loops per role.
 
-- `fn run_implementer(work: &Work, deps: &Deps<...>) -> Result<Bundle>`
+- `fn run_implementer(work: &Work, deps: &Deps<...>) -> Result<Bundle>`: one conversation with tools per attempt (`docs/plan/2026-12-25-bring-the-tool-loop-forward.md`)
 - `fn run_reviewer(bundle: &Bundle, deps: &Deps<...>) -> Result<Verdict>`
 - `fn run_researcher(query: &Query, deps: &Deps<...>) -> Result<Finding>`
 - `fn run_director(event: &Event, deps: &Deps<...>) -> Result<Action>`
@@ -666,7 +666,7 @@ Kept sparse on purpose. Only questions that block first-gate work. Decisions mad
 - **Git posture:** user's git identity, user's signing config, rich `Loopr-*` trailers (no `Co-Authored-By: Claude`), never push, `loopr/plan-<id>` and `loopr/wk-<id>` branch prefixes. See "Git Posture" section.
 - **Security:** three-lane model (`Local`/`Net`/`Heavy`) verbatim from v4; base denylist of footguns + tighten-only target overrides; **sandbox posture as a `security.sandbox: required | preferred | off` knob**, defaulting to `required`, explicit downgrade required to run unsandboxed. See "Security" section.
 - **Crate restructure (Architect rounds 1+2+3):** `runtime` junk-drawer split into `store`/`llm`/`tools`/`worktree`. `domain` stripped to records+FSM only (source-level; transitive purity pending taskstore-traits). `integrator` dep graph enforces no-LLM rule at Cargo level. `context` extracted as a shared prompt-assembly crate (Round 3 fix: `decomposer` and `agents` both call LLMs; they share `context` instead of duplicating). `tools` stripped of `domain` dep (IDs flow via spans from `telemetry`, not via typed struct fields). Workspace is 13 crates. See "Crate Layout".
-- **`ContextBuilder` placement:** lives in the `context` crate, which is depended on by both `decomposer` and `agents`. Earlier placements (in `llm`, then in `agents`) were superseded. `context` sees `domain` + `store` + `tools` + `telemetry`; `llm` consumes the Messages it produces.
+- **`ContextBuilder` placement:** lives in the `context` crate, which is depended on by both `decomposer` and `agents`. Earlier placements (in `llm`, then in `agents`) were superseded. `context` sees `domain` + `store` + `llm` (for `Message`) + `telemetry`; `llm` sends the Messages it produces.
 - **`agents` dependency injection:** `Deps<L, T, W, S, C>` struct pattern (one generic parameter bundles all trait bounds) instead of spreading generics across every function signature. Mitigates the Architect Round 3 ergonomic concern while respecting `rules/rust.md`'s no-`dyn` rule.
 - **`LOOPR_` env var prefix (restored):** env vars are `LOOPR_<KEY>` (all caps, hyphens to underscores). Earlier bare-ALL_CAPS decision reversed after Architect Round 3 flagged subprocess env inheritance as a correctness hazard: `tools` spawns cargo/npm/bash, which inherit loopr's environment, so unprefixed `LOG_LEVEL` would pollute child processes.
 - **IPC framing:** NDJSON via `tokio_util::codec::LinesCodec` with 1 MiB max line; JSON-RPC-style envelope (`id`/`method`/`params`, `id`/`result`/`error`, unsolicited `event`/`data`); error codes `-32601`/`-32602`/`-32603` standard + `-32000`–`-32005` loopr-specific. All verbatim from v3/v4. See "ipc" ABI section.

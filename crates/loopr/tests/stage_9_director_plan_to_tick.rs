@@ -29,7 +29,9 @@ use tokio::time::sleep;
 
 use domain::{Bundle, BundleStatus, PlanId, Tick, Work, WorkStatus};
 use ipc::{MethodName, PROTOCOL_VERSION, PlanCreateResult};
-use llm::{LlmClient, LlmError, Message, MessageContent, MessageRole, ScriptedLlm, ToolCall, ToolSchema, Usage};
+use llm::{
+    LlmClient, LlmError, Message, MessageContent, MessageRole, ScriptedLlm, ToolCall, ToolSchema, Turn, Usage, asks,
+};
 use loopr::transport::IpcClient;
 
 use common::harness::{TestDaemon, spawn_test_daemon};
@@ -51,11 +53,17 @@ fn decomposer_response() -> ToolCall {
     }
 }
 
-const IMPLEMENTER_RESPONSE: &str = r#"[
-  {"type":"run_tool","tool":"write","input":{"path":"VERSION.md","content":"v1\n"}},
-  {"type":"run_tool","tool":"bash","input":{"command":"test -f VERSION.md"}},
-  {"type":"propose_bundle","claims":["added VERSION.md"]}
-]"#;
+fn implementer_response() -> Turn {
+    asks([
+        (
+            "write",
+            json!({ "path": "VERSION.md", "content": "v1
+" }),
+        ),
+        ("bash", json!({ "command": "test -f VERSION.md" })),
+        ("propose_bundle", json!({ "claims": ["added VERSION.md"] })),
+    ])
+}
 
 const REVIEWER_RESPONSE: &str = r#"{"kind":"accept","summary":"VERSION.md created at repo root","evidence":[{"criterion":1,"sources":[{"run":1}]}]}"#;
 
@@ -63,7 +71,7 @@ const REVIEWER_RESPONSE: &str = r#"{"kind":"accept","summary":"VERSION.md create
 async fn director_plan_to_tick_happy_path() {
     let stub = ScriptedLlm::new();
     stub.queue_tool(Ok(decomposer_response()));
-    stub.queue_free(Ok(IMPLEMENTER_RESPONSE.to_string()));
+    stub.queue_turn(Ok(implementer_response()));
     stub.queue_free(Ok(REVIEWER_RESPONSE.to_string()));
 
     let llm = DirectorAwareLlm::new(stub.clone());
@@ -291,5 +299,15 @@ impl LlmClient for DirectorAwareLlm {
             return Ok((body, Usage::default()));
         }
         self.inner.complete_free(system, messages, model).await
+    }
+
+    async fn converse(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        self.inner.converse(system, messages, tools, model).await
     }
 }

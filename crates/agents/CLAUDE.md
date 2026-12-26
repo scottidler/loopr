@@ -14,7 +14,7 @@ Ralph Wiggum loops per role. The execute stages of the pipeline. Prompt assembly
 
 ## Out of scope
 
-- **Prompt assembly — that's `context`.** Agents call `context::build_for_implementer(work, tools_snapshot)` to get a ready-to-send `Vec<Message>`; agents do not touch handlebars, `.pmt` files, or the three-layer override chain directly.
+- **Prompt assembly — that's `context`.** Agents call `context::build_for_implementer(work, worktree_path, state)` for the system prompt and the first message; agents do not touch handlebars, `.pmt` files, or the three-layer override chain directly.
 - Decomposition (`decomposer`), integration (`integrator`).
 - LLM transport (`llm`), tool trait + impls (`tools`), worktree lifecycle (`worktree`), record persistence (`store`).
 - Record types and FSM transitions (`domain`); agents transition records but the rules are enforced in `domain`.
@@ -45,34 +45,36 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 - A snapshot that fails counts as a change.
 - A Work with no scope is not hashed, and a command left in the background can write after the second snapshot. The reviewer prompt covers the first, nothing covers the second.
 
-## What the Implementer is shown
+## The tool loop of the Implementer
 
-`implementer/turns.rs` (`TurnLog`) records every action of a turn, on the main path and on the corrected one. `context` decides what the next prompt shows of it, within `agents.implementer.latest-turn-chars` and `older-turns-chars`.
+`implementer/rounds.rs` runs one conversation per attempt. A round is one reply and the results of its tools, and a `turn` line of the trace.
 
-- A failed action that gets corrected leaves no result. If the correction fails too, that failure is the result.
-- A read is old when its file no longer holds what was read. `TurnLog` hashes the file right after a successful `read` and compares it with the disk before every prompt (`current_turns`) and before every correction request (`outdated_in_prompt`). It does not matter what changed the file or whether it is in scope. A file that is gone or cannot be hashed counts as changed; one that is back to what was read does not.
-- A correction request repeats the turn's prompt, so it names the files whose text in that prompt is old by then.
-- A `read` is named by its path on disk, symlinks and `..` resolved, relative to the worktree.
-- A note stays in every later prompt and no limit cuts it. A path list in one goes through `list_paths`.
-- The uncut actions and their results are in the `tool` lines of the trace.
+- **Files:** `request.rs` has the schemas of the four action tools and turns a request into an `AgentAction`. `forced.rs` proposes what is in the worktree when the model did not end the attempt. `spend.rs` counts the cost of every call, summaries too, and checks the cap of the Work before the caller sees the reply.
+- **Order:** tools run one at a time, because evidence depends on the order of edits and runs. Nothing runs after an ending tool that succeeded.
+- **A failure is a result.** A tool that fails, a refused `propose_bundle`, an unknown tool, input that does not fit and a git error all go back with `is_error`. There is no second request for a correction. A command that exited nonzero is not a failure; one that was stopped at its time limit is.
+- **No ending on a failure that the model has not seen:** `commit_changes`, `propose_bundle` and `done` are refused when an earlier tool of the same reply failed (`builds_on_the_earlier_tools`). `need_help` always works.
+- **What ends an attempt without the model:** the third identical action in a row (`Lifeguard`), four cut-off replies in a row, five rounds in a row in which every tool failed, a refusal, the cost cap, and an LLM error after its retries. Two stops in a row without a tool and the last round lead to `forced::propose`, whose reason goes into the claim and the commit.
+- **The reason is all that the next attempt reads** of this one, so it names the limit or the last error, and it is short.
+- **Limits:** `max-result-chars` per result, `max-round-chars` for all of a round. The trace, `RunLog` and `AttemptFiles` keep the whole JSON.
+- Paths in a note go through `list_paths`, because no limit cuts a note.
 
 ## The conversation with tools
 
-`conversation.rs` holds the messages of one attempt and the API's rules for them. It makes no model call and runs no tool. The Implementer does not use it yet: that is Phase 6 of `docs/plan/2026-12-25-bring-the-tool-loop-forward.md`.
+`conversation.rs` holds the messages of one attempt and the API's rules for them. It makes no model call and runs no tool.
 
 - `Reply::new` drops a request that was cut off, and blank text. `add_round` adds the reply and its results together, so a request without a result cannot exist. After a reply without requests, call `add_text`.
 - `ResultText::of_tool` turns the JSON of a tool into text. It reads the fields of the tools' `Output` types, so a new or changed tool needs a case there. Its notes, such as the exit code or the next `offset`, are never cut and do not count against the limits, so whoever writes one bounds it.
-- `older()` offers what a summary may replace, and borrows the conversation until it is used up by `replace` or `summary_failed`. The first message and the newest ones stay as they are.
-- A changed older message costs a cache write for everything after it. Nothing but these two calls changes one.
+- `older()` offers what a summary may replace, and borrows the conversation until it is used up by `replace` or `summary_failed`. The first message and the newest ones stay as they are. The loop asks for it when a call had more than `compact-at-tokens` of input, cached or not, or filled the context window.
+- A changed older message costs a cache write for everything after it. Nothing but these two calls changes one, so never edit a message to keep it short.
+- A file that changed after it was read stays in the conversation. `edit` fails on old text, `write` does not, and the prompt has the rule for that.
 
 ## A reply that was cut off
 
-`reply::call` is how all three loops call the model. A reply that hit `llm.max-tokens` comes back as `Reply::CutOff`, not as an error, so `?` cannot end an attempt with it.
+A reply that hit `llm.max-tokens` is not an error in any loop, so `?` cannot end an attempt with it.
 
-- The Implementer runs the complete actions at its start, all or nothing (`parse::parse_cut_off_actions`; the first `{` of the text has to follow a `[`), and a note says how many were dispatched. Never give such text to `parse_actions` or `parse_one`: they could take a smaller array inside the unfinished action.
-- Without a complete action it is a malformed reply. It uses up `max_requeries` and counts for the Lifeguard. The Reviewer and the Director treat every cut-off reply so. When the Lifeguard ends the attempt on one, the reason names the limit, because the next attempt reads only the reason.
-- `ask_again` adds the request to the last user message and does not send the text back.
-- `Spend::call` adds the usage and checks the cost cap of the Work before the caller sees the reply.
+- **Implementer:** the finished requests run. A request at the end is dropped even when it parses, because its input can be incomplete. The next message names the tool and the limit.
+- **Reviewer and Director:** `reply::call` returns `Reply::CutOff`, which they treat as a malformed reply. `ask_again` adds the request to the last user message and does not send the text back.
+- A summary that was cut off is used as it is.
 
 ## Files and the edits of a failed attempt
 
@@ -98,7 +100,7 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 The Anthropic prompt-cache (Phase 4 of `docs/design/2026-04-25-tier1-cleanup.md`) attaches `cache_control: { "type": "ephemeral" }` to the system block at every LLM call. The cache hits when the system prompt is **byte-stable** across calls, so:
 
 - Iteration-specific state (current Work id, retry counter, parse-error context) MUST live in the user message, not in the system prompt. Mutating the system prompt per-iteration invalidates the cache and pays the full input-token cost on every call.
-- The system prompt's structure is fixed; only `assemble_system`'s template is allowed to vary it (e.g. baked tools list, baked guardrails). Per-iteration tweaks belong in `assemble_user`.
+- The system prompt's structure is fixed; only `assemble_system`'s template is allowed to vary it (e.g. baked guardrails). Per-iteration tweaks belong in `assemble_user`.
 - Below per-model thresholds (1024 tokens for Haiku, 2048 for Sonnet/Opus 4.x) the cache silently no-ops. Cache hit ratio is recorded on `llm.anthropic` and `llm.anthropic.free` spans for telemetry; below-threshold roles leak no warnings.
 
 ## Dependency injection: `Deps<L, T, W, S, C>` over bare generic params
@@ -140,21 +142,21 @@ One generic parameter flows through signatures; concrete trait bounds live on th
 Required scope fields, inherited by every `warn!` / `error!` emitted under an agents span:
 
 - `work_id` — set by `run_implementer` (the outer span). Every `dispatch_action`, `propose_bundle`, lifeguard span, and inner git helper carries it via inheritance or as an explicit field.
-- `iteration` — emitted as an event field on each iteration's `info!` ("implementer iteration start"). Not a span scope key today; the per-iteration body is async with early-returns and a span guard across awaits is unsafe in tokio. Events still carry it so log readers can group by iteration.
+- `iteration`: an event field of the `info!` at the start of each round ("implementer iteration start"), and a field of every line of the trace. Not a span field.
 - `bundle_id` — set by `run_reviewer`'s outer span and by `propose_bundle`'s span.
 - `action_kind` — set by `dispatch_action` and `check_action`; mirrors the serde tag (`run_tool`, `commit_changes`, `propose_bundle`, `done`, `need_help`).
 - `action_hash`, `action_count`, `max_repeat` — set by `check_action`. Reading these from the span answers "which action repeated, and how many times?" without a debug-level rerun.
 
-Levels: `run_implementer` and `run_reviewer` are `info`; per-iteration helpers (`dispatch_action`, `parse_actions`, `parse_verdict`, `check_action`, `commit_changes`, `propose_bundle`) are `debug`; subprocess wrappers (`run_git`, `rev_parse_head`, `compute_loc_changed`, `is_working_tree_clean`) are `trace` and carry `err`.
+Levels: `run_implementer` and `run_reviewer` are `info`; per-iteration helpers (`dispatch_action`, `parse_verdict`, `check_action`, `commit_changes`, `propose_bundle`) are `debug`; subprocess wrappers (`run_git`, `rev_parse_head`, `compute_loc_changed`, `is_working_tree_clean`) are `trace` and carry `err`.
 
 The acceptance test `tests/instrumentation.rs::agents_smoke_spans_lifeguard_escalation` drives the Stage 9 lifeguard-repeat shape and asserts the four entry-point spans exist with their required fields. If you remove an `#[instrument]` attribute or change a field name, that test fails.
 
 **Visibility (2026-05-09 sweep).** Lifeguard, dispatch, parse, and reviewer/director helpers now emit explicit lifecycle events from inside their `#[instrument]`-decorated bodies (Phases 4-7 of `docs/design/2026-05-09-comprehensive-telemetry.md`):
 
 - `lifeguard.check_action` -> `debug!("lifeguard: action observed", action_kind, action_hash, action_count, max_repeat)`.
-- `lifeguard.record_parse_failure` -> `debug!("lifeguard: parse failure recorded", consecutive_parse_failures, max_parse_failures)`.
-- `parse_actions` -> `debug!("parse: actions parsed", action_count, path)` on the success branch. It returns the drop report and never warns about it: its span closes on return.
-- A reply holding more than one action array -> one `warn!` from the caller, with `iteration`, `dropped_arrays`, `dropped_actions`, `dropped_kinds`: `implementer: later action arrays in reply were not executed` (`run_implementer`, under its `work_id` span) and `director: later action arrays in reply were not executed` (`run_director_inner`, plus `plan_id`).
+- `record_parse_failure` (`ParseFailures`, used by the Director) -> `debug!("lifeguard: parse failure recorded", consecutive_parse_failures, max_parse_failures)`.
+- A reply of the Director that holds more than one action array -> one `warn!` with `plan_id`, `iteration`, `dropped_arrays`, `dropped_actions`, `dropped_kinds`: `director: later action arrays in reply were not executed`.
+- The tool loop, under `run_implementer`'s `work_id` span -> `warn!("implementer: tool failed; the model is told", tool, error)` per failed or refused tool, `warn!("implementer: your reply was cut off ...", in_a_row, dropped, ran)` per cut-off reply, `info!("implementer: summarizing the older messages")` per summary, and `warn!("implementer: no summary; ...", error)` when it failed.
 - `RunLog` (`src/evidence.rs`), under `run_implementer`'s span -> `debug!("evidence: bash run recorded", exit_code, timed_out, recorded_runs, dropped_runs)` per kept run, `debug!("evidence: file change cleared recorded runs", tool, cleared_runs)` when a successful `write` or `edit`, or a `bash` call that changed an in-scope file, empties the list, `warn!("evidence: hashing the in-scope files failed; counting them as changed")`, and one `warn!` (`evidence: ... run not recorded`) when a bash call or its result cannot be read. The list lands on `Bundle.recorded_runs`.
 - `dispatch_action` / `commit_changes` / `propose_bundle` -> one `debug!` per success path; `propose_bundle` emits the canonical `info!("implementer produced bundle", paths_added, paths_modified, paths_deleted, patch_id, diff_bytes, ...)` (Phase 6).
 - `run_reviewer` -> per-criterion `debug!(target: "reviewer.ac", criterion_id, criterion, status, evidence)` (on an accept, `evidence` is the resolved citation) plus `info!("reviewer: ac roll-up", ac_count, ac_met, ac_unmet)` (Phase 8 of `docs/design/2026-07-11-verified-swarm.md` re-keyed these on the criterion's stable `id` — dropping the Phase-5 fuzzy word-matcher — and collapsed status to `met`/`unmet`; `evaluate_and_emit_criteria` returns the `Vec<CriterionResult>` that Phase 11 now persists onto the `Review` record). `run_reviewer` also emits `info!("reviewer: Review record persisted", review_id, round, verdict)` (Phase 11) after appending one `Review` row per round through the `store::ReviewSink`. An accept without valid evidence logs `warn!("reviewer: accept without valid evidence", requeries, gaps)` per reply, and `warn!("reviewer: accept without valid evidence converted to ChangeRequested", gap_count, gaps)` on conversion.

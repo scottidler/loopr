@@ -156,7 +156,7 @@ They are issues only inside a `change_requested`. An `accept` has no field for t
 
 ## `force_proposed` guidance
 
-When the Bundle metadata shows `force_proposed: true`, the Implementer hit its iteration cap without emitting an explicit `propose_bundle` action. Treat the code with heightened skepticism; prefer `change_requested` unless the diff is self-evidently complete and correct, no binding requirement of the Brief is broken, and executed evidence covers every AC. Empirical evidence: force-proposed output is lower quality than explicit proposals.
+When the Bundle metadata shows `force_proposed: true`, the Implementer never called `propose_bundle`: the harness proposed what was in the worktree, and the claim that starts with `force_proposed:` says why. Treat the code with heightened skepticism; prefer `change_requested` unless the diff is self-evidently complete and correct, no binding requirement of the Brief is broken, and executed evidence covers every AC. Empirical evidence: force-proposed output is lower quality than explicit proposals.
 
 ## Empty patch body on commit Bundle
 

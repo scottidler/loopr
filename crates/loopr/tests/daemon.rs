@@ -549,13 +549,13 @@ fn write_user_config(target: &Path, body: &str) -> std::path::PathBuf {
     path
 }
 
-fn write_history_size(target: &Path, latest_turn_chars: usize) {
+fn write_result_size(target: &Path, max_result_chars: usize) {
     fs::create_dir_all(target.join(".loopr")).unwrap();
     fs::write(
         target.join(".loopr").join("config.yml"),
         format!(
             "integrator:\n  require-validation: false\n\
-             agents:\n  implementer:\n    latest-turn-chars: {latest_turn_chars}\n"
+             agents:\n  implementer:\n    max-result-chars: {max_result_chars}\n"
         ),
     )
     .unwrap();
@@ -584,8 +584,8 @@ fn user_config_that_is_skipped_is_named_by_daemon_start() {
 fn user_config_that_is_valid_is_not_mentioned_by_daemon_start() {
     let td = TempDir::new().unwrap();
     let _stop = DaemonAutoStop::for_target(td.path());
-    write_user_config(td.path(), "agents:\n  implementer:\n    older-turns-chars: 0\n");
-    write_history_size(td.path(), 100_000);
+    write_user_config(td.path(), "agents:\n  implementer:\n    max-iterations: 9\n");
+    write_result_size(td.path(), 100_000);
 
     loopr(td.path())
         .args(["-C", td.path().to_str().unwrap(), "daemon", "start"])
@@ -603,7 +603,7 @@ fn user_config_that_is_skipped_is_named_by_foreground_start() {
     let td = TempDir::new().unwrap();
     let _stop = DaemonAutoStop::for_target(td.path());
     let user_config = write_user_config(td.path(), OLD_USER_CONFIG);
-    write_history_size(td.path(), 100);
+    write_result_size(td.path(), 100);
 
     loopr(td.path())
         .args(["-C", td.path().to_str().unwrap(), "daemon", "start", "--foreground"])
@@ -614,11 +614,11 @@ fn user_config_that_is_skipped_is_named_by_foreground_start() {
             "ignoring user config {}",
             user_config.display()
         )))
-        .stderr(predicate::str::contains("latest-turn-chars"));
+        .stderr(predicate::str::contains("max-result-chars must be at least 4000"));
 }
 
-/// Whether the daemon that ran on `target` wrote debug lines to its log.
-fn daemon_logged_debug(target: &Path) -> bool {
+/// The log of the daemon that ran on `target`.
+fn daemon_log(target: &Path) -> String {
     let read = |name: &str| fs::read_to_string(target.join(".loopr").join(name)).unwrap();
     let slug = target.canonicalize().unwrap().to_str().unwrap().replace('/', "-");
     let events = xdg_home_for(target)
@@ -631,7 +631,38 @@ fn daemon_logged_debug(target: &Path) -> bool {
         .join("events.log");
     let events = fs::read_to_string(events).unwrap();
     assert!(events.contains("daemon.started"), "not the daemon's log: {events}");
-    events.contains(r#""level":"DEBUG""#)
+    events
+}
+
+/// Whether the daemon that ran on `target` wrote debug lines to its log.
+fn daemon_logged_debug(target: &Path) -> bool {
+    daemon_log(target).contains(r#""level":"DEBUG""#)
+}
+
+/// `loopr init` of an earlier version put its prompts there.
+#[test]
+fn old_prompt_files_are_named_in_a_warning_at_daemon_start() {
+    for (name, warns) in [("system.pmt", true), ("rules.pmt", false)] {
+        let td = TempDir::new().unwrap();
+        let _stop = DaemonAutoStop::for_target(td.path());
+        let prompt = td.path().join(".loopr/prompts/agents/implementer").join(name);
+        fs::create_dir_all(prompt.parent().unwrap()).unwrap();
+        fs::write(&prompt, "You are an Implementer agent. Answer with JSON.").unwrap();
+        start_daemon(td.path());
+        let log = daemon_log(td.path());
+        stop_daemon(td.path());
+
+        let warning = log
+            .lines()
+            .find(|line| line.contains("these prompt files are no longer read"));
+        assert_eq!(warning.is_some(), warns, "{name}: {log}");
+        if let Some(warning) = warning {
+            assert!(
+                warning.contains(r#""level":"WARN""#) && warning.contains("agents/implementer/system.pmt"),
+                "{warning}"
+            );
+        }
+    }
 }
 
 #[test]

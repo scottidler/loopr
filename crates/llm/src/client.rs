@@ -44,8 +44,8 @@ pub trait LlmClient {
     /// Send a free-form multi-turn completion. No `tool_choice`, no
     /// `tools`: the model replies with plain text (possibly JSON, at
     /// the caller's request inside the prompt). Used by the
-    /// Implementer's self-correction sub-loop, Director state-summary
-    /// turns, and (later) the Researcher's iterative inquiry.
+    /// Reviewer, by the Director, for the summary of an Implementer's
+    /// conversation, and (later) by the Researcher.
     ///
     /// Contract: the last message in `messages` MUST have
     /// `role = User` (Anthropic's Messages API requires the turn list

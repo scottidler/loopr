@@ -12,7 +12,7 @@ fn seed_into_empty_target_writes_all_files() {
     assert!(outcome.written > 0, "expected to write at least one file");
     assert_eq!(outcome.preserved, 0);
     // The implementer system prompt is the load-bearing file: assert it landed.
-    let implementer = dest.path().join("agents/implementer/system.pmt");
+    let implementer = dest.path().join("agents/implementer/rules.pmt");
     assert!(implementer.exists(), "expected {implementer:?}");
     let content = fs::read_to_string(&implementer).unwrap();
     assert!(content.contains("You are an Implementer agent"));
@@ -38,7 +38,7 @@ fn seed_preserves_existing_edits_under_default_merge() {
     // First seed populates everything.
     seed_prompts(dest.path(), baked, false).unwrap();
     // User edits one file.
-    let target_file = dest.path().join("agents/implementer/system.pmt");
+    let target_file = dest.path().join("agents/implementer/rules.pmt");
     fs::write(&target_file, "USER EDITED CONTENT").unwrap();
     // Re-seed without force.
     let outcome = seed_prompts(dest.path(), baked, false).unwrap();
@@ -53,7 +53,7 @@ fn seed_force_overwrites_existing_edits() {
     let dest = tempfile::tempdir().unwrap();
     let baked = ::context::baked_prompts();
     seed_prompts(dest.path(), baked, false).unwrap();
-    let target_file = dest.path().join("agents/implementer/system.pmt");
+    let target_file = dest.path().join("agents/implementer/rules.pmt");
     fs::write(&target_file, "USER EDITED CONTENT").unwrap();
     let outcome = seed_prompts(dest.path(), baked, true).unwrap();
     assert!(
@@ -99,7 +99,7 @@ fn run_creates_loopr_dir_taskstore_excludes_and_prompts_on_fresh_target() {
     assert!(td.path().join(".loopr").is_dir());
     assert!(td.path().join(".loopr/taskstore").is_dir());
     assert!(td.path().join(".loopr/prompts").is_dir());
-    assert!(td.path().join(".loopr/prompts/agents/implementer/system.pmt").exists());
+    assert!(td.path().join(".loopr/prompts/agents/implementer/rules.pmt").exists());
     assert!(td.path().join(".git/info/exclude").exists());
 }
 
@@ -227,11 +227,13 @@ fn hooks_step_installs_merge_driver_even_with_user_precommit_hook() {
 }
 
 #[test]
-fn user_config_history_sizes_are_in_the_template_with_their_defaults() {
+fn implementer_numbers_are_in_the_template_with_their_defaults() {
     let defaults = agents::AgentsConfig::default().implementer;
     for line in [
-        format!("#       latest-turn-chars: {}\n", defaults.latest_turn_chars),
-        format!("#       older-turns-chars: {}\n", defaults.older_turns_chars),
+        format!("#       max-iterations: {}\n", defaults.max_iterations),
+        format!("#       max-result-chars: {}\n", defaults.max_result_chars),
+        format!("#       max-round-chars: {}\n", defaults.max_round_chars),
+        format!("#       compact-at-tokens: {}\n", defaults.compact_at_tokens),
     ] {
         assert!(super::CONFIG_TEMPLATE.contains(&line), "missing: {line}");
     }

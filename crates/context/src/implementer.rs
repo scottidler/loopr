@@ -8,8 +8,6 @@
 //! callers don't choose between inline-string and file-loaded modes —
 //! the latter is the only mode.
 
-pub(crate) mod history;
-
 use std::path::Path;
 use std::sync::Arc;
 
@@ -17,18 +15,16 @@ use serde::Serialize;
 use tracing::instrument;
 
 use domain::{Bundle, Work};
-use tools::ToolSchema;
 
 use llm::Message;
-use tracing::{info, warn};
+use tracing::warn;
 
-use self::history::{LeftOut, ShownTurn};
 use crate::history::{estimate_message_tokens, trim_history};
 use crate::loader::PromptLoader;
 use crate::reviewer::build_reviewer_user_ctx;
 use crate::{
-    AssembledContext, BundleLine, CARRIED_PATHS_CAP, ContextBuilder, ContextError, DirectorState, HistoryLimits,
-    PriorWork, PriorWorkSource, PriorWorkState, ResearchQuery, StateSummary, TurnRecord, WorkLine,
+    AssembledContext, BundleLine, CARRIED_PATHS_CAP, ContextBuilder, ContextError, DirectorState, PriorWork,
+    PriorWorkSource, PriorWorkState, ResearchQuery, StateSummary, WorkLine,
 };
 
 /// Rough tokens-per-char estimate (English text averages ~4 chars
@@ -69,17 +65,6 @@ impl InlineContextBuilder {
     pub fn with_loader(loader: Arc<PromptLoader>) -> Self {
         Self { loader }
     }
-}
-
-#[derive(Serialize)]
-struct ToolCtx<'a> {
-    name: &'a str,
-    description: &'a str,
-}
-
-#[derive(Serialize)]
-struct ImplementerSystemCtx<'a> {
-    tools: Vec<ToolCtx<'a>>,
 }
 
 #[derive(Serialize)]
@@ -134,18 +119,12 @@ struct ImplementerUserCtx<'a> {
     work_id: String,
     work_title: &'a str,
     worktree_path: String,
-    iteration: u32,
     /// `work.brief`, already fenced: it holds headings and code fences that
     /// would otherwise read as prompt sections.
     brief: Option<String>,
     acceptance_criteria: Vec<AcCtx<'a>>,
     rejected_bundle_reason: Option<&'a str>,
     prior_work: Option<PriorWorkCtx<'a>>,
-    /// Oldest first; the outputs are already fenced.
-    prior_iterations: Vec<ShownTurn>,
-    /// Results whose output is not in `prior_iterations`, newest first.
-    left_out_results: Vec<LeftOut>,
-    unlisted_results: usize,
     /// Per-Work allowed-files scope (`work.files`). Rendered as an "Allowed
     /// Files" section so the agent can actually SEE the scope it is told to
     /// respect (Phase-5 finding 10: previously the scope existed on the
@@ -161,13 +140,6 @@ impl ContextBuilder for InlineContextBuilder {
         fields(
             role = "implementer",
             work_id = %work.id,
-            iteration = iteration,
-            history_len = history.len(),
-            tool_count = tool_schemas.len(),
-            results_whole = tracing::field::Empty,
-            results_cut = tracing::field::Empty,
-            results_left_out = tracing::field::Empty,
-            history_chars = tracing::field::Empty,
             system_chars = tracing::field::Empty,
             user_chars = tracing::field::Empty,
             token_estimate = tracing::field::Empty,
@@ -178,22 +150,11 @@ impl ContextBuilder for InlineContextBuilder {
         &self,
         work: &Work,
         worktree_path: &Path,
-        tool_schemas: &[ToolSchema],
-        history: &[TurnRecord],
-        limits: HistoryLimits,
         state: &StateSummary,
-        iteration: u32,
     ) -> Result<AssembledContext, ContextError> {
-        let system_ctx = ImplementerSystemCtx {
-            tools: tool_schemas
-                .iter()
-                .map(|s| ToolCtx {
-                    name: s.name,
-                    description: s.description,
-                })
-                .collect(),
-        };
-        let system_prompt = self.loader.render("agents/implementer/system.pmt", &system_ctx)?;
+        let system_prompt = self
+            .loader
+            .render("agents/implementer/rules.pmt", &serde_json::json!({}))?;
 
         let acceptance_criteria: Vec<AcCtx> = work
             .acceptance_criteria
@@ -203,38 +164,20 @@ impl ContextBuilder for InlineContextBuilder {
                 text: c.text.as_str(),
             })
             .collect();
-        let shown = history::select(history, limits);
-        let span = tracing::Span::current();
-        span.record("results_whole", shown.whole_count);
-        span.record("results_cut", shown.cut_count);
-        span.record("results_left_out", shown.left_out_count());
-        span.record("history_chars", shown.chars);
-        info!(
-            work_id = %work.id,
-            iteration,
-            results_whole = shown.whole_count,
-            results_cut = shown.cut_count,
-            results_left_out = shown.left_out_count(),
-            history_chars = shown.chars,
-            "context: implementer history assembled"
-        );
         let user_ctx = ImplementerUserCtx {
             work_id: work.id.to_string(),
             work_title: work.title.as_str(),
             worktree_path: worktree_path.display().to_string(),
-            iteration,
             brief: work.brief.as_deref().map(crate::dynamic_fence),
             acceptance_criteria,
             rejected_bundle_reason: state.rejected_bundle_reason.as_deref(),
             prior_work: state.prior_work.as_ref().map(PriorWorkCtx::from),
-            prior_iterations: shown.turns,
-            left_out_results: shown.left_out,
-            unlisted_results: shown.unlisted,
             files: work.files.as_slice(),
         };
-        let user_message = self.loader.render("agents/implementer/user.pmt", &user_ctx)?;
+        let user_message = self.loader.render("agents/implementer/work.pmt", &user_ctx)?;
 
         let token_estimate = (system_prompt.len() + user_message.len()) / CHARS_PER_TOKEN;
+        let span = tracing::Span::current();
         span.record("system_chars", system_prompt.len());
         span.record("user_chars", user_message.len());
         span.record("token_estimate", token_estimate);

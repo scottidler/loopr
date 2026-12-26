@@ -142,9 +142,9 @@ fn parse_empty_response_errors() {
 }
 
 #[test]
-fn parse_actions_wrapped_in_json_fence() {
+fn director_actions_wrapped_in_json_fence() {
     // Regression: parse_director_actions previously had no fence-strip,
-    // unlike parse_actions/parse_verdict. A response wrapped in a
+    // unlike parse_verdict. A response wrapped in a
     // ```json fence - the same shape every other agent's LLM response
     // is wrapped in - failed to parse.
     let resp = format!(
@@ -161,7 +161,7 @@ fn parse_actions_wrapped_in_json_fence() {
 }
 
 #[test]
-fn parse_actions_wrapped_in_bare_fence() {
+fn director_actions_wrapped_in_bare_fence() {
     let resp = format!("```\n{}\n```", json!([{ "action": "done", "summary": "ok" }]));
     let actions = parse_director_actions(&resp).expect("parse").actions;
     assert_eq!(
@@ -173,9 +173,9 @@ fn parse_actions_wrapped_in_bare_fence() {
 }
 
 #[test]
-fn parse_actions_extracted_from_surrounding_prose() {
+fn director_actions_extracted_from_surrounding_prose() {
     // Regression: parse_director_actions previously had no
-    // balanced-bracket extraction fallback, unlike parse_actions. A
+    // balanced-bracket extraction fallback. A
     // response with prose the model "helpfully" added around the JSON
     // array failed to parse.
     let resp = format!(
@@ -610,11 +610,7 @@ impl ContextBuilder for StubContextBuilder {
         &self,
         _work: &domain::Work,
         _worktree_path: &std::path::Path,
-        _tool_schemas: &[tools::ToolSchema],
-        _history: &[context::TurnRecord],
-        _limits: context::HistoryLimits,
         _state: &context::StateSummary,
-        _iteration: u32,
     ) -> Result<AssembledContext, ContextError> {
         panic!("StubContextBuilder: build_for_implementer not used in Director tests")
     }

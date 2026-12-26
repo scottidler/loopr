@@ -781,6 +781,13 @@ where
     let prompt_loader = Arc::new(::context::PromptLoader::for_target(&target).map_err(|e| {
         LooprError::DaemonStartup(format!("prompt loader construction failed for target {target:?}: {e}"))
     })?);
+    let retired = ::context::retired_prompts(&target);
+    if !retired.is_empty() {
+        tracing::warn!(
+            files = ?retired,
+            "these prompt files are no longer read; the implementer's prompts are now agents/implementer/rules.pmt and work.pmt"
+        );
+    }
     let context_builder = Arc::new(::context::InlineContextBuilder::with_loader(prompt_loader));
     // Overlay the canonical per-Work budget (top-level `budgets:`) onto
     // the implementer config's programmatic carrier, so the budget config

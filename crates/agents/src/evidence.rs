@@ -5,7 +5,7 @@
 
 mod snapshot;
 
-pub(crate) use snapshot::{OnDisk, ScopeSnapshot, digest_content, on_disk};
+pub(crate) use snapshot::{OnDisk, ScopeSnapshot, on_disk};
 
 use std::collections::VecDeque;
 

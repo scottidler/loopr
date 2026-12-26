@@ -5,7 +5,7 @@
 mod keep;
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,6 @@ use crate::action::AgentAction;
 use crate::changes::patch::Patch;
 use crate::changes::{FileLists, Snapshot};
 use crate::dispatch::{ActionResult, DispatchError, ToolExecutor};
-use crate::implementer::turns::resolve_in;
 use crate::implementer::{BundleSink, Deps, ImplementerError, commit_context};
 
 const TOOL_KIND: &str = "tool";
@@ -125,8 +124,13 @@ impl AttemptFiles {
         }
     }
 
-    /// Record the Bundle that loopr proposes when the turns are used up. No
-    /// action of the agent stands behind it.
+    /// Record a request that was not dispatched, and why.
+    pub(crate) fn refused(&self, action: &AgentAction, why: &str) {
+        self.tool_line(json!(action), "error", json!(why), Duration::ZERO);
+    }
+
+    /// Record the Bundle that loopr proposes when the model did not end the
+    /// attempt. No action of the agent stands behind it.
     pub(crate) fn force_proposed(&self, result: &Result<Bundle, ImplementerError>, took: Duration) {
         let (kind, output) = match result {
             Ok(bundle) => ("bundle_created", json!({ "bundle": bundle })),
@@ -152,7 +156,7 @@ impl AttemptFiles {
         match tool {
             "read" => {
                 if let Some(path) = input.get("path").and_then(Value::as_str) {
-                    touched.read.insert(resolve_in(&self.worktree, &self.root, path).0);
+                    touched.read.insert(name_of(&self.worktree, &self.root, path));
                 }
             }
             "grep" | "glob" | "find" => {
@@ -162,7 +166,7 @@ impl AttemptFiles {
                 touched.matched = match searched {
                     // `grep` does not name the file when it searches just one.
                     Some(file) if file.is_file() && !found.matches.is_empty() => {
-                        BTreeSet::from([resolve_in(&self.worktree, &self.root, &file.to_string_lossy()).0])
+                        BTreeSet::from([name_of(&self.worktree, &self.root, &file.to_string_lossy())])
                     }
                     _ => found
                         .matches
@@ -182,7 +186,7 @@ impl AttemptFiles {
     }
 
     fn relative(&self, path: &str) -> String {
-        let path = std::path::Path::new(path);
+        let path = Path::new(path);
         let inside = path
             .strip_prefix(&self.worktree)
             .or_else(|_| path.strip_prefix(&self.root));
@@ -196,6 +200,20 @@ impl Touched {
         self.matched.extend(other.matched.iter().cloned());
         self.matched_partial |= other.matched_partial;
     }
+}
+
+/// The name in the trace of the file that the tools open for `path`: relative to
+/// the worktree, or absolute outside of it. Symlinks and `..` are followed on
+/// disk, as the tools do. A path that does not exist keeps its spelling. `root`
+/// is `worktree` with its symlinks resolved.
+fn name_of(worktree: &Path, root: &Path, path: &str) -> String {
+    let asked = worktree.join(path);
+    let file = asked.canonicalize().unwrap_or(asked);
+    let inside = file
+        .strip_prefix(root)
+        .or_else(|_| file.strip_prefix(worktree))
+        .unwrap_or(&file);
+    inside.components().collect::<PathBuf>().to_string_lossy().into_owned()
 }
 
 /// The path of a line of `grep -rn`: before the first `:<number>:`, or in the

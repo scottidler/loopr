@@ -1,0 +1,402 @@
+//! The tool loop: one conversation with the model per attempt.
+//!
+//! A round is one reply and the results of the tools that it asked for. The
+//! model ends the attempt with `propose_bundle`, `done` or `need_help`.
+
+use std::time::Instant;
+
+use tracing::{info, warn};
+
+use context::{ContextBuilder, ContextError};
+use domain::{Bundle, Work};
+use llm::{CallContext, LlmClient, Message, StopReason, Usage};
+use worktree::Worktree;
+
+use super::request::{self, Request};
+use super::spend::Spend;
+use super::{BundleSink, Deps, ImplementerError, commit_context, forced, format_dropped_note};
+use crate::action::AgentAction;
+use crate::attempt::AttemptFiles;
+use crate::conversation::{Conversation, Reply, ResultText, SUMMARY_PROMPT};
+use crate::dispatch::{ActionResult, CommitContext, DispatchError, ToolExecutor, dispatch_action};
+use crate::evidence::{RunLog, ScopeSnapshot};
+use crate::lifeguard::{Decision, Lifeguard};
+use crate::reply;
+
+/// Cut-off replies in a row that end the attempt.
+const MAX_CUT_OFF: u32 = 4;
+
+/// Rounds in a row in which every tool failed: after so many the model is told
+/// to change its approach, and after so many the attempt ends.
+const FAILED_ROUNDS_HINT: u32 = 3;
+const MAX_FAILED_ROUNDS: u32 = 5;
+
+/// Replies in a row without a tool that end the attempt.
+const MAX_STOPS: u32 = 2;
+
+/// The model is told once, when so many rounds are left.
+const ROUNDS_LEFT_NOTICE: u32 = 10;
+
+/// Characters of the last tool error in the reason of an attempt that it ended.
+/// The next attempt reads that reason.
+const LAST_ERROR_CHARS: usize = 500;
+
+const REMINDER: &str = "You stopped without ending the attempt. Go on with the next tool. When the Work is built and \
+every criterion has its run, call `propose_bundle`. When you are blocked, call `need_help`.";
+
+const CHANGE_APPROACH: &str = "Every tool failed in the last 3 rounds. Do not try the same again. Read the errors, \
+then use another tool or another way.";
+
+/// One attempt while it runs.
+struct Attempt<'a, L, T, S, C>
+where
+    L: LlmClient,
+    T: ToolExecutor,
+    S: BundleSink,
+    C: ContextBuilder,
+{
+    work: &'a Work,
+    worktree: &'a Worktree,
+    deps: &'a Deps<L, T, S, C>,
+    files: &'a mut AttemptFiles,
+    commit_ctx: CommitContext,
+    spend: Spend,
+    run_log: RunLog,
+    lifeguard: Lifeguard,
+    in_a_row: InARow,
+}
+
+/// What happened in the last replies without a break.
+#[derive(Default)]
+struct InARow {
+    cut_off: u32,
+    failed_rounds: u32,
+    stops: u32,
+}
+
+/// The tools of one reply.
+enum Ran {
+    Ended(Box<Bundle>),
+    Results(Vec<ResultText>),
+}
+
+pub(super) async fn run<L, T, S, C>(
+    work: &Work,
+    worktree: &Worktree,
+    deps: &Deps<L, T, S, C>,
+    files: &mut AttemptFiles,
+) -> Result<Bundle, ImplementerError>
+where
+    L: LlmClient,
+    T: ToolExecutor,
+    S: BundleSink,
+    C: ContextBuilder,
+{
+    let attempt = Attempt {
+        work,
+        worktree,
+        deps,
+        files,
+        commit_ctx: commit_context(work, deps),
+        spend: Spend::default(),
+        run_log: RunLog::default(),
+        lifeguard: Lifeguard::new(deps.config.max_repeat_action),
+        in_a_row: InARow::default(),
+    };
+    attempt.run().await
+}
+
+impl<L, T, S, C> Attempt<'_, L, T, S, C>
+where
+    L: LlmClient,
+    T: ToolExecutor,
+    S: BundleSink,
+    C: ContextBuilder,
+{
+    async fn run(mut self) -> Result<Bundle, ImplementerError> {
+        let (work, deps, config) = (self.work, self.deps, &self.deps.config);
+        let assembled = deps
+            .context
+            .build_for_implementer(work, self.worktree.path(), &deps.state)?;
+        let first = assembled
+            .first_user_text()
+            .ok_or_else(|| ContextError::Assembly("the implementer's first message has no text".to_string()))?;
+        let mut conversation = Conversation::new(first);
+        let tools = request::schemas(&deps.tool_schemas);
+        let mut summary_is_due = false;
+
+        for round in 1..=config.max_iterations {
+            self.files.end_turn().await;
+            CallContext::begin_iteration(round);
+            self.files.begin_turn();
+            info!(iteration = round, work_id = %work.id, "implementer iteration start");
+
+            if summary_is_due {
+                self.summarize(&mut conversation).await?;
+            }
+            let (turn, usage) = self
+                .spend
+                .converse(
+                    &deps.llm,
+                    config,
+                    &assembled.system_prompt,
+                    conversation.messages(),
+                    &tools,
+                )
+                .await?;
+            let reply = Reply::new(turn);
+            let stop_reason = reply.stop_reason();
+            summary_is_due = stop_reason == StopReason::ContextFull || input_tokens(&usage) > config.compact_at_tokens;
+            if stop_reason == StopReason::Refusal {
+                return Err(ImplementerError::EscalationNeeded(
+                    "the model refused to go on with this Work (stop reason `refusal`)".to_string(),
+                ));
+            }
+
+            let results = match self.run_tools(&reply).await? {
+                Ran::Ended(bundle) => return Ok(*bundle),
+                Ran::Results(results) => results,
+            };
+            let after = self.after_round(&reply, &results, &usage)?;
+            conversation.add_round(reply, results, config.result_limits());
+            match after {
+                After::GoOn(texts) => texts.into_iter().for_each(|text| conversation.add_text(text)),
+                After::Propose(reason) => return self.force_propose(reason).await,
+            }
+            if config.max_iterations - round == ROUNDS_LEFT_NOTICE {
+                conversation.add_text(format!("{ROUNDS_LEFT_NOTICE} rounds are left in this attempt."));
+            }
+        }
+        self.force_propose("iteration cap reached").await
+    }
+
+    /// Run the tools of a reply, one at a time and in order, because evidence
+    /// depends on the order of edits and runs. There is one result per request
+    /// unless one of them ended the attempt.
+    async fn run_tools(&mut self, reply: &Reply) -> Result<Ran, ImplementerError> {
+        let mut results = Vec::new();
+        let mut failed: Option<&str> = None;
+        for (tool, input) in reply.requests() {
+            let Request { action, refusal } = Request::new(tool, input);
+            if let Decision::Escalate(reason) = self.lifeguard.check_action(&action) {
+                return Err(ImplementerError::EscalationNeeded(reason));
+            }
+            let refusal = refusal.or_else(|| match failed {
+                Some(earlier) if builds_on_the_earlier_tools(&action) => Some(format!(
+                    "`{tool}` did not run, because `{earlier}` failed earlier in the same reply. Read that result first."
+                )),
+                _ => None,
+            });
+            let result = match refusal {
+                Some(refusal) => {
+                    self.files.refused(&action, &refusal);
+                    ResultText::error(refusal)
+                }
+                None => match self.dispatch(&action).await {
+                    Ok(ActionResult::BundleCreated { bundle, .. } | ActionResult::Done(bundle)) => {
+                        return Ok(Ran::Ended(Box::new(self.persist(bundle).await?)));
+                    }
+                    Ok(ActionResult::NeedHelp(reason)) => return Err(ImplementerError::EscalationNeeded(reason)),
+                    Ok(ActionResult::ToolOutput(output)) => ResultText::of_tool(tool, input, &output),
+                    Ok(ActionResult::Committed { sha, dropped }) => {
+                        self.of_commit(&format!("committed {sha}"), &dropped)
+                    }
+                    Ok(ActionResult::NothingToCommit { dropped }) => self.of_commit("nothing to commit", &dropped),
+                    Ok(ActionResult::Error(error)) => ResultText::error(error),
+                    // Such as a commit that a hook of the target refused: the
+                    // model can fix that.
+                    Err(e) => ResultText::error(format!("`{tool}` failed: {e}")),
+                },
+            };
+            if result.is_error() {
+                warn!(
+                    tool,
+                    error = result.shown(LAST_ERROR_CHARS),
+                    "implementer: tool failed; the model is told"
+                );
+                failed.get_or_insert(tool);
+            }
+            results.push(result);
+        }
+        Ok(Ran::Results(results))
+    }
+
+    fn of_commit(&self, what: &str, dropped: &[String]) -> ResultText {
+        let note = format_dropped_note("this commit", dropped, &self.work.files);
+        ResultText::plain(format!("{what}\n{note}").trim_end())
+    }
+
+    /// `dispatch_action` plus the trace and the run log. A `bash` call is
+    /// bracketed by hashes of the in-scope files, because it can change one
+    /// without `write` or `edit`.
+    async fn dispatch(&mut self, action: &AgentAction) -> Result<ActionResult, DispatchError> {
+        let (work, worktree) = (self.work, self.worktree);
+        let is_bash = matches!(action, AgentAction::RunTool { tool, .. } if tool == "bash");
+        let before = if is_bash {
+            Some(ScopeSnapshot::take(worktree.path(), &work.files).await)
+        } else {
+            None
+        };
+        let started = Instant::now();
+        let result = dispatch_action(action.clone(), work, worktree, &self.deps.tools, &self.commit_ctx).await;
+        self.files.ran(action, &result, started.elapsed());
+        let result = result?;
+        let changed_files = match before {
+            Some(before) => ScopeSnapshot::take(worktree.path(), &work.files)
+                .await
+                .changed_since(&before),
+            None => false,
+        };
+        self.run_log.observe(action, &result, changed_files);
+        Ok(result)
+    }
+
+    /// Count what happens in a row, and decide what the model is told after the
+    /// results of this round.
+    fn after_round(&mut self, reply: &Reply, results: &[ResultText], usage: &Usage) -> Result<After, ImplementerError> {
+        let mut texts = Vec::new();
+
+        if let Some(why) = cut_off(reply.stop_reason(), usage) {
+            self.in_a_row.cut_off += 1;
+            warn!(
+                in_a_row = self.in_a_row.cut_off,
+                dropped = reply.dropped_request(),
+                ran = results.len(),
+                "implementer: {why}"
+            );
+            if self.in_a_row.cut_off == MAX_CUT_OFF {
+                return Err(ImplementerError::EscalationNeeded(format!(
+                    "{MAX_CUT_OFF} replies in a row were cut off. The last one: {why}"
+                )));
+            }
+            texts.push(cut_off_text(&why, reply.dropped_request()));
+        } else {
+            self.in_a_row.cut_off = 0;
+        }
+
+        // A round without tools says nothing about them.
+        if let Some(last) = results.last() {
+            if results.iter().all(ResultText::is_error) {
+                self.in_a_row.failed_rounds += 1;
+            } else {
+                self.in_a_row.failed_rounds = 0;
+            }
+            if self.in_a_row.failed_rounds == MAX_FAILED_ROUNDS {
+                return Err(ImplementerError::EscalationNeeded(format!(
+                    "every tool failed in {MAX_FAILED_ROUNDS} rounds in a row. The last error: {}",
+                    last.shown(LAST_ERROR_CHARS)
+                )));
+            }
+            if self.in_a_row.failed_rounds == FAILED_ROUNDS_HINT {
+                texts.push(CHANGE_APPROACH.to_string());
+            }
+        }
+
+        if results.is_empty() && self.in_a_row.cut_off == 0 {
+            self.in_a_row.stops += 1;
+            if self.in_a_row.stops == MAX_STOPS {
+                return Ok(After::Propose("the model stopped twice"));
+            }
+            texts.push(REMINDER.to_string());
+        } else {
+            self.in_a_row.stops = 0;
+        }
+        Ok(After::GoOn(texts))
+    }
+
+    /// Replace the older messages by a summary, when there are enough of them. A
+    /// summary that fails does not end the attempt, but one that reaches the cost
+    /// cap does.
+    async fn summarize(&mut self, conversation: &mut Conversation) -> Result<(), ImplementerError> {
+        let Some(older) = conversation.older() else {
+            return Ok(());
+        };
+        info!("implementer: summarizing the older messages");
+        let messages = [Message::user(older.text())];
+        let (llm, config) = (&self.deps.llm, &self.deps.config);
+        match self.spend.call(llm, config, SUMMARY_PROMPT, &messages).await {
+            Ok(reply::Reply::Whole(text) | reply::Reply::CutOff { text, .. }) => older.replace(&text),
+            Err(ImplementerError::Llm(e)) => {
+                warn!(error = %e, "implementer: no summary; long older results are removed instead");
+                older.summary_failed();
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
+    async fn persist(&mut self, mut bundle: Bundle) -> Result<Bundle, ImplementerError> {
+        bundle.model = self.spend.model.clone();
+        bundle.recorded_runs = std::mem::take(&mut self.run_log).into_recorded();
+        bundle.id = self.deps.bundles.persist(bundle.clone()).await?;
+        Ok(bundle)
+    }
+
+    async fn force_propose(self, reason: &str) -> Result<Bundle, ImplementerError> {
+        self.files.end_turn().await;
+        let started = Instant::now();
+        let result = forced::propose(
+            self.work,
+            self.worktree,
+            self.deps,
+            &self.commit_ctx,
+            self.run_log,
+            reason,
+        )
+        .await;
+        self.files.force_proposed(&result, started.elapsed());
+        result
+    }
+}
+
+/// How the attempt goes on after a round.
+enum After {
+    /// With these texts at the end of the user message.
+    GoOn(Vec<String>),
+    /// It is over, for this reason, and the model did not end it.
+    Propose(&'static str),
+}
+
+/// These say that the tools before them did what they should. The model cannot
+/// know that when one of the same reply failed: a failed `edit` could be followed
+/// by a green test of the old code and a Bundle.
+fn builds_on_the_earlier_tools(action: &AgentAction) -> bool {
+    match action {
+        AgentAction::CommitChanges { .. } | AgentAction::ProposeBundle { .. } | AgentAction::Done { .. } => true,
+        AgentAction::RunTool { .. } | AgentAction::NeedHelp { .. } => false,
+    }
+}
+
+/// All input of a call, cached or not.
+fn input_tokens(usage: &Usage) -> u64 {
+    usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens
+}
+
+/// Why the reply is unfinished, or `None` when it is not. A reply that reached
+/// `llm.max-tokens` has exactly that many output tokens.
+fn cut_off(stop_reason: StopReason, usage: &Usage) -> Option<String> {
+    match stop_reason {
+        StopReason::MaxTokens => Some(format!(
+            "your reply was cut off at the limit of {} output tokens (`llm.max-tokens`)",
+            usage.output_tokens
+        )),
+        StopReason::ContextFull => {
+            Some("your reply was cut off, because this conversation filled the model's context window".to_string())
+        }
+        StopReason::ToolUse | StopReason::EndTurn | StopReason::Refusal => None,
+    }
+}
+
+fn cut_off_text(why: &str, dropped: Option<&str>) -> String {
+    let dropped = match dropped {
+        Some(tool) => format!(" Its last request, for `{tool}`, was not complete, so it did not run."),
+        None => String::new(),
+    };
+    format!(
+        "Note: {why}.{dropped} Go on from there in smaller steps, with fewer tools per reply. Split a big file: `write` \
+         the first part, then add the rest with `edit`."
+    )
+}
+
+#[cfg(test)]
+mod tests;

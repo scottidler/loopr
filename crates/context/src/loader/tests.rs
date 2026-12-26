@@ -19,10 +19,8 @@ struct EmptyCtx {}
 #[test]
 fn baked_only_renders_implementer_system_prompt() {
     let loader = PromptLoader::new(None, None).unwrap();
-    let ctx = json!({"tools": []});
-    let out = loader.render("agents/implementer/system.pmt", &ctx).unwrap();
+    let out = loader.render("agents/implementer/rules.pmt", &EmptyCtx {}).unwrap();
     assert!(out.contains("You are an Implementer agent"));
-    assert!(out.contains("(none)"));
 }
 
 #[test]
@@ -48,12 +46,12 @@ fn user_layer_overrides_baked() {
     let user = tempfile::tempdir().unwrap();
     write_pmt(
         user.path(),
-        "agents/implementer/system.pmt",
+        "agents/implementer/rules.pmt",
         "USER LAYER VERSION {{tag}}",
     );
     let loader = PromptLoader::new(None, Some(user.path().to_path_buf())).unwrap();
     let out = loader
-        .render("agents/implementer/system.pmt", &json!({"tag": "abc"}))
+        .render("agents/implementer/rules.pmt", &json!({"tag": "abc"}))
         .unwrap();
     assert_eq!(out, "USER LAYER VERSION abc");
 }
@@ -62,25 +60,22 @@ fn user_layer_overrides_baked() {
 fn target_layer_overrides_user_overrides_baked() {
     let user = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir().unwrap();
-    write_pmt(user.path(), "agents/implementer/system.pmt", "FROM USER");
-    write_pmt(target.path(), "agents/implementer/system.pmt", "FROM TARGET");
+    write_pmt(user.path(), "agents/implementer/rules.pmt", "FROM USER");
+    write_pmt(target.path(), "agents/implementer/rules.pmt", "FROM TARGET");
     let loader = PromptLoader::new(Some(target.path().to_path_buf()), Some(user.path().to_path_buf())).unwrap();
-    let out = loader.render("agents/implementer/system.pmt", &EmptyCtx {}).unwrap();
+    let out = loader.render("agents/implementer/rules.pmt", &EmptyCtx {}).unwrap();
     assert_eq!(out, "FROM TARGET");
 }
 
 #[test]
-fn partial_override_in_user_layer_resolves_for_baked_template() {
+fn partial_of_one_layer_resolves_for_a_template_of_another() {
     let user = tempfile::tempdir().unwrap();
-    write_pmt(user.path(), "partials/tools-list.pmt", "OVERRIDDEN_PARTIAL_MARKER");
-    let loader = PromptLoader::new(None, Some(user.path().to_path_buf())).unwrap();
-    let out = loader
-        .render("agents/implementer/system.pmt", &json!({"tools": []}))
-        .unwrap();
-    assert!(
-        out.contains("OVERRIDDEN_PARTIAL_MARKER"),
-        "expected overridden partial marker in rendered output"
-    );
+    let target = tempfile::tempdir().unwrap();
+    write_pmt(user.path(), "partials/shared.pmt", "FROM THE USER LAYER");
+    write_pmt(target.path(), "agents/shared/test.pmt", "{{> shared}}");
+    let loader = PromptLoader::new(Some(target.path().to_path_buf()), Some(user.path().to_path_buf())).unwrap();
+    let out = loader.render("agents/shared/test.pmt", &EmptyCtx {}).unwrap();
+    assert_eq!(out, "FROM THE USER LAYER");
 }
 
 #[test]
@@ -121,4 +116,30 @@ fn malformed_handlebars_at_construction_returns_parse_error() {
         matches!(err, PromptError::Parse { .. }),
         "expected Parse error, got {err:?}"
     );
+}
+
+#[test]
+fn retired_prompt_is_reported_and_not_read() {
+    let target = tempfile::tempdir().unwrap();
+    assert!(retired_prompts(target.path()).is_empty());
+    let root = target.path().join(".loopr/prompts");
+    for name in RETIRED_PROMPTS {
+        // Broken, so reading one would fail.
+        write_pmt(&root, name, "{{#if unclosed");
+    }
+    write_pmt(&root, "agents/implementer/rules.pmt", "mine");
+
+    assert_eq!(
+        retired_prompts(target.path()),
+        RETIRED_PROMPTS.map(|name| root.join(name))
+    );
+    let loader = PromptLoader::new(Some(root), None).unwrap();
+    assert_eq!(
+        loader.render("agents/implementer/rules.pmt", &EmptyCtx {}).unwrap(),
+        "mine"
+    );
+    for name in RETIRED_PROMPTS {
+        let err = loader.render(name, &EmptyCtx {}).unwrap_err();
+        assert!(matches!(err, PromptError::NotFound { .. }), "{name}: {err:?}");
+    }
 }

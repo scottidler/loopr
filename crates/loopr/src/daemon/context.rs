@@ -186,9 +186,8 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     /// inline impl is stateless. Arc'd into `agents::implementer::Deps`
     /// per Work.
     pub context_builder: Arc<InlineContextBuilder>,
-    /// Configuration for the Implementer ralph loop (max_iterations,
-    /// max_requeries, max_repeat_action, max_parse_failures). Cloned
-    /// per Work.
+    /// Configuration for the Implementer's tool loop (max_iterations,
+    /// max_repeat_action, the sizes of its conversation). Cloned per Work.
     pub implementer_config: ImplementerConfig,
     /// Configuration for the Reviewer single-turn loop (max_requeries,
     /// diff_byte_cap, noop_files_byte_cap). Cloned per Bundle.

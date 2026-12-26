@@ -1,18 +1,11 @@
-//! `Lifeguard`: two independent shutdown paths for the Implementer loop.
+//! Two independent brakes on an agent loop.
 //!
-//! - `check_action`: detects the LLM repeating an identical action
-//!   across iterations. After `max_repeat` consecutive identical
-//!   actions, escalates.
-//! - `record_parse_failure` / `reset_parse_failures`: tracks how
-//!   many consecutive iterations exhausted their requery budget
-//!   without a parseable response. After `max_parse_failures`,
-//!   escalates.
-//!
-//! Critical invariant: `reset_parse_failures` is called ONLY on a
-//! successful parse (`Ok(actions)` branch of the sub-loop), never
-//! unconditionally after the sub-loop exits. Calling it
-//! unconditionally would stick the counter at 0 or 1 and the
-//! escalation path would be unreachable.
+//! - `Lifeguard`: ends an implementer attempt that repeats an identical
+//!   action `max_repeat` times in a row.
+//! - `ParseFailures`: ends a Director session after `max` passes in a row
+//!   without a usable reply. `reset` is called ONLY after a reply that parsed,
+//!   never unconditionally: the counter would stick at 0 or 1 and never end
+//!   anything.
 //!
 //! Hash stability: actions are hashed via structural canonicalization
 //! (keys sorted into a `BTreeMap` before `serde_json::to_string`),
@@ -48,19 +41,15 @@ pub struct Lifeguard {
     /// distinct edits (A, B, A, B, A) never reaches the threshold because
     /// each repeat is interrupted.
     consecutive_count: u32,
-    consecutive_parse_failures: u32,
     max_repeat: u32,
-    max_parse_failures: u32,
 }
 
 impl Lifeguard {
-    pub fn new(max_repeat: u32, max_parse_failures: u32) -> Self {
+    pub fn new(max_repeat: u32) -> Self {
         Self {
             last_hash: None,
             consecutive_count: 0,
-            consecutive_parse_failures: 0,
             max_repeat,
-            max_parse_failures,
         }
     }
 
@@ -113,32 +102,44 @@ impl Lifeguard {
         }
         Decision::Continue
     }
+}
+
+pub struct ParseFailures {
+    in_a_row: u32,
+    max: u32,
+}
+
+impl ParseFailures {
+    pub fn new(max: u32) -> Self {
+        Self { in_a_row: 0, max }
+    }
 
     /// Called when the self-correction sub-loop exhausts its
     /// requery budget without producing a parseable response.
-    /// Returns Escalate once `max_parse_failures` consecutive
+    /// Returns Escalate once `max` consecutive
     /// iterations have done so.
     #[instrument(
+        name = "record_parse_failure",
         level = "debug",
         skip_all,
         fields(
             consecutive_parse_failures = tracing::field::Empty,
-            max_parse_failures = self.max_parse_failures,
+            max_parse_failures = self.max,
         ),
         ret,
     )]
-    pub fn record_parse_failure(&mut self) -> Decision {
-        self.consecutive_parse_failures += 1;
-        tracing::Span::current().record("consecutive_parse_failures", self.consecutive_parse_failures);
+    pub fn record(&mut self) -> Decision {
+        self.in_a_row += 1;
+        tracing::Span::current().record("consecutive_parse_failures", self.in_a_row);
         debug!(
-            consecutive_parse_failures = self.consecutive_parse_failures,
-            max_parse_failures = self.max_parse_failures,
+            consecutive_parse_failures = self.in_a_row,
+            max_parse_failures = self.max,
             "lifeguard: parse failure recorded"
         );
-        if self.consecutive_parse_failures >= self.max_parse_failures {
+        if self.in_a_row >= self.max {
             Decision::Escalate(format!(
                 "LLM produced unparseable output for {} consecutive iterations (max_parse_failures={})",
-                self.consecutive_parse_failures, self.max_parse_failures
+                self.in_a_row, self.max
             ))
         } else {
             Decision::Continue
@@ -147,8 +148,8 @@ impl Lifeguard {
 
     /// Reset the parse-failure counter. MUST be called only on a
     /// successful parse, never unconditionally.
-    pub fn reset_parse_failures(&mut self) {
-        self.consecutive_parse_failures = 0;
+    pub fn reset(&mut self) {
+        self.in_a_row = 0;
     }
 }
 

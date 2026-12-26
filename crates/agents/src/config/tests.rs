@@ -73,28 +73,39 @@ fn implementer_and_reviewer_default_models_match_llm_defaults_primary_tier() {
 }
 
 #[test]
-fn validate_refuses_a_latest_turn_that_shows_too_little() {
-    let with_latest = |latest_turn_chars| ImplementerConfig {
-        latest_turn_chars,
-        older_turns_chars: 0,
+fn validate_refuses_result_sizes_that_show_too_little() {
+    let with = |max_result_chars, max_round_chars| ImplementerConfig {
+        max_result_chars,
+        max_round_chars,
         ..ImplementerConfig::default()
     };
-    let err = with_latest(3_999).validate().unwrap_err();
-    assert_eq!(err, ConfigError::LatestTurnCharsTooSmall(3_999));
-    assert!(err.to_string().contains("latest-turn-chars"), "{err}");
-    with_latest(4_000)
-        .validate()
-        .expect("the minimum and 0 for older turns are valid");
+    for (config, key) in [
+        (with(3_999, 4_000), "max-result-chars"),
+        (with(4_000, 3_999), "max-round-chars"),
+    ] {
+        let err = config.validate().unwrap_err();
+        assert_eq!(err, ConfigError::ResultCharsTooSmall { key, got: 3_999 });
+        assert_eq!(err.to_string(), format!("{key} must be at least 4000, got 3999"));
+    }
+    with(4_000, 4_000).validate().expect("the minimum is valid");
 }
 
 #[test]
-fn history_limits_come_from_the_kebab_case_keys() {
-    let config: ImplementerConfig = serde_yaml::from_str("latest-turn-chars: 5000\nolder-turns-chars: 7\n").unwrap();
-    let limits = config.history_limits();
-    assert_eq!((limits.latest_turn_chars, limits.older_turns_chars), (5_000, 7));
-    let defaults = ImplementerConfig::default().history_limits();
-    assert_eq!(
-        (defaults.latest_turn_chars, defaults.older_turns_chars),
-        (100_000, 100_000)
-    );
+fn numbers_of_the_tool_loop_come_from_the_kebab_case_keys() {
+    let yaml = "max-iterations: 7\nmax-result-chars: 5000\nmax-round-chars: 6000\ncompact-at-tokens: 8000\n";
+    let config: ImplementerConfig = serde_yaml::from_str(yaml).unwrap();
+    let limits = ResultLimits {
+        max_result_chars: 5_000,
+        max_round_chars: 6_000,
+    };
+    assert_eq!(config.result_limits(), limits);
+    assert_eq!((config.max_iterations, config.compact_at_tokens), (7, 8_000));
+
+    let defaults = ImplementerConfig::default();
+    let limits = ResultLimits {
+        max_result_chars: 50_000,
+        max_round_chars: 100_000,
+    };
+    assert_eq!(defaults.result_limits(), limits);
+    assert_eq!((defaults.max_iterations, defaults.compact_at_tokens), (100, 150_000));
 }

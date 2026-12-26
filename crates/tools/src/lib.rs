@@ -51,7 +51,7 @@ async fn run<T: Tool>(input: serde_json::Value, ctx: &ToolContext) -> Result<ser
     serde_json::to_value(output).map_err(|e| ToolError::SerializeOutput(e.to_string()))
 }
 
-/// Return the full schema set for prompt rendering by `agents::ContextBuilder`.
+/// The full schema set. `agents` offers it to the model, next to its own tools.
 pub fn all_schemas() -> Vec<ToolSchema> {
     vec![
         Read::schema(),

@@ -78,7 +78,7 @@ impl ResultText {
     }
 
     /// At most `keep` characters of the body, and the notes. Never empty.
-    pub(super) fn shown(&self, keep: usize) -> String {
+    pub(crate) fn shown(&self, keep: usize) -> String {
         let mut text = cut(&self.body, keep, self.how);
         for note in &self.notes {
             if !text.is_empty() && !text.ends_with('\n') {

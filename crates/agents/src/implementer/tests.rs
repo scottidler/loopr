@@ -4,13 +4,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::sync::{Arc, Mutex};
 
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use context::{InlineContextBuilder, StateSummary, dynamic_fence};
+use context::{InlineContextBuilder, StateSummary};
 use domain::{BundleId, PlanId, Work, WorkId};
-use llm::{CallContext, LlmClient, LlmError, Message, ToolCall, ToolSchema as LlmToolSchema, Usage};
+use llm::{CallContext, LlmClient, asks};
 use worktree::Worktree;
 
+use self::model::Model;
 use super::{BundleSink, BundleSinkError, Deps, ImplementerError, run_implementer};
 use crate::attempt::AttemptFiles;
 use crate::config::ImplementerConfig;
@@ -20,60 +22,7 @@ use crate::dispatch::{DispatchError, RealTools, ToolExecutor};
 // Test scaffolding
 // ---------------------------------------------------------------------------
 
-mod cutoff;
-
-struct FakeLlm {
-    responses: Mutex<Vec<String>>,
-    /// If true, loop the final response forever once the queue is empty.
-    repeat_last: bool,
-}
-
-impl FakeLlm {
-    fn new(responses: Vec<String>) -> Self {
-        Self {
-            responses: Mutex::new(responses),
-            repeat_last: false,
-        }
-    }
-
-    fn repeating(response: String) -> Self {
-        Self {
-            responses: Mutex::new(vec![response]),
-            repeat_last: true,
-        }
-    }
-}
-
-impl LlmClient for FakeLlm {
-    async fn complete_with_tool(
-        &self,
-        _system: &str,
-        _user: &str,
-        _tool: LlmToolSchema,
-        _model: Option<&str>,
-    ) -> Result<(ToolCall, Usage), LlmError> {
-        panic!("FakeLlm: complete_with_tool not used in Implementer tests")
-    }
-
-    async fn complete_free(
-        &self,
-        _system: &str,
-        _messages: &[Message],
-        _model: Option<&str>,
-    ) -> Result<(String, Usage), LlmError> {
-        let mut q = self.responses.lock().unwrap();
-        let payload = if q.len() > 1 {
-            q.remove(0)
-        } else if self.repeat_last {
-            q[0].clone()
-        } else if q.is_empty() {
-            panic!("FakeLlm: response queue exhausted (set repeat_last if you wanted looping)");
-        } else {
-            q.remove(0)
-        };
-        Ok((payload, Usage::default()))
-    }
-}
+pub(crate) mod model;
 
 struct FakeTools;
 
@@ -89,8 +38,8 @@ impl ToolExecutor for FakeTools {
 }
 
 #[derive(Default)]
-struct CollectingSink {
-    persisted: Mutex<Vec<domain::Bundle>>,
+pub(crate) struct CollectingSink {
+    pub(crate) persisted: Mutex<Vec<domain::Bundle>>,
 }
 
 impl BundleSink for CollectingSink {
@@ -101,7 +50,7 @@ impl BundleSink for CollectingSink {
     }
 }
 
-fn init_repo() -> (TempDir, PathBuf, String) {
+pub(crate) fn init_repo() -> (TempDir, PathBuf, String) {
     let dir = TempDir::new().unwrap();
     let path = dir.path().to_path_buf();
     run(&path, &["init", "-q", "-b", "main"]);
@@ -115,7 +64,7 @@ fn init_repo() -> (TempDir, PathBuf, String) {
     (dir, path, sha)
 }
 
-fn run(path: &Path, args: &[&str]) {
+pub(crate) fn run(path: &Path, args: &[&str]) {
     let out = StdCommand::new("git").arg("-C").arg(path).args(args).output().unwrap();
     assert!(
         out.status.success(),
@@ -125,19 +74,19 @@ fn run(path: &Path, args: &[&str]) {
     );
 }
 
-fn run_capture(path: &Path, args: &[&str]) -> String {
+pub(crate) fn run_capture(path: &Path, args: &[&str]) -> String {
     let out = StdCommand::new("git").arg("-C").arg(path).args(args).output().unwrap();
     assert!(out.status.success(), "git {:?} failed", args);
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-fn fake_worktree(repo_path: &Path, sha: &str, work_id: WorkId) -> Worktree {
+pub(crate) fn fake_worktree(repo_path: &Path, sha: &str, work_id: WorkId) -> Worktree {
     let worktree_root = repo_path.parent().unwrap().join("wts");
     std::fs::create_dir_all(&worktree_root).unwrap();
     Worktree::create(repo_path, &worktree_root, work_id, sha).unwrap()
 }
 
-fn make_work() -> Work {
+pub(crate) fn make_work() -> Work {
     Work::new(PlanId::new(), "ship a feature".to_string())
 }
 
@@ -157,98 +106,9 @@ fn make_deps<L: LlmClient>(
     }
 }
 
-/// Replays a script and keeps every message it was sent.
-struct RecordingLlm {
-    inner: FakeLlm,
-    seen: Mutex<Vec<String>>,
-}
-
-impl LlmClient for RecordingLlm {
-    async fn complete_with_tool(
-        &self,
-        system: &str,
-        user: &str,
-        tool: LlmToolSchema,
-        model: Option<&str>,
-    ) -> Result<(ToolCall, Usage), LlmError> {
-        self.inner.complete_with_tool(system, user, tool, model).await
-    }
-
-    async fn complete_free(
-        &self,
-        system: &str,
-        messages: &[Message],
-        model: Option<&str>,
-    ) -> Result<(String, Usage), LlmError> {
-        self.seen.lock().unwrap().push(format!("{messages:?}"));
-        self.inner.complete_free(system, messages, model).await
-    }
-}
-
-struct VerboseTools;
-
-impl ToolExecutor for VerboseTools {
-    async fn execute(
-        &self,
-        _tool_name: &str,
-        _input: &serde_json::Value,
-        _working_dir: &Path,
-    ) -> Result<String, DispatchError> {
-        Ok("x".repeat(8_000))
-    }
-}
-
 /// What an attempt does to files is not looked at here.
 async fn attempt_files(worktree: &Worktree) -> AttemptFiles {
     AttemptFiles::begin(CallContext::default(), worktree).await
-}
-
-#[tokio::test]
-async fn drop_note_is_shown_when_a_result_is_cut() {
-    let (_dir, repo, base) = init_repo();
-    let work = make_work();
-    let wt = fake_worktree(&repo, &base, work.id.clone());
-
-    let llm = RecordingLlm {
-        inner: FakeLlm::new(vec![
-            concat!(
-                r#"[{"type":"run_tool","tool":"bash","input":{"command":"ls"}}]"#,
-                "\n",
-                r#"[{"type":"commit_changes","message":"wip"}]"#,
-            )
-            .to_string(),
-            r#"[{"type":"done","message":"ok"}]"#.to_string(),
-        ]),
-        seen: Mutex::new(Vec::new()),
-    };
-    let deps = Deps {
-        llm,
-        tools: VerboseTools,
-        bundles: CollectingSink::default(),
-        context: InlineContextBuilder::new(),
-        config: ImplementerConfig {
-            latest_turn_chars: 4_000,
-            ..ImplementerConfig::default()
-        },
-        tool_schemas: vec![],
-        state: StateSummary::default(),
-        run_id: None,
-    };
-
-    run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
-        .await
-        .unwrap();
-
-    let seen = deps.llm.seen.lock().unwrap();
-    assert_eq!(seen.len(), 2);
-    assert!(
-        seen[1].contains("4000 of 8000 characters are missing"),
-        "the result was not cut"
-    );
-    assert!(
-        seen[1].contains("2 action arrays") && seen[1].contains("NOT executed: commit_changes"),
-        "drop note missing from the next prompt"
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -266,9 +126,7 @@ async fn happy_path_propose_bundle_on_first_call() {
     // step commits it and HEAD advances past base.
     std::fs::write(wt.path().join("feature.rs"), "fn main() {}\n").unwrap();
 
-    let llm = FakeLlm::new(vec![
-        r#"[{"type":"propose_bundle","claims":["it compiles"]}]"#.to_string(),
-    ]);
+    let llm = Model::of([asks([("propose_bundle", json!({"claims":["it compiles"]}))])]);
     let deps = make_deps(llm, ImplementerConfig::default());
 
     let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
@@ -283,9 +141,12 @@ async fn happy_path_propose_bundle_on_first_call() {
     assert_eq!(deps.bundles.persisted.lock().unwrap().len(), 1);
 }
 
+/// More than any of these attempts takes.
+const ROUNDS: usize = 5;
+
 #[tokio::test]
 async fn force_propose_fires_at_iteration_cap() {
-    // LLM emits a parseable run_tool forever but never proposes.
+    // The model runs a tool forever but never proposes.
     // Need a bigger max_repeat_action so we don't escalate via the
     // repeat-action path before hitting the iteration cap.
     let (_dir, repo, base) = init_repo();
@@ -295,7 +156,7 @@ async fn force_propose_fires_at_iteration_cap() {
     // Make a tracked modification so force-propose has something to commit.
     std::fs::write(wt.path().join("README.md"), "modified\n").unwrap();
 
-    let llm = FakeLlm::repeating(r#"[{"type":"run_tool","tool":"echo","input":{"arg":"a"}}]"#.to_string());
+    let llm = Model::of((0..ROUNDS).map(|_| asks([("echo", json!({"arg":"a"}))])));
     let config = ImplementerConfig {
         max_iterations: 3,
         max_repeat_action: 100,
@@ -321,6 +182,13 @@ async fn force_propose_fires_at_iteration_cap() {
     // Finding 4: base sha persisted for the reviewer's range diff.
     assert_eq!(bundle.base_commit.as_deref(), Some(base.as_str()));
     assert_eq!(deps.bundles.persisted.lock().unwrap().len(), 1);
+    let reason = "iteration cap reached";
+    assert_eq!(
+        bundle.claims,
+        [format!("force_proposed: {reason}, without propose_bundle")]
+    );
+    let commit = run_capture(wt.path(), &["log", "-1", "--format=%s"]);
+    assert_eq!(commit, format!("force-propose: {reason}"));
 }
 
 #[tokio::test]
@@ -340,7 +208,7 @@ async fn force_propose_with_an_empty_net_diff_escalates_and_persists_nothing() {
             max_iterations: 1,
             ..ImplementerConfig::default()
         };
-        let llm = FakeLlm::repeating(r#"[{"type":"run_tool","tool":"echo","input":{}}]"#.to_string());
+        let llm = Model::of((0..ROUNDS).map(|_| asks([("echo", json!({}))])));
         let deps = make_deps(llm, config);
 
         match run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
@@ -358,47 +226,13 @@ async fn force_propose_with_an_empty_net_diff_escalates_and_persists_nothing() {
 }
 
 #[tokio::test]
-async fn garbage_output_escalates_via_lifeguard() {
-    // LLM returns unparseable junk forever. Each iteration burns its
-    // requery budget and records a parse failure. Escalation fires
-    // after max_parse_failures consecutive iterations.
-    let (_dir, repo, base) = init_repo();
-    let work = make_work();
-    let wt = fake_worktree(&repo, &base, work.id.clone());
-
-    let llm = FakeLlm::repeating("this is not JSON at all".to_string());
-    let config = ImplementerConfig {
-        max_iterations: 50,
-        max_parse_failures: 3,
-        max_requeries: 1,
-        ..ImplementerConfig::default()
-    };
-    let deps = make_deps(llm, config);
-
-    let err = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
-        .await
-        .unwrap_err();
-    match err {
-        ImplementerError::EscalationNeeded(reason) => {
-            assert!(
-                reason.contains("unparseable") || reason.contains("consecutive"),
-                "unexpected escalation reason: {reason}"
-            );
-        }
-        other => panic!("expected EscalationNeeded, got {other:?}"),
-    }
-}
-
-#[tokio::test]
 async fn need_help_escalates_and_leaves_the_edits_to_its_caller() {
     let (_dir, repo, base) = init_repo();
     let work = make_work();
     let wt = fake_worktree(&repo, &base, work.id.clone());
     std::fs::write(wt.path().join("README.md"), "partial\n").unwrap();
 
-    let llm = FakeLlm::new(vec![
-        r#"[{"type":"need_help","reason":"blocked on specs"}]"#.to_string(),
-    ]);
+    let llm = Model::of([asks([("need_help", json!({"reason":"blocked on specs"}))])]);
     let deps = make_deps(llm, ImplementerConfig::default());
 
     let err = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
@@ -430,7 +264,7 @@ async fn force_propose_guard_escalates_when_too_many_files() {
         std::fs::write(wt.path().join(format!("f{i}.txt")), "v2\n").unwrap();
     }
 
-    let llm = FakeLlm::repeating(r#"[{"type":"run_tool","tool":"echo","input":{"arg":"a"}}]"#.to_string());
+    let llm = Model::of((0..ROUNDS).map(|_| asks([("echo", json!({"arg":"a"}))])));
     let config = ImplementerConfig {
         max_iterations: 2,
         max_repeat_action: 100,
@@ -465,7 +299,7 @@ async fn done_action_persists_noop_bundle() {
     let work = make_work();
     let wt = fake_worktree(&repo, &base, work.id.clone());
 
-    let llm = FakeLlm::new(vec![r#"[{"type":"done","message":"nothing to do"}]"#.to_string()]);
+    let llm = Model::of([asks([("done", json!({"message":"nothing to do"}))])]);
     let deps = make_deps(llm, ImplementerConfig::default());
 
     let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
@@ -474,41 +308,6 @@ async fn done_action_persists_noop_bundle() {
     assert_eq!(bundle.noop_reason, Some("nothing to do".to_string()));
     assert!(!bundle.force_proposed);
     assert_eq!(deps.bundles.persisted.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn parse_failure_then_recovery_resets_counter() {
-    // Sequence: fail, parseable-but-not-bundle, fail, bundle.
-    // max_parse_failures=2. Without reset the counter would reach 2
-    // at iteration 3 and escalate. With reset, iteration 2's success
-    // zeroes the counter so iteration 3's failure only brings it to
-    // 1, and iteration 4's bundle wins. This PROVES the reset is
-    // load-bearing.
-    let (_dir, repo, base) = init_repo();
-    let work = make_work();
-    let wt = fake_worktree(&repo, &base, work.id.clone());
-
-    // Finding 1: give propose_bundle a real change to commit.
-    std::fs::write(wt.path().join("feature.rs"), "fn main() {}\n").unwrap();
-
-    let llm = FakeLlm::new(vec![
-        "garbage".to_string(),
-        r#"[{"type":"run_tool","tool":"t","input":{}}]"#.to_string(),
-        "more garbage".to_string(),
-        r#"[{"type":"propose_bundle","claims":["done"]}]"#.to_string(),
-    ]);
-    let config = ImplementerConfig {
-        max_iterations: 5,
-        max_requeries: 1,
-        max_parse_failures: 2,
-        ..ImplementerConfig::default()
-    };
-    let deps = make_deps(llm, config);
-
-    let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
-        .await
-        .unwrap();
-    assert_eq!(bundle.claims, vec!["done".to_string()]);
 }
 
 #[test]
@@ -548,14 +347,22 @@ fn over_work_budget_nan_cap_does_not_trip() {
 // Recorded runs. RealTools, so the bash result JSON is the production shape.
 // ---------------------------------------------------------------------------
 
-const WRITE: &str = r#"{"type":"run_tool","tool":"write","input":{"path":"feature.txt","content":"new\n"}}"#;
-const PROPOSE: &str = r#"{"type":"propose_bundle","claims":["it works"]}"#;
+/// A tool that the model asks for: its name and input.
+pub(crate) type Tool = (&'static str, Value);
 
-fn bash(command: &str) -> String {
-    serde_json::json!({"type": "run_tool", "tool": "bash", "input": {"command": command}}).to_string()
+pub(crate) fn write(path: &str) -> Tool {
+    ("write", json!({ "path": path, "content": "new\n" }))
 }
 
-fn real_tools() -> RealTools {
+pub(crate) fn propose() -> Tool {
+    ("propose_bundle", json!({ "claims": ["it works"] }))
+}
+
+pub(crate) fn bash(command: &str) -> Tool {
+    ("bash", json!({ "command": command }))
+}
+
+pub(crate) fn real_tools() -> RealTools {
     RealTools::new(
         Arc::new(tools::LaneRouter::new(tools::SandboxMode::Off).unwrap()),
         tools::SandboxMode::Off,
@@ -565,15 +372,15 @@ fn real_tools() -> RealTools {
     )
 }
 
-/// Run one attempt over scripted replies (each a list of actions) and
+/// Run one attempt over scripted replies (each a list of tools) and
 /// return the Bundle as persisted.
-async fn persisted_bundle(replies: Vec<Vec<String>>, config: ImplementerConfig) -> domain::Bundle {
+async fn persisted_bundle(replies: Vec<Vec<Tool>>, config: ImplementerConfig) -> domain::Bundle {
     scoped_bundle(&[], replies, config).await
 }
 
 /// `persisted_bundle` for a Work with the given Allowed Files, on a repo that
 /// ignores `*.log`.
-async fn scoped_bundle(scope: &[&str], replies: Vec<Vec<String>>, config: ImplementerConfig) -> domain::Bundle {
+async fn scoped_bundle(scope: &[&str], replies: Vec<Vec<Tool>>, config: ImplementerConfig) -> domain::Bundle {
     let (_dir, repo, _) = init_repo();
     std::fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
     run(&repo, &["add", "-A"]);
@@ -583,7 +390,7 @@ async fn scoped_bundle(scope: &[&str], replies: Vec<Vec<String>>, config: Implem
     work.files = scope.iter().map(|s| s.to_string()).collect();
     let wt = fake_worktree(&repo, &base, work.id.clone());
     let deps = Deps {
-        llm: FakeLlm::new(replies.iter().map(|r| format!("[{}]", r.join(","))).collect()),
+        llm: Model::of(replies.into_iter().map(asks)),
         tools: real_tools(),
         bundles: CollectingSink::default(),
         context: InlineContextBuilder::new(),
@@ -602,7 +409,7 @@ async fn scoped_bundle(scope: &[&str], replies: Vec<Vec<String>>, config: Implem
 async fn run_after_last_write_is_recorded() {
     let command = "test -f feature.txt && echo checked";
     let bundle = persisted_bundle(
-        vec![vec![WRITE.into(), bash(command)], vec![PROPOSE.into()]],
+        vec![vec![write("feature.txt"), bash(command)], vec![propose()]],
         ImplementerConfig::default(),
     )
     .await;
@@ -618,7 +425,7 @@ async fn run_after_last_write_is_recorded() {
 #[tokio::test]
 async fn run_before_last_write_is_not_recorded() {
     let bundle = persisted_bundle(
-        vec![vec![bash("echo early")], vec![WRITE.into(), PROPOSE.into()]],
+        vec![vec![bash("echo early")], vec![write("feature.txt"), propose()]],
         ImplementerConfig::default(),
     )
     .await;
@@ -626,21 +433,23 @@ async fn run_before_last_write_is_not_recorded() {
 }
 
 #[tokio::test]
-async fn corrected_write_also_clears_recorded_runs() {
-    let bad_edit =
-        r#"{"type":"run_tool","tool":"edit","input":{"path":"README.md","old_string":"absent","new_string":"x"}}"#;
-    let mut replies = vec![vec![bash("echo early"), bad_edit.to_string()]];
-    replies.push(vec![WRITE.into()]);
-    replies.push(vec![PROPOSE.into()]);
+async fn write_after_a_failed_edit_clears_recorded_runs() {
+    let bad_edit = (
+        "edit",
+        json!({ "path": "README.md", "old_string": "absent", "new_string": "x" }),
+    );
+    let mut replies = vec![vec![bash("echo early"), bad_edit]];
+    replies.push(vec![write("feature.txt")]);
+    replies.push(vec![propose()]);
     let bundle = persisted_bundle(replies, ImplementerConfig::default()).await;
     assert_eq!(bundle.recorded_runs, domain::RecordedRuns::default());
 }
 
 #[tokio::test]
 async fn recorded_runs_keep_the_last_ten_and_count_the_rest() {
-    let mut actions = vec![WRITE.to_string()];
+    let mut actions = vec![write("feature.txt")];
     actions.extend((1..=12).map(|i| bash(&format!("echo {i}"))));
-    let bundle = persisted_bundle(vec![actions, vec![PROPOSE.into()]], ImplementerConfig::default()).await;
+    let bundle = persisted_bundle(vec![actions, vec![propose()]], ImplementerConfig::default()).await;
     assert_eq!(bundle.recorded_runs.dropped, 2);
     let commands: Vec<&str> = bundle.recorded_runs.runs.iter().map(|r| r.command.as_str()).collect();
     let expected: Vec<String> = (3..=12).map(|i| format!("echo {i}")).collect();
@@ -653,15 +462,12 @@ async fn force_proposed_and_done_bundles_carry_recorded_runs() {
         max_iterations: 1,
         ..ImplementerConfig::default()
     };
-    let forced = persisted_bundle(vec![vec![WRITE.into(), bash("false")]], one_iteration).await;
+    let forced = persisted_bundle(vec![vec![write("feature.txt"), bash("false")]], one_iteration).await;
     assert!(forced.force_proposed);
     assert_eq!(forced.recorded_runs.runs[0].exit_code, 1);
 
     let done = persisted_bundle(
-        vec![vec![
-            bash("true"),
-            r#"{"type":"done","message":"already there"}"#.to_string(),
-        ]],
+        vec![vec![bash("true"), ("done", json!({ "message": "already there" }))]],
         ImplementerConfig::default(),
     )
     .await;
@@ -680,7 +486,7 @@ async fn force_proposed_bundle_records_the_dropped_paths() {
         max_iterations: 1,
         ..ImplementerConfig::default()
     };
-    let llm = FakeLlm::repeating(r#"[{"type":"run_tool","tool":"echo","input":{}}]"#.to_string());
+    let llm = Model::of((0..ROUNDS).map(|_| asks([("echo", json!({}))])));
     let deps = make_deps(llm, config);
 
     let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
@@ -694,8 +500,6 @@ async fn force_proposed_bundle_records_the_dropped_paths() {
 // A `bash` call that changes an in-scope file makes earlier runs stale.
 // ---------------------------------------------------------------------------
 
-const SRC_WRITE: &str = r#"{"type":"run_tool","tool":"write","input":{"path":"src/a.txt","content":"new\n"}}"#;
-
 fn commands(bundle: &domain::Bundle) -> Vec<&str> {
     bundle.recorded_runs.runs.iter().map(|r| r.command.as_str()).collect()
 }
@@ -703,8 +507,8 @@ fn commands(bundle: &domain::Bundle) -> Vec<&str> {
 /// Write `src/a.txt`, run `echo early`, then `command`, then propose.
 async fn runs_after(scope: &[&str], command: &str) -> Vec<String> {
     let replies = vec![
-        vec![SRC_WRITE.into(), bash("echo early"), bash(command)],
-        vec![PROPOSE.into()],
+        vec![write("src/a.txt"), bash("echo early"), bash(command)],
+        vec![propose()],
     ];
     let bundle = scoped_bundle(scope, replies, ImplementerConfig::default()).await;
     commands(&bundle).iter().map(|c| c.to_string()).collect()
@@ -713,7 +517,7 @@ async fn runs_after(scope: &[&str], command: &str) -> Vec<String> {
 #[tokio::test]
 async fn bash_edit_clears_earlier_runs() {
     let sed = "sed -i s/initial/changed/ README.md";
-    let replies = vec![vec![bash("echo early"), bash(sed)], vec![PROPOSE.into()]];
+    let replies = vec![vec![bash("echo early"), bash(sed)], vec![propose()]];
     let bundle = scoped_bundle(&["README.md"], replies, ImplementerConfig::default()).await;
     assert_eq!(commands(&bundle), vec![sed]);
     assert_eq!(bundle.recorded_runs.dropped, 0);
@@ -750,508 +554,15 @@ async fn work_without_a_scope_keeps_runs_across_a_bash_edit() {
 }
 
 #[tokio::test]
-async fn corrected_bash_edit_also_clears_earlier_runs() {
-    let bad_edit =
-        r#"{"type":"run_tool","tool":"edit","input":{"path":"README.md","old_string":"absent","new_string":"x"}}"#;
+async fn bash_edit_after_a_failed_edit_clears_earlier_runs() {
+    let bad_edit = (
+        "edit",
+        json!({ "path": "README.md", "old_string": "absent", "new_string": "x" }),
+    );
     let sed = "sed -i s/initial/changed/ README.md";
-    let replies = vec![
-        vec![bash("echo early"), bad_edit.to_string()],
-        vec![bash(sed)],
-        vec![PROPOSE.into()],
-    ];
+    let replies = vec![vec![bash("echo early"), bad_edit], vec![bash(sed)], vec![propose()]];
     let bundle = scoped_bundle(&["README.md"], replies, ImplementerConfig::default()).await;
     assert_eq!(commands(&bundle), vec![sed]);
-}
-
-// ---------------------------------------------------------------------------
-// What the next prompt shows of the files that the agent read.
-// ---------------------------------------------------------------------------
-
-/// Answers each call from the text of its messages, and keeps that text.
-struct PromptLlm<F> {
-    reply: F,
-    prompts: Mutex<Vec<String>>,
-}
-
-impl<F: Fn(usize, &str) -> String + Send + Sync> LlmClient for PromptLlm<F> {
-    async fn complete_with_tool(
-        &self,
-        _system: &str,
-        _user: &str,
-        _tool: LlmToolSchema,
-        _model: Option<&str>,
-    ) -> Result<(ToolCall, Usage), LlmError> {
-        panic!("PromptLlm: complete_with_tool not used in Implementer tests")
-    }
-
-    async fn complete_free(
-        &self,
-        _system: &str,
-        messages: &[Message],
-        _model: Option<&str>,
-    ) -> Result<(String, Usage), LlmError> {
-        let texts = messages.iter().flat_map(|m| &m.content).map(|content| match content {
-            llm::MessageContent::Text { text } => text.as_str(),
-            other => panic!("not text: {other:?}"),
-        });
-        let text = texts.collect::<Vec<_>>().join("\n");
-        let mut prompts = self.prompts.lock().unwrap();
-        prompts.push(text.clone());
-        Ok(((self.reply)(prompts.len(), &text), Usage::default()))
-    }
-}
-
-/// Four files whose `read` results have the sizes of the failed run
-/// (`docs/plan/2026-12-25-whitespace-comparison-run.md`).
-const FAILED_RUN: [(&str, usize); 4] = [
-    ("src/walker.rs", 14_597),
-    ("src/config.rs", 21_009),
-    ("src/lib.rs", 10_950),
-    ("Cargo.toml", 1_002),
-];
-
-/// A repo that holds `files`, each with its own first, middle and last line.
-struct LargeFiles {
-    _dir: TempDir,
-    worktree: Worktree,
-    work: Work,
-    /// `label`, then the fenced output of the `read`, per file.
-    shown: Vec<String>,
-}
-
-fn middle_line(path: &str) -> String {
-    format!("// middle of {path}")
-}
-
-async fn large_files(files: &[(&str, usize)]) -> LargeFiles {
-    let (dir, repo, _) = init_repo();
-    std::fs::create_dir(repo.join("src")).unwrap();
-    for (path, result_chars) in files {
-        // The `read` tool adds 6 columns of line number, and JSON spends two
-        // characters on each of the tab and the line break.
-        let count = result_chars / 110;
-        let lines: Vec<String> = (0..count)
-            .map(|i| {
-                let text = match i {
-                    0 => format!("// start of {path}"),
-                    _ if i == count / 2 => middle_line(path),
-                    _ if i == count - 1 => format!("// end of {path}"),
-                    _ => format!("// line {i} of {path}"),
-                };
-                format!("{text:<100}")
-            })
-            .collect();
-        std::fs::write(repo.join(path), lines.join("\n") + "\n").unwrap();
-    }
-    run(&repo, &["add", "-A"]);
-    run(&repo, &["commit", "-q", "-m", "files", "--no-gpg-sign"]);
-    let base = run_capture(&repo, &["rev-parse", "HEAD"]);
-    let mut work = make_work();
-    work.files = vec!["src/".to_string()];
-    let worktree = fake_worktree(&repo, &base, work.id.clone());
-    let mut shown = Vec::new();
-    for (path, result_chars) in files {
-        let output = real_tools()
-            .execute("read", &serde_json::json!({ "path": path }), worktree.path())
-            .await
-            .unwrap();
-        assert!(output.len().abs_diff(*result_chars) < 200, "{path}: {}", output.len());
-        shown.push(format!("\nread {path}\n{}", dynamic_fence(&output)));
-    }
-    LargeFiles {
-        _dir: dir,
-        worktree,
-        work,
-        shown,
-    }
-}
-
-fn read_all(files: &[(&str, usize)]) -> String {
-    let reads: Vec<serde_json::Value> = files
-        .iter()
-        .map(|(path, _)| serde_json::json!({"type": "run_tool", "tool": "read", "input": {"path": path}}))
-        .collect();
-    serde_json::to_string(&reads).unwrap()
-}
-
-const DONE: &str = r#"[{"type":"done","message":"ok"}]"#;
-
-async fn attempt<F: Fn(usize, &str) -> String + Send + Sync>(
-    work: &Work,
-    worktree: &Worktree,
-    config: ImplementerConfig,
-    reply: F,
-) -> (Result<domain::Bundle, ImplementerError>, Vec<String>) {
-    let deps = Deps {
-        llm: PromptLlm {
-            reply,
-            prompts: Mutex::default(),
-        },
-        tools: real_tools(),
-        bundles: CollectingSink::default(),
-        context: InlineContextBuilder::new(),
-        config,
-        tool_schemas: vec![],
-        state: StateSummary::default(),
-        run_id: None,
-    };
-    let result = run_implementer(work, worktree, &deps, &mut attempt_files(worktree).await).await;
-    (result, deps.llm.prompts.into_inner().unwrap())
-}
-
-/// The prompt of the last turn of an attempt that plays `replies`.
-async fn last_prompt(work: &Work, worktree: &Worktree, config: ImplementerConfig, replies: &[&str]) -> String {
-    let (result, mut prompts) = attempt(work, worktree, config, |n, _| replies[n - 1].to_string()).await;
-    result.unwrap();
-    assert_eq!(prompts.len(), replies.len());
-    prompts.pop().unwrap()
-}
-
-fn assert_shows_all(prompt: &str, files: &LargeFiles) {
-    for shown in &files.shown {
-        let label = shown.trim_start().lines().next().unwrap();
-        assert!(prompt.contains(shown.as_str()), "not whole under its label: {label}");
-    }
-}
-
-#[tokio::test]
-async fn large_reads_reach_the_next_turn() {
-    let files = large_files(&FAILED_RUN).await;
-    let reads = read_all(&FAILED_RUN);
-    let config = ImplementerConfig::default();
-    let prompt = last_prompt(&files.work, &files.worktree, config, &[&reads, DONE]).await;
-    assert_shows_all(&prompt, &files);
-}
-
-#[tokio::test]
-async fn large_reads_over_the_old_turn_size() {
-    let sizes = [
-        ("src/walker.rs", 27_000),
-        ("src/config.rs", 40_000),
-        ("src/lib.rs", 21_000),
-        ("Cargo.toml", 2_000),
-    ];
-    let files = large_files(&sizes).await;
-    let reads = read_all(&sizes);
-    let config = ImplementerConfig::default();
-    let prompt = last_prompt(&files.work, &files.worktree, config, &[&reads, DONE]).await;
-    assert_shows_all(&prompt, &files);
-}
-
-#[tokio::test]
-async fn large_reads_lead_to_an_edit() {
-    let files = large_files(&FAILED_RUN).await;
-    let target = FAILED_RUN[1].0;
-    let config = ImplementerConfig {
-        max_iterations: 5,
-        ..ImplementerConfig::default()
-    };
-    let (result, prompts) = attempt(&files.work, &files.worktree, config, |_, prompt| {
-        if prompt.contains(&format!("\nedit {target}\n")) {
-            return format!("[{PROPOSE}]");
-        }
-        let seen = middle_line(target);
-        if !prompt.contains(&seen) {
-            return read_all(&FAILED_RUN);
-        }
-        let edit = serde_json::json!([{"type": "run_tool", "tool": "edit",
-            "input": {"path": target, "old_string": seen, "new_string": "// changed"}}]);
-        edit.to_string()
-    })
-    .await;
-    result.expect("the agent never saw the text that it had to change");
-    assert_eq!(prompts.len(), 3);
-    let text = std::fs::read_to_string(files.worktree.path().join(target)).unwrap();
-    assert!(text.contains("// changed") && !text.contains(&middle_line(target)));
-}
-
-#[tokio::test]
-async fn large_reads_survive_a_small_turn() {
-    let files = large_files(&FAILED_RUN).await;
-    let reads = read_all(&FAILED_RUN);
-    let small = format!("[{}]", bash("echo small"));
-    let config = ImplementerConfig::default();
-    let prompt = last_prompt(&files.work, &files.worktree, config, &[&reads, &small, DONE]).await;
-    assert_shows_all(&prompt, &files);
-    assert!(prompt.contains("\nbash echo small\n"));
-}
-
-const READ_README: &str = r#"{"type":"run_tool","tool":"read","input":{"path":"README.md"}}"#;
-const BAD_READ: &str = r#"{"type":"run_tool","tool":"read","input":{"path":"absent.md"}}"#;
-const README_SHOWN: &str = "\nread README.md\n```\n";
-
-#[tokio::test]
-async fn a_corrected_read_is_recorded_once_as_a_success() {
-    let (_dir, repo, base) = init_repo();
-    let work = make_work();
-    let wt = fake_worktree(&repo, &base, work.id.clone());
-    let first = format!("[{BAD_READ}]");
-    let config = ImplementerConfig::default();
-    let prompt = last_prompt(&work, &wt, config, &[&first, READ_README, DONE]).await;
-    assert_eq!(prompt.matches(README_SHOWN).count(), 1, "{prompt}");
-    assert!(
-        !prompt.contains("absent.md") && !prompt.contains("(failed)"),
-        "{prompt}"
-    );
-}
-
-#[tokio::test]
-async fn a_correction_that_fails_too_is_shown_as_failed() {
-    let (_dir, repo, base) = init_repo();
-    let work = make_work();
-    let first = format!("[{BAD_READ}]");
-    for (second, error) in [
-        (BAD_READ, "corrected action also errored"),
-        ("junk", "corrected action unparseable"),
-    ] {
-        let wt = fake_worktree(&repo, &base, domain::WorkId::new());
-        let config = ImplementerConfig::default();
-        let prompt = last_prompt(&work, &wt, config, &[&first, second, DONE]).await;
-        assert!(
-            prompt.contains(&format!("\nread absent.md (failed)\n```\n{error}")),
-            "{prompt}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn a_corrected_command_that_changes_a_file_drops_the_old_read() {
-    let sed = bash("sed -i s/initial/changed/ README.md");
-    let look = bash("cat README.md");
-    for (command, dropped) in [(sed, true), (look, false)] {
-        let (_dir, repo, base) = init_repo();
-        let mut work = make_work();
-        work.files = vec!["README.md".to_string()];
-        let wt = fake_worktree(&repo, &base, work.id.clone());
-        let config = ImplementerConfig {
-            max_iterations: 3,
-            ..ImplementerConfig::default()
-        };
-        let replies = [
-            format!("[{READ_README}]"),
-            format!("[{BAD_READ}]"),
-            command.clone(),
-            r#"[{"type":"need_help","reason":"stop"}]"#.to_string(),
-        ];
-        let (_, prompts) = attempt(&work, &wt, config, |n, _| replies[n - 1].clone()).await;
-        let prompt = &prompts[3];
-        assert_eq!(!prompt.contains(README_SHOWN), dropped, "{command}: {prompt}");
-        assert_eq!(
-            prompt.contains("- read README.md (iteration 1: changed after this read, read it again if you need it)"),
-            dropped,
-            "{command}: {prompt}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn the_configured_limit_changes_the_next_prompt() {
-    let files = large_files(&FAILED_RUN[..1]).await;
-    let reads = read_all(&FAILED_RUN[..1]);
-    let config = ImplementerConfig {
-        latest_turn_chars: 5_000,
-        ..ImplementerConfig::default()
-    };
-    let prompt = last_prompt(&files.work, &files.worktree, config, &[&reads, DONE]).await;
-    assert!(!prompt.contains(files.shown[0].as_str()));
-    assert!(
-        prompt.contains("characters are missing here. The line numbers"),
-        "{prompt}"
-    );
-    assert!(prompt.contains("// start of src/walker.rs") && prompt.contains("// end of src/walker.rs"));
-    assert!(!prompt.contains(&middle_line("src/walker.rs")));
-}
-
-const OLD_README: &str = "- read README.md (iteration 1: changed after this read, read it again if you need it)";
-
-/// The prompt after a turn that reads `path` and a turn that does `actions`.
-async fn prompt_after(repo: &Path, scope: &[&str], path: &str, actions: &[String]) -> String {
-    let base = run_capture(repo, &["rev-parse", "HEAD"]);
-    let mut work = make_work();
-    work.files = scope.iter().map(|s| s.to_string()).collect();
-    let wt = fake_worktree(repo, &base, work.id.clone());
-    let read = serde_json::json!([{"type": "run_tool", "tool": "read", "input": {"path": path}}]).to_string();
-    let replies = [
-        read,
-        format!("[{}]", actions.join(",")),
-        r#"[{"type":"need_help","reason":"stop"}]"#.to_string(),
-    ];
-    let config = ImplementerConfig::default();
-    let (_, mut prompts) = attempt(&work, &wt, config, |n, _| replies[n - 1].clone()).await;
-    assert_eq!(prompts.len(), 3);
-    prompts.pop().unwrap()
-}
-
-#[tokio::test]
-async fn a_changed_file_is_noticed_whatever_changed_it() {
-    let sed = "sed -i s/initial/changed/ README.md";
-    let edit =
-        r#"{"type":"run_tool","tool":"edit","input":{"path":"alias.md","old_string":"initial","new_string":"x"}}"#;
-    let back = format!("{sed}; sed -i s/changed/initial/ README.md");
-    for (case, scope, action, old) in [
-        ("out of scope", vec!["src/"], bash(sed), true),
-        ("no scope", vec![], bash(sed), true),
-        (
-            "ignored by git",
-            vec!["README.md"],
-            bash(&format!(
-                "echo README.md > .gitignore; git rm -q --cached README.md; {sed}"
-            )),
-            true,
-        ),
-        ("through a symlink", vec![], edit.to_string(), true),
-        ("deleted", vec![], bash("rm README.md"), true),
-        ("changed and put back", vec!["README.md"], bash(&back), false),
-        ("another file", vec![], bash("echo x > other.md"), false),
-    ] {
-        let (_dir, repo, _) = init_repo();
-        std::os::unix::fs::symlink("README.md", repo.join("alias.md")).unwrap();
-        run(&repo, &["add", "-A"]);
-        run(&repo, &["commit", "-q", "-m", "alias", "--no-gpg-sign"]);
-        let prompt = prompt_after(&repo, &scope, "README.md", &[action]).await;
-        assert_eq!(prompt.contains(OLD_README), old, "{case}: {prompt}");
-        assert_eq!(!prompt.contains(README_SHOWN), old, "{case}: {prompt}");
-    }
-}
-
-#[tokio::test]
-async fn a_commit_hook_that_changes_a_file_makes_its_read_old() {
-    use std::os::unix::fs::PermissionsExt;
-    let (_dir, repo, _) = init_repo();
-    let hook = repo.join(".git/hooks/pre-commit");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\nsed -i s/initial/changed/ README.md\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let commit = r#"{"type":"commit_changes","message":"wip"}"#;
-    let actions = [WRITE.to_string(), commit.to_string()];
-    let prompt = prompt_after(&repo, &["feature.txt"], "README.md", &actions).await;
-    assert!(prompt.contains("committed "), "{prompt}");
-    assert!(
-        prompt.contains(OLD_README) && !prompt.contains(README_SHOWN),
-        "{prompt}"
-    );
-}
-
-#[tokio::test]
-async fn a_correction_request_says_which_text_in_it_is_old() {
-    let edit = |old: &str| {
-        serde_json::json!({"type": "run_tool", "tool": "edit",
-            "input": {"path": "README.md", "old_string": old, "new_string": "changed"}})
-        .to_string()
-    };
-    let read_other = READ_README.replace("README.md", "other.md");
-    for (second_turn, old) in [
-        (format!("[{},{}]", edit("initial"), edit("absent")), true),
-        (format!("[{}]", edit("absent")), false),
-    ] {
-        let (_dir, repo, _) = init_repo();
-        std::fs::write(repo.join("other.md"), "other\n").unwrap();
-        run(&repo, &["add", "-A"]);
-        run(&repo, &["commit", "-q", "-m", "other", "--no-gpg-sign"]);
-        let base = run_capture(&repo, &["rev-parse", "HEAD"]);
-        let work = make_work();
-        let wt = fake_worktree(&repo, &base, work.id.clone());
-        let replies = [
-            format!("[{READ_README},{read_other}]"),
-            second_turn,
-            READ_README.to_string(),
-            r#"[{"type":"need_help","reason":"stop"}]"#.to_string(),
-        ];
-        let config = ImplementerConfig::default();
-        let (_, prompts) = attempt(&work, &wt, config, |n, _| replies[n - 1].clone()).await;
-        let request = &prompts[2];
-        assert!(
-            request.contains(README_SHOWN) && request.contains("action failed: "),
-            "{request}"
-        );
-        let note =
-            r#"so their text above is old: ["README.md"]. If you need the text of one now, return a `read` of it."#;
-        assert_eq!(request.contains(note), old, "{request}");
-        assert_eq!(request.contains("text above is old"), old, "{request}");
-    }
-}
-
-#[tokio::test]
-async fn two_pages_of_a_file_are_two_results_and_the_same_page_is_one() {
-    let (_dir, repo, base) = init_repo();
-    let stop = r#"[{"type":"need_help","reason":"stop"}]"#;
-    let page = |input: serde_json::Value| {
-        serde_json::json!([{"type": "run_tool", "tool": "read", "input": input}]).to_string()
-    };
-    let first = page(serde_json::json!({"path": "README.md"}));
-    for (second, both) in [
-        (serde_json::json!({"path": "README.md", "offset": 1}), true),
-        (
-            serde_json::json!({"path": "./README.md", "offset": 0, "limit": 500}),
-            false,
-        ),
-    ] {
-        let work = make_work();
-        let wt = fake_worktree(&repo, &base, work.id.clone());
-        let replies = [first.clone(), page(second), stop.to_string()];
-        let config = ImplementerConfig::default();
-        let (_, prompts) = attempt(&work, &wt, config, |n, _| replies[n - 1].clone()).await;
-        let prompt = &prompts[2];
-        assert_eq!(
-            prompt.matches("\nread README.md").count(),
-            if both { 2 } else { 1 },
-            "{prompt}"
-        );
-        assert_eq!(
-            !prompt.contains("- read README.md (iteration 1: a later run of it is shown above)"),
-            both,
-            "{prompt}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn two_files_with_the_same_spelling_as_text_are_two_reads() {
-    let (_dir, repo, _) = init_repo();
-    std::fs::create_dir_all(repo.join("sub/dir")).unwrap();
-    std::fs::write(repo.join("sub/README.md"), "THE OTHER FILE\n").unwrap();
-    std::fs::write(repo.join("sub/dir/keep"), "").unwrap();
-    std::os::unix::fs::symlink("sub/dir", repo.join("link")).unwrap();
-    run(&repo, &["add", "-A"]);
-    run(&repo, &["commit", "-q", "-m", "link", "--no-gpg-sign"]);
-    let prompt = prompt_after(&repo, &[], "link/../README.md", &[READ_README.to_string()]).await;
-    assert!(
-        prompt.contains("\nread sub/README.md\n```\n") && prompt.contains("THE OTHER FILE"),
-        "{prompt}"
-    );
-    assert!(prompt.contains(README_SHOWN), "{prompt}");
-}
-
-#[tokio::test]
-async fn a_run_that_timed_out_does_not_replace_a_finished_one() {
-    let command = "if [ -f ran ]; then sleep 30; fi; touch ran; echo FINISHED";
-    let slow = serde_json::json!([{"type": "run_tool", "tool": "bash",
-        "input": {"command": command, "timeout_secs": 1}}])
-    .to_string();
-    let (_dir, repo, base) = init_repo();
-    let work = make_work();
-    let wt = fake_worktree(&repo, &base, work.id.clone());
-    let stop = r#"[{"type":"need_help","reason":"stop"}]"#;
-    let replies = [slow.as_str(), slow.as_str(), stop];
-    let config = ImplementerConfig::default();
-    let (_, prompts) = attempt(&work, &wt, config, |n, _| replies[n - 1].to_string()).await;
-    let prompt = &prompts[2];
-    assert!(prompt.contains("\"stdout\": \"FINISHED\\n\""), "{prompt}");
-    assert!(prompt.contains("\"timed_out\": true"), "{prompt}");
-}
-
-#[tokio::test]
-async fn the_note_about_dropped_paths_lists_twenty_and_counts_the_rest() {
-    let (_dir, repo, _) = init_repo();
-    let make = bash("for i in $(seq 100 134); do echo x > build-$i.o; done");
-    let commit = r#"{"type":"commit_changes","message":"wip"}"#.to_string();
-    let prompt = prompt_after(&repo, &["src/"], "README.md", &[make, commit]).await;
-    assert!(
-        prompt.contains("note: 35 out-of-scope path(s) were dropped"),
-        "{prompt}"
-    );
-    assert_eq!(prompt.matches(".o\"").count(), 20, "{prompt}");
-    assert!(prompt.contains("\"] and 15 more\n"), "{prompt}");
 }
 
 #[test]
@@ -1259,4 +570,18 @@ fn a_short_path_list_is_not_counted() {
     let paths: Vec<String> = (0..20).map(|i| format!("f{i}")).collect();
     assert_eq!(super::list_paths(&paths), format!("{paths:?}"));
     assert_eq!(super::list_paths(&paths[..1]), r#"["f0"]"#);
+}
+
+#[test]
+fn the_note_about_dropped_paths_lists_twenty_and_counts_the_rest() {
+    let dropped: Vec<String> = (100..135).map(|i| format!("build-{i}.o")).collect();
+    let note = super::format_dropped_note("this commit", &dropped, &["src/".to_string()]);
+    assert!(
+        note.starts_with("note: 35 out-of-scope path(s) were dropped from this commit"),
+        "{note}"
+    );
+    assert_eq!(note.matches(".o\"").count(), 20, "{note}");
+    assert!(note.contains("\"] and 15 more\n"), "{note}");
+    assert!(note.contains(r#"The Work's scope is: ["src/"]"#), "{note}");
+    assert_eq!(super::format_dropped_note("this commit", &[], &[]), "");
 }

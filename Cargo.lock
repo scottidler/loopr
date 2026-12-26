@@ -368,7 +368,6 @@ dependencies = [
  "telemetry",
  "tempfile",
  "thiserror 2.0.18",
- "tools",
  "tracing",
  "tracing-subscriber",
 ]

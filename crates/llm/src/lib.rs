@@ -33,4 +33,4 @@ pub use tool::{ToolCall, ToolSchema};
 pub use usage::Usage;
 
 #[cfg(feature = "stub")]
-pub use stub::ScriptedLlm;
+pub use stub::{ScriptedLlm, asks};

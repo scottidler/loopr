@@ -89,6 +89,22 @@ fn cut_off_reply_and_missing_reply_stand_out_in_the_timeline() {
 }
 
 #[test]
+fn refusal_and_full_context_window_stand_out_like_a_cut_off_reply() {
+    for (stop, expected) in [
+        ("refusal", "call sonnet: THE MODEL REFUSED  ("),
+        (
+            "model_context_window_exceeded",
+            "call sonnet: REPLY CUT OFF, the context window is full  (",
+        ),
+        ("tool_use", "call sonnet: ok, tool_use  ("),
+    ] {
+        let lines = [request(1, "wk-a", 1, 1), reply(2, "wk-a", 1, 1, stop, "ok")];
+        let shown = render(&entries(&lines), false, utc());
+        assert!(shown.contains(expected), "{stop}: {shown}");
+    }
+}
+
+#[test]
 fn work_filter_leaves_the_other_work_out_and_keeps_the_lost_lines() {
     let mut kept = entries(&two_works());
     kept.retain(|e| e.matches(Some("wk-b")));

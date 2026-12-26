@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use domain::{Bundle, BundleStatus, Plan, Work, WorkStatus};
 use ipc::MethodName;
 use llm::{
-    CallContext, FatalReason, LlmClient, LlmError, Message, MessageContent, ScriptedLlm, ToolCall, ToolSchema, Usage,
+    CallContext, FatalReason, LlmClient, LlmError, Message, MessageContent, ScriptedLlm, ToolCall, ToolSchema, Turn,
+    Usage, asks,
 };
 use loopr::config::Config;
 use loopr::daemon::{DaemonContext, DaemonHandle, build_context, serve_core};
@@ -27,15 +28,25 @@ use tools::SandboxMode;
 
 use common::{init_git_repo, test_trace, test_trace_path};
 
-const WRITE: &str = r#"[
-  {"type":"run_tool","tool":"write","input":{"path":"VERSION.md","content":"v1\n"}},
-  {"type":"run_tool","tool":"bash","input":{"command":"test -f VERSION.md"}},
-  {"type":"propose_bundle","claims":["added VERSION.md"]}
-]"#;
-const PROPOSE_ONLY: &str = r#"[
-  {"type":"run_tool","tool":"bash","input":{"command":"test -f VERSION.md"}},
-  {"type":"propose_bundle","claims":["VERSION.md is right as it is"]}
-]"#;
+fn write() -> Turn {
+    asks([
+        (
+            "write",
+            json!({ "path": "VERSION.md", "content": "v1
+" }),
+        ),
+        ("bash", json!({ "command": "test -f VERSION.md" })),
+        ("propose_bundle", json!({ "claims": ["added VERSION.md"] })),
+    ])
+}
+
+fn propose_only() -> Turn {
+    asks([
+        ("bash", json!({ "command": "test -f VERSION.md" })),
+        ("propose_bundle", json!({ "claims": ["VERSION.md is right as it is"] })),
+    ])
+}
+
 const CHANGES: &str = r#"{"kind":"change_requested","summary":"evidence is missing","reasons":[
   {"severity":"error","file":"VERSION.md","message":"no run covers criterion 1"}]}"#;
 const ACCEPT: &str = r#"{"kind":"accept","summary":"ok","evidence":[{"criterion":1,"sources":[{"run":1}]}]}"#;
@@ -57,7 +68,8 @@ struct StageLlm {
 }
 
 impl StageLlm {
-    fn new(replies: &[&str], broken: Option<(&'static str, Break)>) -> Self {
+    /// `turns` are the implementer's, `replies` the reviewer's.
+    fn new(turns: Vec<Turn>, replies: &[&str], broken: Option<(&'static str, Break)>) -> Self {
         let script = ScriptedLlm::new();
         script.queue_tool(Ok(ToolCall {
             tool_name: "submit_decomposition".to_string(),
@@ -69,6 +81,9 @@ impl StageLlm {
                 "files": ["VERSION.md"],
             }]}),
         }));
+        for turn in turns {
+            script.queue_turn(Ok(turn));
+        }
         for reply in replies {
             script.queue_free(Ok(reply.to_string()));
         }
@@ -133,6 +148,17 @@ impl LlmClient for StageLlm {
             json!({ "action": "done", "summary": "waiting" })
         };
         Ok((json!([action]).to_string(), Usage::default()))
+    }
+
+    async fn converse(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        self.break_role(CallContext::current().role.as_deref()).await?;
+        self.script.converse(system, messages, tools, model).await
     }
 }
 
@@ -288,7 +314,7 @@ fn git(repo: &Path, args: &[&str]) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn trace_stage_shows_what_went_into_and_out_of_a_plan_with_a_retry() {
-    let llm = StageLlm::new(&[WRITE, CHANGES, PROPOSE_ONLY, ACCEPT], None);
+    let llm = StageLlm::new(vec![write(), propose_only()], &[CHANGES, ACCEPT], None);
     let dir = run_plan(
         llm,
         |config| {
@@ -393,7 +419,7 @@ async fn trace_stage_ends_when_an_agent_panics() {
         ("director", "direct"),
     ];
     for (role, stage) in stages {
-        let llm = StageLlm::new(&[WRITE], Some((role, Break::Panic)));
+        let llm = StageLlm::new(vec![write()], &[], Some((role, Break::Panic)));
         let dir = run_plan(llm, |_| {}, |run| run.input["role"] == role && run.outcome() == "panic").await;
         for run in runs_of(dir.path(), stage) {
             assert!(!run.input["data"]["input"].as_object().unwrap().is_empty(), "{run:#?}");
@@ -413,7 +439,7 @@ async fn trace_stage_ends_when_an_agent_fails() {
         ("director", "direct"),
     ];
     for (role, stage) in stages {
-        let llm = StageLlm::new(&[WRITE], Some((role, Break::Error)));
+        let llm = StageLlm::new(vec![write()], &[], Some((role, Break::Error)));
         let dir = run_plan(llm, |_| {}, |run| run.input["role"] == role && run.outcome() == "error").await;
         let runs = runs_of(dir.path(), stage);
         let failed = runs.iter().find(|r| r.outcome() == "error").unwrap();
@@ -425,7 +451,7 @@ async fn trace_stage_ends_when_an_agent_fails() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn trace_stage_of_a_director_that_gives_up_holds_its_action_and_the_error() {
     let give_up = r#"[{"action":"need_help","reason":"nobody answers"}]"#;
-    let llm = StageLlm::new(&[WRITE], Some(("director", Break::Say(give_up))));
+    let llm = StageLlm::new(vec![write()], &[], Some(("director", Break::Say(give_up))));
     let dir = run_plan(llm, |_| {}, |run| run.input["role"] == "director").await;
     let runs = runs_of(dir.path(), "direct");
     assert_eq!(runs.len(), 1);
@@ -441,7 +467,7 @@ async fn trace_stage_of_a_director_that_gives_up_holds_its_action_and_the_error(
 /// `work override` stops the task of an attempt from outside.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn trace_stage_ends_when_the_task_is_stopped() {
-    let llm = StageLlm::new(&[], Some(("implementer", Break::Hang)));
+    let llm = StageLlm::new(vec![], &[], Some(("implementer", Break::Hang)));
     let (dir, ctx) = context_for(llm, "pc-stage2", |_| {}).await;
     let work = saved_work(&ctx, WorkStatus::Ready).await;
     let task = tokio::spawn(Arc::clone(&ctx).spawn_implementer_for_work(work));
@@ -458,7 +484,7 @@ async fn trace_stage_ends_when_the_task_is_stopped() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn trace_stage_ends_when_the_worktree_cannot_be_made() {
-    let (dir, ctx) = context_for(StageLlm::new(&[], None), "pc-stage3", |_| {}).await;
+    let (dir, ctx) = context_for(StageLlm::new(vec![], &[], None), "pc-stage3", |_| {}).await;
     std::fs::write(dir.path().join(".loopr/worktrees"), "a file in the way").unwrap();
     let work = saved_work(&ctx, WorkStatus::Ready).await;
     tokio::spawn(Arc::clone(&ctx).spawn_implementer_for_work(work.clone()))
@@ -479,7 +505,7 @@ async fn trace_stage_ends_when_the_worktree_cannot_be_made() {
 async fn trace_stage_ends_when_the_prior_work_cannot_be_carried() {
     use std::os::unix::fs::PermissionsExt;
 
-    let (dir, ctx) = context_for(StageLlm::new(&[], None), "pc-stage4", |_| {}).await;
+    let (dir, ctx) = context_for(StageLlm::new(vec![], &[], None), "pc-stage4", |_| {}).await;
     let work = saved_work(&ctx, WorkStatus::Ready).await;
     let hook = dir.path().join(".git/hooks/post-checkout");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
@@ -510,7 +536,7 @@ async fn trace_stage_ends_when_the_prior_work_cannot_be_carried() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn trace_stage_ends_when_the_checkout_cannot_be_made() {
-    let (dir, ctx) = context_for(StageLlm::new(&[], None), "pc-stage5", |config| {
+    let (dir, ctx) = context_for(StageLlm::new(vec![], &[], None), "pc-stage5", |config| {
         config.agents.reviewer.check_commands = vec!["true".to_string()];
     })
     .await;
@@ -533,7 +559,7 @@ async fn trace_stage_ends_when_the_checkout_cannot_be_made() {
 /// again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn trace_stage_has_one_pair_for_each_try_of_the_integrator() {
-    let (dir, ctx) = context_for(StageLlm::new(&[], None), "pc-stage6", |_| {}).await;
+    let (dir, ctx) = context_for(StageLlm::new(vec![], &[], None), "pc-stage6", |_| {}).await;
     let work = saved_work(&ctx, WorkStatus::InReview).await;
     let mut bundle = Bundle::new(work.id.clone(), format!("loopr/wk-{}-1", work.id), Vec::new());
     bundle.status = BundleStatus::Accepted;
@@ -556,7 +582,7 @@ async fn trace_stage_has_one_pair_for_each_try_of_the_integrator() {
 /// rest to a file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn trace_stage_check_with_a_long_output_names_a_file_in_the_run_directory() {
-    let (dir, ctx) = context_for(StageLlm::new(&[ACCEPT], None), "pc-stage7", |config| {
+    let (dir, ctx) = context_for(StageLlm::new(vec![], &[ACCEPT], None), "pc-stage7", |config| {
         config.agents.reviewer.check_commands = vec!["seq 1 20000".to_string(), "echo short".to_string()];
     })
     .await;

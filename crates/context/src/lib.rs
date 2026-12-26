@@ -1,14 +1,13 @@
 //! Prompt assembly for every LLM-calling stage.
 //!
 //! `ContextBuilder` is the single entry point. Callers pass typed
-//! records (`Work`, tool schemas, iteration history, state summary)
+//! records (`Work`, `Bundle`, state summary)
 //! and receive `AssembledContext` — a ready-to-send system prompt +
 //! user message plus a token estimate for budgeting.
 //!
-//! This crate does NOT depend on `llm`. `context` produces messages;
-//! `llm` consumes them. Tool schemas come from `tools::ToolSchema`,
-//! not `llm::ToolSchema`, so the assembly layer stays independent of
-//! whichever LLM backend is in use.
+//! It never calls a model: `context` produces the messages, and `llm` sends
+//! them. Tools are not described here. `agents` sends their schemas with each
+//! call of the implementer.
 
 pub mod cut;
 mod history;
@@ -19,15 +18,13 @@ mod reviewer;
 pub use history::trim_history;
 
 pub use implementer::InlineContextBuilder;
-pub use implementer::history::{FileRead, HistoryLimits, ToolResult, TurnRecord, shown_read_paths};
-pub use loader::{BAKED_PROMPTS, PromptError, PromptLoader, baked_prompts};
+pub use loader::{BAKED_PROMPTS, PromptError, PromptLoader, baked_prompts, retired_prompts};
 
 use std::path::Path;
 
 use domain::{Bundle, Work};
 use llm::Message;
 use serde::Serialize;
-use tools::ToolSchema;
 
 /// Wrap `content` in a code fence whose backtick run is one longer than the
 /// longest backtick run inside `content` (floor of 3), so untrusted content
@@ -68,7 +65,8 @@ fn longest_backtick_run(s: &str) -> usize {
 /// `LlmClient::complete_free` (system + messages).
 ///
 /// `messages` carries the full turn sequence for the current call:
-/// - Single-turn callers (Implementer, Reviewer): one `Message::user(...)`.
+/// - Implementer: the first message of its conversation, which `agents` continues.
+/// - Single-turn callers (Reviewer): one `Message::user(...)`.
 /// - Multi-turn callers (Director, Researcher): `[trimmed_history...,
 ///   fresh_state_summary]` — state summary is always last.
 #[derive(Debug, Clone)]
@@ -80,8 +78,8 @@ pub struct AssembledContext {
 
 impl AssembledContext {
     /// Returns the text content of the first message if it is a
-    /// single-`Text`-block user message. The Reviewer appends its check
-    /// evidence to it. Returns `None` if `messages` is empty or
+    /// single-`Text`-block user message. The Implementer's conversation
+    /// starts with it, and the Reviewer appends its check evidence to it. Returns `None` if `messages` is empty or
     /// the first content block is not `Text`.
     pub fn first_user_text(&self) -> Option<&str> {
         use llm::MessageContent;
@@ -224,21 +222,13 @@ pub struct ResearchQuery {
 
 /// Single entry point for prompt assembly. One method per role/stage.
 pub trait ContextBuilder: Send + Sync {
-    /// Assemble the Implementer's system + user prompts for one
-    /// iteration. `tool_schemas` comes from `tools::ToolSchema`
-    /// (not `llm::ToolSchema`) — the assembly layer renders the
-    /// schemas into the prompt; the LLM transport layer never
-    /// sees raw templates. `limits` bounds the tool output of `history`
-    /// that the prompt repeats; what is cut or left out is named there.
+    /// Assemble the Implementer's system prompt and the first user message of
+    /// its conversation, once per attempt.
     fn build_for_implementer(
         &self,
         work: &Work,
         worktree_path: &Path,
-        tool_schemas: &[ToolSchema],
-        history: &[TurnRecord],
-        limits: HistoryLimits,
         state: &StateSummary,
-        iteration: u32,
     ) -> Result<AssembledContext, ContextError>;
 
     /// Assemble the Reviewer's system + user prompts for a single
@@ -289,13 +279,9 @@ impl<C: ContextBuilder + ?Sized> ContextBuilder for std::sync::Arc<C> {
         &self,
         work: &Work,
         worktree_path: &Path,
-        tool_schemas: &[ToolSchema],
-        history: &[TurnRecord],
-        limits: HistoryLimits,
         state: &StateSummary,
-        iteration: u32,
     ) -> Result<AssembledContext, ContextError> {
-        (**self).build_for_implementer(work, worktree_path, tool_schemas, history, limits, state, iteration)
+        (**self).build_for_implementer(work, worktree_path, state)
     }
 
     fn build_for_reviewer(

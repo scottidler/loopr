@@ -26,19 +26,15 @@ type RequiredTemplate = (&'static str, fn() -> serde_json::Value);
 /// here so this canary catches a missing baked file at CI time
 /// rather than at first runtime invocation.
 const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
-    ("agents/implementer/system.pmt", || json!({"tools": []})),
-    ("agents/implementer/user.pmt", || {
+    ("agents/implementer/rules.pmt", || json!({})),
+    ("agents/implementer/work.pmt", || {
         json!({
             "work_id": "wk-test",
             "work_title": "test",
             "worktree_path": "/tmp/wt",
-            "iteration": 1,
             "brief": "```\nbuild it\n```\n",
             "acceptance_criteria": [],
             "rejected_bundle_reason": null,
-            "prior_iterations": [{"iteration": 1, "notes": [], "results": []}],
-            "left_out_results": [],
-            "unlisted_results": 0,
         })
     }),
     ("agents/reviewer/system.pmt", || json!({})),
@@ -81,23 +77,4 @@ fn every_required_baked_template_renders() {
             "baked template {name} rendered to empty string"
         );
     }
-}
-
-#[test]
-fn tools_list_partial_resolves_from_baked() {
-    // The implementer system prompt depends on the `tools-list`
-    // partial. If the partial were renamed or moved, registration
-    // would silently succeed but the system prompt's `{{> tools-list}}`
-    // would fail at render time — caught here.
-    let loader = PromptLoader::new(None, None).expect("baked tree must compile");
-    let out = loader
-        .render(
-            "agents/implementer/system.pmt",
-            &json!({"tools": [{"name": "bash", "description": "Run a bash command"}]}),
-        )
-        .unwrap();
-    assert!(
-        out.contains("- bash: Run a bash command"),
-        "tools-list partial did not render its body; got:\n{out}"
-    );
 }

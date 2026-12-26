@@ -378,7 +378,7 @@ async fn plan_create_with_failing_llm_still_persists_plan_and_leaves_works_empty
 }
 
 /// `decompose_and_dispatch` unconditionally spawns a per-Plan Director
-/// alongside the Implementer, and both draw `complete_free` calls from
+/// alongside the Implementer, and both draw calls from
 /// the SAME underlying `ScriptedLlm` FIFO queue when wrapped directly —
 /// racing the single queued Implementer response against the Director's
 /// own first iteration. This wrapper (mirrors
@@ -417,6 +417,16 @@ impl llm::LlmClient for DirectorNoopLlm {
             ));
         }
         self.inner.complete_free(system, messages, model).await
+    }
+
+    async fn converse(
+        &self,
+        system: &str,
+        messages: &[llm::Message],
+        tools: &[llm::ToolSchema],
+        model: Option<&str>,
+    ) -> Result<(llm::Turn, llm::Usage), llm::LlmError> {
+        self.inner.converse(system, messages, tools, model).await
     }
 
     fn model(&self) -> &str {
@@ -497,7 +507,10 @@ async fn plan_create_scripted_e2e_increments_process_digest_counters() {
             ]
         }),
     }));
-    scripted.queue_free(Ok(r#"[{"type":"need_help","reason":"test escalation"}]"#.to_string()));
+    scripted.queue_turn(Ok(llm::asks([(
+        "need_help",
+        serde_json::json!({ "reason": "test escalation" }),
+    )])));
 
     let (_td, ctx) = stub_ctx_scripted(DirectorNoopLlm { inner: scripted }, 4).await;
     let mut state = HandshakeState::Complete;
@@ -544,15 +557,14 @@ async fn plan_create_scripted_e2e_increments_process_digest_counters() {
 // ---------------------------------------------------------------------------
 
 /// Wraps a scripted decomposer response and instruments every genuine
-/// Implementer `complete_free` call (model == the `ImplementerConfig`
-/// default literal, `"claude-sonnet-4-6"`) with an in-flight counter + a
+/// Implementer call (`converse`, which no other role makes) with an in-flight counter + a
 /// deliberate hold, so a test can observe the TRUE peak concurrency the
 /// daemon actually dispatched rather than inferring it from timing.
-/// Director calls (model == `"claude-opus-4-7"`) are shielded exactly
+/// Director calls (`complete_free`) are shielded exactly
 /// like `DirectorNoopLlm` — no Bundle exists in this scenario, so `done`
 /// is always the right canned answer — which keeps the single queued
 /// decompose tool-call response as the ONLY thing `inner` ever serves.
-/// Implementer calls never touch `inner`'s free-response queue at all
+/// Implementer calls never touch `inner`'s queues at all
 /// (a canned answer, not a FIFO pop), so queuing 6 identical Works needs
 /// no per-Work scripting and can never panic on "empty queue".
 #[derive(Clone)]
@@ -576,23 +588,29 @@ impl llm::LlmClient for ConcurrencyProbeLlm {
 
     async fn complete_free(
         &self,
-        system: &str,
-        messages: &[llm::Message],
-        model: Option<&str>,
+        _: &str,
+        _: &[llm::Message],
+        _: Option<&str>,
     ) -> Result<(String, llm::Usage), llm::LlmError> {
-        if model == Some("claude-opus-4-7") {
-            return Ok((
-                r#"[{"action":"done","summary":"test: no bundle to act on"}]"#.to_string(),
-                llm::Usage::default(),
-            ));
-        }
+        Ok((
+            r#"[{"action":"done","summary":"test: no bundle to act on"}]"#.to_string(),
+            llm::Usage::default(),
+        ))
+    }
+
+    async fn converse(
+        &self,
+        _: &str,
+        _: &[llm::Message],
+        _: &[llm::ToolSchema],
+        _: Option<&str>,
+    ) -> Result<(llm::Turn, llm::Usage), llm::LlmError> {
         let now = self.in_flight.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         self.max_seen.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
         tokio::time::sleep(self.hold).await;
         self.in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        let _ = (system, messages);
         Ok((
-            r#"[{"type":"need_help","reason":"concurrency probe"}]"#.to_string(),
+            llm::asks([("need_help", serde_json::json!({ "reason": "concurrency probe" }))]),
             llm::Usage::default(),
         ))
     }

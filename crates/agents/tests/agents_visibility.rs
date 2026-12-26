@@ -1,9 +1,8 @@
 //! Phase 4 contract test from
 //! `docs/design/2026-05-09-comprehensive-telemetry.md`.
 //!
-//! Drives the synthesizable inner agent helpers (lifeguard,
-//! parse::parse_actions) under the production telemetry subscriber
-//! and asserts events.log carries each documented span with its
+//! Drives the brakes of `lifeguard.rs` and one attempt of the implementer
+//! under the production telemetry subscriber and asserts events.log carries each documented span with its
 //! required fields.
 //!
 //! `dispatch_action` and `propose_bundle` aren't covered here — they
@@ -17,15 +16,15 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use agents::{
-    AgentAction, AttemptFiles, Deps, ImplementerConfig, Lifeguard, ToolExecutor, parse_actions, run_implementer,
+    AgentAction, AttemptFiles, Deps, ImplementerConfig, Lifeguard, ParseFailures, ToolExecutor, run_implementer,
 };
 use context::{InlineContextBuilder, StateSummary};
 use domain::{Bundle, BundleId, PlanId, Work};
-use llm::{CallContext, ScriptedLlm};
+use llm::{CallContext, ScriptedLlm, StopReason, Turn, Usage, asks};
 use worktree::Worktree;
 
 // ---------- Harness ----------
@@ -120,7 +119,7 @@ fn lifeguard_check_action_visible() {
     let log_dir = TempDir::new().unwrap();
     {
         let _guard = telemetry::init_for_test(log_dir.path(), "debug").expect("init_for_test");
-        let mut lg = Lifeguard::new(3, 3);
+        let mut lg = Lifeguard::new(3);
         let action = AgentAction::Done {
             message: "all done".to_string(),
         };
@@ -141,8 +140,8 @@ fn lifeguard_record_parse_failure_visible() {
     let log_dir = TempDir::new().unwrap();
     {
         let _guard = telemetry::init_for_test(log_dir.path(), "debug").expect("init_for_test");
-        let mut lg = Lifeguard::new(3, 3);
-        let _ = lg.record_parse_failure();
+        let mut failures = ParseFailures::new(3);
+        let _ = failures.record();
     }
     let events = read_events(log_dir.path());
     assert_event(
@@ -150,21 +149,6 @@ fn lifeguard_record_parse_failure_visible() {
         "record_parse_failure",
         &["consecutive_parse_failures", "max_parse_failures"],
     );
-}
-
-#[test]
-fn parse_actions_visible() {
-    let log_dir = TempDir::new().unwrap();
-    {
-        let _guard = telemetry::init_for_test(log_dir.path(), "debug").expect("init_for_test");
-        let raw = r#"[{"type":"done","message":"all good"}]"#;
-        let _ = parse_actions(raw).expect("parse ok");
-    }
-    let events = read_events(log_dir.path());
-    // parse_actions's #[instrument] uses the bare function name as the
-    // span name; we assert by that name. raw_chars is declared in the
-    // span fields and `action_count` is recorded post-parse.
-    assert_event(&events, "parse_actions", &["raw_chars", "action_count"]);
 }
 
 struct NoTools;
@@ -204,7 +188,7 @@ async fn attempt_files(worktree: &Worktree) -> AttemptFiles {
 }
 
 #[tokio::test]
-async fn dropped_action_arrays_warn_visible() {
+async fn failed_tool_and_cut_off_reply_warn_visible() {
     let dir = TempDir::new().unwrap();
     let repo = dir.path().join("repo");
     fs::create_dir(&repo).unwrap();
@@ -217,13 +201,17 @@ async fn dropped_action_arrays_warn_visible() {
     let work = Work::new(PlanId::new(), "ship a feature".to_string());
     let worktree = Worktree::create(&repo, &dir.path().join("wts"), work.id.clone(), &base).unwrap();
 
+    // The tool before the last one fails, and the last one is cut off.
     let llm = ScriptedLlm::new();
-    llm.queue_free(Ok(concat!(
-        r#"[{"type":"done","message":"first"}]"#,
-        "\n",
-        r#"[{"type":"commit_changes","message":"wip"},{"type":"done","message":"second"}]"#,
-    )
-    .to_string()));
+    llm.set_usage(Usage {
+        output_tokens: 20_000,
+        ..Usage::default()
+    });
+    llm.queue_turn(Ok(Turn {
+        stop_reason: StopReason::MaxTokens,
+        ..asks([("propose_bundle", json!({})), ("done", json!({ "message": "half" }))])
+    }));
+    llm.queue_turn(Ok(asks([("done", json!({ "message": "no change is needed" }))])));
     let deps = Deps {
         llm,
         tools: NoTools,
@@ -244,18 +232,20 @@ async fn dropped_action_arrays_warn_visible() {
     }
 
     let events = read_events(log_dir.path());
-    let warns: Vec<&Value> = events
-        .iter()
-        .filter(|ev| ev["fields"]["message"] == "implementer: later action arrays in reply were not executed")
-        .collect();
-    assert_eq!(warns.len(), 1, "one warning per reply");
-    assert_eq!(warns[0]["level"], "WARN");
-    assert_eq!(warns[0]["fields"]["dropped_arrays"], 1);
-    assert_eq!(warns[0]["fields"]["dropped_actions"], 2);
+    let warning = |message: &str| {
+        let found: Vec<&Value> = events.iter().filter(|ev| ev["fields"]["message"] == message).collect();
+        assert_eq!(found.len(), 1, "{message}");
+        assert_eq!(found[0]["level"], "WARN");
+        assert!(event_has_field(found[0], "run_implementer", "work_id"));
+        found[0]["fields"].clone()
+    };
+    let failed = warning("implementer: tool failed; the model is told");
+    assert_eq!(failed["tool"], "propose_bundle");
     assert!(
-        warns[0]["fields"]["dropped_kinds"]
-            .to_string()
-            .contains("commit_changes")
+        failed["error"].as_str().unwrap().contains("missing field `claims`"),
+        "{failed}"
     );
-    assert!(event_has_field(warns[0], "run_implementer", "work_id"));
+    let cut_off = warning("implementer: your reply was cut off at the limit of 20000 output tokens (`llm.max-tokens`)");
+    assert_eq!(cut_off["dropped"], "done");
+    assert_eq!((&cut_off["in_a_row"], &cut_off["ran"]), (&json!(1), &json!(1)));
 }

@@ -156,8 +156,8 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #
 # llm:
 #   `max-tokens` is the longest reply of the model, in output tokens, for
-#   every role. A longer reply is cut off: the implementer's complete actions
-#   at its start still run, and the other roles are asked again. Valid: 1 to
+#   every role. A longer reply is cut off: the complete tool requests of the
+#   implementer still run, and the other roles are asked again. Valid: 1 to
 #   64000, because the default `lightweight` model cannot write a longer
 #   reply. A higher value also means waiting longer for a reply that does not
 #   come. The default:
@@ -175,17 +175,30 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   for both roles. An unknown tier name fails daemon startup with a named
 #   error instead of silently routing a role to a nonsense model.
 #
-#   How much tool output the implementer sees, in characters.
-#   `latest-turn-chars` is the room for the last turn, shared between its
-#   results, and may not be below 4000. `older-turns-chars` is the room for
-#   all earlier turns together; 0 lists what ran without its output. Both
-#   also work in the user file, ~/.config/loopr/loopr.yml. The sizes below
-#   are the defaults:
+#   One attempt of the implementer is one conversation with the model.
+#   `max-iterations` is the number of its rounds: one reply and the results
+#   of the tools that it asked for. After the last one, loopr proposes what
+#   is in the worktree.
+#
+#   How much of the tool results the model sees, in characters. A longer
+#   result loses its middle, and a marker says how to read it.
+#   `max-result-chars` is the limit for one result, `max-round-chars` for all
+#   results of one round together. Neither may be below 4000.
+#
+#   `compact-at-tokens`: when a call had more input tokens than this, cached
+#   or not, the older messages are replaced by a summary, which one extra
+#   call writes. Every round sends the whole conversation again, so a higher
+#   value costs more per round.
+#
+#   All of these also work in the user file, ~/.config/loopr/loopr.yml. The
+#   numbers below are the defaults:
 #
 #     implementer:
 #       model: primary
-#       latest-turn-chars: 100000
-#       older-turns-chars: 100000
+#       max-iterations: 100
+#       max-result-chars: 50000
+#       max-round-chars: 100000
+#       compact-at-tokens: 150000
 #     reviewer:
 #       model: advisor
 #

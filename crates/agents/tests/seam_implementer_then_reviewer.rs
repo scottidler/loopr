@@ -17,7 +17,7 @@ use agents::{
 };
 use context::{InlineContextBuilder, StateSummary};
 use domain::{AcceptanceCriteria, BundleStatus, Role, TargetKind, Verdict, Work};
-use llm::{CallContext, ScriptedLlm};
+use llm::{CallContext, ScriptedLlm, asks};
 use store::{BundleUpdateSink, Store};
 use worktree::Worktree;
 
@@ -100,11 +100,10 @@ async fn implementer_writes_bundle_then_reviewer_accepts_it() {
 
     // Stage 7: Implementer runs its evidence and proposes.
     let impl_llm = ScriptedLlm::new();
-    impl_llm.queue_free(Ok(
-        r#"[{"type":"run_tool","tool":"bash","input":{"command":"test -f feature.rs"}},
-            {"type":"propose_bundle","claims":["work is done"]}]"#
-            .to_string(),
-    ));
+    impl_llm.queue_turn(Ok(asks([
+        ("bash", serde_json::json!({ "command": "test -f feature.rs" })),
+        ("propose_bundle", serde_json::json!({ "claims": ["work is done"] })),
+    ])));
     let impl_deps = Deps {
         llm: impl_llm,
         tools: GreenBash,

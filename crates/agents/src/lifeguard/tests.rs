@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use super::{Decision, Lifeguard, canonical_hash};
+use super::{Decision, Lifeguard, ParseFailures, canonical_hash};
 use crate::action::AgentAction;
 
 fn bash_action(command: &str) -> AgentAction {
@@ -14,14 +14,14 @@ fn bash_action(command: &str) -> AgentAction {
 
 #[test]
 fn single_action_does_not_escalate() {
-    let mut lg = Lifeguard::new(3, 5);
+    let mut lg = Lifeguard::new(3);
     let a = AgentAction::Done { message: "ok".into() };
     assert!(matches!(lg.check_action(&a), Decision::Continue));
 }
 
 #[test]
 fn repeated_action_escalates_after_max_repeat() {
-    let mut lg = Lifeguard::new(3, 5);
+    let mut lg = Lifeguard::new(3);
     let a = bash_action("ls");
     assert!(matches!(lg.check_action(&a), Decision::Continue));
     assert!(matches!(lg.check_action(&a), Decision::Continue));
@@ -34,7 +34,7 @@ fn repeated_action_escalates_after_max_repeat() {
 
 #[test]
 fn different_actions_do_not_escalate() {
-    let mut lg = Lifeguard::new(3, 5);
+    let mut lg = Lifeguard::new(3);
     assert!(matches!(lg.check_action(&bash_action("ls")), Decision::Continue));
     assert!(matches!(lg.check_action(&bash_action("pwd")), Decision::Continue));
     assert!(matches!(lg.check_action(&bash_action("echo")), Decision::Continue));
@@ -47,7 +47,7 @@ fn interleaved_repeats_do_not_escalate_consecutive_only() {
     // in a row. Cumulative-per-hash counting (the bug) would escalate on
     // the 5th call; consecutive-run semantics must NOT — a legitimately
     // repeated `cargo test` between distinct edits is healthy.
-    let mut lg = Lifeguard::new(3, 5);
+    let mut lg = Lifeguard::new(3);
     let a = bash_action("cargo test");
     let b = bash_action("write src/foo.rs");
     assert!(matches!(lg.check_action(&a), Decision::Continue));
@@ -64,7 +64,7 @@ fn interleaved_repeats_do_not_escalate_consecutive_only() {
 fn consecutive_run_resets_after_interruption() {
     // A,A,B,A,A: the run of A is broken by B, so the trailing A,A is only
     // length 2 — below max_repeat=3. No escalation.
-    let mut lg = Lifeguard::new(3, 5);
+    let mut lg = Lifeguard::new(3);
     let a = bash_action("ls");
     let b = bash_action("pwd");
     assert!(matches!(lg.check_action(&a), Decision::Continue));
@@ -79,12 +79,12 @@ fn consecutive_run_resets_after_interruption() {
 
 #[test]
 fn parse_failure_escalates_at_max() {
-    let mut lg = Lifeguard::new(3, 5);
-    assert!(matches!(lg.record_parse_failure(), Decision::Continue));
-    assert!(matches!(lg.record_parse_failure(), Decision::Continue));
-    assert!(matches!(lg.record_parse_failure(), Decision::Continue));
-    assert!(matches!(lg.record_parse_failure(), Decision::Continue));
-    match lg.record_parse_failure() {
+    let mut lg = ParseFailures::new(5);
+    assert!(matches!(lg.record(), Decision::Continue));
+    assert!(matches!(lg.record(), Decision::Continue));
+    assert!(matches!(lg.record(), Decision::Continue));
+    assert!(matches!(lg.record(), Decision::Continue));
+    match lg.record() {
         Decision::Escalate(reason) => assert!(reason.contains("5 consecutive")),
         Decision::Continue => panic!("expected escalate on 5th parse failure"),
     }
@@ -92,17 +92,17 @@ fn parse_failure_escalates_at_max() {
 
 #[test]
 fn reset_parse_failures_clears_counter() {
-    let mut lg = Lifeguard::new(3, 5);
-    lg.record_parse_failure();
-    lg.record_parse_failure();
-    lg.record_parse_failure();
-    lg.reset_parse_failures();
+    let mut lg = ParseFailures::new(5);
+    lg.record();
+    lg.record();
+    lg.record();
+    lg.reset();
     // After reset, we need 5 more failures to escalate.
     for _ in 0..4 {
-        assert!(matches!(lg.record_parse_failure(), Decision::Continue));
+        assert!(matches!(lg.record(), Decision::Continue));
     }
     // 5th after reset should escalate.
-    assert!(matches!(lg.record_parse_failure(), Decision::Escalate(_)));
+    assert!(matches!(lg.record(), Decision::Escalate(_)));
 }
 
 // ---------------------------------------------------------------------------
@@ -171,7 +171,7 @@ fn repeated_action_dedup_works_across_key_reorderings() {
     // Seam-level check: the Lifeguard's escalation path must fire
     // even when the LLM emits the same action with different key
     // orderings each iteration. This is why we canonicalize.
-    let mut lg = Lifeguard::new(3, 5);
+    let mut lg = Lifeguard::new(3);
     let a = AgentAction::RunTool {
         tool: "bash".into(),
         input: json!({ "command": "ls", "timeout": 30 }),

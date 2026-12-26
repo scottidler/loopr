@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 
 use agents::WorkSpawner;
 use domain::{Bundle, Plan, UnfinishedAttempt, Work, WorkStatus};
-use llm::{CallContext, FatalReason, LlmClient, LlmError, Message, MessageContent, ToolCall, ToolSchema, Usage};
+use llm::{
+    CallContext, FatalReason, LlmClient, LlmError, Message, MessageContent, StopReason, ToolCall, ToolSchema, Turn,
+    Usage, asks,
+};
 use loopr::config::Config;
 use loopr::daemon::context::DaemonSpawner;
 use loopr::daemon::{DaemonContext, build_context};
@@ -40,11 +43,11 @@ struct Start {
     a: Option<String>,
 }
 
-/// As the text of an `Err`: the reply is cut off inside its first action.
-const CUT_OFF: &str = "cut off";
+/// A tool that the model asks for: its name and input.
+type Tool = (&'static str, Value);
 
 /// `Err` is what a call that fails says.
-type Reply = Result<String, &'static str>;
+type Reply = Result<Turn, &'static str>;
 
 #[derive(Clone, Default)]
 struct Script {
@@ -64,11 +67,19 @@ impl LlmClient for Script {
         unreachable!("no role here makes such a call")
     }
 
-    async fn complete_free(&self, _: &str, messages: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
-        if CallContext::current().role.as_deref() == Some("reviewer") {
-            let verdict = self.reviewer.lock().unwrap().pop_front().expect("no verdict is left");
-            return Ok((verdict.to_string(), Usage::default()));
-        }
+    async fn complete_free(&self, _: &str, _: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
+        assert_eq!(CallContext::current().role.as_deref(), Some("reviewer"));
+        let verdict = self.reviewer.lock().unwrap().pop_front().expect("no verdict is left");
+        Ok((verdict.to_string(), Usage::default()))
+    }
+
+    async fn converse(
+        &self,
+        _: &str,
+        messages: &[Message],
+        _: &[ToolSchema],
+        _: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
         let Some(MessageContent::Text { text }) = messages[0].content.first() else {
             panic!("a prompt without text");
         };
@@ -89,15 +100,12 @@ impl LlmClient for Script {
             .unwrap()
             .pop_front()
             .expect("the script is over");
-        reply.map(|text| (text, Usage::default())).map_err(|e| match e {
-            CUT_OFF => LlmError::Truncated {
-                text: "[{".to_string(),
-                limit: 20_000,
-                usage: Usage::default(),
-            },
-            _ => LlmError::Fatal {
-                reason: FatalReason::BadRequest(e.to_string()),
-            },
+        let usage = Usage {
+            output_tokens: 20_000,
+            ..Usage::default()
+        };
+        reply.map(|turn| (turn, usage)).map_err(|e| LlmError::Fatal {
+            reason: FatalReason::BadRequest(e.to_string()),
         })
     }
 }
@@ -112,20 +120,28 @@ fn git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim_end().to_string()
 }
 
-fn say(actions: &[Value]) -> Reply {
-    Ok(json!(actions).to_string())
+fn ask(tools: &[Tool]) -> Reply {
+    Ok(asks(tools.iter().cloned()))
 }
 
-fn write(path: &str, content: &str) -> Value {
-    json!({ "type": "run_tool", "tool": "write", "input": { "path": path, "content": content } })
+/// A reply that ends inside its first request.
+fn cut_off() -> Reply {
+    Ok(Turn {
+        stop_reason: StopReason::MaxTokens,
+        ..asks([write("src/a.txt", "half")])
+    })
 }
 
-fn bash(command: &str) -> Value {
-    json!({ "type": "run_tool", "tool": "bash", "input": { "command": command } })
+fn write(path: &str, content: &str) -> Tool {
+    ("write", json!({ "path": path, "content": content }))
 }
 
-fn propose() -> Value {
-    json!({ "type": "propose_bundle", "claims": ["it is there"] })
+fn bash(command: &str) -> Tool {
+    ("bash", json!({ "command": command }))
+}
+
+fn propose() -> Tool {
+    ("propose_bundle", json!({ "claims": ["it is there"] }))
 }
 
 struct Rig {
@@ -275,7 +291,7 @@ async fn unfinished_attempt_hands_its_edits_to_the_next_one() {
     let mut rig = Rig::new(|_| {}).await;
     let first = rig
         .attempt(
-            vec![say(&[write("src/a.txt", "one\n")]), Err("the line went dead")],
+            vec![ask(&[write("src/a.txt", "one\n")]), Err("the line went dead")],
             None,
         )
         .await;
@@ -306,11 +322,11 @@ async fn unfinished_attempt_hands_its_edits_to_the_next_one() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unfinished_attempt_after_a_review_adds_its_reason_and_its_edits() {
     let mut rig = Rig::new(|_| {}).await;
-    rig.attempt(vec![say(&[write("src/a.txt", "one\n"), propose()])], Some(CHANGES))
+    rig.attempt(vec![ask(&[write("src/a.txt", "one\n"), propose()])], Some(CHANGES))
         .await;
     let second = rig
         .attempt(
-            vec![say(&[write("src/a.txt", "two\n")]), Err("the line went dead")],
+            vec![ask(&[write("src/a.txt", "two\n")]), Err("the line went dead")],
             None,
         )
         .await;
@@ -327,9 +343,9 @@ async fn unfinished_attempt_after_a_review_adds_its_reason_and_its_edits() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unfinished_attempt_without_edits_does_not_hide_earlier_ones() {
     let mut rig = Rig::new(|_| {}).await;
-    rig.attempt(vec![say(&[write("src/a.txt", "one\n")]), Err("first end")], None)
+    rig.attempt(vec![ask(&[write("src/a.txt", "one\n")]), Err("first end")], None)
         .await;
-    rig.attempt(vec![say(&[bash("cat src/a.txt")]), Err("second end")], None)
+    rig.attempt(vec![ask(&[bash("cat src/a.txt")]), Err("second end")], None)
         .await;
     let record = rig.unfinished().await;
     assert_eq!(record.branch_name, rig.branch(2));
@@ -350,9 +366,9 @@ async fn unfinished_attempt_without_edits_does_not_hide_earlier_ones() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unfinished_attempt_older_than_a_rejected_bundle_is_not_carried() {
     let mut rig = Rig::new(|_| {}).await;
-    rig.attempt(vec![say(&[write("src/a.txt", "one\n")]), Err("first end")], None)
+    rig.attempt(vec![ask(&[write("src/a.txt", "one\n")]), Err("first end")], None)
         .await;
-    let second = rig.attempt(vec![say(&[propose()])], Some(REJECT)).await;
+    let second = rig.attempt(vec![ask(&[propose()])], Some(REJECT)).await;
     assert_eq!(second.git_status, NEW_A);
     let third = rig.attempt(vec![Err("third end")], None).await;
     assert_clean(&third, "wrong approach");
@@ -370,10 +386,10 @@ async fn unfinished_attempt_older_than_a_rejected_bundle_is_not_carried() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unfinished_attempt_that_undid_the_carried_edits_leaves_a_clean_start() {
     let mut rig = Rig::new(|_| {}).await;
-    rig.attempt(vec![say(&[write("src/a.txt", "one\n")]), Err("first end")], None)
+    rig.attempt(vec![ask(&[write("src/a.txt", "one\n")]), Err("first end")], None)
         .await;
     let second = rig
-        .attempt(vec![say(&[bash("rm src/a.txt")]), Err("second end")], None)
+        .attempt(vec![ask(&[bash("rm src/a.txt")]), Err("second end")], None)
         .await;
     assert_eq!(second.git_status, NEW_A);
     let changes = rig.unfinished().await.changes.unwrap();
@@ -387,11 +403,11 @@ async fn unfinished_attempt_that_undid_the_carried_edits_leaves_a_clean_start() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unfinished_attempt_before_a_done_does_not_come_back() {
     let mut rig = Rig::new(|_| {}).await;
-    rig.attempt(vec![say(&[write("src/a.txt", "one\n")]), Err("first end")], None)
+    rig.attempt(vec![ask(&[write("src/a.txt", "one\n")]), Err("first end")], None)
         .await;
-    let done = json!({ "type": "done", "message": "nothing to do" });
+    let done = ("done", json!({ "message": "nothing to do" }));
     let second = rig
-        .attempt(vec![say(&[bash("rm src/a.txt"), done])], Some(CHANGES))
+        .attempt(vec![ask(&[bash("rm src/a.txt"), done])], Some(CHANGES))
         .await;
     assert_eq!(second.git_status, NEW_A);
     assert_eq!(rig.bundles().await[0].head_commit, None);
@@ -418,7 +434,7 @@ async fn unfinished_attempt_is_missing_in_an_old_row_that_still_loads() {
     let mut rig = Rig::with_saved(work, as_before, |_| {}).await;
     assert_eq!(rig.saved().await.unfinished_attempt, None);
     let first = rig
-        .attempt(vec![say(&[write("src/a.txt", "one\n")]), Err("first end")], None)
+        .attempt(vec![ask(&[write("src/a.txt", "one\n")]), Err("first end")], None)
         .await;
     assert_clean(&first, "# Work: w");
     assert_eq!(rig.unfinished().await.branch_name, rig.branch(1));
@@ -440,7 +456,7 @@ async fn unfinished_attempt_tells_what_it_could_not_hand_over() {
     let mut rig = Rig::new(|c| c.agents.implementer.max_force_propose_file_size_bytes = 100).await;
     rig.attempt(
         vec![
-            say(&[write("src/a.txt", "one\n"), write("stray.txt", "stray\n")]),
+            ask(&[write("src/a.txt", "one\n"), write("stray.txt", "stray\n")]),
             Err("first end"),
         ],
         None,
@@ -448,7 +464,7 @@ async fn unfinished_attempt_tells_what_it_could_not_hand_over() {
     .await;
     let second = rig
         .attempt(
-            vec![say(&[write("src/a.txt", &"long\n".repeat(50))]), Err("second end")],
+            vec![ask(&[write("src/a.txt", &"long\n".repeat(50))]), Err("second end")],
             None,
         )
         .await;
@@ -467,7 +483,7 @@ async fn unfinished_attempt_tells_what_it_could_not_hand_over() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unfinished_attempt_in_conflict_with_the_base_is_not_carried() {
     let mut rig = Rig::new(|_| {}).await;
-    rig.attempt(vec![say(&[write("src/a.txt", "one\n")]), Err("first end")], None)
+    rig.attempt(vec![ask(&[write("src/a.txt", "one\n")]), Err("first end")], None)
         .await;
     let target = rig.dir.path().to_path_buf();
     std::fs::create_dir_all(target.join("src")).unwrap();
@@ -485,8 +501,8 @@ async fn unfinished_attempt_in_conflict_with_the_base_is_not_carried() {
     assert!(second.prompt.contains(told), "{}", second.prompt);
 }
 
-fn commit() -> Value {
-    json!({ "type": "commit_changes", "message": "step" })
+fn commit() -> Tool {
+    ("commit_changes", json!({ "message": "step" }))
 }
 
 fn hook(target: &Path, name: &str, body: &str) {
@@ -502,11 +518,11 @@ fn hook(target: &Path, name: &str, body: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unfinished_attempt_that_undid_the_carried_edits_wins_over_a_failed_commit() {
     let mut rig = Rig::new(|_| {}).await;
-    rig.attempt(vec![say(&[write("src/a.txt", "one\n")]), Err("first end")], None)
+    rig.attempt(vec![ask(&[write("src/a.txt", "one\n")]), Err("first end")], None)
         .await;
     let undo = "rm src/a.txt && touch \"$(sed 's/^gitdir: //' .git)/index.lock\"";
     let second = rig
-        .attempt(vec![say(&[commit(), bash(undo)]), Err("second end")], None)
+        .attempt(vec![ask(&[commit(), bash(undo)]), Err("second end")], None)
         .await;
     assert_eq!(second.git_status, NEW_A);
     let head = git(rig.dir.path(), &["ls-tree", "-r", "--name-only", &rig.branch(2)]);
@@ -530,7 +546,7 @@ async fn unfinished_attempt_is_not_blamed_for_the_files_of_the_taskstore_hook() 
     let target = rig.dir.path().to_path_buf();
     hook(&target, "post-checkout", TASKSTORE_HOOK);
     let first = rig
-        .attempt(vec![say(&[write("src/a.txt", "one\n")]), Err("first end")], None)
+        .attempt(vec![ask(&[write("src/a.txt", "one\n")]), Err("first end")], None)
         .await;
     assert_eq!(first.git_status, "");
     assert!(!rig.unfinished().await.reason.contains(".taskstore"));
@@ -563,11 +579,14 @@ async fn unfinished_attempt_does_not_hold_the_key_that_a_git_hook_prints() {
         "pre-commit",
         "env | grep -E '^(PATH|CARGO_MANIFEST_DIR)=' | cut -c1-200 >&2; exit 1",
     );
-    rig.attempt(vec![say(&[write("src/a.txt", "one\n"), commit()])], None)
-        .await;
+    // The commit that failed is a result that the model gets back.
+    rig.attempt(
+        vec![ask(&[write("src/a.txt", "one\n"), commit()]), Err("first end")],
+        None,
+    )
+    .await;
     let second = rig.attempt(vec![Err("again")], None).await;
 
-    // The commit that failed ended the first attempt.
     let trace = std::fs::read_to_string(test_trace_path(rig.dir.path())).unwrap();
     let work = std::fs::read_to_string(rig.dir.path().join(".loopr/taskstore/works.jsonl")).unwrap();
     assert!(trace.contains("PATH="), "the hook did not run: {trace}");
@@ -579,14 +598,11 @@ async fn unfinished_attempt_does_not_hold_the_key_that_a_git_hook_prints() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unfinished_attempt_whose_replies_were_cut_off_tells_the_limit() {
-    let mut rig = Rig::new(|c| {
-        c.agents.implementer.max_requeries = 1;
-        c.agents.implementer.max_parse_failures = 2;
-    })
-    .await;
-    rig.attempt(vec![Err(CUT_OFF), Err(CUT_OFF)], None).await;
+    let mut rig = Rig::new(|_| {}).await;
+    rig.attempt(vec![cut_off(), cut_off(), cut_off(), cut_off()], None)
+        .await;
     let second = rig.attempt(vec![Err("again")], None).await;
     let told = why(&second);
     assert!(told.contains("cut off at the limit of 20000 output tokens"), "{told}");
-    assert!(told.contains("Send fewer or smaller actions per reply"), "{told}");
+    assert!(told.contains("4 replies in a row"), "{told}");
 }

@@ -45,11 +45,17 @@ fn decomposer_response() -> ToolCall {
 /// Implementer ralph-loop response: write VERSION.md, check it, propose_bundle
 /// in a single iteration. The dispatcher's `propose_bundle` auto-stages
 /// and commits the write before returning BundleCreated.
-const IMPLEMENTER_RESPONSE: &str = r#"[
-  {"type":"run_tool","tool":"write","input":{"path":"VERSION.md","content":"v1\n"}},
-  {"type":"run_tool","tool":"bash","input":{"command":"test -f VERSION.md"}},
-  {"type":"propose_bundle","claims":["added VERSION.md"]}
-]"#;
+fn implementer_response() -> Turn {
+    asks([
+        (
+            "write",
+            json!({ "path": "VERSION.md", "content": "v1
+" }),
+        ),
+        ("bash", json!({ "command": "test -f VERSION.md" })),
+        ("propose_bundle", json!({ "claims": ["added VERSION.md"] })),
+    ])
+}
 
 /// Reviewer verdict: Accept with a one-line summary.
 const REVIEWER_RESPONSE: &str = r#"{"kind":"accept","summary":"VERSION.md created at repo root","evidence":[{"criterion":1,"sources":[{"run":1}]}]}"#;
@@ -58,7 +64,7 @@ const REVIEWER_RESPONSE: &str = r#"{"kind":"accept","summary":"VERSION.md create
 async fn plan_to_tick_happy_path() {
     let stub = ScriptedLlm::new();
     stub.queue_tool(Ok(decomposer_response()));
-    stub.queue_free(Ok(IMPLEMENTER_RESPONSE.to_string()));
+    stub.queue_turn(Ok(implementer_response()));
     stub.queue_free(Ok(REVIEWER_RESPONSE.to_string()));
 
     // Director's per-Plan supervisor reads the assembled state summary,
@@ -247,7 +253,7 @@ fn _type_sink(_: &TestDaemon<Stage8DirectorAwareLlm>) {}
 // inspecting the prompt's Bundle table for a Reviewed entry.
 // ---------------------------------------------------------------------------
 
-use llm::{LlmClient, LlmError, Message, MessageContent, MessageRole, ToolSchema, Usage};
+use llm::{LlmClient, LlmError, Message, MessageContent, MessageRole, ToolSchema, Turn, Usage, asks};
 
 /// Wraps a `ScriptedLlm` so that Director-routed `complete_free` calls
 /// (model = `Some("claude-opus-4-7")`) emit `accept_bundle` once the
@@ -317,5 +323,15 @@ impl LlmClient for Stage8DirectorAwareLlm {
             return Ok((body, Usage::default()));
         }
         self.inner.complete_free(system, messages, model).await
+    }
+
+    async fn converse(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        self.inner.converse(system, messages, tools, model).await
     }
 }

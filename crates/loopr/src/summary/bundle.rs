@@ -29,7 +29,7 @@ pub fn render_bundle(bundle: &Bundle) -> String {
         let _ = writeln!(s, "**Lines Changed:** {loc}");
     }
     if bundle.force_proposed {
-        let _ = writeln!(s, "**Force-Proposed:** yes (iteration cap reached)");
+        let _ = writeln!(s, "**Force-Proposed:** yes, the claims say why");
     }
     s.push('\n');
 
@@ -130,7 +130,7 @@ mod tests {
         let mut b = sample_bundle();
         b.force_proposed = true;
         let out = render_bundle(&b);
-        assert!(out.contains("**Force-Proposed:** yes"));
+        assert!(out.contains("**Force-Proposed:** yes, the claims say why\n"), "{out}");
     }
 
     #[test]

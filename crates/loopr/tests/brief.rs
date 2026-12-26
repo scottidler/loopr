@@ -19,7 +19,7 @@ use tokio::time::sleep;
 
 use domain::{Review, Tick, Verdict, Work, WorkStatus};
 use ipc::MethodName;
-use llm::{LlmClient, LlmError, Message, MessageContent, ScriptedLlm, ToolCall, ToolSchema, Usage};
+use llm::{LlmClient, LlmError, Message, MessageContent, ScriptedLlm, ToolCall, ToolSchema, Turn, Usage, asks};
 use loopr::transport::{ClientTimeouts, IpcClient};
 
 use common::harness::{TestDaemon, spawn_test_daemon};
@@ -30,11 +30,17 @@ const REQUIREMENT: &str = "The number comes from the function in release.py.";
 /// brief anyway, so brief text there would not prove that the feedback arrived.
 const MARKER: &str = "the literal v1 is typed in by hand";
 
-const PROPOSE: &str = r#"[
-  {"type":"run_tool","tool":"write","input":{"path":"VERSION.md","content":"v1\n"}},
-  {"type":"run_tool","tool":"bash","input":{"command":"test -f VERSION.md"}},
-  {"type":"propose_bundle","claims":["added VERSION.md"]}
-]"#;
+fn propose() -> Turn {
+    asks([
+        (
+            "write",
+            json!({ "path": "VERSION.md", "content": "v1
+" }),
+        ),
+        ("bash", json!({ "command": "test -f VERSION.md" })),
+        ("propose_bundle", json!({ "claims": ["added VERSION.md"] })),
+    ])
+}
 const ACCEPT: &str =
     r#"{"kind":"accept","summary":"built as asked","evidence":[{"criterion":1,"sources":[{"run":1}]}]}"#;
 
@@ -65,10 +71,14 @@ struct Agents {
 
 impl Agents {
     /// Each reply answers one prompt that holds `REQUIREMENT`, in order.
-    fn new(replies: &[&str], retries: bool) -> Self {
+    /// The implementer proposes in each of `attempts`.
+    fn new(attempts: usize, reviews: &[&str], retries: bool) -> Self {
         let script = ScriptedLlm::new();
         script.queue_tool(Ok(decomposition()));
-        for reply in replies {
+        for _ in 0..attempts {
+            script.queue_turn_keyed(REQUIREMENT, Ok(propose()));
+        }
+        for reply in reviews {
             script.queue_free_keyed(REQUIREMENT, Ok(reply.to_string()));
         }
         Self {
@@ -136,6 +146,17 @@ impl LlmClient for Agents {
         self.prompts.lock().unwrap().push(text_of(messages.first()).to_string());
         self.script.complete_free(system, messages, model).await
     }
+
+    async fn converse(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        self.prompts.lock().unwrap().push(text_of(messages.first()).to_string());
+        self.script.converse(system, messages, tools, model).await
+    }
 }
 
 async fn start_plan(agents: &Agents) -> TestDaemon<Agents> {
@@ -181,7 +202,7 @@ async fn work_status_once(target: &Path, ended: impl Fn(WorkStatus) -> bool) -> 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn brief_reaches_both_agents() {
-    let agents = Agents::new(&[PROPOSE, ACCEPT], false);
+    let agents = Agents::new(1, &[ACCEPT], false);
     let daemon = start_plan(&agents).await;
     let target = daemon.target().to_path_buf();
 
@@ -219,7 +240,7 @@ async fn a_rejection_that_quotes_the_brief_reaches_the_retry() {
         }],
     })
     .to_string();
-    let agents = Agents::new(&[PROPOSE, &rejection, PROPOSE, ACCEPT], true);
+    let agents = Agents::new(2, &[&rejection, ACCEPT], true);
     let daemon = start_plan(&agents).await;
     let target = daemon.target().to_path_buf();
 

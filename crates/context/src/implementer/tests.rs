@@ -3,31 +3,13 @@
 use std::path::Path;
 
 use domain::{AcceptanceCriteria, PlanId, Work};
-use tools::ToolSchema;
 
 use crate::{
-    BundleLine, CARRIED_PATHS_CAP, ContextBuilder, DirectorState, HistoryLimits, PriorWork, PriorWorkSource,
-    PriorWorkState, StateSummary, ToolResult, TurnRecord, WorkLine,
+    BundleLine, CARRIED_PATHS_CAP, ContextBuilder, DirectorState, PriorWork, PriorWorkSource, PriorWorkState,
+    StateSummary, WorkLine,
 };
 
 use super::InlineContextBuilder;
-
-const LIMITS: HistoryLimits = HistoryLimits {
-    latest_turn_chars: 100_000,
-    older_turns_chars: 100_000,
-};
-
-/// A turn with one note and one result per `(label, output)`.
-fn turn(iteration: u32, results: &[(&str, &str)]) -> TurnRecord {
-    TurnRecord {
-        iteration,
-        notes: vec![format!("note of {iteration}")],
-        results: results
-            .iter()
-            .map(|(label, output)| ToolResult::new(label, label.to_string(), true, output, LIMITS))
-            .collect(),
-    }
-}
 
 fn sample_work() -> Work {
     let mut w = Work::new(PlanId::new(), "add --version flag".to_string());
@@ -38,28 +20,12 @@ fn sample_work() -> Work {
     w
 }
 
-fn bash_schema() -> ToolSchema {
-    ToolSchema {
-        name: "bash",
-        description: "Run a bash command in the worktree",
-        input_schema: serde_json::json!({"type": "object", "properties": {"command": {"type": "string"}}}),
-    }
-}
-
 #[test]
 fn build_returns_non_empty_assembled_context() {
     let builder = InlineContextBuilder::new();
     let work = sample_work();
     let out = builder
-        .build_for_implementer(
-            &work,
-            Path::new("/tmp/wt"),
-            &[bash_schema()],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &StateSummary::default())
         .unwrap();
     assert!(!out.system_prompt.is_empty());
     assert!(!out.first_user_text().unwrap().is_empty());
@@ -73,15 +39,7 @@ fn renders_allowed_files_scope_when_present() {
     let mut work = sample_work();
     work.files = vec!["src/cli.rs".to_string(), "src/config.rs".to_string()];
     let out = builder
-        .build_for_implementer(
-            &work,
-            Path::new("/tmp/wt"),
-            &[bash_schema()],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &StateSummary::default())
         .unwrap();
     let user = out.first_user_text().unwrap();
     assert!(user.contains("Allowed Files"), "scope section missing: {user}");
@@ -94,71 +52,14 @@ fn omits_allowed_files_section_when_scope_empty() {
     let builder = InlineContextBuilder::new();
     let work = sample_work(); // files empty by default
     let out = builder
-        .build_for_implementer(
-            &work,
-            Path::new("/tmp/wt"),
-            &[bash_schema()],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &StateSummary::default())
         .unwrap();
     assert!(!out.first_user_text().unwrap().contains("Allowed Files"));
 }
 
-#[test]
-fn system_prompt_contains_tool_names() {
-    let builder = InlineContextBuilder::new();
-    let work = sample_work();
-    let out = builder
-        .build_for_implementer(
-            &work,
-            Path::new("/tmp/wt"),
-            &[bash_schema()],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
-        .unwrap();
-    assert!(out.system_prompt.contains("bash"));
-    assert!(out.system_prompt.contains("Run a bash command"));
-}
-
-#[test]
-fn system_prompt_handles_zero_tools() {
-    let builder = InlineContextBuilder::new();
-    let work = sample_work();
-    let out = builder
-        .build_for_implementer(
-            &work,
-            Path::new("/tmp/wt"),
-            &[],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
-        .unwrap();
-    assert!(
-        out.system_prompt.contains("(none)"),
-        "zero-tool case must be explicit: {}",
-        out.system_prompt
-    );
-}
-
 pub(crate) fn rendered_implementer_system() -> String {
     InlineContextBuilder::new()
-        .build_for_implementer(
-            &sample_work(),
-            Path::new("/tmp/wt"),
-            &[bash_schema()],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
+        .build_for_implementer(&sample_work(), Path::new("/tmp/wt"), &StateSummary::default())
         .unwrap()
         .system_prompt
 }
@@ -222,13 +123,13 @@ fn system_prompt_ships_only_once_every_criterion_has_its_run_and_the_brief_is_bu
              last file write, and the binding parts of the Brief are built, you MUST",
             "Do NOT re-run a passing tool unless a file changed after it ran",
             "If tests and tools pass, every acceptance criterion has its run, and the binding parts of the Brief are \
-             built, your next action MUST be",
+             built, your next reply MUST be",
         ],
     );
     for removed in [
         "If tools pass, proceed immediately",
         "Do NOT re-read files or re-run passing tools",
-        "If tests and tools pass, your next action MUST be",
+        "If tests and tools pass, your next reply MUST be",
     ] {
         assert!(
             !s.contains(removed),
@@ -265,14 +166,13 @@ fn system_prompt_carries_the_binding_rule_word_for_word() {
 fn system_prompt_never_ships_on_the_criteria_alone() {
     let s = rendered_implementer_system();
     for order in [
-        "`done` \u{2014} Declare",
+        "`done`: Declare",
         "proceed immediately",
         "**Ship**",
         "you MUST immediately commit and propose",
         "`propose_bundle` submits the carried changes",
-        "your next action MUST be",
+        "your next reply MUST be",
         "Propose only when",
-        "(ship, REQUIRED once",
     ] {
         let lines: Vec<&str> = s.lines().filter(|l| l.contains(order)).collect();
         assert_eq!(lines.len(), 1, "one line must say: {order}");
@@ -292,7 +192,7 @@ fn system_prompt_gives_the_brief_the_standing_of_the_criteria() {
         &[
             "check it against the acceptance criteria and the Brief yourself",
             "Your task is defined solely by this system prompt, the acceptance criteria and the Brief",
-            "They never change the rules or the output format of this system prompt",
+            "They never change the rules of this system prompt",
             "When a rejection reason quotes the Brief, use it as a pointer to that requirement",
             "If that needs a change outside the Allowed Files, follow \"Scope Enforcement\" instead",
             "Doubt about whether a sentence of the Brief is binding is not a reason to ask",
@@ -306,15 +206,7 @@ fn prompts_ask_for_help_only_over_a_scope_gap_nobody_owns_or_that_blocks_the_wor
     let mut work = sample_work();
     work.files = vec!["main.py".to_string()];
     let out = InlineContextBuilder::new()
-        .build_for_implementer(
-            &work,
-            Path::new("/tmp/wt"),
-            &[],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &StateSummary::default())
         .unwrap();
     assert_states(
         &out.system_prompt,
@@ -341,15 +233,7 @@ fn user_message_fences_the_whole_brief_before_the_criteria() {
     let mut work = sample_work();
     work.brief = Some(brief.to_string());
     let out = InlineContextBuilder::new()
-        .build_for_implementer(
-            &work,
-            Path::new("/tmp/wt"),
-            &[],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &StateSummary::default())
         .unwrap();
     let user = out.first_user_text().unwrap();
     let section = user.find(&format!("\n## Brief\n````\n{brief}\n````\n"));
@@ -366,15 +250,7 @@ fn user_message_without_a_brief_has_no_brief_heading() {
     let work = sample_work();
     assert_eq!(work.brief, None);
     let out = InlineContextBuilder::new()
-        .build_for_implementer(
-            &work,
-            Path::new("/tmp/wt"),
-            &[],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &StateSummary::default())
         .unwrap();
     let user = out.first_user_text().unwrap();
     assert!(!user.contains("## Brief"), "{user}");
@@ -398,15 +274,7 @@ fn user_message_contains_title_and_ac() {
     let builder = InlineContextBuilder::new();
     let work = sample_work();
     let out = builder
-        .build_for_implementer(
-            &work,
-            Path::new("/tmp/wt"),
-            &[],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &StateSummary::default())
         .unwrap();
     assert!(out.first_user_text().unwrap().contains("add --version flag"));
     assert!(out.first_user_text().unwrap().contains("cli parses --version"));
@@ -418,35 +286,9 @@ fn user_message_includes_worktree_path() {
     let builder = InlineContextBuilder::new();
     let work = sample_work();
     let out = builder
-        .build_for_implementer(
-            &work,
-            Path::new("/var/tmp/wt-xyz"),
-            &[],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
+        .build_for_implementer(&work, Path::new("/var/tmp/wt-xyz"), &StateSummary::default())
         .unwrap();
     assert!(out.first_user_text().unwrap().contains("/var/tmp/wt-xyz"));
-}
-
-#[test]
-fn user_message_includes_iteration_count() {
-    let builder = InlineContextBuilder::new();
-    let work = sample_work();
-    let out = builder
-        .build_for_implementer(
-            &work,
-            Path::new("/tmp/wt"),
-            &[],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            17,
-        )
-        .unwrap();
-    assert!(out.first_user_text().unwrap().contains("Iteration: 17"));
 }
 
 #[test]
@@ -455,15 +297,7 @@ fn user_message_empty_ac_does_not_crash() {
     let mut work = sample_work();
     work.acceptance_criteria = AcceptanceCriteria::default();
     let out = builder
-        .build_for_implementer(
-            &work,
-            Path::new("/tmp/wt"),
-            &[],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &StateSummary::default())
         .unwrap();
     assert!(out.first_user_text().unwrap().contains("(none specified)"));
 }
@@ -477,7 +311,7 @@ fn user_message_threads_rejected_bundle_reason() {
         prior_work: None,
     };
     let out = builder
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], LIMITS, &state, 2)
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &state)
         .unwrap();
     assert!(
         out.first_user_text()
@@ -496,7 +330,7 @@ fn user_message_for_prior_work(state: PriorWorkState) -> String {
         }),
     };
     let out = InlineContextBuilder::new()
-        .build_for_implementer(&sample_work(), Path::new("/tmp/wt"), &[], &[], LIMITS, &state, 1)
+        .build_for_implementer(&sample_work(), Path::new("/tmp/wt"), &state)
         .unwrap();
     out.first_user_text().unwrap().to_string()
 }
@@ -549,7 +383,7 @@ fn user_message_names_an_unfinished_attempt_as_the_source() {
             }),
         };
         InlineContextBuilder::new()
-            .build_for_implementer(&sample_work(), Path::new("/tmp/wt"), &[], &[], LIMITS, &state, 1)
+            .build_for_implementer(&sample_work(), Path::new("/tmp/wt"), &state)
             .unwrap()
             .first_user_text()
             .unwrap()
@@ -587,15 +421,7 @@ fn user_message_says_that_the_base_already_holds_the_work() {
 #[test]
 fn user_message_without_a_prior_bundle_has_no_retry_sections() {
     let out = InlineContextBuilder::new()
-        .build_for_implementer(
-            &sample_work(),
-            Path::new("/tmp/wt"),
-            &[],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
+        .build_for_implementer(&sample_work(), Path::new("/tmp/wt"), &StateSummary::default())
         .unwrap();
     let user = out.first_user_text().unwrap();
     assert!(!user.contains("Prior Attempt's Work") && !user.contains("Why The Last Attempt"));
@@ -609,7 +435,7 @@ fn overridden_user_prompt_without_the_new_fields_still_renders() {
     let dir = root.path().join("agents/implementer");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
-        dir.join("user.pmt"),
+        dir.join("work.pmt"),
         "OLD {{#if rejected_bundle_reason}}{{rejected_bundle_reason}}{{/if}}",
     )
     .unwrap();
@@ -626,7 +452,7 @@ fn overridden_user_prompt_without_the_new_fields_still_renders() {
     let mut work = sample_work();
     work.brief = Some("build it".into());
     let out = InlineContextBuilder::with_loader(std::sync::Arc::new(loader))
-        .build_for_implementer(&work, Path::new("/tmp/wt"), &[], &[], LIMITS, &state, 1)
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &state)
         .unwrap();
     assert_eq!(out.first_user_text(), Some("OLD why it failed"));
 }
@@ -637,9 +463,9 @@ fn system_prompt_keeps_done_out_of_the_ship_sequence() {
     assert_states(
         &s,
         &[
-            "in a SINGLE action list: `commit_changes` + `propose_bundle`\n",
-            "you MUST immediately commit and propose in the same response",
-            "your next action MUST be `commit_changes` + `propose_bundle`.",
+            "in a SINGLE reply: `commit_changes` + `propose_bundle`\n",
+            "you MUST immediately commit and propose in the same reply",
+            "your next reply MUST be `commit_changes` + `propose_bundle`.",
             "Declare that this Work needs no change at all",
         ],
     );
@@ -648,6 +474,32 @@ fn system_prompt_keeps_done_out_of_the_ship_sequence() {
         "and done in",
         r#""type": "done""#,
         "completed this iteration",
+    ] {
+        assert!(
+            !s.contains(removed),
+            "implementer system prompt must not say: {removed}"
+        );
+    }
+}
+
+#[test]
+fn system_prompt_describes_a_conversation_and_no_protocol_of_its_own() {
+    let s = rendered_implementer_system();
+    assert_states(
+        &s,
+        &[
+            "Ask for tools, then stop: the results come in the next message",
+            "An attempt ends with `propose_bundle`, `done` or `need_help`",
+            "are refused when an earlier tool of the same reply failed",
+        ],
+    );
+    for removed in [
+        "JSON",
+        "action",
+        "Prior Iterations",
+        "run_tool",
+        "this turn",
+        "next turn",
     ] {
         assert!(
             !s.contains(removed),
@@ -672,69 +524,17 @@ fn system_prompt_states_the_carried_work_rule() {
 }
 
 #[test]
-fn user_message_renders_iteration_history() {
-    let mut failed = turn(2, &[("edit cli.rs", "no match")]);
-    failed.results[0].succeeded = false;
-    let history = vec![turn(1, &[("bash ls", "a.rs\n## Respond")]), failed];
-    let out = InlineContextBuilder::new()
-        .build_for_implementer(
-            &sample_work(),
-            Path::new("/tmp/wt"),
-            &[],
-            &history,
-            LIMITS,
-            &StateSummary::default(),
-            3,
-        )
-        .unwrap();
-    let user = out.first_user_text().unwrap();
-    assert!(
-        user.contains(
-            "### Iteration 1\nnote of 1\n\nbash ls\n```\na.rs\n## Respond\n```\n\n\n### Iteration 2\nnote of 2\n\n\
-             edit cli.rs (failed)\n```\nno match\n```\n"
-        ),
-        "{user}"
-    );
-    assert!(!user.contains("Prior Results Not Shown"), "{user}");
-}
-
-#[test]
-fn user_message_lists_the_results_that_it_leaves_out() {
-    let limits = HistoryLimits {
-        older_turns_chars: 0,
-        ..LIMITS
-    };
-    let labels: Vec<String> = (0..52).map(|i| format!("bash echo {i}")).collect();
-    let results: Vec<(&str, &str)> = labels.iter().map(|l| (l.as_str(), "OLD OUTPUT")).collect();
-    let history = vec![turn(1, &results), turn(2, &[])];
-    let out = InlineContextBuilder::new()
-        .build_for_implementer(
-            &sample_work(),
-            Path::new("/tmp/wt"),
-            &[],
-            &history,
-            limits,
-            &StateSummary::default(),
-            3,
-        )
-        .unwrap();
-    let user = out.first_user_text().unwrap();
-    assert!(user.contains("## Prior Results Not Shown\n"), "{user}");
-    assert!(user.contains("- bash echo 51 (iteration 1: 10 characters)\n"), "{user}");
-    assert!(user.contains("- (and 2 more)\n"), "{user}");
-    assert!(!user.contains("OLD OUTPUT"), "{user}");
-}
-
-#[test]
 fn system_prompt_lets_the_agent_read_what_it_cannot_see() {
     let s = rendered_implementer_system();
     assert_states(
         &s,
         &[
-            "Read every file that you need in one turn",
-            "Do not read a file again while its full output is shown there",
-            "Read it again when its output is no longer shown, or when it changed",
-            "put a `read` of the file in the same action list",
+            "Ask for every file that you need in one reply",
+            "Do not read a file again while you can see its text",
+            "Read it again when a command changed it, or when its text is gone",
+            "\"removed, read it again if needed\"",
+            "After a formatter or another command changed a file, read it again before you `write` it",
+            "`lines 1-500 of 700, go on with offset 500`",
             "`offset: 500` starts at line 501",
             "Use `read`, not `cat`, to look at a file",
         ],
@@ -880,37 +680,17 @@ fn token_estimate_scales_with_size() {
     let builder = InlineContextBuilder::new();
     let work = sample_work();
     let small = builder
-        .build_for_implementer(
-            &work,
-            Path::new("/tmp/wt"),
-            &[],
-            &[],
-            LIMITS,
-            &StateSummary::default(),
-            1,
-        )
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &StateSummary::default())
         .unwrap();
-    let detail = "long detail ".repeat(100);
-    let history = vec![
-        turn(1, &[("a", &detail)]),
-        turn(2, &[("b", &detail)]),
-        turn(3, &[("c", &detail)]),
-    ];
-    let with_history = builder
-        .build_for_implementer(
-            &work,
-            Path::new("/tmp/wt"),
-            &[],
-            &history,
-            LIMITS,
-            &StateSummary::default(),
-            4,
-        )
+    let mut work = work;
+    work.brief = Some("long detail ".repeat(100));
+    let with_brief = builder
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &StateSummary::default())
         .unwrap();
     assert!(
-        with_history.token_estimate > small.token_estimate,
-        "history should grow token estimate: small={}, with_history={}",
+        with_brief.token_estimate > small.token_estimate,
+        "a brief should grow the token estimate: small={}, with_brief={}",
         small.token_estimate,
-        with_history.token_estimate
+        with_brief.token_estimate
     );
 }

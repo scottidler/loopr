@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use domain::{AcceptanceCriteria, Plan, Work};
 use ipc::MethodName;
-use llm::{CallContext, LlmClient, LlmError, Message, MessageContent, ScriptedLlm, ToolCall, ToolSchema, Usage};
+use llm::{
+    CallContext, LlmClient, LlmError, Message, MessageContent, ScriptedLlm, ToolCall, ToolSchema, Turn, Usage, asks,
+};
 use loopr::config::Config;
 use loopr::daemon::build_context;
 use loopr::transport::{ClientTimeouts, IpcClient};
@@ -66,6 +68,17 @@ impl LlmClient for TracingLlm {
         };
         Ok((actions.to_string(), Usage::default()))
     }
+
+    async fn converse(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        CallContext::current().record("call", Value::Null);
+        self.0.converse(system, messages, tools, model).await
+    }
 }
 
 fn calls(target: &Path) -> Vec<Value> {
@@ -103,14 +116,14 @@ async fn trace_names_the_role_and_ids_of_every_call_of_a_plan() {
         }]}),
     }));
     // The implementer takes two turns, so its second call has to say 2.
-    script.queue_free(Ok(
-        r#"[{"type":"run_tool","tool":"write","input":{"path":"VERSION.md","content":"v1\n"}},
-            {"type":"run_tool","tool":"bash","input":{"command":"test -f VERSION.md"}}]"#
-            .to_string(),
-    ));
-    script.queue_free(Ok(
-        r#"[{"type":"propose_bundle","claims":["added VERSION.md"]}]"#.to_string()
-    ));
+    script.queue_turn(Ok(asks([
+        ("write", json!({ "path": "VERSION.md", "content": "v1\n" })),
+        ("bash", json!({ "command": "test -f VERSION.md" })),
+    ])));
+    script.queue_turn(Ok(asks([(
+        "propose_bundle",
+        json!({ "claims": ["added VERSION.md"] }),
+    )])));
     script.queue_free(Ok(
         r#"{"kind":"accept","summary":"ok","evidence":[{"criterion":1,"sources":[{"run":1}]}]}"#.to_string(),
     ));

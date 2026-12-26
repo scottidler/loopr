@@ -8,8 +8,7 @@ use crate::retry::{RetryPolicy, with_llm_retry};
 
 pub(crate) enum Reply {
     Whole(String),
-    /// Unfinished: `text` ends anywhere. Only `parse_cut_off_actions` may read
-    /// actions from it.
+    /// Unfinished: `text` ends anywhere, so no actions may be read from it.
     CutOff {
         text: String,
         limit: u32,

@@ -27,7 +27,9 @@ use tokio::time::sleep;
 
 use domain::{Bundle, BundleStatus, PlanId, Review, Tick, Work, WorkStatus};
 use ipc::{MethodName, PROTOCOL_VERSION, PlanCreateResult};
-use llm::{LlmClient, LlmError, Message, MessageContent, MessageRole, ScriptedLlm, ToolCall, ToolSchema, Usage};
+use llm::{
+    LlmClient, LlmError, Message, MessageContent, MessageRole, ScriptedLlm, ToolCall, ToolSchema, Turn, Usage, asks,
+};
 use loopr::transport::IpcClient;
 
 use common::harness::{spawn_test_daemon, spawn_test_daemon_with_config};
@@ -54,13 +56,33 @@ fn one_work_decomposition() -> ToolCall {
     }
 }
 
-fn write_version_bundle() -> String {
-    r#"[
-      {"type":"run_tool","tool":"write","input":{"path":"VERSION.md","content":"v1\n"}},
-      {"type":"run_tool","tool":"bash","input":{"command":"test -f VERSION.md"}},
-      {"type":"propose_bundle","claims":["added VERSION.md"]}
-    ]"#
-    .to_string()
+fn write_bundle(content: &str) -> Reply {
+    Reply::Ask(asks([
+        ("write", json!({ "path": "VERSION.md", "content": content })),
+        ("bash", json!({ "command": "test -f VERSION.md" })),
+        ("propose_bundle", json!({ "claims": ["added VERSION.md"] })),
+    ]))
+}
+
+fn write_version_bundle() -> Reply {
+    write_bundle(
+        "v1
+",
+    )
+}
+
+/// What a role answers: the implementer with tool requests, the reviewer with
+/// text.
+enum Reply {
+    Ask(Turn),
+    Say(&'static str),
+}
+
+fn queue(stub: &ScriptedLlm, reply: Reply) {
+    match reply {
+        Reply::Ask(turn) => stub.queue_turn(Ok(turn)),
+        Reply::Say(text) => stub.queue_free(Ok(text.to_string())),
+    }
 }
 
 const REVIEWER_REJECT: &str = r#"{"kind":"reject","reason":"first attempt rejected on purpose"}"#;
@@ -74,9 +96,9 @@ async fn reject_then_recover_reaches_tick() {
     // FIFO order matches the causal flow: decompose, impl#1, reject,
     // impl#2 (retry), accept. One Work means dispatch is unambiguous.
     stub.queue_tool(Ok(one_work_decomposition()));
-    stub.queue_free(Ok(write_version_bundle())); // attempt 1
+    queue(&stub, write_version_bundle()); // attempt 1
     stub.queue_free(Ok(REVIEWER_REJECT.to_string())); // reviewer rejects
-    stub.queue_free(Ok(write_version_bundle())); // attempt 2 (after override)
+    queue(&stub, write_version_bundle()); // attempt 2 (after override)
     stub.queue_free(Ok(REVIEWER_ACCEPT.to_string())); // reviewer accepts
 
     let llm = FailureDirectorAwareLlm::new(stub.clone());
@@ -179,14 +201,16 @@ fn two_work_decomposition() -> ToolCall {
 /// Implementer response writing `<name>` and proposing a bundle. The claim
 /// embeds the filename so the Reviewer prompt — which echoes the claims —
 /// keys to the right Work too.
-fn write_named_bundle(name: &str) -> String {
-    format!(
-        r#"[
-      {{"type":"run_tool","tool":"write","input":{{"path":"{name}","content":"x\n"}}}},
-      {{"type":"run_tool","tool":"bash","input":{{"command":"test -f {name}"}}}},
-      {{"type":"propose_bundle","claims":["added {name}"]}}
-    ]"#
-    )
+fn write_named_bundle(name: &str) -> Turn {
+    asks([
+        (
+            "write",
+            json!({ "path": name, "content": "x
+" }),
+        ),
+        ("bash", json!({ "command": format!("test -f {name}") })),
+        ("propose_bundle", json!({ "claims": [format!("added {name}")] })),
+    ])
 }
 
 fn accept_for(name: &str) -> String {
@@ -203,9 +227,9 @@ async fn multi_work_dag_unblocks_and_completes() {
     // regardless of dispatch order. Implementer is queued before Reviewer
     // for the same key, and first-match-wins by insertion order, so the
     // (causally-earlier) Implementer call consumes the Implementer entry.
-    stub.queue_free_keyed("A.md", Ok(write_named_bundle("A.md")));
+    stub.queue_turn_keyed("A.md", Ok(write_named_bundle("A.md")));
     stub.queue_free_keyed("A.md", Ok(accept_for("A.md")));
-    stub.queue_free_keyed("B.md", Ok(write_named_bundle("B.md")));
+    stub.queue_turn_keyed("B.md", Ok(write_named_bundle("B.md")));
     stub.queue_free_keyed("B.md", Ok(accept_for("B.md")));
 
     let llm = FailureDirectorAwareLlm::new(stub.clone());
@@ -256,11 +280,11 @@ async fn mid_dag_failure_recovers_then_unblocks_downstream() {
     // Work A: first attempt rejected, second accepted. Work B: accepted.
     // All keyed by filename; within a key, insertion order is the causal
     // order (impl#1, reject, impl#2, accept for A; impl, accept for B).
-    stub.queue_free_keyed("A.md", Ok(write_named_bundle("A.md"))); // A attempt 1
+    stub.queue_turn_keyed("A.md", Ok(write_named_bundle("A.md"))); // A attempt 1
     stub.queue_free_keyed("A.md", Ok(REVIEWER_REJECT.to_string())); // reject A#1
-    stub.queue_free_keyed("A.md", Ok(write_named_bundle("A.md"))); // A attempt 2 (after override)
+    stub.queue_turn_keyed("A.md", Ok(write_named_bundle("A.md"))); // A attempt 2 (after override)
     stub.queue_free_keyed("A.md", Ok(accept_for("A.md"))); // accept A#2
-    stub.queue_free_keyed("B.md", Ok(write_named_bundle("B.md"))); // B
+    stub.queue_turn_keyed("B.md", Ok(write_named_bundle("B.md"))); // B
     stub.queue_free_keyed("B.md", Ok(accept_for("B.md"))); // accept B
 
     let llm = FailureDirectorAwareLlm::new(stub.clone());
@@ -320,10 +344,12 @@ async fn mid_dag_failure_recovers_then_unblocks_downstream() {
 const REVIEWER_CHANGES: &str = r#"{"kind":"change_requested","summary":"evidence is missing","reasons":[
   {"severity":"error","file":"VERSION.md","message":"no run covers criterion 1"}]}"#;
 /// Edits nothing. The run log is new for each attempt, so it runs its evidence.
-const PROPOSE_ONLY: &str = r#"[
-  {"type":"run_tool","tool":"bash","input":{"command":"test -f VERSION.md"}},
-  {"type":"propose_bundle","claims":["VERSION.md is right as it is"]}
-]"#;
+fn propose_only() -> Reply {
+    Reply::Ask(asks([
+        ("bash", json!({ "command": "test -f VERSION.md" })),
+        ("propose_bundle", json!({ "claims": ["VERSION.md is right as it is"] })),
+    ]))
+}
 
 /// The user prompt of an attempt's first call and the worktree at that moment.
 #[derive(Clone, Debug)]
@@ -375,6 +401,16 @@ impl LlmClient for RetryProbeLlm {
         messages: &[Message],
         model: Option<&str>,
     ) -> Result<(String, Usage), LlmError> {
+        self.inner.complete_free(system, messages, model).await
+    }
+
+    async fn converse(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
         if let Some(MessageContent::Text { text }) = messages.first().and_then(|m| m.content.first())
             && let Some(path) = text.lines().find_map(|l| l.strip_prefix("Worktree: "))
         {
@@ -402,7 +438,7 @@ impl LlmClient for RetryProbeLlm {
                 git(target, &["commit", "-q", "-m", "sibling"]);
             }
         }
-        self.inner.complete_free(system, messages, model).await
+        self.inner.converse(system, messages, tools, model).await
     }
 }
 
@@ -424,14 +460,14 @@ fn git(repo: &Path, args: &[&str]) -> String {
 /// Run a one-Work Plan over the scripted implementer and reviewer replies
 /// until its Tick. Returns the probe, the daemon, and the Bundles by attempt.
 async fn run_retry_scenario(
-    replies: &[&str],
+    replies: Vec<Reply>,
     advance_base: bool,
     customize: impl FnOnce(&mut loopr::config::Config),
 ) -> (RetryProbeLlm, common::harness::TestDaemon<RetryProbeLlm>, Vec<Bundle>) {
     let stub = ScriptedLlm::new();
     stub.queue_tool(Ok(one_work_decomposition()));
     for reply in replies {
-        stub.queue_free(Ok(reply.to_string()));
+        queue(&stub, reply);
     }
     let probe = RetryProbeLlm::new(stub, advance_base);
     let daemon = spawn_test_daemon_with_config(probe.clone(), customize)
@@ -450,10 +486,14 @@ async fn run_retry_scenario(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn change_requested_retry_carries_the_rejected_work() {
-    let write = write_version_bundle();
     // Attempt 2 proposes and edits nothing.
-    let replies = [write.as_str(), REVIEWER_CHANGES, PROPOSE_ONLY, REVIEWER_ACCEPT];
-    let (probe, daemon, bundles) = run_retry_scenario(&replies, true, |_| {}).await;
+    let replies = vec![
+        write_version_bundle(),
+        Reply::Say(REVIEWER_CHANGES),
+        propose_only(),
+        Reply::Say(REVIEWER_ACCEPT),
+    ];
+    let (probe, daemon, bundles) = run_retry_scenario(replies, true, |_| {}).await;
     let target = daemon.target().to_path_buf();
 
     let first = probe.attempt(1);
@@ -491,9 +531,13 @@ async fn change_requested_retry_carries_the_rejected_work() {
 /// names the criterion, and the work is carried.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn uncited_accept_sends_the_work_back_with_the_missing_evidence() {
-    let write = write_version_bundle();
-    let replies = [write.as_str(), REVIEWER_ACCEPT_UNCITED, PROPOSE_ONLY, REVIEWER_ACCEPT];
-    let (probe, daemon, bundles) = run_retry_scenario(&replies, false, |config| {
+    let replies = vec![
+        write_version_bundle(),
+        Reply::Say(REVIEWER_ACCEPT_UNCITED),
+        propose_only(),
+        Reply::Say(REVIEWER_ACCEPT),
+    ];
+    let (probe, daemon, bundles) = run_retry_scenario(replies, false, |config| {
         config.agents.reviewer.max_requeries = 0;
     })
     .await;
@@ -515,9 +559,13 @@ async fn uncited_accept_sends_the_work_back_with_the_missing_evidence() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reject_retry_starts_from_the_base() {
-    let write = write_version_bundle();
-    let replies = [write.as_str(), REVIEWER_REJECT, write.as_str(), REVIEWER_ACCEPT];
-    let (probe, daemon, bundles) = run_retry_scenario(&replies, true, |_| {}).await;
+    let replies = vec![
+        write_version_bundle(),
+        Reply::Say(REVIEWER_REJECT),
+        write_version_bundle(),
+        Reply::Say(REVIEWER_ACCEPT),
+    ];
+    let (probe, daemon, bundles) = run_retry_scenario(replies, true, |_| {}).await;
 
     let second = probe.attempt(2);
     assert_eq!(
@@ -538,18 +586,16 @@ async fn reject_retry_starts_from_the_base() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn integration_failure_retry_reads_the_failed_validation_not_the_older_review() {
-    let write = write_version_bundle();
-    let write_v2 = write.replace("v1", "v2");
-    let replies = [
-        write.as_str(),
-        REVIEWER_CHANGES,
-        PROPOSE_ONLY,
-        REVIEWER_ACCEPT,
-        write_v2.as_str(),
-        REVIEWER_ACCEPT,
+    let replies = vec![
+        write_version_bundle(),
+        Reply::Say(REVIEWER_CHANGES),
+        propose_only(),
+        Reply::Say(REVIEWER_ACCEPT),
+        write_bundle("v2\n"),
+        Reply::Say(REVIEWER_ACCEPT),
     ];
     let validation = "echo validation-marker; grep -q v2 VERSION.md";
-    let (probe, daemon, bundles) = run_retry_scenario(&replies, false, |config| {
+    let (probe, daemon, bundles) = run_retry_scenario(replies, false, |config| {
         config.integrator.validation_commands = vec![validation.to_string()];
     })
     .await;
@@ -574,11 +620,15 @@ async fn integration_failure_retry_reads_the_failed_validation_not_the_older_rev
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unjudged_work_is_carried_and_the_retry_is_told() {
-    let write = write_version_bundle();
     // With no re-prompt left, an unreadable verdict makes the reviewer
     // escalate, and it writes no Review.
-    let replies = [write.as_str(), "not a verdict", PROPOSE_ONLY, REVIEWER_ACCEPT];
-    let (probe, daemon, bundles) = run_retry_scenario(&replies, false, |config| {
+    let replies = vec![
+        write_version_bundle(),
+        Reply::Say("not a verdict"),
+        propose_only(),
+        Reply::Say(REVIEWER_ACCEPT),
+    ];
+    let (probe, daemon, bundles) = run_retry_scenario(replies, false, |config| {
         config.agents.reviewer.max_requeries = 0;
     })
     .await;
@@ -700,6 +750,16 @@ impl LlmClient for FailureDirectorAwareLlm {
             return Ok((body, Usage::default()));
         }
         self.inner.complete_free(system, messages, model).await
+    }
+
+    async fn converse(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        self.inner.converse(system, messages, tools, model).await
     }
 }
 

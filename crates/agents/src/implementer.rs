@@ -1,51 +1,28 @@
-//! `run_implementer`: the Stage-7 Ralph loop for Implementer role.
+//! `run_implementer`: one attempt of the Implementer at a Work.
 //!
-//! Takes a ready Work + a Worktree + a Deps bundle, runs up to
-//! `max_iterations` LLM turns with self-correction on parse/tool
-//! failures, and returns a persisted Bundle or an EscalationNeeded.
-//!
-//! Invariants (enforced by tests):
-//! - `Lifeguard::reset_parse_failures` is called ONLY on a
-//!   successful parse (`Ok(actions)` branch), NEVER unconditionally.
-//! - Force-propose guard escalates (returns Err(EscalationNeeded))
-//!   rather than persisting a zombie Bundle with empty head_commit.
-//! - `loc_changed` is computed against the worktree's sha at
-//!   ProposeBundle time; the dispatcher does that already.
-//! - Per-iteration message history is local; cross-iteration context
-//!   travels only via `TurnLog`, which `context` renders within the
-//!   `HistoryLimits` of the config.
+//! An attempt is one conversation with the model (`rounds.rs`), over the tools
+//! of `request.rs`. It returns a persisted Bundle or the reason why there is
+//! none. When the model does not end it, loopr proposes what is in the worktree
+//! (`forced.rs`).
 
+mod forced;
+mod request;
+mod rounds;
 mod spend;
-pub(crate) mod turns;
 
 use std::path::Path;
-use std::time::Instant;
 
-use tokio::process::Command;
-use tools::env::scrubbed;
-use tracing::{debug, info, instrument, warn};
+use tracing::{instrument, warn};
 
 use context::{ContextBuilder, StateSummary};
 use domain::{Bundle, BundleId, Work};
-use llm::{CallContext, LlmClient};
+use llm::LlmClient;
 use worktree::Worktree;
 
-use self::spend::Spend;
-use self::turns::TurnLog;
-use crate::action::AgentAction;
 use crate::attempt::AttemptFiles;
 use crate::config::ImplementerConfig;
-use crate::dispatch::{ActionResult, CommitContext, DispatchError, ToolExecutor, dispatch_action};
-use crate::evidence::{RunLog, ScopeSnapshot};
-use crate::lifeguard::{Decision, Lifeguard};
-use crate::parse::{DropReport, ParseError, Parsed, parse_actions, parse_cut_off_actions, parse_one};
-use crate::reply::{Reply, ask_again, cut_off};
+use crate::dispatch::{CommitContext, DispatchError, ToolExecutor};
 
-/// Render a multi-line LLM-visible note when the partition filter
-/// dropped paths from a commit / propose. The note restates the Work's
-/// scope so the agent can decide whether to re-edit in scope or emit
-/// `need_help`. Empty `dropped` is the no-op caller's responsibility:
-/// this returns a non-empty string only when there's something to say.
 /// Micro-dollars per U.S. dollar: the fixed-point scale the per-Work cost
 /// counters accumulate in (`work_cost_micros`). Named so the dollar<->micros
 /// conversion isn't a bare `1e6` literal at every arithmetic site.
@@ -77,7 +54,11 @@ fn over_work_budget(cap_usd: Option<f64>, spent_micros: u64) -> Option<String> {
     })
 }
 
-fn format_dropped_note(action_label: &str, dropped: &[String], scope: &[String]) -> String {
+/// What the model is told when the partition filter dropped paths from a commit
+/// or a Bundle. It names the Work's scope, so that the model can decide whether
+/// to make its edit in scope or to call `need_help`. Empty when nothing was
+/// dropped.
+pub(crate) fn format_dropped_note(action_label: &str, dropped: &[String], scope: &[String]) -> String {
     if dropped.is_empty() {
         return String::new();
     }
@@ -85,14 +66,13 @@ fn format_dropped_note(action_label: &str, dropped: &[String], scope: &[String])
         "note: {n} out-of-scope path(s) were dropped from {action_label} \
 because they are not in the Work's `files` scope: {listed}\n\
 The Work's scope is: {scope:?}\n\
-If you need to edit those files, emit `need_help` with the reason.",
+If you need to edit those files, call `need_help` with the reason.",
         n = dropped.len(),
         listed = list_paths(dropped),
     )
 }
 
-/// Maximum paths that a message to the agent names; the rest are counted. Notes
-/// stay in every later prompt and no limit cuts them.
+/// Maximum paths that a message to the agent names; the rest are counted.
 const LISTED_PATHS_CAP: usize = 20;
 
 /// `paths` as one line, escaped.
@@ -102,54 +82,6 @@ pub fn list_paths(paths: &[String]) -> String {
         0 => format!("{listed:?}"),
         rest => format!("{listed:?} and {rest} more"),
     }
-}
-
-/// For a correction request, which repeats the turn's prompt: the files whose
-/// text is in it and no longer true. Empty when there are none.
-fn format_old_text_note(changed: &[String]) -> String {
-    if changed.is_empty() {
-        return String::new();
-    }
-    format!(
-        "These files have changed since you read them, so their text above is old: {}. \
-         If you need the text of one now, return a `read` of it. ",
-        list_paths(changed)
-    )
-}
-
-/// Tell the model which of its actions were ignored. Carries facts only:
-/// the one-array rule itself lives in the system prompt, because the
-/// prompt declares "Prior Iterations" text to be data, not instructions.
-fn format_drop_note(dropped: &DropReport) -> String {
-    format!(
-        "note: your reply held {} action arrays; only the first was taken. \
-{} action(s) in later arrays were NOT executed: {}",
-        dropped.arrays + 1,
-        dropped.actions,
-        dropped.kinds.join(", "),
-    )
-}
-
-/// Tell the model how much of a cut-off reply was carried out. `ran` counts the
-/// actions that were dispatched: a correction that failed ends the list early.
-fn format_cut_off_note(limit: u32, ran: usize) -> String {
-    let ran = match ran {
-        0 => "Nothing in it ran".to_string(),
-        n => format!("Its first {n} action(s) ran, and nothing after them did"),
-    };
-    format!(
-        "note: {}. {ran}. Send fewer or smaller actions per reply.",
-        cut_off(limit)
-    )
-}
-
-/// The request after a cut-off reply of which nothing ran.
-fn cut_off_request(limit: u32, error: &ParseError) -> String {
-    format!(
-        "{}, and nothing in it ran: {error}. Return one JSON array with fewer or smaller actions. \
-Split a big file over several actions: `write` the first part, then add the rest with `edit`.",
-        cut_off(limit),
-    )
 }
 
 /// Minimal store-write interface. Abstracting just the
@@ -231,9 +163,8 @@ where
     pub bundles: S,
     pub context: C,
     pub config: ImplementerConfig,
-    /// Tool schemas rendered into the system prompt. Snapshot at
-    /// loop start; tool registry changes mid-run don't affect an
-    /// in-flight loop.
+    /// The work tools that the model is offered, next to the four of
+    /// `request.rs`.
     pub tool_schemas: Vec<tools::ToolSchema>,
     /// Optional state summary (e.g. rejected-bundle reason on a
     /// retry). `None` on first attempts.
@@ -289,322 +220,9 @@ where
 {
     // Boxed, because the futures below are nested so deep that rustc reaches its
     // recursion limit when it computes the layout of a caller.
-    let result = Box::pin(run_turns(work, worktree, deps, files)).await;
+    let result = Box::pin(rounds::run(work, worktree, deps, files)).await;
     files.end_turn().await;
     result
-}
-
-async fn run_turns<L, T, S, C>(
-    work: &Work,
-    worktree: &Worktree,
-    deps: &Deps<L, T, S, C>,
-    files: &mut AttemptFiles,
-) -> Result<Bundle, ImplementerError>
-where
-    L: LlmClient,
-    T: ToolExecutor,
-    S: BundleSink,
-    C: ContextBuilder,
-{
-    let limits = deps.config.history_limits();
-    let mut log = TurnLog::new(worktree.path(), limits);
-    let mut lifeguard = Lifeguard::new(deps.config.max_repeat_action, deps.config.max_parse_failures);
-
-    let commit_ctx = commit_context(work, deps);
-
-    let mut spend = Spend::default();
-    let mut run_log = RunLog::default();
-
-    for iteration in 1..=deps.config.max_iterations {
-        files.end_turn().await;
-        CallContext::begin_iteration(iteration);
-        files.begin_turn();
-        info!(iteration, work_id = %work.id, "implementer iteration start");
-
-        let assembled = deps.context.build_for_implementer(
-            work,
-            worktree.path(),
-            &deps.tool_schemas,
-            log.current_turns().await,
-            limits,
-            &deps.state,
-            iteration,
-        )?;
-        log.begin(iteration);
-
-        // Self-correction sub-loop: parse failures append to this
-        // vec and re-prompt; reset_parse_failures ONLY on Ok.
-        let mut messages = assembled.messages.clone();
-        // Explicit per-iteration requery counter. Deriving the budget
-        // from `messages.len()` is fragile (it conflates the assembled
-        // base length, which can include rendered context turns, with
-        // this iteration's retries). A dedicated counter, reset each
-        // outer iteration, counts exactly THIS iteration's parse retries.
-        let mut requeries_used: u32 = 0;
-        let (actions, dropped, cut_off_at) = loop {
-            let reply = spend
-                .call(&deps.llm, &deps.config, &assembled.system_prompt, &messages)
-                .await?;
-            let (parsed, cut_off_at) = match &reply {
-                Reply::Whole(raw) => (parse_actions(raw), None),
-                Reply::CutOff { text, limit } => {
-                    let parsed = parse_cut_off_actions(text).map(|actions| Parsed {
-                        actions,
-                        dropped: DropReport::default(),
-                    });
-                    (parsed, Some(*limit))
-                }
-            };
-            match parsed {
-                Ok(parsed) => {
-                    lifeguard.reset_parse_failures();
-                    if let Some(limit) = cut_off_at {
-                        warn!(
-                            iteration,
-                            limit,
-                            complete_actions = parsed.actions.len(),
-                            "implementer: reply cut off; running its complete actions"
-                        );
-                    }
-                    if !parsed.dropped.is_empty() {
-                        warn!(
-                            iteration,
-                            dropped_arrays = parsed.dropped.arrays,
-                            dropped_actions = parsed.dropped.actions,
-                            dropped_kinds = ?parsed.dropped.kinds,
-                            "implementer: later action arrays in reply were not executed"
-                        );
-                    }
-                    break (parsed.actions, parsed.dropped, cut_off_at);
-                }
-                Err(e) => {
-                    warn!(iteration, error = %e, ?cut_off_at, "parse failure in sub-loop");
-                    let request = match cut_off_at {
-                        Some(limit) => cut_off_request(limit, &e),
-                        None => format!("parse failed: {e}. Return one JSON array of actions."),
-                    };
-                    ask_again(&mut messages, reply, request);
-                    requeries_used += 1;
-                    if requeries_used >= deps.config.max_requeries {
-                        if let Decision::Escalate(reason) = lifeguard.record_parse_failure() {
-                            // The next attempt reads only this reason.
-                            return Err(ImplementerError::EscalationNeeded(match cut_off_at {
-                                Some(limit) => format!("{reason}. {}", format_cut_off_note(limit, 0)),
-                                None => reason,
-                            }));
-                        }
-                        break (Vec::new(), DropReport::default(), cut_off_at);
-                    }
-                }
-            }
-        };
-
-        if actions.is_empty() {
-            log.note("(all parse attempts failed this iteration)".to_string());
-            if let Some(limit) = cut_off_at {
-                log.note(format_cut_off_note(limit, 0));
-            }
-            continue;
-        }
-
-        // Action loop. Correctable tool errors re-prompt once via
-        // parse_one against the same local messages vec.
-        if !dropped.is_empty() {
-            log.note(format_drop_note(&dropped));
-        }
-        let mut broke_loop = false;
-        let mut ran = 0;
-        for action in actions {
-            if let Decision::Escalate(reason) = lifeguard.check_action(&action) {
-                return Err(ImplementerError::EscalationNeeded(reason));
-            }
-            let result =
-                dispatch_observed(&action, work, worktree, &deps.tools, &commit_ctx, &mut run_log, files).await?;
-            ran += 1;
-            match result {
-                ActionResult::BundleCreated { mut bundle, dropped } => {
-                    bundle.model = spend.model.clone();
-                    bundle.recorded_runs = run_log.into_recorded();
-                    log.note("propose_bundle (id pending persistence)".to_string());
-                    let note = format_dropped_note("propose_bundle", &dropped, &work.files);
-                    if !note.is_empty() {
-                        log.note(note);
-                    }
-                    let id = deps.bundles.persist(bundle.clone()).await?;
-                    bundle.id = id;
-                    return Ok(bundle);
-                }
-                ActionResult::Done(mut bundle) => {
-                    bundle.model = spend.model.clone();
-                    bundle.recorded_runs = run_log.into_recorded();
-                    log.note("done".to_string());
-                    let id = deps.bundles.persist(bundle.clone()).await?;
-                    bundle.id = id;
-                    return Ok(bundle);
-                }
-                ActionResult::NeedHelp(reason) => {
-                    log.note(format!("need_help: {reason}"));
-                    return Err(ImplementerError::EscalationNeeded(reason));
-                }
-                ActionResult::Committed { sha, dropped } => {
-                    log.note(format!("committed {sha}"));
-                    let note = format_dropped_note("this commit", &dropped, &work.files);
-                    if !note.is_empty() {
-                        log.note(note);
-                    }
-                }
-                ActionResult::NothingToCommit { dropped } => {
-                    if dropped.is_empty() {
-                        log.note("commit_changes: nothing to commit".to_string());
-                    } else {
-                        log.note("commit_changes: nothing to commit (all dirty paths were out of scope)".to_string());
-                        let note = format_dropped_note("this commit", &dropped, &work.files);
-                        log.note(note);
-                    }
-                }
-                ActionResult::ToolOutput(out) => {
-                    log.ran(&action, out).await;
-                }
-                ActionResult::Error(err_msg) => {
-                    warn!(iteration, error = %err_msg, "correctable tool error; re-prompting");
-                    let old_text_note = format_old_text_note(&log.outdated_in_prompt().await);
-                    let failed = serde_json::to_string(&action).unwrap_or_else(|_| "{}".into());
-                    ask_again(
-                        &mut messages,
-                        Reply::Whole(failed),
-                        format!(
-                            "action failed: {err_msg}. {old_text_note}Return one corrected JSON action (single object, not array)."
-                        ),
-                    );
-                    let reply = spend
-                        .call(&deps.llm, &deps.config, &assembled.system_prompt, &messages)
-                        .await?;
-                    let corrected = match &reply {
-                        Reply::Whole(raw) => parse_one(raw).map_err(|e| e.to_string()),
-                        Reply::CutOff { limit, .. } => Err(cut_off(*limit)),
-                    };
-                    match corrected {
-                        Ok(corrected) => {
-                            let corrected_result = dispatch_observed(
-                                &corrected,
-                                work,
-                                worktree,
-                                &deps.tools,
-                                &commit_ctx,
-                                &mut run_log,
-                                files,
-                            )
-                            .await?;
-                            match corrected_result {
-                                ActionResult::BundleCreated { mut bundle, dropped } => {
-                                    bundle.model = spend.model.clone();
-                                    bundle.recorded_runs = run_log.into_recorded();
-                                    log.note("corrected -> propose_bundle".to_string());
-                                    let note = format_dropped_note("propose_bundle", &dropped, &work.files);
-                                    if !note.is_empty() {
-                                        log.note(note);
-                                    }
-                                    let id = deps.bundles.persist(bundle.clone()).await?;
-                                    bundle.id = id;
-                                    return Ok(bundle);
-                                }
-                                ActionResult::Done(mut bundle) => {
-                                    bundle.model = spend.model.clone();
-                                    bundle.recorded_runs = run_log.into_recorded();
-                                    log.note("corrected -> done".to_string());
-                                    let id = deps.bundles.persist(bundle.clone()).await?;
-                                    bundle.id = id;
-                                    return Ok(bundle);
-                                }
-                                ActionResult::NeedHelp(reason) => {
-                                    log.note(format!("corrected -> need_help: {reason}"));
-                                    return Err(ImplementerError::EscalationNeeded(reason));
-                                }
-                                ActionResult::ToolOutput(out) => {
-                                    log.ran(&corrected, out).await;
-                                }
-                                ActionResult::Committed { sha, dropped } => {
-                                    log.note(format!("corrected commit {sha}"));
-                                    let note = format_dropped_note("this commit", &dropped, &work.files);
-                                    if !note.is_empty() {
-                                        log.note(note);
-                                    }
-                                }
-                                ActionResult::NothingToCommit { dropped } => {
-                                    if dropped.is_empty() {
-                                        log.note("corrected commit_changes: nothing".to_string());
-                                    } else {
-                                        log.note(
-                                            "corrected commit_changes: nothing (all dirty paths were out of scope)"
-                                                .to_string(),
-                                        );
-                                        log.note(format_dropped_note("this commit", &dropped, &work.files));
-                                    }
-                                }
-                                ActionResult::Error(e2) => {
-                                    log.failed(&corrected, format!("corrected action also errored: {e2}"))
-                                        .await;
-                                    broke_loop = true;
-                                    break;
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            log.failed(&action, format!("corrected action unparseable: {e}")).await;
-                            broke_loop = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Some(limit) = cut_off_at {
-            log.note(format_cut_off_note(limit, ran));
-        }
-        if broke_loop {
-            debug!(iteration, "action loop broke out; continuing outer loop");
-        }
-    }
-
-    // Iteration cap: force-propose path.
-    files.end_turn().await;
-    let started = Instant::now();
-    let result = force_propose(work, worktree, deps, &commit_ctx, run_log).await;
-    files.force_proposed(&result, started.elapsed());
-    result
-}
-
-/// `dispatch_action` plus the trace and the run log. A `bash` call is bracketed
-/// by hashes of the in-scope files, because it can change one without `write`
-/// or `edit`.
-async fn dispatch_observed<T: ToolExecutor>(
-    action: &AgentAction,
-    work: &Work,
-    worktree: &Worktree,
-    tools: &T,
-    commit_ctx: &CommitContext,
-    run_log: &mut RunLog,
-    files: &mut AttemptFiles,
-) -> Result<ActionResult, DispatchError> {
-    let is_bash = matches!(action, AgentAction::RunTool { tool, .. } if tool == "bash");
-    let before = if is_bash {
-        Some(ScopeSnapshot::take(worktree.path(), &work.files).await)
-    } else {
-        None
-    };
-    let started = Instant::now();
-    let result = dispatch_action(action.clone(), work, worktree, tools, commit_ctx).await;
-    files.ran(action, &result, started.elapsed());
-    let result = result?;
-    let changed_files = match before {
-        Some(before) => ScopeSnapshot::take(worktree.path(), &work.files)
-            .await
-            .changed_since(&before),
-        None => false,
-    };
-    run_log.observe(action, &result, changed_files);
-    Ok(result)
 }
 
 /// Why `in_scope` is too much for a commit that the agent did not ask for.
@@ -634,185 +252,6 @@ pub(crate) async fn over_commit_limit(
         }
     }
     None
-}
-
-/// Force-propose path: the LLM produced parseable actions but never
-/// emitted `propose_bundle`. Commit any tracked modifications and
-/// return a Bundle with `force_proposed: true`. Guard: if the
-/// modified-file count or any staged-file size exceeds the configured
-/// limits, escalate instead of committing. An empty net diff against the
-/// base escalates too: an empty Bundle would become the Work's newest one
-/// and hide the work of an earlier attempt from the next retry.
-#[instrument(
-    level = "info",
-    skip_all,
-    fields(
-        work_id = %work.id,
-        worktree_path = %worktree.path().display(),
-        max_force_propose_files = deps.config.max_force_propose_files,
-        max_force_propose_file_size_bytes = deps.config.max_force_propose_file_size_bytes,
-    ),
-    err,
-)]
-async fn force_propose<L, T, S, C>(
-    work: &Work,
-    worktree: &Worktree,
-    deps: &Deps<L, T, S, C>,
-    commit_ctx: &CommitContext,
-    run_log: RunLog,
-) -> Result<Bundle, ImplementerError>
-where
-    L: LlmClient,
-    T: ToolExecutor,
-    S: BundleSink,
-    C: ContextBuilder,
-{
-    // Finding 2: route force-propose through the same
-    // `git_status_porcelain` -> `partition_by_scope` -> `git commit
-    // --only` pipeline as `commit_changes`. The old `git add -u` + plain
-    // commit folded in any pre-staged junk (the `.venv`-class index leak
-    // scoped staging was built to kill) and was invisible to the
-    // file-count / size guard. The guard now runs against the in-scope
-    // set that actually gets committed.
-    let dirty = crate::dispatch::git_status_porcelain(worktree.path()).await?;
-    let (in_scope, out_of_scope) = crate::scope::partition_by_scope(&dirty, &work.files);
-    if !out_of_scope.is_empty() {
-        warn!(out_of_scope = ?out_of_scope, "force_propose: dropping out-of-scope dirty paths");
-    }
-    if let Some(excess) = over_commit_limit(worktree.path(), &in_scope, &deps.config).await {
-        return Err(ImplementerError::EscalationNeeded(format!(
-            "force-propose guard tripped: {excess}"
-        )));
-    }
-
-    let head_before = rev_parse_head(worktree.path()).await.ok();
-
-    if !in_scope.is_empty() {
-        let mut add_args: Vec<&str> = vec!["add", "--"];
-        add_args.extend(in_scope.iter().map(String::as_str));
-        run_git(worktree.path(), &add_args).await?;
-        let mut commit_args: Vec<String> = vec![
-            "commit".into(),
-            "--only".into(),
-            "--message".into(),
-            "force-propose: iteration cap reached".into(),
-        ];
-        commit_args.extend(commit_ctx.commit_args());
-        commit_args.push("--".into());
-        commit_args.extend(in_scope.iter().cloned());
-        let arg_refs: Vec<&str> = commit_args.iter().map(String::as_str).collect();
-        run_git(worktree.path(), &arg_refs).await?;
-    }
-
-    if !worktree.sha().is_empty() && !crate::dispatch::has_net_diff(worktree.path(), worktree.sha()).await? {
-        warn!(out_of_scope = ?out_of_scope, "force_propose: empty net diff; escalating without a Bundle");
-        return Err(ImplementerError::EscalationNeeded(format!(
-            "iteration cap reached with no in-scope change against the base (out-of-scope paths left behind: {out_of_scope:?})"
-        )));
-    }
-
-    let head_after = rev_parse_head(worktree.path()).await.ok();
-    let loc_changed = if !worktree.sha().is_empty() {
-        compute_loc_changed(worktree.path(), worktree.sha()).await.ok()
-    } else {
-        None
-    };
-    // Finding 3: populate bundle.paths from the full branch-vs-base diff
-    // so the reviewer's diff filter and the integrator's collision
-    // detector see every path this force-proposed bundle touches - the
-    // bundle class that most deserves the scrutiny.
-    let branch_paths = if worktree.sha().is_empty() {
-        Vec::new()
-    } else {
-        crate::dispatch::git_diff_name_only(worktree.path(), worktree.sha())
-            .await
-            .unwrap_or_default()
-    };
-
-    let mut bundle = Bundle::new(
-        work.id.clone(),
-        worktree.branch().to_string(),
-        vec!["force_proposed: iteration cap reached without propose_bundle".to_string()],
-    );
-    bundle.force_proposed = true;
-    bundle.recorded_runs = run_log.into_recorded();
-    bundle.head_commit = head_after.or(head_before);
-    bundle.base_commit = if worktree.sha().is_empty() { None } else { Some(worktree.sha().to_string()) };
-    bundle.paths = branch_paths;
-    bundle.dropped_paths = crate::scope::recorded_dropped_paths(&out_of_scope);
-    bundle.loc_changed = loc_changed;
-    let id = deps.bundles.persist(bundle.clone()).await?;
-    bundle.id = id;
-    Ok(bundle)
-}
-
-#[instrument(level = "trace", skip_all, fields(path = %path.display()), err)]
-async fn rev_parse_head(path: &Path) -> Result<String, DispatchError> {
-    let output = scrubbed(Command::new("git"))
-        .arg("-C")
-        .arg(path)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .await?;
-    if !output.status.success() {
-        return Err(DispatchError::Git(format!(
-            "git rev-parse HEAD failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-#[instrument(level = "trace", skip_all, fields(path = %path.display(), base_sha = sha), err)]
-async fn compute_loc_changed(path: &Path, sha: &str) -> Result<u32, DispatchError> {
-    let spec = format!("{sha}..HEAD");
-    let output = scrubbed(Command::new("git"))
-        .arg("-C")
-        .arg(path)
-        .args(["diff", "--numstat", &spec])
-        .output()
-        .await?;
-    if !output.status.success() {
-        return Err(DispatchError::Git(format!(
-            "git diff --numstat failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    Ok(parse_numstat(&String::from_utf8_lossy(&output.stdout)))
-}
-
-fn parse_numstat(s: &str) -> u32 {
-    let mut total: u32 = 0;
-    for line in s.lines() {
-        let mut parts = line.split('\t');
-        let insertions = parts.next().unwrap_or("0");
-        let deletions = parts.next().unwrap_or("0");
-        if insertions == "-" || deletions == "-" {
-            continue;
-        }
-        let ins = insertions.parse::<u32>().unwrap_or(0);
-        let del = deletions.parse::<u32>().unwrap_or(0);
-        total = total.saturating_add(ins).saturating_add(del);
-    }
-    total
-}
-
-#[instrument(level = "trace", skip_all, fields(path = %path.display(), git_args = ?args), err)]
-async fn run_git(path: &Path, args: &[&str]) -> Result<(), DispatchError> {
-    let output = scrubbed(Command::new("git"))
-        .arg("-C")
-        .arg(path)
-        .args(args)
-        .output()
-        .await?;
-    if !output.status.success() {
-        return Err(DispatchError::Git(format!(
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

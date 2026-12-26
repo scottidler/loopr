@@ -1,7 +1,6 @@
 # Work: {{work_title}}
 Work ID: {{work_id}}
 Worktree: {{worktree_path}}
-Iteration: {{iteration}}
 
 {{#if brief}}
 ## Brief
@@ -45,31 +44,3 @@ The changes of {{prior_work.source}} are in this worktree, not committed yet:
 {{/if}}
 
 {{/if}}
-{{#if prior_iterations}}
-## Prior Iterations
-{{#each prior_iterations}}
-### Iteration {{iteration}}
-{{#each notes}}
-{{this}}
-{{/each}}
-{{#each results}}
-
-{{label}}{{#if failed}} (failed){{/if}}
-{{output}}
-{{/each}}
-
-{{/each}}
-{{/if}}
-{{#if left_out_results}}
-## Prior Results Not Shown
-These ran, newest first, but their output is not in this message. Read a file or run a check again only if you need its output.
-{{#each left_out_results}}
-- {{label}} (iteration {{iteration}}: {{why}})
-{{/each}}
-{{#if unlisted_results}}
-- (and {{unlisted_results}} more)
-{{/if}}
-
-{{/if}}
-## Respond
-Emit a JSON array of actions for this iteration.

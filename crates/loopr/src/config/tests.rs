@@ -688,55 +688,70 @@ fn target_with(body: &str) -> TempDir {
 }
 
 #[test]
-fn user_config_sets_both_history_sizes() {
+fn user_config_sets_every_number_of_the_tool_loop() {
     let g = load_guard();
     write_user_config(
         &g,
-        "agents:\n  implementer:\n    latest-turn-chars: 50000\n    older-turns-chars: 7000\n",
+        "agents:\n  implementer:\n    max-iterations: 7\n    max-result-chars: 5000\n    max-round-chars: 6000\n    \
+         compact-at-tokens: 80000\n",
     );
     let dir = TempDir::new().expect("tempdir");
-    let cfg = Config::load(dir.path()).expect("load");
-    assert_eq!(cfg.agents.implementer.latest_turn_chars, 50_000);
-    assert_eq!(cfg.agents.implementer.older_turns_chars, 7_000);
+    let implementer = Config::load(dir.path()).expect("load").agents.implementer;
+    assert_eq!(implementer.max_iterations, 7);
+    assert_eq!(implementer.max_result_chars, 5_000);
+    assert_eq!(implementer.max_round_chars, 6_000);
+    assert_eq!(implementer.compact_at_tokens, 80_000);
 }
 
 #[test]
-fn user_config_history_size_loses_to_the_target_file() {
+fn user_config_result_size_loses_to_the_target_file() {
     let g = load_guard();
     write_user_config(
         &g,
-        "agents:\n  implementer:\n    latest-turn-chars: 50000\n    older-turns-chars: 7000\n",
+        "agents:\n  implementer:\n    max-result-chars: 50001\n    max-round-chars: 7000\n",
     );
-    let dir = target_with("agents:\n  implementer:\n    latest-turn-chars: 60000\n");
+    let dir = target_with("agents:\n  implementer:\n    max-result-chars: 60000\n");
     let cfg = Config::load(dir.path()).expect("load");
-    assert_eq!(cfg.agents.implementer.latest_turn_chars, 60_000);
-    assert_eq!(cfg.agents.implementer.older_turns_chars, 7_000);
+    assert_eq!(cfg.agents.implementer.max_result_chars, 60_000);
+    assert_eq!(cfg.agents.implementer.max_round_chars, 7_000);
 }
 
 #[test]
-fn user_config_history_size_loses_to_the_environment() {
+fn user_config_numbers_lose_to_the_environment() {
     let g = load_guard();
-    write_user_config(&g, "agents:\n  implementer:\n    latest-turn-chars: 50000\n");
+    write_user_config(&g, "agents:\n  implementer:\n    max-round-chars: 50000\n");
     let dir = TempDir::new().expect("tempdir");
-    unsafe { std::env::set_var("LOOPR_AGENTS__IMPLEMENTER__LATEST_TURN_CHARS", "8000") };
-    unsafe { std::env::set_var("LOOPR_AGENTS__IMPLEMENTER__OLDER_TURNS_CHARS", "0") };
+    unsafe { std::env::set_var("LOOPR_AGENTS__IMPLEMENTER__MAX_ROUND_CHARS", "8000") };
+    unsafe { std::env::set_var("LOOPR_AGENTS__IMPLEMENTER__COMPACT_AT_TOKENS", "9000") };
     let result = Config::load(dir.path());
-    unsafe { std::env::remove_var("LOOPR_AGENTS__IMPLEMENTER__LATEST_TURN_CHARS") };
-    unsafe { std::env::remove_var("LOOPR_AGENTS__IMPLEMENTER__OLDER_TURNS_CHARS") };
+    unsafe { std::env::remove_var("LOOPR_AGENTS__IMPLEMENTER__MAX_ROUND_CHARS") };
+    unsafe { std::env::remove_var("LOOPR_AGENTS__IMPLEMENTER__COMPACT_AT_TOKENS") };
 
     let cfg = result.expect("load");
-    assert_eq!(cfg.agents.implementer.latest_turn_chars, 8_000);
-    assert_eq!(cfg.agents.implementer.older_turns_chars, 0);
+    assert_eq!(cfg.agents.implementer.max_round_chars, 8_000);
+    assert_eq!(cfg.agents.implementer.compact_at_tokens, 9_000);
 }
 
+/// The keys of the loop before this one. A file that still has one is refused as
+/// a whole, and the message names the key.
 #[test]
-fn user_config_latest_turn_chars_of_100_is_refused() {
+fn removed_implementer_keys_are_refused_by_name() {
     let g = load_guard();
-    write_user_config(&g, "agents:\n  implementer:\n    latest-turn-chars: 100\n");
-    let dir = TempDir::new().expect("tempdir");
-    let cfg = Config::load(dir.path()).expect("load");
-    let err = cfg.agents.implementer.validate().expect_err("100 is too small");
-    assert!(err.to_string().contains("latest-turn-chars"), "got: {err}");
+    for key in [
+        "max-requeries",
+        "max-parse-failures",
+        "latest-turn-chars",
+        "older-turns-chars",
+    ] {
+        let body = format!("agents:\n  implementer:\n    {key}: 5000\n");
+        write_user_config(&g, &body);
+        let message = skipped_user_config().expect(key).to_string();
+        assert!(message.contains(&format!("unknown field `{key}`")), "got: {message}");
+        std::fs::remove_file(g.xdg_config_path()).expect("remove xdg");
+
+        let err = Config::load(target_with(&body).path()).expect_err(key).to_string();
+        assert!(err.contains(&format!("unknown field `{key}`")), "got: {err}");
+    }
 }
 
 #[test]
@@ -760,7 +775,7 @@ fn user_config_that_is_valid_empty_or_missing_yields_no_message() {
     assert!(skipped_user_config().is_none(), "missing file");
     write_user_config(&g, "# only a comment\n");
     assert!(skipped_user_config().is_none(), "empty file");
-    write_user_config(&g, "agents:\n  implementer:\n    older-turns-chars: 0\n");
+    write_user_config(&g, "agents:\n  implementer:\n    max-iterations: 9\n");
     assert!(skipped_user_config().is_none(), "valid file");
 }
 
@@ -775,11 +790,11 @@ fn user_config_that_is_a_dangling_symlink_yields_the_message() {
     assert!(message.contains(&path.display().to_string()), "got: {message}");
     assert!(message.contains("No such file"), "got: {message}");
 
-    std::fs::write(&target, "agents:\n  implementer:\n    older-turns-chars: 7\n").expect("write target");
+    std::fs::write(&target, "agents:\n  implementer:\n    max-iterations: 7\n").expect("write target");
     assert!(skipped_user_config().is_none(), "a link to a valid file");
     let dir = TempDir::new().expect("tempdir");
     let cfg = Config::load(dir.path()).expect("load");
-    assert_eq!(cfg.agents.implementer.older_turns_chars, 7);
+    assert_eq!(cfg.agents.implementer.max_iterations, 7);
 }
 
 /// In the template, YAML is indented deeper than the prose around it.
@@ -800,7 +815,9 @@ fn template_agents_block_loads_when_it_is_uncommented() {
     let cfg = Config::load(dir.path()).unwrap_or_else(|e| panic!("{e}\n{body}"));
     let defaults = agents::AgentsConfig::default().implementer;
     assert_eq!(cfg.agents.implementer.model, cfg.models.primary);
-    assert_eq!(cfg.agents.implementer.latest_turn_chars, defaults.latest_turn_chars);
+    assert_eq!(cfg.agents.implementer.max_iterations, defaults.max_iterations);
+    assert_eq!(cfg.agents.implementer.result_limits(), defaults.result_limits());
+    assert_eq!(cfg.agents.implementer.compact_at_tokens, defaults.compact_at_tokens);
     assert_eq!(cfg.agents.reviewer.model, cfg.models.advisor);
 }
 

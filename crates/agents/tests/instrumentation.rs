@@ -26,7 +26,7 @@ use tracing_subscriber::{EnvFilter, Layer, Registry};
 use agents::{AttemptFiles, Deps, ImplementerConfig, ImplementerError, ToolExecutor, run_implementer};
 use context::{InlineContextBuilder, StateSummary};
 use domain::Work;
-use llm::{CallContext, ScriptedLlm};
+use llm::{CallContext, ScriptedLlm, asks};
 use store::Store;
 use worktree::Worktree;
 
@@ -169,10 +169,9 @@ async fn agents_smoke_spans_lifeguard_escalation() {
     // The LLM emits the same action three times; with max_repeat_action=3
     // the lifeguard escalates on the third occurrence.
     let llm = ScriptedLlm::new();
-    let same = r#"[{"type":"run_tool","tool":"bash","input":{"command":"ls"}}]"#.to_string();
-    llm.queue_free(Ok(same.clone()));
-    llm.queue_free(Ok(same.clone()));
-    llm.queue_free(Ok(same));
+    for _ in 0..3 {
+        llm.queue_turn(Ok(asks([("bash", serde_json::json!({ "command": "ls" }))])));
+    }
 
     let config = ImplementerConfig {
         max_repeat_action: 3,
@@ -262,17 +261,8 @@ async fn agents_smoke_spans_lifeguard_escalation() {
         run_implementer_span.fields
     );
 
-    let parse_actions = capture
-        .find("parse_actions")
-        .expect("parse_actions span must be emitted");
-    assert!(
-        parse_actions.fields.contains_key("raw_chars"),
-        "parse_actions must record raw_chars: {:?}",
-        parse_actions.fields
-    );
-
     // Sanity: the spans we expect for Phase 1 all appear at least once.
-    for required in ["run_implementer", "parse_actions", "dispatch_action", "check_action"] {
+    for required in ["run_implementer", "dispatch_action", "check_action"] {
         assert!(
             names.iter().any(|n| n == required),
             "expected span '{required}' in {names:?}"

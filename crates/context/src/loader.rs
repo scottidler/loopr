@@ -10,10 +10,11 @@
 //! needed.
 //!
 //! Files under `partials/` are registered as handlebars partials with
-//! name = filename stem (e.g. `partials/tools-list.pmt` -> partial
-//! `tools-list`). Files elsewhere are registered as templates with
+//! name = filename stem (e.g. `partials/scope.pmt` -> partial
+//! `scope`). Files elsewhere are registered as templates with
 //! name = relative path from the prompts/ root (e.g.
-//! `agents/implementer/system.pmt`). `.gitkeep` files are skipped.
+//! `agents/implementer/rules.pmt`). `.gitkeep` files are skipped, and so are
+//! `RETIRED_PROMPTS`.
 
 use std::path::{Path, PathBuf};
 
@@ -32,6 +33,35 @@ pub static BAKED_PROMPTS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/promp
 /// this; production loader construction also walks it.
 pub fn baked_prompts() -> &'static Dir<'static> {
     &BAKED_PROMPTS
+}
+
+/// Prompt files of earlier versions, which described another protocol. `loopr
+/// init` copies prompts into the target and that copy wins, so the new ones got
+/// new names. A copy of an old one is not read.
+const RETIRED_PROMPTS: [&str; 3] = [
+    "agents/implementer/system.pmt",
+    "agents/implementer/user.pmt",
+    "partials/tools-list.pmt",
+];
+
+/// The files in the override layers of `target` that are no longer read, for a
+/// warning: a change that someone made there has no effect.
+pub fn retired_prompts(target: &Path) -> Vec<PathBuf> {
+    let (target_root, user_root) = override_roots(target);
+    [Some(target_root), user_root]
+        .into_iter()
+        .flatten()
+        .flat_map(|root| RETIRED_PROMPTS.map(|name| root.join(name)))
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+/// `<target>/.loopr/prompts/` and `~/.config/loopr/prompts/`.
+fn override_roots(target: &Path) -> (PathBuf, Option<PathBuf>) {
+    (
+        target.join(".loopr").join("prompts"),
+        telemetry::xdg_config_dir().map(|p| p.join("loopr").join("prompts")),
+    )
 }
 
 /// Wraps a handlebars registry pre-populated with every `.pmt`
@@ -102,14 +132,13 @@ impl PromptLoader {
     /// included only if its directory exists; the baked layer is
     /// always available.
     pub fn for_target(target: &Path) -> Result<Self, PromptError> {
-        let target_root = Some(target.join(".loopr").join("prompts"));
-        let user_root = telemetry::xdg_config_dir().map(|p| p.join("loopr").join("prompts"));
-        Self::new(target_root, user_root)
+        let (target_root, user_root) = override_roots(target);
+        Self::new(Some(target_root), user_root)
     }
 
     /// Render a `.pmt` template by name with the given context. The
     /// name is the relative path under `prompts/` (e.g.
-    /// `"agents/implementer/system.pmt"`). Lookup uses the highest-
+    /// `"agents/implementer/rules.pmt"`). Lookup uses the highest-
     /// priority registration: target > user > baked.
     #[instrument(level = "debug", skip_all, fields(template = name, rendered_chars = tracing::field::Empty), err)]
     pub fn render<C: Serialize>(&self, name: &str, ctx: &C) -> Result<String, PromptError> {
@@ -175,7 +204,8 @@ fn register_from_fs(registry: &mut Handlebars<'static>, root: &Path, dir: &Path)
 }
 
 /// Compute the registration name for a path. Returns `None` when the
-/// file should be skipped (`.gitkeep`, anything not ending in `.pmt`).
+/// file should be skipped (`.gitkeep`, anything not ending in `.pmt`, a
+/// retired prompt).
 /// Paths under `partials/` are registered as partials and use the
 /// filename stem; everything else is a template and uses the full
 /// relative path.
@@ -187,7 +217,8 @@ fn template_name_from_path(path: &Path) -> Option<String> {
     if !file_name.ends_with(".pmt") {
         return None;
     }
-    Some(path.to_string_lossy().replace('\\', "/"))
+    let name = path.to_string_lossy().replace('\\', "/");
+    (!RETIRED_PROMPTS.contains(&name.as_str())).then_some(name)
 }
 
 fn register_one(registry: &mut Handlebars<'static>, name: &str, source: &str) -> Result<(), PromptError> {

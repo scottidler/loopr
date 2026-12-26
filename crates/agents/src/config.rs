@@ -6,13 +6,13 @@
 //! `#[serde(rename_all = "kebab-case")]`) per the project naming
 //! convention; Rust field names remain snake_case.
 
-use context::HistoryLimits;
 use serde::{Deserialize, Serialize};
 
+use crate::conversation::ResultLimits;
 use crate::director::PatternConfig;
 
-/// Below this a turn shows too little of an ordinary source file to work with.
-const MIN_LATEST_TURN_CHARS: usize = 4_000;
+/// Below this a result shows too little of an ordinary source file to work with.
+const MIN_RESULT_CHARS: usize = 4_000;
 
 /// Typed rejection for an invalid agent config value. Returned by the
 /// `validate` methods so the caller (the daemon's config-load path) can fail
@@ -25,37 +25,28 @@ pub enum ConfigError {
     /// number. Carries the offending value for the error message.
     #[error("per-work cost cap must be a non-negative finite dollar amount, got {0}")]
     InvalidCostCap(f64),
-    #[error("latest-turn-chars must be at least {MIN_LATEST_TURN_CHARS}, got {0}")]
-    LatestTurnCharsTooSmall(usize),
+    /// A limit for tool results that hides from the agent what it just read.
+    #[error("{key} must be at least {MIN_RESULT_CHARS}, got {got}")]
+    ResultCharsTooSmall { key: &'static str, got: usize },
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub struct ImplementerConfig {
-    /// Hard upper bound on outer loop iterations per Work. Hitting
-    /// this triggers the force-propose path (or its guard-escalate
-    /// alternative).
+    /// Rounds per attempt: one reply of the model and the results of its
+    /// tools. After the last one, loopr proposes what is in the worktree.
     pub max_iterations: u32,
-
-    /// Maximum LLM re-prompts within the self-correction sub-loop
-    /// for a single iteration.
-    pub max_requeries: u32,
-
-    /// Consecutive full-iteration parse failures before the Lifeguard
-    /// escalates. Distinct from `max_iterations`: this fires only
-    /// when every requery in an iteration also fails.
-    pub max_parse_failures: u32,
 
     /// Consecutive identical actions (structurally canonical hash)
     /// before the Lifeguard escalates the action-repeat path.
     pub max_repeat_action: u32,
 
     /// Force-propose guard: if more than this many tracked files are
-    /// modified at iteration cap, escalate instead of committing.
+    /// modified when loopr proposes, escalate instead of committing.
     pub max_force_propose_files: u32,
 
     /// Force-propose guard: if any single staged file exceeds this
-    /// size in bytes at iteration cap, escalate instead of committing.
+    /// size in bytes when loopr proposes, escalate instead of committing.
     pub max_force_propose_file_size_bytes: u64,
 
     /// GPG-sign agent commits. Default `false` appends `--no-gpg-sign`
@@ -90,37 +81,45 @@ pub struct ImplementerConfig {
     /// valid model id with zero resolution step, in every context.
     pub model: String,
 
-    /// Characters of the last turn's tool output that the next prompt shows,
-    /// shared over the results. At least `MIN_LATEST_TURN_CHARS`.
-    pub latest_turn_chars: usize,
+    /// Characters of one tool result that the model sees. A longer one loses
+    /// its middle. At least `MIN_RESULT_CHARS`.
+    pub max_result_chars: usize,
 
-    /// Characters of tool output of all turns before the last one, together,
-    /// that a prompt shows. 0 shows only what ran.
-    pub older_turns_chars: usize,
+    /// Characters of all tool results of one round together, shared over them.
+    /// At least `MIN_RESULT_CHARS`.
+    pub max_round_chars: usize,
+
+    /// When a call had more input tokens than this, cached or not, the older
+    /// messages are replaced by a summary before the next one.
+    pub compact_at_tokens: u64,
 }
 
 impl ImplementerConfig {
-    pub fn history_limits(&self) -> HistoryLimits {
-        HistoryLimits {
-            latest_turn_chars: self.latest_turn_chars,
-            older_turns_chars: self.older_turns_chars,
+    pub fn result_limits(&self) -> ResultLimits {
+        ResultLimits {
+            max_result_chars: self.max_result_chars,
+            max_round_chars: self.max_round_chars,
         }
     }
 
-    /// Validate the history size and the overlaid budget knob at config-load time. `loopr` sets
+    /// Validate the result sizes and the overlaid budget knob at config-load time. `loopr` sets
     /// `per_work_cost_cap_usd` from `budgets.per-work-cost-usd` when it builds
     /// the daemon context; a negative or NaN cap is a config error, not a
     /// per-Work runtime surprise. `None` (unlimited) and any non-negative
-    /// finite value pass. A `latest_turn_chars` that is too small is refused,
-    /// because it hides from the agent what it just read.
+    /// finite value pass.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if let Some(cap) = self.per_work_cost_cap_usd
             && (!cap.is_finite() || cap < 0.0)
         {
             return Err(ConfigError::InvalidCostCap(cap));
         }
-        if self.latest_turn_chars < MIN_LATEST_TURN_CHARS {
-            return Err(ConfigError::LatestTurnCharsTooSmall(self.latest_turn_chars));
+        for (key, got) in [
+            ("max-result-chars", self.max_result_chars),
+            ("max-round-chars", self.max_round_chars),
+        ] {
+            if got < MIN_RESULT_CHARS {
+                return Err(ConfigError::ResultCharsTooSmall { key, got });
+            }
         }
         Ok(())
     }
@@ -129,17 +128,16 @@ impl ImplementerConfig {
 impl Default for ImplementerConfig {
     fn default() -> Self {
         Self {
-            max_iterations: 20,
-            max_requeries: 3,
-            max_parse_failures: 5,
+            max_iterations: 100,
             max_repeat_action: 3,
             max_force_propose_files: 100,
             max_force_propose_file_size_bytes: 10 * 1024 * 1024,
             gpg_sign: false,
             per_work_cost_cap_usd: None,
             model: "claude-sonnet-4-6".to_string(),
-            latest_turn_chars: 100_000,
-            older_turns_chars: 100_000,
+            max_result_chars: 50_000,
+            max_round_chars: 100_000,
+            compact_at_tokens: 150_000,
         }
     }
 }
@@ -207,13 +205,13 @@ pub struct DirectorConfig {
     /// Max restarts on transient failure.
     pub max_restarts: u32,
     /// Maximum LLM re-prompts within the parse-retry sub-loop for a
-    /// single iteration. Mirrors `ImplementerConfig.max_requeries`.
+    /// single iteration.
     /// Strict-greater-than check: the first call is "free"; the (N+1)th
     /// parse failure within one iteration triggers a `record_parse_failure`
     /// strike from the lifeguard.
     pub max_requeries: u32,
     /// Consecutive full-iteration parse failures before the lifeguard
-    /// escalates. Mirrors `ImplementerConfig.max_parse_failures`. A
+    /// escalates. A
     /// strike fires only when every requery within an iteration also
     /// fails.
     pub max_parse_failures: u32,

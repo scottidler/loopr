@@ -29,7 +29,7 @@ Agent orchestrator with Plan decomposition as a central feature. Clean-break rew
 | [tools](crates/tools/CLAUDE.md) | Tool trait + builtins + lane classification + bwrap sandbox | domain, telemetry |
 | [worktree](crates/worktree/CLAUDE.md) | Sibling git worktrees + registry + crash recovery | domain, telemetry, tools |
 | [ipc](crates/ipc/CLAUDE.md) | Typed daemon-client wire protocol (messages + framing, no transport) | domain |
-| [context](crates/context/CLAUDE.md) | Prompt assembly (handlebars + partials + token budgeting); shared by decomposer and agents | domain, store, tools, telemetry |
+| [context](crates/context/CLAUDE.md) | Prompt assembly (handlebars + partials + token budgeting); shared by decomposer and agents | domain, store, llm, telemetry |
 | [decomposer](crates/decomposer/CLAUDE.md) | Goal to Work DAG | domain, store, llm, context, tools |
 | [agents](crates/agents/CLAUDE.md) | Ralph loops per role | domain, store, llm, tools, worktree, context |
 | [integrator](crates/integrator/CLAUDE.md) | Merge-validate-publish (non-LLM; no `llm` dep at Cargo level) | domain, store, worktree, tools |

@@ -45,10 +45,15 @@ pub(super) fn call(request: Option<&Value>, reply: Option<&Value>) -> String {
         return format!("call {model}: NO REPLY");
     };
     let error = text_of(&reply["error"]);
-    let what = if reply["stop_reason"] == "max_tokens" {
+    let stop_reason = reply["stop_reason"].as_str();
+    let what = if stop_reason == Some("max_tokens") {
         "REPLY CUT OFF at the output limit".to_string()
+    } else if stop_reason == Some("model_context_window_exceeded") {
+        "REPLY CUT OFF, the context window is full".to_string()
+    } else if stop_reason == Some("refusal") {
+        "THE MODEL REFUSED".to_string()
     } else if reply["outcome"] == "ok" {
-        format!("ok, {}", reply["stop_reason"].as_str().unwrap_or("no stop reason"))
+        format!("ok, {}", stop_reason.unwrap_or("no stop reason"))
     } else {
         let status = reply["status"]
             .as_u64()

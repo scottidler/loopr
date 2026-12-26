@@ -1,8 +1,8 @@
 //! `dispatch_action`: execute one `AgentAction` in its worktree.
 //!
 //! Scope: one action in, one `ActionResult` out. No loop, no retry,
-//! no LLM re-prompt. The `run_implementer` loop in Phase 4 calls
-//! this per action and handles iteration / correction / escalation.
+//! no LLM call. The tool loop (`implementer/rounds.rs`) calls this per
+//! action and turns the result into what the model sees.
 //!
 //! Persistence: `ProposeBundle` and `Done` return an unpersisted
 //! `Bundle` inside `ActionResult`; the caller persists via
@@ -23,6 +23,7 @@ use tools::{BashDenylist, LaneRouter, SandboxMode, ToolContext};
 use worktree::Worktree;
 
 use crate::action::AgentAction;
+use crate::implementer::format_dropped_note;
 use crate::scope;
 
 #[derive(Debug, thiserror::Error)]
@@ -41,8 +42,8 @@ pub enum DispatchError {
 /// `Committed`, `NothingToCommit`, and `BundleCreated` carry a
 /// `dropped` field listing out-of-scope paths the partition filter
 /// excluded from staging. A non-empty `dropped` is a soft warning the
-/// implementer renders to the LLM via the iteration-history summary
-/// so the agent can react (re-edit in scope, or emit `need_help`).
+/// implementer names in the result of the tool, so that the model can
+/// react (edit in scope, or call `need_help`).
 #[derive(Debug)]
 pub enum ActionResult {
     /// `RunTool` stdout/stderr as a string.
@@ -62,8 +63,7 @@ pub enum ActionResult {
     Done(Bundle),
     /// `NeedHelp` — caller escalates.
     NeedHelp(String),
-    /// Correctable failure. The `run_implementer` loop may re-prompt
-    /// the LLM with the error string before advancing.
+    /// The action failed or was refused. The model gets the text and goes on.
     Error(String),
 }
 
@@ -402,19 +402,19 @@ async fn propose_bundle(
     // worktree).
     if !worktree.sha().is_empty() && head_commit.as_deref() == Some(worktree.sha()) {
         warn!("propose_bundle: HEAD == base sha; no commits to propose");
-        return Ok(ActionResult::Error(
+        return Ok(ActionResult::Error(format!(
             "no commits to propose: this worktree holds no in-scope change. Make the change first, \
-             or emit `need_help` with the reason if there is nothing to change"
-                .to_string(),
-        ));
+             or call `need_help` with the reason if there is nothing to change\n{}",
+            format_dropped_note("this Bundle", &total_dropped, scope_files)
+        )));
     }
     if !worktree.sha().is_empty() && !has_net_diff(worktree.path(), worktree.sha()).await? {
         warn!("propose_bundle: commits make no net change against the base; refusing an empty Bundle");
-        return Ok(ActionResult::Error(
+        return Ok(ActionResult::Error(format!(
             "nothing to propose: your commits make no net change against the base. Make the change first, \
-             or emit `need_help` with the reason if there is nothing to change"
-                .to_string(),
-        ));
+             or call `need_help` with the reason if there is nothing to change\n{}",
+            format_dropped_note("this Bundle", &total_dropped, scope_files)
+        )));
     }
     let loc_changed = compute_loc_changed(worktree.path(), worktree.sha()).await.ok();
     // Branch-vs-base diff: every path the bundle touches across all the
@@ -423,9 +423,7 @@ async fn propose_bundle(
     let branch_paths = if worktree.sha().is_empty() {
         Vec::new()
     } else {
-        git_diff_name_only(worktree.path(), worktree.sha())
-            .await
-            .unwrap_or_default()
+        git_diff_name_only(worktree.path(), worktree.sha()).await?
     };
 
     // Phase 14 scope gate (defense-in-depth). `branch_paths` is the full set
@@ -435,8 +433,7 @@ async fn propose_bundle(
     // operation this is empty; a non-empty result means a path reached a
     // commit OUTSIDE the scoped dispatcher. Reject the propose with a typed
     // reason (the same `ActionResult::Error` shape the no-commits guard uses),
-    // routing the implementer back through the bounded re-prompt loop. This
-    // backstops the Reviewer's scope criterion in code, not prose.
+    // which the model sees as the result of the tool. This backstops the Reviewer's scope criterion in code, not prose.
     let out_of_scope = scope::out_of_scope_paths(&branch_paths, scope_files);
     if !out_of_scope.is_empty() {
         warn!(
@@ -445,7 +442,7 @@ async fn propose_bundle(
         );
         return Ok(ActionResult::Error(format!(
             "propose rejected: this branch touches {n} path(s) outside this Work's `files` scope: {out_of_scope:?}. \
-             Move those changes out of the commit (revert or reset them), or emit `need_help` if the Work's scope is wrong.",
+             Move those changes out of the commit (revert or reset them), or call `need_help` if the Work's scope is wrong.",
             n = out_of_scope.len(),
         )));
     }
@@ -722,7 +719,7 @@ async fn git_patch_id(
     Ok((patch_id, diff_bytes))
 }
 
-async fn rev_parse_head(path: &Path) -> Result<String, DispatchError> {
+pub(crate) async fn rev_parse_head(path: &Path) -> Result<String, DispatchError> {
     rev_parse(path, "HEAD").await
 }
 
@@ -748,7 +745,7 @@ async fn rev_parse(path: &Path, rev: &str) -> Result<String, DispatchError> {
 /// output and contribute 0 to the total. If `sha` is empty
 /// (test-only constructor), returns 0.
 #[instrument(level = "trace", skip_all, fields(path = %path.display(), base_sha = sha), err)]
-async fn compute_loc_changed(path: &Path, sha: &str) -> Result<u32, DispatchError> {
+pub(crate) async fn compute_loc_changed(path: &Path, sha: &str) -> Result<u32, DispatchError> {
     if sha.is_empty() {
         return Ok(0);
     }
@@ -787,7 +784,7 @@ fn parse_numstat(s: &str) -> u32 {
 }
 
 #[instrument(level = "trace", skip_all, fields(path = %path.display(), git_args = ?args), err)]
-async fn run_git(path: &Path, args: &[&str]) -> Result<(), DispatchError> {
+pub(crate) async fn run_git(path: &Path, args: &[&str]) -> Result<(), DispatchError> {
     let output = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(path)

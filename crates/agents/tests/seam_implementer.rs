@@ -14,7 +14,7 @@ use tempfile::TempDir;
 use agents::{AttemptFiles, Deps, ImplementerConfig, ToolExecutor, run_implementer};
 use context::{InlineContextBuilder, StateSummary};
 use domain::Work;
-use llm::{CallContext, ScriptedLlm};
+use llm::{CallContext, ScriptedLlm, asks};
 use store::Store;
 use worktree::Worktree;
 
@@ -92,10 +92,11 @@ async fn full_roundtrip_bundle_persists_in_real_store() {
 
     // Fake LLM with a 2-step script.
     let llm = ScriptedLlm::new();
-    llm.queue_free(Ok(
-        r#"[{"type":"run_tool","tool":"bash","input":{"command":"echo hi"}}]"#.to_string(),
-    ));
-    llm.queue_free(Ok(r#"[{"type":"propose_bundle","claims":["did a thing"]}]"#.to_string()));
+    llm.queue_turn(Ok(asks([("bash", serde_json::json!({ "command": "echo hi" }))])));
+    llm.queue_turn(Ok(asks([(
+        "propose_bundle",
+        serde_json::json!({ "claims": ["did a thing"] }),
+    )])));
 
     let tools = RecordedTools {
         calls: Mutex::new(Vec::new()),

@@ -29,8 +29,8 @@ pub enum MessageRole {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MessageContent {
-    /// Plain text. Used by Director (state summaries), Implementer
-    /// self-correction, and Reviewer. Named field `text` matches the
+    /// Plain text. What the prompts and the harness say, and what
+    /// a model answers in words. Named field `text` matches the
     /// Anthropic wire format and satisfies serde's internal-tag
     /// requirement (a map, not a bare string).
     Text { text: String },

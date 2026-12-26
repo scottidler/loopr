@@ -2,11 +2,12 @@
 
 use tracing::{debug, warn};
 
-use llm::{LlmClient, Message, Usage};
+use llm::{LlmClient, Message, ToolSchema, Turn, Usage};
 
 use super::{ImplementerError, MICROS_PER_USD, over_work_budget};
 use crate::config::ImplementerConfig;
 use crate::reply::{self, Reply};
+use crate::retry::{RetryPolicy, with_llm_retry};
 
 #[derive(Default)]
 pub(super) struct Spend {
@@ -20,9 +21,25 @@ pub(super) struct Spend {
 }
 
 impl Spend {
-    /// Send `messages`. The usage of every reply is added and checked against
-    /// the cost cap of the Work before the caller sees it, also when the reply
-    /// was cut off.
+    /// One call of the conversation. The usage of every reply is added and
+    /// checked against the cost cap of the Work before the caller sees it.
+    pub(super) async fn converse<L: LlmClient>(
+        &mut self,
+        llm: &L,
+        config: &ImplementerConfig,
+        system: &str,
+        messages: &[Message],
+        tools: &[ToolSchema],
+    ) -> Result<(Turn, Usage), ImplementerError> {
+        let (turn, usage) = with_llm_retry(&RetryPolicy::default(), || {
+            llm.converse(system, messages, tools, Some(config.model.as_str()))
+        })
+        .await?;
+        self.add(usage.clone(), config)?;
+        Ok((turn, usage))
+    }
+
+    /// One call for plain text, counted the same way.
     pub(super) async fn call<L: LlmClient>(
         &mut self,
         llm: &L,
@@ -31,15 +48,12 @@ impl Spend {
         messages: &[Message],
     ) -> Result<Reply, ImplementerError> {
         let (reply, usage) = reply::call(llm, system, messages, config.model.as_str()).await?;
-        self.add(usage);
-        if let Some(reason) = over_work_budget(config.per_work_cost_cap_usd, self.cost_micros) {
-            warn!(%reason, "per-work budget exceeded; escalating");
-            return Err(ImplementerError::EscalationNeeded(reason));
-        }
+        self.add(usage, config)?;
         Ok(reply)
     }
 
-    fn add(&mut self, usage: Usage) {
+    /// An error when the cost cap of the Work is reached.
+    fn add(&mut self, usage: Usage, config: &ImplementerConfig) -> Result<(), ImplementerError> {
         if usage.model.is_some() {
             self.model = usage.model;
         }
@@ -58,5 +72,10 @@ impl Spend {
             work_cost_usd = self.cost_micros as f64 / MICROS_PER_USD,
             "implementer: per-work usage"
         );
+        if let Some(reason) = over_work_budget(config.per_work_cost_cap_usd, self.cost_micros) {
+            warn!(%reason, "per-work budget exceeded; escalating");
+            return Err(ImplementerError::EscalationNeeded(reason));
+        }
+        Ok(())
     }
 }

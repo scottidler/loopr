@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use domain::{Plan, Work, WorkStatus};
-use llm::{FatalReason, LlmClient, LlmError, Message, ToolCall, ToolSchema, Usage};
+use llm::{FatalReason, LlmClient, LlmError, Message, ToolCall, ToolSchema, Turn, Usage, asks};
 use loopr::config::Config;
 use loopr::daemon::build_context;
 use serde_json::{Value, json};
@@ -24,14 +24,17 @@ use worktree::AttemptCleanupPolicy;
 
 use common::{init_git_repo, test_trace, test_trace_path};
 
+/// A tool that the model asks for: its name and input.
+type Tool = (&'static str, Value);
+
 /// What the model does when it is called.
-enum Turn {
-    Say(Value),
+enum Does {
+    Ask(Vec<Tool>),
     Fail,
     Panic,
 }
 
-struct Script(Mutex<VecDeque<Turn>>);
+struct Script(Mutex<VecDeque<Does>>);
 
 impl LlmClient for Script {
     async fn complete_with_tool(
@@ -41,23 +44,33 @@ impl LlmClient for Script {
         _: ToolSchema,
         _: Option<&str>,
     ) -> Result<(ToolCall, Usage), LlmError> {
-        unreachable!("the implementer makes free calls only")
+        unreachable!("only the decomposer makes such a call")
     }
 
     async fn complete_free(&self, _: &str, _: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
+        unreachable!("no summary is due here")
+    }
+
+    async fn converse(
+        &self,
+        _: &str,
+        _: &[Message],
+        _: &[ToolSchema],
+        _: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
         let turn = self.0.lock().unwrap().pop_front().expect("the script is over");
         match turn {
-            Turn::Say(actions) => Ok((actions.to_string(), Usage::default())),
-            Turn::Fail => Err(LlmError::Fatal {
+            Does::Ask(tools) => Ok((asks(tools), Usage::default())),
+            Does::Fail => Err(LlmError::Fatal {
                 reason: FatalReason::BadRequest("no model for it".to_string()),
             }),
-            Turn::Panic => panic!("the model fell over"),
+            Does::Panic => panic!("the model fell over"),
         }
     }
 }
 
-fn write(path: &str, content: &str) -> Value {
-    json!({ "type": "run_tool", "tool": "write", "input": { "path": path, "content": content } })
+fn write(path: &str, content: &str) -> Tool {
+    ("write", json!({ "path": path, "content": content }))
 }
 
 fn git(repo: &Path, args: &[&str]) -> String {
@@ -98,7 +111,7 @@ impl Failed {
 
 /// Run one attempt of a Work with the scope `src/` through the daemon, until
 /// the Work is `Blocked`.
-async fn failed_attempt(turns: Vec<Turn>, customize: impl FnOnce(&Path, &mut Config)) -> Failed {
+async fn failed_attempt(turns: Vec<Does>, customize: impl FnOnce(&Path, &mut Config)) -> Failed {
     let dir = TempDir::new().unwrap();
     let target = dir.path().to_path_buf();
     init_git_repo(&target);
@@ -160,20 +173,20 @@ async fn failed_attempt(turns: Vec<Turn>, customize: impl FnOnce(&Path, &mut Con
 /// leaves it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_attempt_leaves_its_edits_on_the_branch_whatever_ended_it() {
-    let edit = || Turn::Say(json!([write("src/a.txt", "half done\n")]));
-    let same = json!({ "type": "run_tool", "tool": "bash", "input": { "command": "true" } });
+    let edit = || Does::Ask(vec![write("src/a.txt", "half done\n")]);
+    let same = ("bash", json!({ "command": "true" }));
     let ways = [
-        (vec![edit(), Turn::Fail], "error", "no model for it"),
-        (vec![edit(), Turn::Panic], "panic", "the model fell over"),
+        (vec![edit(), Does::Fail], "error", "no model for it"),
+        (vec![edit(), Does::Panic], "panic", "the model fell over"),
         (
-            vec![edit(), Turn::Say(json!([same, same, same]))],
+            vec![edit(), Does::Ask(vec![same.clone(), same.clone(), same])],
             "error",
             "action repeated",
         ),
         (
             vec![
                 edit(),
-                Turn::Say(json!([{ "type": "need_help", "reason": "what is a.txt?" }])),
+                Does::Ask(vec![("need_help", json!({ "reason": "what is a.txt?" }))]),
             ],
             "error",
             "what is a.txt?",
@@ -201,11 +214,11 @@ async fn failed_attempt_leaves_its_edits_on_the_branch_whatever_ended_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_attempt_that_committed_by_itself_returns_that_commit() {
     let turns = vec![
-        Turn::Say(json!([
+        Does::Ask(vec![
             write("src/a.txt", "x\n"),
-            { "type": "commit_changes", "message": "the agent's own" },
-        ])),
-        Turn::Fail,
+            ("commit_changes", json!({ "message": "the agent's own" })),
+        ]),
+        Does::Fail,
     ];
     let failed = failed_attempt(turns, |_, _| {}).await;
     assert_eq!(
@@ -219,7 +232,7 @@ async fn failed_attempt_that_committed_by_itself_returns_that_commit() {
 /// `--no-verify` would not stop this hook.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_attempt_is_kept_against_a_hook_that_refuses() {
-    let turns = vec![Turn::Say(json!([write("src/a.txt", "x\n")])), Turn::Fail];
+    let turns = vec![Does::Ask(vec![write("src/a.txt", "x\n")]), Does::Fail];
     let failed = failed_attempt(turns, |target, _| {
         let hooks = target.join(".git/test-hooks");
         std::fs::create_dir_all(&hooks).unwrap();
@@ -245,11 +258,11 @@ async fn failed_attempt_is_kept_against_a_hook_that_refuses() {
 async fn failed_attempt_over_a_limit_is_in_the_trace_only() {
     let turns = || {
         vec![
-            Turn::Say(json!([
+            Does::Ask(vec![
                 write("src/a.txt", "small\n"),
-                write("src/b.txt", &"long\n".repeat(50))
-            ])),
-            Turn::Fail,
+                write("src/b.txt", &"long\n".repeat(50)),
+            ]),
+            Does::Fail,
         ]
     };
     type Limit = fn(&mut Config);
@@ -275,8 +288,8 @@ async fn failed_attempt_over_a_limit_is_in_the_trace_only() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_attempt_names_what_is_out_of_scope_and_does_not_commit_it() {
     let turns = vec![
-        Turn::Say(json!([write("src/a.txt", "x\n"), write("stray.txt", "stray\n")])),
-        Turn::Fail,
+        Does::Ask(vec![write("src/a.txt", "x\n"), write("stray.txt", "stray\n")]),
+        Does::Fail,
     ];
     let failed = failed_attempt(turns, |_, _| {}).await;
     assert_eq!(failed.paths_on_branch(), "src/a.txt");
