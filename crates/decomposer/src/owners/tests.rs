@@ -372,3 +372,71 @@ fn plan_items_of_a_phase_that_has_only_criteria_can_be_split() {
     .expect("reply");
     assert!(assign_items(&plan_items(plan), &response).is_ok());
 }
+
+/// Every phase of a `/plan:create` doc has such a line, and nobody can build it.
+#[test]
+fn plan_items_that_are_metadata_of_a_phase_do_not_make_a_builder() {
+    let faults_with = |metadata: &str| {
+        let plan =
+            format!("## Phase 1\n\n{metadata}\n\n- add the flag\n- **Success criteria:**\n  - `otto ci` exits 0");
+        let response = serde_json::from_value(json!({"children": [
+            child("A", json!([{"items": ["2"]}]), json!([])),
+            child("B", json!([{"items": ["1"]}]), json!(["3"])),
+        ]}))
+        .expect("reply");
+        match assign_items(&plan_items(&plan), &response) {
+            Ok(_) => String::new(),
+            Err(e) => e.to_string().lines().skip(1).collect(),
+        }
+    };
+    for metadata in [
+        "**Model:** opus",
+        "**Model**: opus",
+        "**Model:** opus\n**Depends on:** Phases 1, 2",
+    ] {
+        assert_eq!(
+            faults_with(metadata),
+            "Success criteria that no Work building their phase owns: 3. \"Phase 1\" is built by \"A\".",
+            "{metadata}"
+        );
+    }
+    for task in [
+        "**Task:** put the new flag into the help",
+        "**Model:** opus\nAdd the config.",
+        "**Swap** the walker",
+        "- **Config:** add it",
+        "Model: opus",
+    ] {
+        assert_eq!(faults_with(task), "", "{task}");
+    }
+}
+
+/// The reply that lost line 138 in a paid run, with the line about the model
+/// of phase 1 in addition.
+#[test]
+fn plan_items_of_the_saved_plan_need_more_than_the_model_line_of_a_phase() {
+    let items = plan_items(include_str!("../../tests/fixtures/whitespace-goal.md"));
+    let model = items
+        .iter()
+        .find(|i| i.text == "**Model:** opus")
+        .expect("model")
+        .number;
+    let on_line = |line: usize| items.iter().find(|i| i.lines.contains(&line)).expect("item").number;
+    let (ci, phase_2) = (on_line(138), on_line(142));
+    let others: Vec<String> = (1..=items.len())
+        .filter(|n| ![model, ci, phase_2].contains(n))
+        .map(|n| n.to_string())
+        .collect();
+    let response = serde_json::from_value(json!({"children": [
+        child("Walker", json!([{"items": others}]), json!([])),
+        child("Tests", json!([{"items": [model.to_string(), phase_2.to_string()]}]), json!([ci.to_string()])),
+    ]}))
+    .expect("reply");
+    let error = assign_items(&items, &response).expect_err("rejected").to_string();
+    assert!(
+        error.contains(&format!(
+            "Success criteria that no Work building their phase owns: {ci}. "
+        )),
+        "{error}"
+    );
+}

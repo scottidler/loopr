@@ -2371,3 +2371,499 @@ None.
   }
 ]
 ```
+
+## Phase 2: Ask for owners and check them, corrected after the implementation audit
+
+### Design decisions
+
+- `crates/decomposer/src/owners.rs:is_metadata`: a paragraph in which every line is a bold label with a value of three words at most, such as "**Model:** opus". Such an item no longer makes its owner a builder of the phase. It still needs an owner itself.
+- Three words, from the bold labels in the docs of the repos here: with a value that short, nearly all are metadata ("**Depends on:** Phase 1", "**Files:** `a`, `b`, `c`"). With a longer value they are often sentences.
+- Only a paragraph counts, not a bullet. "- **Config:** add it" under a phase is a task.
+
+### Deviations
+
+- C1 of the audit, not disclosed before: the check of the success criteria took "**Model:** opus" for a part of the phase that can be built. A Work with that line alone was a builder, so `otto ci` exits 0 could go to the wrong Work again. Every phase of a `/plan:create` doc has such a line.
+
+### Tradeoffs
+
+- A task such as "**Task:** add the flag" as a paragraph of its own is taken for metadata vs a list of known labels: such a list would miss the next label. When a phase has nothing else, it has no builder, and its criteria are not checked.
+- A metadata line with a longer value, such as a list of four files, still makes a builder.
+
+### Open questions
+
+None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "numbers with spaces around them cannot be read",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "last.trim().parse()",
+    "new": "last.parse()",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_with_an_owner_each_are_accepted"
+    ]
+  },
+  {
+    "break": "an item can be requirement and criterion of one Work",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "if owned.criteria.contains(&number) {",
+    "new": "if number == 0 {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_listed_twice_by_a_work_are_one_criterion_or_one_requirement"
+    ]
+  },
+  {
+    "break": "no item is ever missing",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "!is_owned(n) && !is_background(n)",
+    "new": "n == 0",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_without_an_owner_are_rejected",
+      "plan_items_left_out_three_times_stop_with_the_last_reason",
+      "plan_items_left_out_are_repaired_from_the_last_reply"
+    ]
+  },
+  {
+    "break": "an item can have a Work and be background",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "numbers_of(&|n| is_owned(n) && is_background(n))",
+    "new": "numbers_of(&|n| n == 0)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_of_a_work_and_the_background_are_rejected"
+    ]
+  },
+  {
+    "break": "a range that begins inside the list may end outside",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "if first == 0 || last > self.item_count {",
+    "new": "if first > self.item_count {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_outside_the_list_are_rejected"
+    ]
+  },
+  {
+    "break": "a range from high to low is read as empty",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "(first <= last).then_some(first..=last)",
+    "new": "Some(first..=last)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_in_an_unreadable_range_are_rejected"
+    ]
+  },
+  {
+    "break": "a blank reason or part counts",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "Some(text.trim()).filter(|t| !t.is_empty())",
+    "new": "Some(text.trim())",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_in_the_background_without_a_reason_are_rejected",
+      "plan_items_with_several_owners_and_no_part_are_rejected"
+    ]
+  },
+  {
+    "break": "a table can be a criterion",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "ItemKind::Fence | ItemKind::Table | ItemKind::Quote",
+    "new": "ItemKind::Fence | ItemKind::Quote",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_blocks_are_rejected_as_criteria"
+    ]
+  },
+  {
+    "break": "everything can be background",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "if !items.iter().any(|i| is_owned(i.number)) {",
+    "new": "if items.is_empty() {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_all_background_are_rejected"
+    ]
+  },
+  {
+    "break": "a quote that does not fit is added",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "message.len() + quote.len() > RETRY_ERROR_MAX_BYTES",
+    "new": "message.len() > RETRY_ERROR_MAX_BYTES",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_with_long_text_are_quoted_as_far_as_they_fit"
+    ]
+  },
+  {
+    "break": "the error in the prompt is cut in the middle of the numbers",
+    "file": "crates/decomposer/src/prompt.rs",
+    "old": "RETRY_ERROR_MAX_BYTES: usize = 2048",
+    "new": "RETRY_ERROR_MAX_BYTES: usize = 1024",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_missing_by_the_hundred_are_all_named_in_the_retry"
+    ]
+  },
+  {
+    "break": "the retry does not show the rejected reply",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "failure.outcome, Some(tool_call.input))",
+    "new": "failure.outcome, None)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_left_out_are_repaired_from_the_last_reply"
+    ]
+  },
+  {
+    "break": "the retry after an API error shows a reply",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "\"llm_failed\", None)",
+    "new": "\"llm_failed\", Some(serde_json::Value::Null))",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_asked_for_again_after_an_api_error"
+    ]
+  },
+  {
+    "break": "the text of another item becomes the criterion",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "owned.criteria.iter().map(|number| &items[number - 1])",
+    "new": "owned.criteria.iter().map(|number| &items[number - 2])",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_can_be_the_only_criteria_of_a_work"
+    ]
+  },
+  {
+    "break": "the model sees the plan without numbers",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "number_items(&plan.goal, &items)",
+    "new": "number_items(&plan.goal, &[])",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_reach_the_model_with_their_numbers"
+    ]
+  },
+  {
+    "break": "a single item gets a number",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "items.len() > 1",
+    "new": "!items.is_empty()",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_not_asked_for_when_there_is_one"
+    ]
+  },
+  {
+    "break": "the old name of the prompt is read",
+    "file": "crates/decomposer/src/prompt.rs",
+    "old": "loader.render(\"decompose/work/rules.pmt\"",
+    "new": "loader.render(\"decompose/work/system.pmt\"",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_asked_for_despite_an_old_copy_of_the_prompts"
+    ]
+  },
+  {
+    "break": "the number is one line too late",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "*i.lines.start() == index + 1",
+    "new": "*i.lines.start() == index",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_get_their_number_in_their_place",
+      "plan_items_of_the_whitespace_plan_are_all_numbered"
+    ]
+  },
+  {
+    "break": "the last reply is cut like the error",
+    "file": "crates/decomposer/src/prompt.rs",
+    "old": ".map(ToString::to_string)",
+    "new": ".map(|r| truncate_retry_error(&r.to_string()))",
+    "run": "cargo test -p decomposer --lib user_message",
+    "tests": [
+      "user_message_shows_the_whole_last_reply_before_its_error"
+    ]
+  },
+  {
+    "break": "the rule about whole-repo commands is gone",
+    "file": "crates/context/prompts/decompose/work/rules.pmt",
+    "old": "The Work that builds the phase in which the command is listed is always one of them.",
+    "new": "",
+    "run": "cargo test -p decomposer --lib system_prompt",
+    "tests": [
+      "system_prompt_says_who_owns_an_item"
+    ]
+  },
+  {
+    "break": "the schema does not require a reason",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "\"required\": [\"items\", \"reason\"]",
+    "new": "\"required\": [\"items\"]",
+    "run": "cargo test -p decomposer --lib tool::",
+    "tests": [
+      "schema_asks_for_the_owner_of_every_plan_item"
+    ]
+  },
+  {
+    "break": "a reply has to name plan criteria",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "    #[serde(default)]\n    pub plan_criteria",
+    "new": "    pub plan_criteria",
+    "run": "cargo test -p decomposer --lib tool::",
+    "tests": [
+      "reply_without_the_plan_items_still_parses"
+    ]
+  },
+  {
+    "break": "the workspace tree is not in the prompt",
+    "file": "crates/context/prompts/decompose/work/rules.pmt",
+    "old": "{{tree}}",
+    "new": "(see the repo)",
+    "run": "cargo test -p context --lib loader",
+    "tests": [
+      "baked_only_renders_decompose_work_rules_with_tree"
+    ]
+  },
+  {
+    "break": "a retired prompt points to a file that does not exist",
+    "file": "crates/context/src/loader.rs",
+    "old": "Some(\"decompose/work/plan.pmt\")",
+    "new": "Some(\"decompose/work/goal.pmt\")",
+    "run": "cargo test -p context --lib loader",
+    "tests": [
+      "retired_prompt_is_reported_and_not_read"
+    ]
+  },
+  {
+    "break": "the warning does not name the new file",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "replaced_by = retired.replaced_by.unwrap_or(\"nothing\")",
+    "new": "replaced_by = \"nothing\"",
+    "run": "cargo test -p loopr --test daemon old_prompt_files",
+    "tests": [
+      "old_prompt_files_are_named_in_a_warning_at_daemon_start"
+    ]
+  },
+  {
+    "break": "several owners need no part",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": ".count() > 1)",
+    "new": ".count() > 99)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_with_several_owners_and_no_part_are_rejected"
+    ]
+  },
+  {
+    "break": "a goal can be background",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "is_background(i.number) && is_named_a_requirement(i, items)",
+    "new": "is_background(i.number) && i.number == 0",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_under_goals_non_goals_and_decisions_are_rejected_as_background"
+    ]
+  },
+  {
+    "break": "the lead-in above an item is not read",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "headings.chain(&item.context).any(",
+    "new": "headings.chain(&[] as &[String]).any(",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_under_goals_non_goals_and_decisions_are_rejected_as_background"
+    ]
+  },
+  {
+    "break": "a heading that only mentions a decision counts",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "QUALIFIERS.contains(w) || is_number(w)",
+    "new": "!w.is_empty() || is_number(w)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_requirements_only_under_a_heading_that_says_so",
+      "plan_items_under_goals_non_goals_and_decisions_are_rejected_as_background"
+    ]
+  },
+  {
+    "break": "the text that goes on behind the array is not read",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "Err(_) => serde_json::from_str(&format!(\"{{\\\"children\\\":{text}\")),",
+    "new": "Err(e) => Err(e),",
+    "run": "cargo test -p decomposer --lib ",
+    "tests": [
+      "reply_with_children_as_a_string_is_read_to_its_end",
+      "plan_items_are_read_from_children_in_a_string_with_a_warning"
+    ]
+  },
+  {
+    "break": "the background beside the string is dropped",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "Ok(DecomposeResponse { children, ..rest })",
+    "new": "Ok(DecomposeResponse { children, background: rest.background.into_iter().skip(9).collect() })",
+    "run": "cargo test -p decomposer --lib reply_with",
+    "tests": [
+      "reply_with_only_the_array_as_a_string_keeps_the_background_beside_it"
+    ]
+  },
+  {
+    "break": "two lists of background are read as one",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "Err(e) if !input[\"background\"].is_null() => Err(e),",
+    "new": "Err(e) if text.is_empty() => Err(e),",
+    "run": "cargo test -p decomposer --lib reply_with",
+    "tests": [
+      "reply_with_a_string_that_is_not_whole_is_an_error"
+    ]
+  },
+  {
+    "break": "nobody is told that children came as a string",
+    "file": "crates/decomposer/src/tool.rs",
+    "old": "tracing::warn!(\n        text_chars",
+    "new": "tracing::trace!(\n        text_chars",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_are_read_from_children_in_a_string_with_a_warning"
+    ]
+  },
+  {
+    "break": "the judge looks for line 138 among the requirements",
+    "file": "crates/decomposer/judge/owners.rs",
+    "old": "is_at_walker(OTTO_CI_LINE, |w| &w.criteria)",
+    "new": "is_at_walker(OTTO_CI_LINE, |w| &w.requirements)",
+    "run": "cargo test -p decomposer --test live_plan_items",
+    "tests": [
+      "the_expected_owners_pass"
+    ]
+  },
+  {
+    "break": "a success criterion of a phase can go to other Works alone",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "w.owns(*n) && builds(w)",
+    "new": "w.owns(*n)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_criteria_of_a_phase_are_rejected_at_other_works_alone"
+    ]
+  },
+  {
+    "break": "two criteria at the wrong Work excuse each other",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "tasks.iter().any(|i| work.owns(i.number))",
+    "new": "tasks.iter().chain(&criteria).any(|i| work.owns(i.number))",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_criteria_of_a_phase_are_rejected_at_other_works_alone"
+    ]
+  },
+  {
+    "break": "a phase that no Work builds is checked as well",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "(misplaced.is_empty(), builders.is_empty(), phase.last())",
+    "new": "(misplaced.is_empty(), misplaced.is_empty(), phase.last())",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_of_a_phase_that_has_only_criteria_can_be_split"
+    ]
+  },
+  {
+    "break": "the builder has to be the only owner",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "!owners.works.iter().any(|w| w.owns(*n) && builds(w))",
+    "new": "!owners.works.iter().all(|w| !w.owns(*n) || builds(w))",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_criteria_of_a_phase_can_go_to_any_work_that_builds_it"
+    ]
+  },
+  {
+    "break": "a heading does not have to be a phase",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "matches!(words.next(), Some(\"phase\" | \"step\"))",
+    "new": "h.level > 0 || matches!(words.next(), Some(\"phase\" | \"step\"))",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_criteria_of_a_phase_are_rejected_at_other_works_alone"
+    ]
+  },
+  {
+    "break": "the title of the plan can be a phase",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "(last >= title_count).then(",
+    "new": "(last < item.headings.len()).then(",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_criteria_outside_a_phase_can_go_to_any_work"
+    ]
+  },
+  {
+    "break": "there is only one retry",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "MAX_DECOMPOSE_ATTEMPTS: u32 = 3",
+    "new": "MAX_DECOMPOSE_ATTEMPTS: u32 = 2",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_repaired_at_the_third_call_are_accepted",
+      "plan_items_left_out_three_times_stop_with_the_last_reason"
+    ]
+  },
+  {
+    "break": "a blank brief is accepted",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "if child.content.trim().is_empty() {",
+    "new": "if child.title.is_empty() {",
+    "run": "cargo test -p decomposer --lib blank_content",
+    "tests": [
+      "blank_content_every_time_errors_empty_brief"
+    ]
+  },
+  {
+    "break": "the rule about the criteria of a phase is gone",
+    "file": "crates/context/prompts/decompose/work/rules.pmt",
+    "old": "a reply that gives it to other Works alone is rejected.",
+    "new": "",
+    "run": "cargo test -p decomposer --lib system_prompt",
+    "tests": [
+      "system_prompt_says_who_owns_an_item"
+    ]
+  },
+  {
+    "break": "the model line of a phase makes a builder",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "filter(|i| !is_metadata(i))",
+    "new": "filter(|i| i.number > 0)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_metadata_of_a_phase_do_not_make_a_builder",
+      "plan_items_of_the_saved_plan_need_more_than_the_model_line_of_a_phase"
+    ]
+  },
+  {
+    "break": "a long value is metadata too",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "METADATA_MAX_WORDS: usize = 3",
+    "new": "METADATA_MAX_WORDS: usize = 30",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_metadata_of_a_phase_do_not_make_a_builder"
+    ]
+  },
+  {
+    "break": "one metadata line hides the task under it",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "item.text.lines().all(is_label_with_value)",
+    "new": "item.text.lines().any(is_label_with_value)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_that_are_metadata_of_a_phase_do_not_make_a_builder"
+    ]
+  }
+]
+```

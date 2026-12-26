@@ -16,6 +16,10 @@ use crate::tool::DecomposeResponse;
 /// How much of a missing item the error quotes.
 const QUOTE_MAX_CHARS: usize = 100;
 
+/// "**Depends on:** Phase 1" says something about a phase. With a longer value,
+/// a paragraph behind a bold label can be a task.
+const METADATA_MAX_WORDS: usize = 3;
+
 /// A heading that has one of these words is about requirements, when it has no
 /// words besides them and `QUALIFIERS`.
 const REQUIREMENT_WORDS: &[&str] = &["goal", "goals", "nongoal", "nongoals", "decision", "decisions"];
@@ -208,7 +212,7 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
 /// One fault per phase that has a success criterion at the wrong Works.
 ///
 /// The builders of a phase are the Works that own an item of it other than a
-/// success criterion. A success criterion with owners is misplaced when its
+/// success criterion or its metadata. A success criterion with owners is misplaced when its
 /// phase has builders and none of them owns it, as criterion or requirement. A
 /// Work that owns only criteria of a phase is no builder: two criteria at the
 /// wrong Work must not excuse each other.
@@ -226,7 +230,8 @@ fn misplaced_criteria(items: &[PlanItem], response: &DecomposeResponse, owners: 
     for (phase, members) in phases {
         let (criteria, rest): (Vec<&PlanItem>, Vec<&PlanItem>) =
             members.into_iter().partition(|i| is_success_criterion(i, phase.len()));
-        let builds = |work: &OwnedItems| rest.iter().any(|i| work.owns(i.number));
+        let tasks: Vec<&PlanItem> = rest.into_iter().filter(|i| !is_metadata(i)).collect();
+        let builds = |work: &OwnedItems| tasks.iter().any(|i| work.owns(i.number));
         let misplaced: BTreeSet<usize> = criteria
             .iter()
             .map(|i| i.number)
@@ -275,6 +280,22 @@ fn is_success_criterion(item: &PlanItem, phase_depth: usize) -> bool {
         let text = text.trim_start_matches(|c: char| !c.is_alphabetic()).to_lowercase();
         text.starts_with("success criteria") || text.starts_with("success criterion")
     })
+}
+
+/// Whether `item` is a paragraph of nothing but lines such as "**Model:** opus",
+/// which nobody can build. A bullet of that form counts as a task.
+fn is_metadata(item: &PlanItem) -> bool {
+    let is_label_with_value = |line: &str| {
+        let Some((label, value)) = line.trim().strip_prefix("**").and_then(|l| l.split_once("**")) else {
+            return false;
+        };
+        let value = match label.ends_with(':') {
+            true => Some(value),
+            false => value.strip_prefix(':'),
+        };
+        value.is_some_and(|v| v.split_whitespace().count() <= METADATA_MAX_WORDS)
+    };
+    item.kind == ItemKind::Paragraph && item.text.lines().all(is_label_with_value)
 }
 
 /// Whether a heading or lead-in above `item` is for goals, non-goals or
