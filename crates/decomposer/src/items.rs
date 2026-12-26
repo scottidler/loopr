@@ -17,7 +17,8 @@ const TAB_WIDTH: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemKind {
-    /// A bullet or a numbered entry.
+    /// A bullet or a numbered entry. A label such as "Success criteria:" with
+    /// bullets under it is no item: it is in their context.
     Entry,
     Paragraph,
     Table,
@@ -104,6 +105,15 @@ pub fn plan_items(plan: &str) -> Vec<PlanItem> {
 
         intro = None;
         let BlockKind::Item(kind) = block.kind else { continue };
+        if kind == ItemKind::Entry && is_label(&block.text) {
+            // An empty bullet beside the label ends what is under it.
+            let mut under = blocks[index + 1..]
+                .iter()
+                .take_while(|b| lists.last().is_some_and(|l| l.holds(b.indent)));
+            if under.find(|b| !b.text.is_empty()).is_some_and(|b| b.in_list) {
+                continue;
+            }
+        }
         if kind == ItemKind::Paragraph {
             let is_lead_in = ends_in_colon(&block.text)
                 && next.is_some_and(|n| n.can_follow_a_lead_in() && lists.last().is_none_or(|l| l.holds(n.indent)));
@@ -181,6 +191,14 @@ fn close_lists(lists: &mut Vec<List>, indent: usize) -> Option<List> {
 
 fn ends_in_colon(text: &str) -> bool {
     text.trim_end_matches(['*', '_']).ends_with(':')
+}
+
+/// Whether an entry only announces what is under it, such as "Ship order:". One
+/// with a finished sentence before the colon asks for something by itself.
+fn is_label(entry: &str) -> bool {
+    let words = entry.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ')'));
+    let ends_a_sentence = |word: &str| word.trim_end_matches(['*', '_', ')', '"']).ends_with(['.', '!', '?']);
+    ends_in_colon(words) && !words.split_whitespace().any(ends_a_sentence)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

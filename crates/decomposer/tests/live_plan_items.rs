@@ -379,10 +379,10 @@ fn expected_reply() -> Value {
                 "acceptance_criteria": [],
                 "plan_requirements": [
                     {"items": ["2"], "part": "all of it"},
-                    {"items": ["13-21", "23-34", "36-40", "42-56", "79-85", "114"]},
-                    {"items": ["115"], "part": "the unit tests of the walker"}
+                    {"items": ["13-21", "23-34", "36-40", "42-56", "77-83", "111"]},
+                    {"items": ["112"], "part": "the unit tests of the walker"}
                 ],
-                "plan_criteria": ["58", "59", "75"]
+                "plan_criteria": ["57", "58", "73"]
             },
             {
                 "title": "End to end",
@@ -392,17 +392,17 @@ fn expected_reply() -> Value {
                 "acceptance_criteria": [],
                 "plan_requirements": [
                     {"items": ["2"], "part": "all of it"},
-                    {"items": ["115"], "part": "the exit codes end to end"},
-                    {"items": ["61-71", "87"]}
+                    {"items": ["112"], "part": "the exit codes end to end"},
+                    {"items": ["60-70", "85"]}
                 ],
-                "plan_criteria": ["73", "74", "77"]
+                "plan_criteria": ["71", "72", "75"]
             }
         ],
         "background": [
             {"items": ["1", "3-12"], "reason": "history"},
-            {"items": ["22", "86", "88", "109-112"], "reason": "done elsewhere"},
-            {"items": ["35", "41", "57", "60", "72", "76", "78", "105-108", "113", "116", "117"], "reason": "a note"},
-            {"items": ["89-104"], "reason": "not chosen"}
+            {"items": ["22", "84", "86", "107-109"], "reason": "done elsewhere"},
+            {"items": ["35", "41", "59", "74", "76", "103-106", "110", "113", "114"], "reason": "a note"},
+            {"items": ["87-102"], "reason": "not chosen"}
         ]
     })
 }
@@ -492,7 +492,7 @@ async fn the_model_sees_the_plan_and_the_files_of_the_run() {
 
 #[tokio::test]
 async fn a_misplaced_line_38_or_138_fails() {
-    let without_15 = json!(["13-14", "16-21", "23-34", "36-40", "42-56", "79-85", "114"]);
+    let without_15 = json!(["13-14", "16-21", "23-34", "36-40", "42-56", "77-83", "111"]);
     let subset = "line 38 is not a requirement of the walker Work";
     let otto_ci = "line 138 is not a criterion of the walker Work";
     let cases = [
@@ -500,14 +500,14 @@ async fn a_misplaced_line_38_or_138_fails() {
         (
             changed(&[
                 (WALKER_ITEMS, without_15.clone()),
-                (WALKER_CRITERIA, json!(["15", "58", "59", "75"])),
+                (WALKER_CRITERIA, json!(["15", "57", "58", "73"])),
             ]),
             subset,
         ),
         (
             changed(&[
                 (WALKER_ITEMS, without_15),
-                (END_TO_END_ITEMS, json!(["15", "61-71", "87"])),
+                (END_TO_END_ITEMS, json!(["15", "60-70", "85"])),
             ]),
             subset,
         ),
@@ -516,16 +516,16 @@ async fn a_misplaced_line_38_or_138_fails() {
             changed(&[
                 (
                     WALKER_ITEMS,
-                    json!(["13-21", "23-34", "36-40", "42-56", "59", "79-85", "114"]),
+                    json!(["13-21", "23-34", "36-40", "42-56", "58", "77-83", "111"]),
                 ),
-                (WALKER_CRITERIA, json!(["58", "75"])),
+                (WALKER_CRITERIA, json!(["57", "73"])),
             ]),
             otto_ci,
         ),
         (
             changed(&[
-                (WALKER_CRITERIA, json!(["58", "75"])),
-                ("/children/1/plan_criteria", json!(["59", "73", "74", "77"])),
+                (WALKER_CRITERIA, json!(["57", "73"])),
+                ("/children/1/plan_criteria", json!(["58", "71", "72", "75"])),
             ]),
             otto_ci,
         ),
@@ -541,13 +541,11 @@ async fn a_requirement_in_the_background_fails() {
     let reply = changed(&[
         (
             WALKER_ITEMS,
-            json!(["13-19", "21", "23-34", "36-40", "42-56", "79-85", "114"]),
+            json!(["13-19", "21", "23-34", "36-40", "42-56", "77-83", "111"]),
         ),
         (
             NOTES,
-            json!([
-                "20", "35", "41", "57", "60", "72", "76", "78", "105-108", "113", "116", "117"
-            ]),
+            json!(["20", "35", "41", "59", "74", "76", "103-106", "110", "113", "114"]),
         ),
     ]);
     let score = judged(reply).await;
@@ -559,8 +557,8 @@ async fn a_requirement_in_the_background_fails() {
 async fn every_item_at_every_work_fails() {
     let mut reply = expected_reply();
     for child in reply["children"].as_array_mut().unwrap() {
-        child["plan_requirements"] = json!([{"items": ["1-58", "60-117"], "part": "all of it"}]);
-        child["plan_criteria"] = json!(["59"]);
+        child["plan_requirements"] = json!([{"items": ["1-57", "59-114"], "part": "all of it"}]);
+        child["plan_criteria"] = json!(["58"]);
     }
     reply["background"] = json!([]);
     let score = judged(reply.clone()).await;
@@ -569,24 +567,24 @@ async fn every_item_at_every_work_fails() {
 
     // A background of one item does not mean that the rest was sorted.
     for child in reply["children"].as_array_mut().unwrap() {
-        child["plan_requirements"] = json!([{"items": ["1-58", "60-116"], "part": "all of it"}]);
+        child["plan_requirements"] = json!([{"items": ["1-57", "59-113"], "part": "all of it"}]);
     }
-    reply["background"] = json!([{"items": ["117"], "reason": "says nothing"}]);
+    reply["background"] = json!([{"items": ["114"], "reason": "says nothing"}]);
     assert!(judged(reply).await.all_to_every_work);
 }
 
 #[tokio::test]
 async fn an_owner_too_few_or_too_many_is_reported_and_does_not_fail() {
     // The scope (item 2) at the walker only, the walker's item 42 at both, and
-    // an alternative (item 89) at a Work.
+    // an alternative (item 87) at a Work.
     let reply = changed(&[
         ("/children/1/plan_requirements/0/items", json!(["42"])),
         (
             WALKER_ITEMS,
-            json!(["13-21", "23-34", "36-40", "43-56", "79-85", "89", "114"]),
+            json!(["13-21", "23-34", "36-40", "43-56", "77-83", "87", "111"]),
         ),
         ("/children/0/plan_requirements/0/items", json!(["2", "42"])),
-        ("/background/3/items", json!(["90-104"])),
+        ("/background/3/items", json!(["88-102"])),
     ]);
     let score = judged(reply).await;
     assert_eq!(score.missing_owners, [r#"[2] line 8: not at "End to end""#]);
@@ -594,7 +592,7 @@ async fn an_owner_too_few_or_too_many_is_reported_and_does_not_fail() {
         score.too_many_owners,
         [
             r#"[42] line 121: also at "End to end""#,
-            r#"[89] line 179: also at "Walker""#
+            r#"[87] line 179: also at "Walker""#
         ]
     );
     assert_eq!(score.failures(), Vec::<String>::new());
@@ -604,7 +602,7 @@ async fn an_owner_too_few_or_too_many_is_reported_and_does_not_fail() {
 async fn a_first_try_that_was_rejected_is_reported() {
     let incomplete = changed(&[(
         WALKER_ITEMS,
-        json!(["13-14", "16-21", "23-34", "36-40", "42-56", "79-85", "114"]),
+        json!(["13-14", "16-21", "23-34", "36-40", "42-56", "77-83", "111"]),
     )]);
     let decomposed = decompose_the_plan(scripted(&[incomplete.clone(), expected_reply()])).await;
     let error = decomposed.first_try_error().unwrap();
@@ -628,8 +626,8 @@ async fn an_api_error_is_no_result_and_a_failed_run_outweighs_it() {
     let error = decompose_the_plan(refusing_api).await.judge();
     let good = decompose_the_plan(scripted(&[expected_reply()])).await.judge();
     let bad = changed(&[
-        (WALKER_CRITERIA, json!(["58", "75"])),
-        (END_TO_END_ITEMS, json!(["59", "61-71", "87"])),
+        (WALKER_CRITERIA, json!(["57", "73"])),
+        (END_TO_END_ITEMS, json!(["58", "60-70", "85"])),
     ]);
     let bad = decompose_the_plan(scripted(&[bad])).await.judge();
 
@@ -649,10 +647,10 @@ async fn the_report_has_the_background_the_cost_and_the_reply() {
         "10000 input, 0 cache write, 0 cache read, 2000 output tokens, $0.0600",
         "\"title\": \"End to end\"",
         "--- first try: passed",
-        "  requirements: 2, 13-21, 23-34, 36-40, 42-56, 79-85, 114-115\n  criteria:     58-59, 75",
+        "  requirements: 2, 13-21, 23-34, 36-40, 42-56, 77-83, 111-112\n  criteria:     57-58, 73",
         "--- requirements called background: 0",
-        "--- background, all of it: 48",
-        "[89] line 179: **Description:** one more glob in the dotfiles config\n    reason: not chosen",
+        "--- background, all of it: 45",
+        "[87] line 179: **Description:** one more glob in the dotfiles config\n    reason: not chosen",
     ] {
         assert!(report.contains(expected), "{expected:?} in {report}");
     }

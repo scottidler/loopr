@@ -61,6 +61,7 @@ fn plan_items_lose_no_line_of_any_short_plan() {
         "text",
         "lead:",
         "- bullet",
+        "- label:",
         "  - nested",
         "  inner:",
         "```",
@@ -87,7 +88,7 @@ fn plan_items_lose_no_line_of_any_short_plan() {
 #[test]
 fn plan_items_of_the_whitespace_plan_have_their_place() {
     let items = plan_items(FIXTURE);
-    assert_eq!(items.len(), 117);
+    assert_eq!(items.len(), 114);
     assert!(items.iter().enumerate().all(|(index, i)| i.number == index + 1));
 
     let non_goal = item_at_line(&items, 46);
@@ -161,6 +162,37 @@ fn plan_items_take_a_lead_in_as_context_only() {
     let lead_in = "**When it is not valid:**";
     let expected: [&[&str]; 5] = [&[lead_in], &[lead_in, "stop"], &[lead_in], &[], &["Other"]];
     assert_eq!(contexts(plan), expected);
+}
+
+#[test]
+fn plan_items_take_a_label_with_bullets_under_it_as_context_only() {
+    let plan = "- **Success criteria:**\n\n  - a\n  - b:\n    1. c\n- d\n1. Order:\n   1. e";
+    assert_eq!(texts(plan), ["a", "1. c", "d", "1. e"]);
+    let label = "**Success criteria:**";
+    let expected: [&[&str]; 4] = [&[label], &[label, "b:"], &[], &["1. Order:"]];
+    assert_eq!(contexts(plan), expected);
+}
+
+#[test]
+fn plan_items_keep_a_label_with_no_bullet_under_it() {
+    assert_eq!(texts("- a:\n- **b:**\n\n## Next\n\n- c:"), ["a:", "**b:**", "c:"]);
+    // What follows is under the label, and not a bullet.
+    assert_eq!(texts("- d:\n\n  text\n- e:\n  -"), ["d:", "text", "e:"]);
+}
+
+#[test]
+fn plan_items_keep_a_bullet_that_says_more_than_a_label() {
+    let plan = "1. Each test has its own repo. One guard per test:\n   - a\n2. Test cases:\n   - b";
+    assert_eq!(
+        texts(plan),
+        ["1. Each test has its own repo. One guard per test:", "a", "b"]
+    );
+    let items = plan_items(FIXTURE);
+    assert!(
+        item_at_line(&items, 125)
+            .text
+            .starts_with("Unit tests in `src/walker.rs`")
+    );
 }
 
 #[test]

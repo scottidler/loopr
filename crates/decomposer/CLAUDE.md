@@ -8,7 +8,7 @@ Goal into validated Plan into Spec/Phase/Work DAG. The middle-end of the pipelin
 - `fn decompose(plan: &Plan, ctx: &mut Context) -> Result<WorkDag>`: Plan to typed Work DAG
 - `DecomposeStrategy` trait and impls (e.g. `BriefDecompose`, `FullDecompose`), selected by config name
 - Dependency resolution and cycle detection on the produced DAG
-- The plan's items (`items.rs`): the goal is split into numbered items, and the model sees each number in its place in the plan.
+- The plan's items (`items.rs`): the goal is split into numbered items, and the model sees each number in its place in the plan. A lead-in, also a bullet such as "**Success criteria:**", is context of what is under it and no item.
 - Their owners (`owners.rs`): the model assigns every item to a Work, as `plan_requirements` or `plan_criteria`, or to `background` with a reason. `assign_items` rejects a reply that leaves one out. Whether an item went to the right Work is not checked. A goal with one item has nothing to assign, so its item gets no number and the check is skipped.
 - `decompose` returns a `Decomposition`: the Works, and the background with text, headings and reason. The caller saves both.
 - The copies (`copy.rs`): a Work's requirements go behind the model's text in `brief`, as the section "From the Plan", and its plan criteria behind the model's own. Each keeps its number, headings and context. `This Work's part` is shown only when several Works own the item: a sole owner builds all of it.

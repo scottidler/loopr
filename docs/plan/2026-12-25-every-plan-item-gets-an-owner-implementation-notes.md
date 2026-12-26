@@ -1119,3 +1119,192 @@ Yes, it can, with the default intervals of 5 and 15 seconds too.
   }
 ]
 ```
+
+## Phase 1: Split the plan into items, corrected after operator step 1
+
+### Design decisions
+
+- A label such as "**Success criteria:**" with bullets or numbered entries under it is context of what is under it, and no item: `crates/decomposer/src/items.rs:plan_items`. In the three paid runs no reply gave these two items an owner.
+- The saved plan has 114 items now, not 117. The labels in lines 136, 153 and 211 are gone, so the numbers after 56 change.
+- An empty bullet beside the label ends it. What comes behind stands under the empty bullet and would not have the label as context. The test with every short plan found this, with "- label:" as an eleventh kind of line.
+- The entries for lines 136 and 153 are gone from the list of expected owners, and the entry for lines 211 to 214 begins at 212: `crates/decomposer/judge/owners.rs`. Nothing else in the list changed.
+
+### Deviations
+
+- A bullet with a finished sentence before the colon stays an item: `items.rs:is_label`. The rule in the doc takes every bullet that ends in a colon. Line 125 of the saved plan is one: "Unit tests in `src/walker.rs`, each in a `tempfile` dir with its own `git init`, ... One guard per test, so each guard has its own failing test:". As a lead-in it would reach both agents only as "(context)", which is not a requirement, and the expected list gives it to the walker Work.
+
+### Tradeoffs
+
+- A bullet with one long sentence before the colon is a label too ("Tests in `x.rs`, through `run_implementer`:") vs a limit on its length: its text still reaches the agents as context of each item under it, and a length says nothing about the content.
+- An abbreviation such as "e.g." counts as the end of a sentence. The bullet is an item then, which is the safe side.
+
+### Open questions
+
+None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a heading with nothing under it is dropped",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "            if is_empty {",
+    "new": "            if is_empty && level > 6 {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_keep_a_heading_with_nothing_under_it"
+    ]
+  },
+  {
+    "break": "a lead-in is not recognised",
+    "file": "crates/decomposer/src/items.rs",
+    "old": ".ends_with(':')",
+    "new": ".ends_with(';')",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_take_a_lead_in_as_context_only",
+      "plan_items_of_the_whitespace_plan_keep_their_lead_in",
+      "plan_items_keep_a_table_whole"
+    ]
+  },
+  {
+    "break": "a paragraph leads to a bullet that stands beside it",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "lists.last().is_none_or(|l| l.holds(n.indent))",
+    "new": "lists.last().is_none_or(|l| l.holds(n.indent + 99))",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_keep_a_colon_paragraph_that_leads_to_nothing",
+      "plan_items_lose_no_line_of_any_short_plan"
+    ]
+  },
+  {
+    "break": "a fence is not recognised",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "length >= 3 && !is_inline",
+    "new": "length >= 9 && !is_inline",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_read_nothing_inside_a_fence",
+      "plan_items_run_an_open_fence_to_the_end",
+      "plan_items_keep_the_indentation_inside_an_indented_fence"
+    ]
+  },
+  {
+    "break": "a further line loses all of its indentation",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "if indent <= columns {",
+    "new": "if indent <= columns + 99 {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_keep_the_indentation_inside_an_indented_fence",
+      "plan_items_read_windows_line_ends_and_tabs"
+    ]
+  },
+  {
+    "break": "a wrapped line that begins with a number is an entry",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "        number != 1\n",
+    "new": "        number > 9999\n",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_keep_a_wrapped_line_with_its_item"
+    ]
+  },
+  {
+    "break": "a quote is not recognised",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "content.starts_with('>')",
+    "new": "content.starts_with('}')",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_keep_a_quote_whole",
+      "plan_items_of_the_whitespace_plan_have_their_place"
+    ]
+  },
+  {
+    "break": "an item does not cover its further lines",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "self.last_line = line_number;",
+    "new": "self.last_line = line_number.min(self.last_line);",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_lose_no_line_of_the_whitespace_plan",
+      "plan_items_lose_no_line_of_any_short_plan"
+    ]
+  },
+  {
+    "break": "items count from 0",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "number: items.len() + 1,",
+    "new": "number: items.len(),",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_take_a_one_sentence_goal_as_one_item",
+      "plan_items_of_the_whitespace_plan_have_their_place"
+    ]
+  },
+  {
+    "break": "a bullet nested by two columns is a sibling",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "NESTED_INDENT: usize = 2",
+    "new": "NESTED_INDENT: usize = 3",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_give_a_nested_bullet_its_parents"
+    ]
+  },
+  {
+    "break": "a horizontal rule is an item",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "rest.len() >= 2 &&",
+    "new": "rest.len() >= 9 &&",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_drop_only_lines_without_words"
+    ]
+  },
+  {
+    "break": "a label with bullets under it is an item",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "if kind == ItemKind::Entry && is_label(&block.text) {",
+    "new": "if kind == ItemKind::Heading && is_label(&block.text) {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_take_a_label_with_bullets_under_it_as_context_only",
+      "plan_items_of_the_whitespace_plan_have_their_place"
+    ]
+  },
+  {
+    "break": "a label is no item, whatever is under it",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "is_some_and(|b| b.in_list) {",
+    "new": "is_some() {",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_keep_a_label_with_no_bullet_under_it"
+    ]
+  },
+  {
+    "break": "a bullet of two sentences that ends in a colon is a label",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "ends_in_colon(words) && !words.split_whitespace().any(ends_a_sentence)",
+    "new": "ends_in_colon(words)",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_keep_a_bullet_that_says_more_than_a_label"
+    ]
+  },
+  {
+    "break": "an empty bullet beside a label does not end it",
+    "file": "crates/decomposer/src/items.rs",
+    "old": ".take_while(|b| lists.last().is_some_and(|l| l.holds(b.indent)));",
+    "new": ".filter(|_| !lists.is_empty());",
+    "run": "cargo test -p decomposer --lib plan_items",
+    "tests": [
+      "plan_items_lose_no_line_of_any_short_plan"
+    ]
+  }
+]
+```
