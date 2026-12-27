@@ -23,6 +23,8 @@ use include_dir::{Dir, DirEntry, include_dir};
 use serde::Serialize;
 use tracing::instrument;
 
+use crate::text::on_one_line;
+
 /// The baked prompt tree, embedded at compile time. Exposed so
 /// `loopr init` can walk it to seed `<target>/.loopr/prompts/` and
 /// integration tests can construct a baked-only loader without
@@ -117,6 +119,12 @@ pub enum PromptError {
         #[source]
         source: handlebars::RenderError,
     },
+    #[error("the values for {name} are no JSON: {source}")]
+    Values {
+        name: String,
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("io error reading {path}: {source}")]
     Io {
         path: PathBuf,
@@ -168,15 +176,25 @@ impl PromptLoader {
     /// name is the relative path under `prompts/` (e.g.
     /// `"agents/implementer/instructions.pmt"`). Lookup uses the highest-
     /// priority registration: target > user > baked.
+    ///
+    /// Every text in `ctx` comes out on one line, unless it is a
+    /// [`Block`](crate::Block).
     #[instrument(level = "debug", skip_all, fields(template = name, rendered_chars = tracing::field::Empty), err)]
     pub fn render<C: Serialize>(&self, name: &str, ctx: &C) -> Result<String, PromptError> {
         if !self.registry.has_template(name) {
             return Err(PromptError::NotFound { name: name.to_string() });
         }
-        let out = self.registry.render(name, ctx).map_err(|source| PromptError::Render {
+        let values = serde_json::to_value(ctx).map_err(|source| PromptError::Values {
             name: name.to_string(),
             source,
         })?;
+        let out = self
+            .registry
+            .render(name, &on_one_line(values))
+            .map_err(|source| PromptError::Render {
+                name: name.to_string(),
+                source,
+            })?;
         tracing::Span::current().record("rendered_chars", out.len());
         Ok(out)
     }

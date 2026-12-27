@@ -16,12 +16,14 @@ mod history;
 mod implementer;
 mod loader;
 mod reviewer;
+mod text;
 
 pub use director::changed_files;
 pub use history::trim_history;
 
 pub use implementer::InlineContextBuilder;
 pub use loader::{BAKED_PROMPTS, PromptError, PromptLoader, RetiredPrompt, baked_prompts, retired_prompts};
+pub use text::Block;
 
 use std::path::Path;
 
@@ -50,13 +52,13 @@ pub fn dynamic_fence(content: &str) -> String {
     out
 }
 
-/// `text` with its control characters escaped, so that a line break in a name
-/// cannot start a line of the prompt. Nothing else changes, because a model
-/// copies names.
+/// `text` with its control characters and every other line break escaped, so that
+/// a name cannot start a line of the prompt. Nothing else changes, because a
+/// model copies names.
 pub fn one_line(text: &str) -> String {
     let mut line = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_control() {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
             line.extend(c.escape_default());
         } else {
             line.push(c);
@@ -69,12 +71,16 @@ const INDENT: &str = "    ";
 
 /// `text` with every line indented, so that none can open a section of the prompt.
 pub fn indented(text: &str) -> String {
-    let lines = text.trim_end().replace("\r\n", "\n");
-    let lines: Vec<String> = lines
-        .split(['\n', '\r'])
-        .map(|line| format!("{INDENT}{line}"))
-        .collect();
+    let lines: Vec<String> = lines(text.trim_end()).map(|line| format!("{INDENT}{line}")).collect();
     lines.join("\n")
+}
+
+/// The lines of `text`, for every line ending there is, with their other control
+/// characters escaped. A mark in front of each keeps all of `text` behind it.
+pub fn lines(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split('\n')
+        .flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'))
+        .map(|line| line.split('\t').map(one_line).collect::<Vec<_>>().join("\t"))
 }
 
 fn longest_backtick_run(s: &str) -> usize {

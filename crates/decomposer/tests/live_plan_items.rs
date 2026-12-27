@@ -698,7 +698,7 @@ async fn the_model_sees_the_plan_and_the_files_of_the_run() {
     let decomposed = decompose_the_plan(scripted(&[expected_reply()])).await;
     let call = &decomposed.calls[0];
     assert!(
-        call.system.contains(&format!("\n{}\n", WORKSPACE.join("\n"))),
+        call.system.contains(&format!("\n    {}\n", WORKSPACE.join("\n    "))),
         "{}",
         call.system
     );

@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use domain::{Bundle, RecordedRuns, Work};
 
-use crate::DROPPED_PATHS_CAP;
+use crate::{Block, DROPPED_PATHS_CAP, one_line};
 
 #[derive(Serialize)]
 pub(crate) struct ReviewerBundleCtx<'a> {
@@ -25,25 +25,24 @@ pub(crate) struct ReviewerBundleCtx<'a> {
     pub(crate) force_proposed: bool,
     /// Each claim fenced: a claim is agent-written and must not be able to
     /// read as a harness-recorded line.
-    pub(crate) claims: Vec<String>,
+    pub(crate) claims: Vec<Block>,
 }
 
 #[derive(Serialize)]
 pub(crate) struct ReviewerUserCtx<'a> {
     pub(crate) work_title: &'a str,
     pub(crate) work_id: String,
-    /// `work.brief`, already fenced: it holds headings and code fences that
-    /// would otherwise read as prompt sections.
-    pub(crate) brief: Option<String>,
+    /// `work.brief`. It holds headings and code fences of its own.
+    pub(crate) brief: Option<Block>,
     /// `Criterion <id>: <text>`, with the id from `Criterion.id`.
-    pub(crate) acceptance_criteria: Vec<String>,
+    pub(crate) acceptance_criteria: Vec<Block>,
     /// Per-Work allowed-files scope (`work.files`). Rendered so the reviewer
     /// can enforce the "out-of-scope file modifications" criterion against
     /// the actual scope (Phase-5 finding 10). Empty = no restriction.
     pub(crate) allowed_files: &'a [String],
     pub(crate) bundle: ReviewerBundleCtx<'a>,
-    pub(crate) recorded_runs_section: String,
-    pub(crate) evidence_section: String,
+    pub(crate) recorded_runs_section: Block,
+    pub(crate) evidence_section: Block,
 }
 
 /// Build the typed render context for the Reviewer's user message.
@@ -84,11 +83,11 @@ pub(crate) fn build_reviewer_user_ctx<'a>(
     ReviewerUserCtx {
         work_title: work.title.as_str(),
         work_id: work.id.to_string(),
-        brief: work.brief.as_deref().map(crate::dynamic_fence),
+        brief: work.brief.as_deref().map(Block::fenced),
         acceptance_criteria: work
             .acceptance_criteria
             .iter()
-            .map(|c| format!("Criterion {}: {}", c.id, c.text))
+            .map(|c| Block::hanging(&format!("Criterion {}: {}", c.id, c.text)))
             .collect(),
         allowed_files: work.files.as_slice(),
         bundle: ReviewerBundleCtx {
@@ -98,10 +97,13 @@ pub(crate) fn build_reviewer_user_ctx<'a>(
             paths_display,
             loc_changed_display,
             force_proposed: bundle.force_proposed,
-            claims: bundle.claims.iter().map(|c| fenced_claim(c)).collect(),
+            claims: bundle.claims.iter().map(|c| Block::trusted(fenced_claim(c))).collect(),
         },
-        recorded_runs_section: build_recorded_runs_section(&bundle.recorded_runs, &bundle.dropped_paths),
-        evidence_section,
+        recorded_runs_section: Block::trusted(build_recorded_runs_section(
+            &bundle.recorded_runs,
+            &bundle.dropped_paths,
+        )),
+        evidence_section: Block::trusted(evidence_section),
     }
 }
 
@@ -205,7 +207,7 @@ fn build_evidence_section(
                 s.push_str("(no paths on noop bundle)\n");
             } else {
                 for (path, contents) in files {
-                    let _ = writeln!(s, "#### {path}");
+                    let _ = writeln!(s, "#### {}", one_line(path));
                     push_fenced(&mut s, contents);
                     s.push('\n');
                 }

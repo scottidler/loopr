@@ -24,7 +24,7 @@ use crate::history::{estimate_message_tokens, trim_history};
 use crate::loader::PromptLoader;
 use crate::reviewer::build_reviewer_user_ctx;
 use crate::{
-    AssembledContext, BreaksRequest, CARRIED_PATHS_CAP, ContextBuilder, ContextError, DirectorState, PriorWork,
+    AssembledContext, Block, BreaksRequest, CARRIED_PATHS_CAP, ContextBuilder, ContextError, DirectorState, PriorWork,
     PriorWorkSource, PriorWorkState, ResearchQuery, StateSummary,
 };
 
@@ -69,9 +69,9 @@ impl InlineContextBuilder {
 }
 
 #[derive(Serialize)]
-struct AcCtx<'a> {
+struct AcCtx {
     n: u32,
-    text: &'a str,
+    text: Block,
 }
 
 #[derive(Serialize)]
@@ -79,7 +79,7 @@ struct PriorWorkCtx<'a> {
     /// Reads after "The changes of".
     source: String,
     /// Empty when nothing was carried.
-    carried_paths: Vec<String>,
+    carried_paths: &'a [String],
     omitted_paths: usize,
     already_on_base: bool,
     not_carried_reason: Option<&'a str>,
@@ -102,12 +102,7 @@ impl<'a> From<&'a PriorWork> for PriorWorkCtx<'a> {
                     "an earlier attempt, which ended before it proposed anything,".to_string()
                 }
             },
-            // Escaped: a line break in a file name must not start a prompt line.
-            carried_paths: paths
-                .iter()
-                .take(CARRIED_PATHS_CAP)
-                .map(|p| p.escape_debug().to_string())
-                .collect(),
+            carried_paths: &paths[..paths.len().min(CARRIED_PATHS_CAP)],
             omitted_paths: paths.len().saturating_sub(CARRIED_PATHS_CAP),
             already_on_base: prior.state == PriorWorkState::AlreadyOnBase,
             not_carried_reason,
@@ -120,14 +115,14 @@ struct ImplementerUserCtx<'a> {
     work_id: String,
     work_title: &'a str,
     worktree_path: String,
-    /// `work.brief`, already fenced: it holds headings and code fences that
-    /// would otherwise read as prompt sections.
-    brief: Option<String>,
-    acceptance_criteria: Vec<AcCtx<'a>>,
-    rejected_bundle_reason: Option<&'a str>,
+    /// `work.brief`. It holds headings and code fences of its own.
+    brief: Option<Block>,
+    acceptance_criteria: Vec<AcCtx>,
+    /// It quotes reviews, command output and the last words of a model.
+    rejected_bundle_reason: Option<Block>,
     prior_work: Option<PriorWorkCtx<'a>>,
-    /// What the Director says for this attempt, indented.
-    guidance: Option<String>,
+    /// What the Director says for this attempt.
+    guidance: Option<Block>,
     /// Per-Work allowed-files scope (`work.files`). Rendered as an "Allowed
     /// Files" section so the agent can actually SEE the scope it is told to
     /// respect (Phase-5 finding 10: previously the scope existed on the
@@ -164,22 +159,22 @@ impl ContextBuilder for InlineContextBuilder {
             .iter()
             .map(|c| AcCtx {
                 n: c.id,
-                text: c.text.as_str(),
+                text: Block::hanging(&c.text),
             })
             .collect();
         let user_ctx = ImplementerUserCtx {
             work_id: work.id.to_string(),
             work_title: work.title.as_str(),
             worktree_path: worktree_path.display().to_string(),
-            brief: work.brief.as_deref().map(crate::dynamic_fence),
+            brief: work.brief.as_deref().map(Block::fenced),
             acceptance_criteria,
-            rejected_bundle_reason: state.rejected_bundle_reason.as_deref(),
+            rejected_bundle_reason: state.rejected_bundle_reason.as_deref().map(Block::indented),
             prior_work: state.prior_work.as_ref().map(PriorWorkCtx::from),
             guidance: work
                 .guidance
                 .as_ref()
                 .filter(|guidance| !guidance.text.is_empty())
-                .map(|guidance| crate::indented(&guidance.text)),
+                .map(|guidance| Block::indented(&guidance.text)),
             files: work.files.as_slice(),
         };
         let user_message = self.loader.render("agents/implementer/assignment.pmt", &user_ctx)?;
@@ -296,7 +291,7 @@ impl ContextBuilder for InlineContextBuilder {
 
 #[derive(Serialize)]
 struct ResearcherUserCtx<'a> {
-    question: &'a str,
+    question: Block,
     context_hints: &'a [String],
 }
 
@@ -328,7 +323,7 @@ impl InlineContextBuilder {
             .render("agents/researcher/system.pmt", &serde_json::json!({}))?;
 
         let user_ctx = ResearcherUserCtx {
-            question: &query.question,
+            question: Block::indented(&query.question),
             context_hints: &query.context_hints,
         };
         let query_message = self.loader.render("agents/researcher/user.pmt", &user_ctx)?;

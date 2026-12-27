@@ -2,37 +2,37 @@
 
 use serde::Serialize;
 
-use crate::{BreaksRequest, EarlierBreak, dynamic_fence, one_line};
+use crate::{Block, BreaksRequest, EarlierBreak, one_line};
 
 #[derive(Serialize)]
 pub(crate) struct TargetsCtx {
     /// The lists are fenced: names of files and tests are text of the target.
-    tests: Option<String>,
+    tests: Option<Block>,
     new_tests: bool,
-    unlisted: Option<String>,
+    unlisted: Option<Block>,
     sources: Vec<SourceCtx>,
     own_sources: Vec<SourceCtx>,
-    left_out: Option<String>,
+    left_out: Option<Block>,
     misfits: Vec<EarlierCtx>,
     lost: Vec<EarlierCtx>,
     green: Vec<EarlierCtx>,
     others_settled: bool,
-    rules: Option<String>,
+    rules: Option<Block>,
     /// Nothing else in the message asks for a break.
     only_rules: bool,
 }
 
 #[derive(Serialize)]
 struct EarlierCtx {
-    test: String,
-    behaviour: String,
-    detail: String,
+    test: Block,
+    behaviour: Block,
+    detail: Block,
 }
 
 #[derive(Serialize)]
 struct SourceCtx {
     path: String,
-    content: String,
+    content: Block,
 }
 
 impl From<&BreaksRequest<'_>> for TargetsCtx {
@@ -52,14 +52,14 @@ impl From<&BreaksRequest<'_>> for TargetsCtx {
             lost: earlier(request.lost),
             green: earlier(request.green),
             others_settled: request.others_settled,
-            rules: joined(request.rules),
+            rules: joined(request.rules).map(Block::trusted),
             only_rules: !(asks_for_breaks || request.others_settled),
         }
     }
 }
 
-fn lines(items: &[String]) -> Option<String> {
-    joined(items).map(|lines| dynamic_fence(&lines))
+fn lines(items: &[String]) -> Option<Block> {
+    joined(items).map(|lines| Block::fenced(&lines))
 }
 
 fn joined(items: &[String]) -> Option<String> {
@@ -69,17 +69,17 @@ fn joined(items: &[String]) -> Option<String> {
 
 fn earlier(breaks: &[EarlierBreak]) -> Vec<EarlierCtx> {
     let shown = breaks.iter().map(|brk| EarlierCtx {
-        test: dynamic_fence(&one_line(&brk.test)),
-        behaviour: dynamic_fence(&brk.behaviour),
-        detail: brk.detail.clone(),
+        test: Block::fenced(&one_line(&brk.test)),
+        behaviour: Block::fenced(&brk.behaviour),
+        detail: Block::trusted(brk.detail.as_str()),
     });
     shown.collect()
 }
 
 fn files(files: &[(String, String)]) -> Vec<SourceCtx> {
     let shown = files.iter().map(|(path, content)| SourceCtx {
-        path: one_line(path),
-        content: dynamic_fence(content),
+        path: path.clone(),
+        content: Block::fenced(content),
     });
     shown.collect()
 }

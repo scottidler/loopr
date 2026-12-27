@@ -297,7 +297,7 @@ async fn a_weak_test_goes_back_with_the_edit_and_the_fixed_one_is_accepted() {
     assert!(prompt.contains("two returns 2"), "{prompt}");
     let edit = "All checks pass with this edit:\n```\n--- a/src/two.rs\n+++ b/src/two.rs\n@@ -1,1 +1,1 @@\n\
                 -pub fn two() -> u8 { 2 }\n+pub fn two() -> u8 { 3 }\n```\n";
-    assert!(prompt.contains(edit), "{prompt}");
+    assert!(prompt.contains(&edit.replace('\n', "\n    ")), "{prompt}");
     assert_eq!(second.status, BundleStatus::Reviewed);
     let review = daemon.last_review().await;
     assert_eq!(

@@ -6,7 +6,7 @@ use tracing::{instrument, warn};
 
 use crate::history::{estimate_message_tokens, trim_history};
 use crate::implementer::{CHARS_PER_TOKEN, InlineContextBuilder};
-use crate::{AssembledContext, BundleLine, ContextError, DirectorState, WorkLine};
+use crate::{AssembledContext, Block, BundleLine, ContextError, DirectorState, WorkLine};
 
 mod blocked;
 
@@ -35,8 +35,8 @@ struct DirectorUserCtx<'a> {
     works: Vec<WorkLineCtx<'a>>,
     bundles: Vec<BundleLineCtx<'a>>,
     /// One section per Blocked Work.
-    blocked: Vec<String>,
-    operator_notes: &'a [String],
+    blocked: Vec<Block>,
+    operator_notes: Vec<Block>,
     /// Operator-tunable retry budget (`max_work_attempts`). Rendered into
     /// the user message so the prompt's retry guidance tracks config
     /// instead of a hardcoded "3" baked into the cache-stable system
@@ -95,9 +95,9 @@ impl InlineContextBuilder {
             blocked: state
                 .blocked
                 .iter()
-                .map(|work| blocked::section(work, state.max_failure_chars))
+                .map(|work| Block::trusted(blocked::section(work, state.max_failure_chars)))
                 .collect(),
-            operator_notes: &state.operator_notes,
+            operator_notes: state.operator_notes.iter().map(|note| Block::hanging(note)).collect(),
             max_work_attempts: state.max_work_attempts,
         };
         let state_message = self.loader.render("agents/director/state.pmt", &user_ctx)?;

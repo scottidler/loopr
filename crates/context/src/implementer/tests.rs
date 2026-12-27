@@ -505,7 +505,7 @@ fn overridden_user_prompt_without_the_new_fields_still_renders() {
     let out = InlineContextBuilder::with_loader(std::sync::Arc::new(loader))
         .build_for_implementer(&work, Path::new("/tmp/wt"), &state)
         .unwrap();
-    assert_eq!(out.first_user_text(), Some("OLD why it failed"));
+    assert_eq!(out.first_user_text(), Some("OLD     why it failed"));
 }
 
 /// Builds of `main` from before the guidance were installed, and their `loopr

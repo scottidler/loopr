@@ -11,7 +11,7 @@
 
 use serde::Serialize;
 
-use context::PromptLoader;
+use context::{Block, PromptLoader};
 
 use crate::error::DecomposerError;
 
@@ -28,14 +28,15 @@ use crate::error::DecomposerError;
 pub(crate) const RETRY_ERROR_MAX_BYTES: usize = 2048;
 
 #[derive(Serialize)]
-struct DecomposeSystemCtx<'a> {
-    tree: &'a str,
+struct DecomposeSystemCtx {
+    tree: Block,
 }
 
 #[derive(Serialize)]
-struct DecomposeUserCtx<'a> {
-    goal: &'a str,
-    prev_error: Option<String>,
+struct DecomposeUserCtx {
+    /// The operator's plan, with its sections.
+    goal: Block,
+    prev_error: Option<Block>,
     prev_reply: Option<String>,
 }
 
@@ -48,7 +49,9 @@ pub(crate) struct FailedAttempt {
 
 #[tracing::instrument(level = "debug", skip_all, fields(tree_chars = tree.len()))]
 pub(crate) fn assemble_system(loader: &PromptLoader, tree: &str) -> Result<String, DecomposerError> {
-    let ctx = DecomposeSystemCtx { tree };
+    let ctx = DecomposeSystemCtx {
+        tree: Block::indented(tree),
+    };
     let rendered = loader.render("decompose/work/rules.pmt", &ctx)?;
     tracing::debug!(
         tree_chars = tree.len(),
@@ -72,8 +75,8 @@ pub(crate) fn assemble_user(
 ) -> Result<String, DecomposerError> {
     let retry = failed.is_some();
     let ctx = DecomposeUserCtx {
-        goal,
-        prev_error: failed.map(|f| truncate_retry_error(&f.error)),
+        goal: Block::trusted(goal),
+        prev_error: failed.map(|f| Block::indented(&truncate_retry_error(&f.error))),
         prev_reply: failed.and_then(|f| f.reply.as_ref()).map(ToString::to_string),
     };
     let rendered = loader.render("decompose/work/plan.pmt", &ctx)?;

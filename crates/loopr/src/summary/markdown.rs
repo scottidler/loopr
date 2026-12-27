@@ -31,13 +31,8 @@ pub(super) fn code(text: &str) -> String {
     format!("{marks}{pad}{line}{pad}{marks}")
 }
 
-/// Every line ending that Markdown knows is one here, so that no line of
-/// `text` comes without the mark in front of it.
 fn lines(text: &str) -> impl Iterator<Item = String> + '_ {
-    let text = text.strip_suffix('\n').unwrap_or(text);
-    text.split('\n')
-        .flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'))
-        .map(|line| line.split('\t').map(one_line).collect::<Vec<_>>().join("\t"))
+    context::lines(text.strip_suffix('\n').unwrap_or(text))
 }
 
 /// A text of several lines, fenced and with its control characters escaped.

@@ -302,7 +302,7 @@ async fn unfinished_attempt_hands_its_edits_to_the_next_one() {
     assert_eq!(second.git_status, NEW_A, "there, and not committed");
     assert_eq!(second.commits, "");
     assert_eq!(second.a.as_deref(), Some("one\n"));
-    assert!(why(&second).starts_with("The last attempt ended before it proposed a Bundle:\n    "));
+    assert!(why(&second).starts_with("    The last attempt ended before it proposed a Bundle:\n        "));
     assert!(why(&second).contains("the line went dead"), "{}", second.prompt);
     let told = "The changes of the last attempt, which ended before it proposed anything, are in this worktree, \
                 not committed yet:\n- src/a.txt\n";
@@ -476,7 +476,7 @@ async fn unfinished_attempt_tells_what_it_could_not_hand_over() {
 
     let third = rig.attempt(vec![Err("again")], None).await;
     assert_eq!((third.git_status.as_str(), third.a.as_deref()), (NEW_A, Some("one\n")));
-    let lost = "could not be kept, so they are not in this worktree:\n    src/a.txt is 250 bytes (max 100)";
+    let lost = "could not be kept, so they are not in this worktree:\n        src/a.txt is 250 bytes (max 100)";
     assert!(why(&third).contains(lost), "{}", why(&third));
 }
 

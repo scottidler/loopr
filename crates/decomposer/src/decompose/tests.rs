@@ -688,7 +688,7 @@ async fn plan_items_left_out_are_repaired_from_the_last_reply() {
     llm.queue_tool(ok(tool_call(reply.clone())));
     // Taken only by a prompt that has the reply, and the error behind it.
     let needle = format!(
-        "{reply}\n```\n\nIt was rejected:\n\nthe reply does not assign the numbered items of the Plan correctly.\n\
+        "{reply}\n```\n\nIt was rejected:\n\n    the reply does not assign the numbered items of the Plan correctly.\n    \
          Items with neither a Work nor a `background` entry: 5."
     );
     llm.queue_tool_keyed(&needle, ok(tool_call(walker_reply())));
@@ -703,7 +703,7 @@ async fn plan_items_are_asked_for_again_after_an_api_error() {
     llm.queue_tool(retryable_err("connection reset"));
     llm.queue_tool_keyed("Your last reply", retryable_err("there was no last reply"));
     llm.queue_tool_keyed(
-        "## Previous Attempt Failed\n\nLLM call failed: ",
+        "## Previous Attempt Failed\n\n    LLM call failed: ",
         ok(tool_call(walker_reply())),
     );
     let works = run_plan(PLAN, &llm).await.expect("ok after retry");
@@ -754,7 +754,7 @@ async fn plan_items_missing_by_the_hundred_are_all_named_in_the_retry() {
     llm.queue_tool(ok(tool_call(reply)));
     // The list, and the quotes of the first ones behind it.
     let needle = format!(
-        "entry: {}.\n[2] demand number 2\n[4] demand number 4\n",
+        "entry: {}.\n    [2] demand number 2\n    [4] demand number 4\n",
         missing.join(", ")
     );
     llm.queue_tool_keyed(&needle, ok(tool_call(repaired)));
