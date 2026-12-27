@@ -35,8 +35,12 @@ pub struct Made {
 /// only reported.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Score {
-    pub not_allowed: Vec<String>,
+    pub without_work: Vec<String>,
     pub shared_goals: Vec<String>,
+    /// The expected files that a phase may not change. It can ask the Director for them.
+    pub not_allowed: Vec<String>,
+    /// How many of them each phase lacks, in the order of the doc. No phase with none.
+    pub missing_files: Vec<(&'static str, usize)>,
     /// A file that the doc names only to be read or kept.
     pub should_stay: Vec<String>,
     /// Goals that one phase meets.
@@ -87,7 +91,7 @@ pub fn open_points(doc: &str, made: &Made) -> OpenPoints {
 
 impl Score {
     pub fn failures(&self) -> Vec<String> {
-        [&self.not_allowed[..], &self.shared_goals].concat()
+        [&self.without_work[..], &self.shared_goals].concat()
     }
 }
 
@@ -134,7 +138,7 @@ pub fn score(case: &Case, made: &Made) -> Score {
     for phase in case.phases {
         match work_of(&made.works, phase.name) {
             Some(work) => score_files(phase, &work.files, &known, &mut score),
-            None => score.not_allowed.push(format!("{}: it has no Work", phase.name)),
+            None => score.without_work.push(format!("{}: it has no Work", phase.name)),
         }
     }
     let items = plan_items(case.doc);
@@ -184,6 +188,7 @@ pub fn score(case: &Case, made: &Made) -> Score {
 
 fn score_files(phase: &Phase, files: &[String], known: &BTreeSet<&str>, score: &mut Score) {
     let name = phase.name;
+    let before = score.not_allowed.len();
     let missing = phase.change.iter().filter(|(path, _)| !scope_allows(files, path));
     score
         .not_allowed
@@ -192,6 +197,8 @@ fn score_files(phase: &Phase, files: &[String], known: &BTreeSet<&str>, score: &
     score
         .not_allowed
         .extend(missing.map(|one| format!("{name}: one of {} ({})", one.files.join(", "), one.why)));
+    let count = score.not_allowed.len() - before;
+    score.missing_files.extend((count > 0).then_some((name, count)));
     let allowed = phase.keep.iter().filter(|(path, _)| scope_allows(files, path));
     score
         .should_stay

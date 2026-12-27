@@ -136,6 +136,12 @@ pub async fn decompose<L: LlmClient>(
         };
         span.record("outcome", outcome);
         if attempt >= MAX_DECOMPOSE_ATTEMPTS {
+            if let Some(decomposition) = earlier.good_enough.take() {
+                warn!(outcome, error = %error, "decompose: no better reply came; taking the one that only left a question");
+                span.record("outcome", "ok");
+                span.record("child_count", decomposition.works.len());
+                return Ok(decomposition);
+            }
             warn!(outcome, error = %error, "decompose: failed after the last retry; bailing");
             return Err(error);
         }
@@ -158,6 +164,9 @@ const MAX_DECOMPOSE_ATTEMPTS: u32 = 3;
 struct Earlier {
     asked: Asked,
     answers: Answers,
+    /// The last one with no fault, only with a question that was worth another reply. It is
+    /// taken when no later one can be: a question never costs the Plan.
+    good_enough: Option<Decomposition>,
 }
 
 /// What the model is asked, and what its reply has to be.
@@ -389,6 +398,8 @@ fn fill_phases(
     let mut reply = read_doc_reply(input)
         .map_err(|e| ValidationFailure::boxed(DecomposerError::MalformedChildren(e), "malformed_children"))?;
     earlier.answers.complete(&mut reply, frame);
+    frame.follow_reasons(&mut reply);
+    let said = frame.said(&reply);
     earlier.answers.learn_paths(&reply, frame);
     let merged = frame.merge(reply, &earlier.asked);
     let mut faults = merged.faults;
@@ -400,26 +411,33 @@ fn fill_phases(
         open: frame.open(),
         asked: final_audit.then_some(&earlier.asked.items),
     };
-    let owners = match assign_open_items(frame.items(), &merged.response, &of_doc) {
-        Ok(owners) => {
-            earlier.answers.learn_items(&owners, &BTreeSet::new(), frame);
-            owners
-        }
+    let (owners, faulty) = match assign_open_items(frame.items(), &merged.response, &of_doc) {
+        Ok(owners) => (owners, BTreeSet::new()),
         Err(refused) => {
-            earlier.answers.learn_items(&refused.owners, &refused.faulty, frame);
             faults.push(refused.why);
             asks.items = refused.asks_about;
-            Owners::default()
+            (refused.owners, refused.faulty)
         }
     };
+    earlier.answers.learn_items(&owners, &faulty, frame);
+    let ask = |text: &str, asked: &Asked| {
+        let skip = |number: usize| faulty.contains(&number) || asked.shared.contains(&number);
+        let most_bytes = DOC_RETRY_ERROR_MAX_BYTES.saturating_sub(text.len() + 1);
+        frame.ask_for_other_phases(&owners, &merged.response.children, &said, skip, most_bytes)
+    };
     if !faults.is_empty() {
-        let text = format!("the reply does not fill the phases of the doc.\n{}", faults.join("\n"));
+        let mut text = format!("the reply does not fill the phases of the doc.\n{}", faults.join("\n"));
         // The end of a longer error is cut off, and so is what it asks there.
         if text.len() <= DOC_RETRY_ERROR_MAX_BYTES {
+            if let Some(question) = ask(&text, &earlier.asked) {
+                text = format!("{text}\n{}", question.text);
+                asks.shared = question.items;
+            }
             earlier.asked.add(asks);
         }
         return Err(ValidationFailure::boxed(DecomposerError::Phases(text), "phases"));
     }
+    let question = ask(ONLY_A_QUESTION, &earlier.asked);
     let mut decomposition = build_works(plan, frame.items(), &merged.response, || Ok(owners))?;
     let paths = merged.sorted.into_iter().zip(merged.unsorted);
     for (work, (sorted, unsorted)) in decomposition.works.iter_mut().zip(paths) {
@@ -432,8 +450,16 @@ fn fill_phases(
         let section = section_of(&frame.items()[item.number - 1], frame.items());
         item.checked_by_no_work = frame.open().contains(&item.number) && section.is_some();
     }
-    Ok(decomposition)
+    let Some(question) = question else {
+        return Ok(decomposition);
+    };
+    earlier.asked.shared.extend(question.items);
+    earlier.good_enough = Some(decomposition);
+    let text = format!("{ONLY_A_QUESTION}\n{}", question.text);
+    Err(ValidationFailure::boxed(DecomposerError::Phases(text), "question"))
 }
+
+const ONLY_A_QUESTION: &str = "the reply fills the phases of the doc. One question is left.";
 
 /// Works from a reply whose children are fine one by one: with their ids, resolved
 /// dependencies, and the items of their owners. `assign` says who owns what.

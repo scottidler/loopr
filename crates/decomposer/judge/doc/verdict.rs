@@ -1,6 +1,7 @@
-//! Operator step 7 of `docs/plan/2026-12-26-plan-to-trusted-branch.md`: "every expected
-//! file is allowed in its Work, and every shared goal has the expected Works", in three
-//! tries of each of three docs.
+//! Operator step 7 of `docs/plan/2026-12-26-plan-to-trusted-branch.md`: "every split is
+//! accepted, and every shared goal has the expected Works", in three tries of each of three
+//! docs. A phase without a Work fails too. A file that a phase may not change is counted and
+//! shown per phase, and fails nothing: since Phase 26 the phase can ask for it.
 
 use super::known::Case;
 use super::score;

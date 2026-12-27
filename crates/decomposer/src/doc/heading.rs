@@ -100,7 +100,7 @@ fn after_word<'a>(text: &'a str, words: &[&str]) -> Option<&'a str> {
 }
 
 /// "3", "0b", "5.1", "9c-image", "A", "B2" or "IV" at the start of `text`.
-pub(super) fn split_id(text: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_id(text: &str) -> Option<(&str, &str)> {
     let goes_on = |rest: &str| {
         let mut chars = rest.chars();
         match chars.next() {

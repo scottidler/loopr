@@ -14,6 +14,7 @@ use crate::error::DecomposerError;
 use crate::{binding_sentences, numbered_plan, plan_items};
 
 mod asked;
+mod sharing;
 
 const REPO: &str = "acme/shop";
 const CART: &str = "Phase 1: Add the cart";

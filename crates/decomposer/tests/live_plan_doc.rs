@@ -46,6 +46,8 @@ use paid::{Budget, Limits};
 mod doc;
 #[path = "live_plan_doc/offline.rs"]
 mod offline;
+#[path = "live_plan_doc/replay.rs"]
+mod replay;
 // What the paid tests of all crates have for their money.
 #[allow(dead_code)]
 #[path = "../../agents/judge/paid.rs"]

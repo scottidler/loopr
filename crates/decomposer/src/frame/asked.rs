@@ -9,11 +9,14 @@ pub(crate) struct Asked {
     pub items: BTreeSet<usize>,
     /// Paths without a use, each with the place of its phase in the doc.
     pub paths: BTreeSet<(usize, String)>,
+    /// Goals and non-goals that can lack one of their phases, by their number.
+    pub shared: BTreeSet<usize>,
 }
 
 impl Asked {
     pub fn add(&mut self, more: Self) {
         self.items.extend(more.items);
         self.paths.extend(more.paths);
+        self.shared.extend(more.shared);
     }
 }

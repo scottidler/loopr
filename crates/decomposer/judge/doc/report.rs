@@ -78,6 +78,7 @@ pub fn report(case: &Case, tried: &Try, longest_reply: u32) -> String {
     };
     if let Ended::Made(made) = &tried.ended {
         let score = score(case, made);
+        list("phases without a Work", &score.without_work);
         list("expected files that are not allowed", &score.not_allowed);
         list("shared goals with the wrong Works", &score.shared_goals);
         list("allowed, and should stay as they are", &score.should_stay);
@@ -114,6 +115,18 @@ pub fn report(case: &Case, tried: &Try, longest_reply: u32) -> String {
     lines.join("\n")
 }
 
+/// " (Phase 1: 2, Phase 4: 1)", or nothing.
+fn per_phase(counts: &[(&str, usize)]) -> String {
+    let counts: Vec<String> = counts
+        .iter()
+        .map(|(phase, count)| format!("{phase}: {count}"))
+        .collect();
+    match counts.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", counts.join(", ")),
+    }
+}
+
 /// One line per try, and the result.
 pub fn summary(cases: &[Case], tries: &[Try], longest_reply: u32) -> (String, Outcome) {
     let mut lines = Vec::new();
@@ -124,10 +137,12 @@ pub fn summary(cases: &[Case], tries: &[Try], longest_reply: u32) -> (String, Ou
                 Ended::Made(made) => {
                     let score = score(case, made);
                     format!(
-                        "{} files not allowed, {} shared goals wrong, {} files that should stay, {} other goals \
+                        "{} files not allowed{}, {} phases without a Work, {} shared goals wrong, {} files that should stay, {} other goals \
                          wrong, {} goals, non-goals and decisions that no Work owns, {} criteria that no Work \
                          checks, {} paths not sorted",
                         score.not_allowed.len(),
+                        per_phase(&score.missing_files),
+                        score.without_work.len(),
                         score.shared_goals.len(),
                         score.should_stay.len(),
                         score.other_goals.len(),

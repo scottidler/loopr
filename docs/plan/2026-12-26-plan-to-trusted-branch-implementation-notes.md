@@ -12494,3 +12494,93 @@ All nine are accepted at the second call. The answers of earlier replies change 
   {"break": "a shutdown does not wait for the attempt", "file": "crates/loopr/src/daemon.rs", "old": "IMPLEMENTER_DRAIN_TIMEOUT_SECS: u64 = 30;", "new": "IMPLEMENTER_DRAIN_TIMEOUT_SECS: u64 = 0;", "run": "cargo test -p loopr --test file_requests", "tests": ["a_shutdown_waits_for_the_answer"]}
 ]
 ```
+
+## Phase 27: Every shared goal at every phase
+
+### Design decisions
+
+- **Code moves a goal whose reason names a phase, without a question** (`decomposer/src/frame/sharing.rs:follow_reasons`). The plan says that the goal "goes to that phase". The model has said who builds it, so there is nothing to ask. In the `lokr` split, the question did not help either: the model gave the same reasons again.
+- **Non-goals and decisions are moved too.** The plan only says "a goal". The implementer of a phase never sees an item that the phase does not own, so a decision "implemented in Phase 4" has to be at Phase 4. The final audit looks at all three all the same.
+- **How a reason names a phase** (`frame/named.rs:phases_named`). It is read in parts, up to a comma, a semicolon or a full stop. In a part, "by", "in", "of" or a similar word stands before the phase, or a verb such as "builds" or "keeps" behind it. In doubt it names nobody, and the goal is asked about as before:
+
+  | Reason | Read as |
+  |---|---|
+  | "not built by Phase 2", "excluded from Phase 2", "Phase 2 or 3" | nobody |
+  | "done before Phase 1 starts", "a person does it after Phase 4" | nobody |
+  | "built by Phases 2-4", "Phase 0 (clears it) and Phase 5" | all of them |
+  | a number that the doc does not have, or has twice, or "Phase 2 of" another doc | nobody, also when the reason names another phase |
+  | "Phase 1 and 3 tests", "respectively" | nobody, because it can mean two things |
+  | several goals and several phases in one reason | nobody, because it does not say which goes where |
+
+- **With several phases, code writes the parts:** "what the tasks and success criteria of "Phase 7: ..." do for it". That is true, and a Reviewer can check it. A single owner has no part, and has to meet the whole goal.
+- **The signs that a goal lacks a phase** (`frame/sharing.rs:ask_for_other_phases`). The product does not know who should own a goal, so it needs a sign for its question:
+  1. The goal, the part of an owner or a reason names another phase.
+  2. Another phase has the label of the goal, in its text or in what the reply says about it: "(B4)" for "Fix B1-B6".
+  3. When no phase has its label: another phase changes a file that an owner changes. Two phases that change one file can finish or break the same goal.
+- **Goals and non-goals are asked about, decisions are not.** One phase builds what a decision is about, and with a file in common every decision would be in the question.
+- **The question never costs a Plan.** A reply with nothing else wrong is kept (`Earlier.good_enough`). It is taken when no later reply can be, also when the calls after it break off. So this question needs no exception for the last of the three calls.
+- **It stands behind the faults of the same reply,** so it costs a call of its own only when there is no fault.
+- **The judge** counts the missing files per phase in the line of each try: "3 files not allowed (Phase 3: 2, Phase 6: 1)". A phase without a Work has a list of its own (`Score.without_work`).
+- **The replies of both runs** are in `decomposer/tests/fixtures/replies.json`, the last one of each split. It has what they say about goals, non-goals and decisions, the files to change, and the labels of the briefs. `tests/live_plan_doc/replay.rs` fills in the rest. All docs are from public repositories, `lokr` at `d26a8e5` too.
+
+### Deviations
+
+- **A question that is not answered is not recorded for the user,** only in the log. The rule for a goal in the background shows it in `loopr show`. Here the goal has an owner, and the sign can be wrong, so a list of them would say little.
+- **"With the phase named" does not hold for two phases of one split** ("first run, riki try 2"). The goals 21 and 22 were only at Phase 12. The question names nine of the eleven phases that lacked a goal there. Nothing in the doc or in that reply connects Phase 4 with goal 21 or Phase 3 with goal 22. Both goals are asked about.
+- **The prompt changed** (`decompose/doc/rules.pmt`, in place, because it is newer than v0.7.24): a goal that a phase builds is no background, and several phases can own one.
+- **Tests that pinned the old behavior** are changed by name:
+  - `an_expected_file_that_may_only_be_read_fails` is `..._is_counted_and_fails_nothing`.
+  - `a_phase_that_can_write_no_test_fails` is `..._is_counted`.
+  - `nine_good_tries_pass_and_need_nine_calls` is `nine_good_tries_pass_with_one_question_each`. It takes 18 calls now.
+
+### Tradeoffs
+
+- A sign that is often wrong vs only certain ones: a file in common was the only sign for the goals that were missing in `claude` and `second-brain`. In a doc whose phases all change one file, the question names most phases. The wording says that leaving it as it is will be accepted.
+- One question for each goal vs one for each split: a goal that comes to its owner only in the second reply is asked about there. All of it stays within three calls.
+
+### Both runs under the new rule
+
+| Run | Pass | Why the others fail |
+|---|---|---|
+| First | 0 of 9 | the product of that day refused all nine |
+| Second | 3 of 9: `riki` 1 and 2, `second-brain` 2 | a shared goal is missing in five, and `riki` 3 was refused |
+
+The replay shows what the product does with the replies today, not what the model answers to the question. That is for the third run.
+
+### Open questions
+
+- **Whether the model gives a goal to too many phases when it is asked.** A phase that has nothing to do with a shared goal fails a split as well. No call of this phase was paid.
+- **The $5 of the third run can be too little.** The second run took 22 calls for $3.67. Now up to 27 calls are possible, at about the same price each.
+
+### Tests proven to fail
+
+```bite
+[
+  {"break": "a word before a phase says nothing", "file": "crates/decomposer/src/frame/named.rs", "old": "last_word = word;", "new": "let _ = word;", "run": "cargo test -p decomposer --lib frame::named", "tests": ["a_reason_names_the_phase_that_does_the_work"]},
+  {"break": "only the last part of a sentence counts", "file": "crates/decomposer/src/frame/named.rs", "old": "named.extend(found.named);", "new": "named = found.named;", "run": "cargo test -p decomposer --lib frame::named", "tests": ["a_reason_can_name_several_phases"]},
+  {"break": "a negation is not read", "file": "crates/decomposer/src/frame/named.rs", "old": "    \"not\",\n", "new": "", "run": "cargo test -p decomposer --lib frame::named", "tests": ["a_phase_that_is_named_to_exclude_it_is_not_meant"]},
+  {"break": "before is not read", "file": "crates/decomposer/src/frame/named.rs", "old": "    \"before\",\n", "new": "", "run": "cargo test -p decomposer --lib frame::named", "tests": ["a_phase_that_only_comes_before_or_after_is_not_meant"]},
+  {"break": "any number behind the word is a phase", "file": "crates/decomposer/src/frame/named.rs", "old": "text.strip_prefix(char::is_whitespace)?.trim_start()", "new": "text.trim_start_matches(|c: char| !c.is_alphanumeric())", "run": "cargo test -p decomposer --lib frame::named", "tests": ["a_number_that_is_no_phase_names_none"]},
+  {"break": "a phase that the doc does not have is passed over", "file": "crates/decomposer/src/frame/named.rs", "old": "self.is_unknown |= place.is_none();", "new": "", "run": "cargo test -p decomposer --lib frame::named", "tests": ["a_phase_that_the_doc_does_not_have_makes_the_reason_unreadable"]},
+  {"break": "a count behind a phase is a phase", "file": "crates/decomposer/src/frame/named.rs", "old": "list.is_unclear |= is_a_word && !is_plural && named.is_none();", "new": "let _ = is_a_word;", "run": "cargo test -p decomposer --lib frame::named", "tests": ["a_reason_that_can_be_read_in_two_ways_names_none"]},
+  {"break": "two labels are always a range", "file": "crates/decomposer/src/frame/named.rs", "old": "is_range && *known == letters", "new": "(is_range || true) && *known == letters", "run": "cargo test -p decomposer --lib frame::named", "tests": ["labels_are_read_with_their_ranges"]},
+  {"break": "a goal stays in the background", "file": "crates/decomposer/src/decompose.rs", "old": "    frame.follow_reasons(&mut reply);\n", "new": "", "run": "cargo test -p decomposer --lib sharing::", "tests": ["a_goal_in_the_background_goes_to_the_phases_that_its_reason_names", "several_goals_with_several_phases_are_not_dealt_out_by_code", "without_the_final_audit_a_goal_still_goes_to_its_phase", "a_retry_that_drops_a_moved_goal_keeps_it_at_its_phase"]},
+  {"break": "either of two phases is both", "file": "crates/decomposer/src/frame/named.rs", "old": "    \"or\",\n", "new": "", "run": "cargo test -p decomposer --lib sharing::", "tests": ["a_reason_that_names_no_phase_for_sure_moves_nothing"]},
+  {"break": "several goals go to all phases of a reason", "file": "crates/decomposer/src/frame/sharing.rs", "old": "(phases.len() > 1 && free.len() > 1)", "new": "false", "run": "cargo test -p decomposer --lib sharing::", "tests": ["several_goals_with_several_phases_are_not_dealt_out_by_code"]},
+  {"break": "a goal with an owner is moved too", "file": "crates/decomposer/src/frame/sharing.rs", "old": "is_rule(number) && !owned.contains(number)", "new": "is_rule(number)", "run": "cargo test -p decomposer --lib sharing::", "tests": ["only_a_goal_without_an_owner_is_moved"]},
+  {"break": "an owner is asked about itself", "file": "crates/decomposer/src/frame/sharing.rs", "old": "linked.difference(&known).copied().collect();", "new": "linked.clone();", "run": "cargo test -p decomposer --lib sharing::", "tests": ["a_good_reply_is_taken_at_once"]},
+  {"break": "a file in common is no sign", "file": "crates/decomposer/src/frame/sharing.rs", "old": "linked.extend((0..children.len()).filter(shares));", "new": "let _ = shares;", "run": "cargo test -p decomposer --lib sharing::", "tests": ["a_goal_that_lacks_a_phase_is_asked_for_with_the_phase_named", "the_question_stands_behind_the_faults_of_the_same_reply", "an_answer_that_drops_another_goal_keeps_its_old_owner"]},
+  {"break": "the question comes again", "file": "crates/decomposer/src/decompose.rs", "old": "    earlier.asked.shared.extend(question.items);\n", "new": "", "run": "cargo test -p decomposer --lib sharing::", "tests": ["a_model_that_insists_is_not_asked_again"]},
+  {"break": "a label is no sign", "file": "crates/decomposer/src/frame/sharing.rs", "old": "!known_labels[*at].is_disjoint(&own)", "new": "known_labels[*at].len() + own.len() > 1000", "run": "cargo test -p decomposer --lib sharing::", "tests": ["a_phase_that_names_the_label_of_a_goal_is_named"]},
+  {"break": "what the reply says is no sign", "file": "crates/decomposer/src/frame/sharing.rs", "old": "            linked.extend(said.phases.get(&number).into_iter().flatten());\n", "new": "", "run": "cargo test -p decomposer --lib sharing::", "tests": ["a_phase_that_the_reply_names_beside_the_owner_is_asked_for"]},
+  {"break": "a question costs the Plan", "file": "crates/decomposer/src/decompose.rs", "old": "earlier.good_enough = Some(decomposition);", "new": "let _ = decomposition;", "run": "cargo test -p decomposer --lib sharing::", "tests": ["when_no_later_reply_can_be_taken_the_one_with_the_question_is"]},
+  {"break": "a question of any length is asked", "file": "crates/decomposer/src/frame/sharing.rs", "old": "question.text.len() + line.len() <= most_bytes", "new": "question.text.len() + line.len() <= most_bytes * 100", "run": "cargo test -p decomposer --lib sharing::", "tests": ["a_question_that_does_not_fit_is_left_out_and_asked_later"]},
+  {"break": "the prompt does not say that a goal can have several phases", "file": "crates/context/prompts/decompose/doc/rules.pmt", "old": "- When several phases change something for a goal,", "new": "- When one phase changes something for a goal,", "run": "cargo test -p decomposer --lib sharing::", "tests": ["the_prompt_says_which_phases_own_a_goal"]},
+  {"break": "the goals of a real reply stay in the background", "file": "crates/decomposer/src/decompose.rs", "old": "    frame.follow_reasons(&mut reply);\n", "new": "", "run": "cargo test -p decomposer --test live_plan_doc replay::", "tests": ["the_goals_of_the_lokr_doc_go_to_the_phases_that_their_reasons_name"]},
+  {"break": "no question is asked", "file": "crates/decomposer/src/decompose.rs", "old": "let question = ask(ONLY_A_QUESTION, &earlier.asked);", "new": "let question = ask(ONLY_A_QUESTION, &earlier.asked).filter(|_| false);", "run": "cargo test -p decomposer --test live_plan_doc ", "tests": ["each_shared_goal_that_was_missing_is_asked_for", "nine_good_tries_pass_with_one_question_each"]},
+  {"break": "a missing file fails", "file": "crates/decomposer/judge/doc.rs", "old": "[&self.without_work[..], &self.shared_goals].concat()", "new": "[&self.without_work[..], &self.shared_goals, &self.not_allowed].concat()", "run": "cargo test -p decomposer --test live_plan_doc offline::", "tests": ["an_expected_file_that_may_only_be_read_is_counted_and_fails_nothing"]},
+  {"break": "a phase without a Work passes", "file": "crates/decomposer/judge/doc.rs", "old": "[&self.without_work[..], &self.shared_goals].concat()", "new": "self.shared_goals.clone()", "run": "cargo test -p decomposer --test live_plan_doc offline::", "tests": ["a_phase_without_a_work_fails_whatever_the_goals_say"]},
+  {"break": "a missing shared goal passes", "file": "crates/decomposer/judge/doc.rs", "old": "[&self.without_work[..], &self.shared_goals].concat()", "new": "self.without_work.clone()", "run": "cargo test -p decomposer --test live_plan_doc offline::", "tests": ["a_shared_goal_without_one_of_its_phases_fails", "the_saved_tries_are_judged_again_without_a_call"]},
+  {"break": "one of several files is never missing", "file": "crates/decomposer/judge/doc.rs", "old": ".filter(|one| !allows_one_of(files, one, known));", "new": ".filter(|one| false && !allows_one_of(files, one, known));", "run": "cargo test -p decomposer --test live_plan_doc offline::", "tests": ["a_phase_that_can_write_no_test_is_counted"]}
+]
+```

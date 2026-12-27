@@ -7,8 +7,10 @@
 
 mod answers;
 mod asked;
+mod named;
 mod paths;
 mod reply;
+mod sharing;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

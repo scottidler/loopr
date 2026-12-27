@@ -25,6 +25,7 @@ use domain::{SourceDoc, SourcePhase};
 use heading::{Mark, holds_no_phases, is_not_chosen, mark_of, names_several_phases, names_the_steps};
 use step::{Draft, Milestone, is_marked_for_a_person, model_is_a_person, place_of};
 
+pub(crate) use heading::split_id;
 pub use refusal::{Refusal, Refused};
 
 /// A planning doc that can be built phase by phase.
@@ -96,6 +97,13 @@ impl PlanDoc {
 }
 
 impl DocPhase {
+    /// The "3" of "Phase 3: Read the doc", as written.
+    pub(crate) fn id(&self) -> Option<&str> {
+        let text = self.heading.trim_start_matches(|c: char| !c.is_alphabetic());
+        let (_, rest) = text.split_once(char::is_whitespace)?;
+        split_id(rest.trim_start_matches(['*', '`', ' '])).map(|(id, _)| id)
+    }
+
     pub(crate) fn holds(&self, number: usize) -> bool {
         [&self.tasks, &self.criteria, &self.notes]
             .iter()

@@ -90,7 +90,7 @@ impl LlmClient for Scripted {
 }
 
 /// The phases with the paths that the prompt lists for them.
-fn asked_phases(user: &str) -> Vec<(String, Vec<String>)> {
+pub fn asked_phases(user: &str) -> Vec<(String, Vec<String>)> {
     let list = user.split("## Phases to fill").nth(1).unwrap();
     let list = list.split("Numbered items for you to assign:").next().unwrap();
     let mut phases: Vec<(String, Vec<String>)> = Vec::new();
@@ -105,7 +105,7 @@ fn asked_phases(user: &str) -> Vec<(String, Vec<String>)> {
     phases
 }
 
-fn asked_items(user: &str) -> Vec<usize> {
+pub fn asked_items(user: &str) -> Vec<usize> {
     let list = user.split("Numbered items for you to assign:").nth(1).unwrap();
     let ranges = list.lines().next().unwrap().split(',').map(str::trim);
     let ranges = ranges.map(|range| range.split_once('-').unwrap_or((range, range)));
@@ -260,8 +260,10 @@ fn the_expected_files_fit_the_docs() {
     assert_eq!(item_at(&items, 49).unwrap().kind, ItemKind::Entry);
 }
 
+/// The phases of each doc change some files together, so each try is asked once whether a
+/// goal lacks a phase. The same reply again is the answer.
 #[tokio::test]
-async fn nine_good_tries_pass_and_need_nine_calls() {
+async fn nine_good_tries_pass_with_one_question_each() {
     let results = TempDir::new().unwrap();
     let (run, budget) = begin(results.path(), CASES, None);
     let model = good_model();
@@ -271,7 +273,7 @@ async fn nine_good_tries_pass_and_need_nine_calls() {
         order.push(format!("{} {}", case.name, tried.number))
     });
     went.await.unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 9);
+    assert_eq!(calls.load(Ordering::SeqCst), 18);
     assert_eq!(order[..4], ["riki 1", "second-brain 1", "claude 1", "riki 2"]);
     let tries = run.saved().unwrap();
     for tried in &tries {
@@ -279,14 +281,22 @@ async fn nine_good_tries_pass_and_need_nine_calls() {
         let Ended::Made(made) = &tried.ended else {
             panic!("{tried:?}");
         };
+        let [reason] = &reasons(&tried.calls)[..] else {
+            panic!("one question: {tried:?}");
+        };
+        assert!(
+            reason.starts_with("the reply fills the phases of the doc. One question is left."),
+            "{reason}"
+        );
         let score = score(case, made);
         assert_eq!(score.failures(), Vec::<String>::new());
+        assert_eq!(score.not_allowed, Vec::<String>::new());
         assert_eq!(score.should_stay, Vec::<String>::new());
         assert_eq!(score.other_goals, Vec::<String>::new());
     }
     assert_eq!(summary(CASES, &tries, LONGEST_REPLY).1, Outcome::Pass);
     assert!(
-        (budget.spent_dollars() - 0.54).abs() < 1e-9,
+        (budget.spent_dollars() - 1.08).abs() < 1e-9,
         "{}",
         budget.spent_dollars()
     );
@@ -308,15 +318,52 @@ async fn each_work_is_found_by_its_title() {
 }
 
 #[tokio::test]
-async fn an_expected_file_that_may_only_be_read_fails() {
-    let score = scored(RIKI, |mut reply| {
+async fn an_expected_file_that_may_only_be_read_is_counted_and_fails_nothing() {
+    let tried = first_try(RIKI, |mut reply| {
         sort(phase(&mut reply, 2), "Cargo.lock", "read");
+        sort(phase(&mut reply, 2), "core/src/store.rs", "read");
+        sort(phase(&mut reply, 5), "editor/test/typing.test.ts", "example");
         reply
     });
-    let [missing] = &score.await.not_allowed[..] else {
-        panic!("one file is missing");
+    let tried = tried.await;
+    let Ended::Made(made) = &tried.ended else {
+        panic!("{tried:?}");
     };
-    assert!(missing.starts_with("Phase 3: Cargo.lock ("), "{missing}");
+    let score = score(&CASES[RIKI], made);
+    assert_eq!(score.missing_files, [("Phase 3", 2), ("Phase 6", 1)]);
+    assert!(
+        score
+            .not_allowed
+            .iter()
+            .any(|line| line.starts_with("Phase 3: Cargo.lock (")),
+        "{score:#?}"
+    );
+    assert_eq!(Judged::of(&CASES[RIKI], &tried.ended), Judged::Passed);
+    let (text, _) = summary(&CASES[RIKI..=RIKI], &[tried], LONGEST_REPLY);
+    let counts = "riki try 1: PASSED, 3 files not allowed (Phase 3: 2, Phase 6: 1), 0 phases without a Work, 0 shared";
+    assert!(text.contains(counts), "{text}");
+}
+
+#[tokio::test]
+async fn a_phase_without_a_work_fails_whatever_the_goals_say() {
+    let Ended::Made(mut made) = first_try(RIKI, |reply| reply).await.ended else {
+        panic!("a good reply");
+    };
+    let gone = made
+        .works
+        .iter()
+        .position(|work| work.title.starts_with("Phase 4:"))
+        .unwrap();
+    let work = made.works.remove(gone);
+    let bugs: usize = goal(RIKI, 49).parse().unwrap();
+    assert!(work.plan_requirements.contains(&bugs));
+    let failures = score(&CASES[RIKI], &made).failures();
+    assert_eq!(failures[0], "Phase 4: it has no Work");
+    let mut case_without_goals =
+        Case::without_a_list(String::new(), String::new(), CASES[RIKI].doc.into(), String::new());
+    case_without_goals.phases = CASES[RIKI].phases;
+    let judged = Judged::of(&case_without_goals, &Ended::Made(made));
+    assert_eq!(judged, Judged::Failed(vec!["Phase 4: it has no Work".to_string()]));
 }
 
 #[tokio::test]
@@ -330,7 +377,7 @@ async fn a_folder_allows_what_is_in_it_only_with_a_slash_at_its_end() {
         }
     };
     let score = scored(RIKI, with("editor/fixtures/canonical/")).await;
-    assert_eq!(score.failures(), Vec::<String>::new());
+    assert_eq!(score.not_allowed, Vec::<String>::new());
     // The product refuses it before the judge sees it.
     let tried = first_try(RIKI, with("editor/fixtures/canonical")).await;
     assert!(
@@ -341,7 +388,7 @@ async fn a_folder_allows_what_is_in_it_only_with_a_slash_at_its_end() {
 }
 
 #[tokio::test]
-async fn a_phase_that_can_write_no_test_fails() {
+async fn a_phase_that_can_write_no_test_is_counted() {
     let score = scored(RIKI, |mut reply| {
         sort(phase(&mut reply, 5), "editor/test/typing.test.ts", "example");
         reply
@@ -441,7 +488,7 @@ async fn an_unrelated_file_in_the_same_folder_is_not_enough() {
         "docs/design/2026-08-15-harvest-note-identity-trace-keyed-replace.md",
     ];
     let unrelated = [&others[..], &["sb/src/cli/checks/cpu.rs"]].concat();
-    let failures = with_files(SECOND_BRAIN, 3, &unrelated).await.failures();
+    let failures = with_files(SECOND_BRAIN, 3, &unrelated).await.not_allowed;
     assert_eq!(failures.len(), 2, "{failures:#?}");
     assert!(
         failures[0].starts_with("Phase 4: sb/src/cli/borg/args.rs ("),
@@ -453,7 +500,7 @@ async fn an_unrelated_file_in_the_same_folder_is_not_enough() {
     );
     let folder = [&others[..], &["sb/src/cli/borg/"]].concat();
     assert_eq!(
-        with_files(SECOND_BRAIN, 3, &folder).await.failures(),
+        with_files(SECOND_BRAIN, 3, &folder).await.not_allowed,
         Vec::<String>::new()
     );
 }
@@ -474,7 +521,7 @@ async fn a_test_that_can_be_written_is_a_known_one_or_a_new_one_in_its_folder() 
         ("editor/src/new.test.ts", false),
     ] {
         let files = [&sources[..], &[file]].concat();
-        let failures = with_files(RIKI, 5, &files).await.failures();
+        let failures = with_files(RIKI, 5, &files).await.not_allowed;
         assert_eq!(failures.is_empty(), is_enough, "{file}: {failures:#?}");
     }
 }
@@ -525,7 +572,7 @@ async fn a_retry_is_one_try_with_its_reason() {
     });
     run.go(model, &budget, |_, _| {}).await.unwrap();
     let tries = run.saved().unwrap();
-    assert_eq!(tries.iter().map(|t| t.calls.len()).collect::<Vec<_>>(), [2, 1, 1]);
+    assert_eq!(tries.iter().map(|t| t.calls.len()).collect::<Vec<_>>(), [2, 2, 2]);
     let [reason] = &reasons(&tries[0].calls)[..] else {
         panic!("one retry has one reason");
     };
@@ -631,7 +678,8 @@ async fn a_call_that_breaks_off_is_no_result_and_its_try_is_begun_again() {
     let results = TempDir::new().unwrap();
     let cases = &CASES[SECOND_BRAIN..=SECOND_BRAIN];
     let (run, first) = begin(results.path(), cases, None);
-    // The three attempts of the first try, and one of the second, which goes on.
+    // The three attempts of the first try, and one of the second, which goes on. Each good
+    // try has two calls, for the question.
     let model = model(|call, _, reply| match call {
         1..=4 => Err(overloaded()),
         _ => Ok(reply),
@@ -646,13 +694,13 @@ async fn a_call_that_breaks_off_is_no_result_and_its_try_is_begun_again() {
     let model = good_model();
     let calls = Arc::clone(&model.calls);
     run.go(model, &first, |_, _| {}).await.unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "a try with a result is not paid twice");
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "a try with a result is not paid twice");
     let tries = run.saved().unwrap();
     assert_eq!(tries[0].starts, 2);
     assert_eq!(summary(cases, &tries, LONGEST_REPLY).1, Outcome::Pass);
     assert_eq!(
         run.all_calls().unwrap().len(),
-        7,
+        10,
         "the calls of the first start are kept"
     );
 }
@@ -763,9 +811,12 @@ async fn the_saved_tries_are_judged_again_without_a_call() {
     let cases = &CASES[CLAUDE..=CLAUDE];
     let (run, budget) = begin(results.path(), cases, None);
     let mut told = Vec::new();
-    let model = model(|call, _, mut reply| {
-        if call == 2 {
+    let clean = goal(CLAUDE, 33);
+    let model = model(move |call, _, mut reply| {
+        // Both calls of the second try.
+        if [3, 4].contains(&call) {
             sort(phase(&mut reply, 4), "HOME/.claude/settings.json", "read");
+            take(phase(&mut reply, 0), &clean);
         }
         Ok(reply)
     });
@@ -783,7 +834,9 @@ async fn the_saved_tries_are_judged_again_without_a_call() {
     let (text, outcome) = summary(cases, &saved, LONGEST_REPLY);
     assert_eq!(outcome, Outcome::Fail(vec!["claude try 2: 1 failures".to_string()]));
     assert!(
-        text.contains("claude try 2: FAILED, 1 files not allowed, 0 shared goals wrong"),
+        text.contains(
+            "claude try 2: FAILED, 1 files not allowed (Phase 4: 1), 0 phases without a Work, 1 shared goals wrong"
+        ),
         "{text}"
     );
 }

@@ -45,11 +45,12 @@ Only the items about the whole doc have a number in front: `[23]`. They are not 
 - loopr copies each item, word for word, into every phase that owns it. Where your text contradicts an item, the item wins.
 - Goals, non-goals and decisions are requirements. Decide for each one which phases change the code that it is about. Never give them all to one phase. A decision about how something is built goes to the phase that builds it: its implementer never sees an item that its phase does not own.
 {{#if final_audit}}
-- A few of them ask for no work: a sentence that only introduces the others, something that is done already, something that is put off or excluded and that no change of these phases could break. Those go to `background`, and the reason says which of it is true and why. You are asked once more about each of them. When in doubt, a phase owns it.
+- A few of them ask for no work: a sentence that only introduces the others, something that is done already, something that is put off or excluded and that no change of these phases could break. Those go to `background`, and the reason says which of it is true and why. You are asked once more about each of them. When in doubt, a phase owns it. A goal that a phase builds is no such item, also when other items of that phase say the same: the phase owns it.
 {{else}}
 - A reply that puts a goal, a non-goal or a decision in `background` is rejected.
 {{/if}}
 - When several phases own a requirement, each one says its `part` in one line. The part is what is done when that phase ends: a reviewer refuses a phase that lacks any of its part, and sees only the headings of the later ones. A reply without the parts is rejected. When one phase owns an item alone, it has to build all of it: leave `part` out. `plan_criteria` has no parts, so a shared goal, non-goal or decision never goes there.
+- When several phases change something for a goal, such as one that builds a part and one that puts it to use, each of them owns it.
 - A non-goal, or a rule that every change has to keep, goes to each phase that could break it, also when nobody has to build anything for it, with "keep it" and what that means there as the `part`.
 - An acceptance criterion of the whole doc goes into `plan_criteria` of the first phase after which it can pass, and of a later one only when that one can break it. A criterion that no single phase can meet goes to `background`, and the reason says what it needs. That is true when it needs a person, a release, or several repositories. It is not true when it is only hard. The user is told that no phase checks it.
 - What the design sections say goes to the phases that build it. A fenced block of the proposed solution is never background.
