@@ -110,6 +110,16 @@ const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
         "decompose/work/plan.pmt",
         || json!({"goal": "test", "prev_error": null, "prev_reply": null}),
     ),
+    (
+        "decompose/doc/owners.pmt",
+        || json!({"doc": "# A", "final_audit": true}),
+    ),
+    ("decompose/doc/goals.pmt", || {
+        json!({
+            "goals": [{"number": 1, "place": "Goals", "text": "it is there"}],
+            "prev_error": null,
+        })
+    }),
 ];
 
 #[test]

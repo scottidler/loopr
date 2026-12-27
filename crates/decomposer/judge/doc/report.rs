@@ -1,5 +1,7 @@
 //! What a person reads: one try in full, and all of them in a few lines each.
 
+use std::collections::BTreeMap;
+
 use super::known::Case;
 use super::tries::{Call, Ended, Try};
 use super::verdict::{Judged, Outcome, outcome};
@@ -9,12 +11,22 @@ pub fn dollars(micros: u64) -> f64 {
     micros as f64 / 1e6
 }
 
-/// Why each call after the first one was needed. Only the prompt of a retry has it.
+/// Why each call after the first one was needed. Only the prompt of a retry has it, and the
+/// first call about the owners of the goals is no retry.
 pub fn reasons(calls: &[Call]) -> Vec<String> {
     let reason = |call: &Call| {
-        let (_, said) = call.user.rsplit_once("## Previous Attempt Failed").unwrap_or_default();
-        let said = said.rsplit_once("It was rejected:").map_or(said, |(_, said)| said);
-        let end = ["Keep what is right in that reply", "Please fix the issues"];
+        let Some((_, said)) = call.user.rsplit_once("## Previous Attempt Failed") else {
+            return "the owners of the goals".to_string();
+        };
+        let said = ["It was rejected:", "cannot be used as it is:"]
+            .iter()
+            .find_map(|words| Some(said.rsplit_once(words)?.1))
+            .unwrap_or(said);
+        let end = [
+            "Keep what is right in that reply",
+            "Please fix the issues",
+            "Submit one entry for each goal",
+        ];
         let end = end.iter().filter_map(|words| said.rfind(words)).min();
         said[..end.unwrap_or(said.len())].trim().to_string()
     };
@@ -32,8 +44,11 @@ fn longest_brief(made: &Made) -> Option<(usize, &str)> {
 
 /// The words that the model wrote for the longest brief. loopr adds the items of the doc.
 fn longest_written(calls: &[Call]) -> usize {
-    let reply = calls.last().and_then(|call| call.reply.as_ref().ok());
-    let phases = reply.and_then(|reply| reply["phases"].as_array()).into_iter().flatten();
+    let mut replies = calls.iter().rev().filter_map(|call| call.reply.as_ref().ok());
+    let phases = replies
+        .find_map(|reply| reply["phases"].as_array())
+        .into_iter()
+        .flatten();
     let briefs = phases.filter_map(|phase| phase["brief"].as_str());
     briefs.map(|b| b.split_whitespace().count()).max().unwrap_or(0)
 }
@@ -87,6 +102,15 @@ pub fn report(case: &Case, tried: &Try, longest_reply: u32) -> String {
         for (name, entries) in score.open.lists() {
             list(name, &entries);
         }
+        let unproven = made.unproven_owners.iter();
+        list(
+            "goals whose owners nobody has proved",
+            &unproven.cloned().collect::<Vec<_>>(),
+        );
+        list(
+            "who owns the goals and non-goals, with the items that show it",
+            &owners(made),
+        );
         lines.push("--- Works".to_string());
         for work in &made.works {
             lines.push(work.title.clone());
@@ -113,6 +137,25 @@ pub fn report(case: &Case, tried: &Try, longest_reply: u32) -> String {
         Judged::Inconclusive(why) => format!("--- INCONCLUSIVE: {why}"),
     });
     lines.join("\n")
+}
+
+/// "[21] Phase 4 (101, 103), Phase 5 (110)", one line per goal with an owner.
+pub fn owners(made: &Made) -> Vec<String> {
+    let mut goals: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for work in &made.works {
+        for rule in &work.rules {
+            let known = work.rule_items.iter().find(|proof| proof.rule == rule.number);
+            let items = known.iter().flat_map(|proof| &proof.items);
+            let items: Vec<String> = items.map(|item| item.number.to_string()).collect();
+            let phase = work.title.split(':').next().unwrap_or_default();
+            let owner = format!("{phase} ({})", items.join(", "));
+            goals.entry(rule.number).or_default().push(owner);
+        }
+    }
+    let lines = goals
+        .iter()
+        .map(|(goal, owners)| format!("[{goal}] {}", owners.join(", ")));
+    lines.collect()
 }
 
 /// " (Phase 1: 2, Phase 4: 1)", or nothing.

@@ -1,4 +1,4 @@
-use super::{labels, phases_named};
+use super::phases_named;
 use crate::doc::DocPhase;
 
 /// The numbers are not in a row, two phases have the same one, and one has a letter.
@@ -152,14 +152,4 @@ fn a_reason_that_can_be_read_in_two_ways_names_none() {
         ("owned by Phases 3, 1 and 2 respectively", &[]),
         ("built by Phase 1 if there is time", &[]),
     ]);
-}
-
-#[test]
-fn labels_are_read_with_their_ranges() {
-    let read = |text: &str| labels(text).into_iter().collect::<Vec<_>>().join(" ");
-    assert_eq!(read("Fix B1-B3, see (D4)"), "B1 B2 B3 D4");
-    assert_eq!(read("Close H1\u{2013}H2"), "H1 H2");
-    assert_eq!(read("B2, B4 and AC10"), "AC10 B2 B4");
-    assert_eq!(read("B4-B2, B1-H3"), "B1 B2 B4 H3");
-    assert_eq!(read("b1, ABCD2, B123, B, 12, sha1, x86, B1a"), "");
 }

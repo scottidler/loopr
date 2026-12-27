@@ -47,8 +47,15 @@ where
     ))
     .await;
     match stage.or_panic(caught) {
-        Ok(decomposer::Decomposition { works, background }) => {
+        Ok(decomposer::Decomposition {
+            works,
+            background,
+            unproven_owners,
+        }) => {
             stage.output("background", &background);
+            stage.output("unproven_owners", &unproven_owners);
+            // Saved together with the background.
+            plan.unproven_owners = unproven_owners;
             if let Err(ended) = save_background(ctx, &mut plan, background, &mut stage).await {
                 return ended;
             }
@@ -116,6 +123,7 @@ async fn forget_background<L>(ctx: &DaemonContext<L>, plan: &mut domain::Plan) -
 where
     L: LlmClient + Send + Sync + 'static,
 {
+    plan.unproven_owners = None;
     if plan.background.take().is_some() {
         plan.updated_at = save_plan(ctx, plan).await?;
     }

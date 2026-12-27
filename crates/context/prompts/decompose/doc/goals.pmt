@@ -1,0 +1,15 @@
+## Goals and non-goals to decide
+
+{{#each goals}}
+- [{{number}}] ({{place}}) {{text}}
+{{/each}}
+
+{{#if prev_error}}
+## Previous Attempt Failed
+
+Your last reply about these goals and non-goals cannot be used as it is:
+
+{{prev_error}}
+
+Submit one entry for each goal and non-goal of the list above. The others have their answer.
+{{/if}}

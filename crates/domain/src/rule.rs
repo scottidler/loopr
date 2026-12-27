@@ -18,6 +18,27 @@ pub struct PlanRule {
     pub heading: String,
 }
 
+/// Why a phase of a planning doc owns a goal or a non-goal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleItems {
+    /// [`PlanRule::number`].
+    pub rule: usize,
+    /// The tasks and success criteria of the phase that do something for it, or that could
+    /// break it. The model named them, and code checked that they are of this phase.
+    pub items: Vec<PhaseItem>,
+}
+
+/// A task or a success criterion of a phase.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PhaseItem {
+    /// The number of the plan item.
+    pub number: usize,
+    /// The plan's own words, on one line.
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleStatus {

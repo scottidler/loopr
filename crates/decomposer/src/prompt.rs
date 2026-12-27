@@ -63,6 +63,28 @@ struct DocUserCtx {
     prev_reply: Option<String>,
 }
 
+#[derive(Serialize)]
+struct OwnersSystemCtx {
+    doc: Block,
+    /// Whether a goal can have no owner.
+    final_audit: bool,
+}
+
+/// A goal or a non-goal that needs its owners.
+#[derive(Serialize)]
+pub(crate) struct NamedGoal {
+    pub number: usize,
+    /// "Non-Goals", or "Non-Goals > Never build these:".
+    pub place: String,
+    pub text: String,
+}
+
+#[derive(Serialize)]
+struct OwnersUserCtx<'a> {
+    goals: &'a [NamedGoal],
+    prev_error: Option<Block>,
+}
+
 /// What went wrong with the attempt before this one.
 pub(crate) struct FailedAttempt {
     pub error: String,
@@ -89,6 +111,36 @@ pub(crate) fn assemble_doc_system(
         final_audit,
     };
     render_system(loader, "decompose/doc/rules.pmt", &ctx)
+}
+
+/// The rules for who owns a goal, and `doc`, with numbers in front of the goals and the
+/// items of the phases. It is the same for each call of a split, so the cache has it.
+pub(crate) fn assemble_owners_system(
+    loader: &PromptLoader,
+    doc: &str,
+    final_audit: bool,
+) -> Result<String, DecomposerError> {
+    let ctx = OwnersSystemCtx {
+        doc: Block::trusted(doc),
+        final_audit,
+    };
+    render_system(loader, "decompose/doc/owners.pmt", &ctx)
+}
+
+/// The user message about the owners of the goals. `error` is about the last reply.
+#[tracing::instrument(level = "debug", skip_all, fields(goal_count = goals.len(), retry = error.is_some()))]
+pub(crate) fn assemble_owners_user(
+    loader: &PromptLoader,
+    goals: &[NamedGoal],
+    error: Option<&str>,
+) -> Result<String, DecomposerError> {
+    let ctx = OwnersUserCtx {
+        goals,
+        prev_error: error.map(|error| Block::indented(&truncate_retry_error(error, DOC_RETRY_ERROR_MAX_BYTES))),
+    };
+    let rendered = loader.render("decompose/doc/goals.pmt", &ctx)?;
+    tracing::debug!(rendered_chars = rendered.len(), "decomposer: assemble_owners_user ok");
+    Ok(rendered)
 }
 
 fn render_system(loader: &PromptLoader, template: &str, ctx: &impl Serialize) -> Result<String, DecomposerError> {
@@ -152,7 +204,7 @@ pub(crate) fn assemble_doc_user(
 /// truncation actually happens. The exact suffix wording is asserted
 /// on by the Phase 6 truncation test — don't change it without
 /// updating the test.
-fn truncate_retry_error(err: &str, max_bytes: usize) -> String {
+pub(crate) fn truncate_retry_error(err: &str, max_bytes: usize) -> String {
     if err.len() <= max_bytes {
         return err.to_string();
     }

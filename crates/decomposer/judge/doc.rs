@@ -29,6 +29,9 @@ pub mod verdict;
 pub struct Made {
     pub works: Vec<Work>,
     pub background: Vec<BackgroundItem>,
+    /// `Decomposition::unproven_owners`.
+    #[serde(default)]
+    pub unproven_owners: Option<String>,
 }
 
 /// Each entry is one line for a person. The first two lists fail a try, the others are

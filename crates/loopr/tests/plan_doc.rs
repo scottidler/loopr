@@ -92,6 +92,8 @@ fn filled(doc: &str, phases: usize) -> Value {
 /// Fills the phases with `reply`, builds each of them, and accepts and audits everything.
 #[derive(Clone, Default)]
 struct Models {
+    /// The doc of `reply`.
+    text: String,
     reply: Value,
     /// The calls for the phases, with what they were shown.
     filled: Arc<Mutex<Vec<String>>>,
@@ -101,14 +103,45 @@ struct Models {
     audited: Arc<Mutex<Vec<String>>>,
     /// While it is set, an attempt gets no reply.
     paused: Arc<AtomicBool>,
+    /// The calls about the owners of the goals, with the plan of each in the trace.
+    owned: Arc<Mutex<Vec<Option<String>>>>,
+    /// While it is set, they get no reply.
+    undecided: Arc<AtomicBool>,
+    /// They get a reply that nobody can read.
+    is_mute: bool,
 }
 
 impl Models {
-    fn new(reply: Value) -> Self {
+    fn new(text: &str, reply: Value) -> Self {
         Self {
+            text: text.to_string(),
             reply,
             ..Default::default()
         }
+    }
+
+    /// The owners that `reply` names, each with the first task of its phase as the proof.
+    fn owners(&self, user: &str) -> Value {
+        let goals = user.split("## Goals and non-goals to decide\n").nth(1).unwrap();
+        let goals = goals.split("\n## ").next().unwrap().lines();
+        let goals = goals.filter_map(|line| Some(line.strip_prefix("- [")?.split_once(']')?.0));
+        let first_task = |heading: &str| {
+            let phase = &self.text.split(heading).nth(1).unwrap();
+            let task = phase.lines().find_map(|line| line.strip_prefix("- ")).unwrap();
+            item(&self.text, task).to_string()
+        };
+        let goals = goals.map(|goal| {
+            let phases = self.reply["phases"].as_array().unwrap().iter();
+            let owners = phases.filter_map(|phase| {
+                let mut owned = phase["plan_requirements"].as_array()?.iter();
+                let entry = owned.find(|entry| entry["items"].as_array().unwrap().contains(&json!(goal)))?;
+                let heading = phase["phase"].as_str()?;
+                Some(json!({ "phase": heading, "items": [first_task(heading)], "part": entry["part"] }))
+            });
+            let owners: Vec<Value> = owners.collect();
+            json!({ "goal": goal, "needs": ["a line"], "owners": owners, "reason": "nothing else is there" })
+        });
+        json!({ "goals": goals.collect::<Vec<_>>() })
     }
 
     fn fill_calls(&self) -> usize {
@@ -156,11 +189,22 @@ impl LlmClient for Models {
         tool: ToolSchema,
         _: Option<&str>,
     ) -> Result<(ToolCall, Usage), LlmError> {
-        assert_eq!(tool.name, "submit_phases");
-        self.filled.lock().unwrap().push(user.to_string());
+        let input = if tool.name == "submit_owners" {
+            let context = CallContext::current();
+            assert_eq!(context.role.as_deref(), Some("decomposer"));
+            self.owned.lock().unwrap().push(context.plan_id);
+            while self.undecided.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            if self.is_mute { json!("no") } else { self.owners(user) }
+        } else {
+            assert_eq!(tool.name, "submit_phases");
+            self.filled.lock().unwrap().push(user.to_string());
+            self.reply.clone()
+        };
         let call = ToolCall {
             tool_name: tool.name,
-            input: self.reply.clone(),
+            input,
         };
         Ok((call, Usage::default()))
     }
@@ -269,7 +313,7 @@ fn titles(works: &[Work]) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_doc_with_12_phases_gives_12_works_in_order_with_their_own_criteria() {
     let text = doc(12);
-    let models = Models::new(filled(&text, 12));
+    let models = Models::new(&text, filled(&text, 12));
     models.paused.store(true, Ordering::Relaxed);
     let target = target();
     let daemon = target.start(&models, quick).await;
@@ -308,7 +352,7 @@ async fn a_doc_with_12_phases_gives_12_works_in_order_with_their_own_criteria() 
 async fn the_director_of_12_phases_gets_twice_the_iterations() {
     for (phases, expected) in [(2, "(30 iterations)"), (12, "(60 iterations)")] {
         let text = doc(phases);
-        let models = Models::new(filled(&text, phases));
+        let models = Models::new(&text, filled(&text, phases));
         models.paused.store(true, Ordering::Relaxed);
         let target = target();
         let limited = |config: &mut Config| {
@@ -330,7 +374,7 @@ async fn the_director_of_12_phases_gets_twice_the_iterations() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn after_a_restart_before_the_works_the_plan_is_still_built_from_the_doc() {
     let text = doc(3);
-    let models = Models::new(filled(&text, 3));
+    let models = Models::new(&text, filled(&text, 3));
     models.paused.store(true, Ordering::Relaxed);
     let target = target();
     // The run has spent a dollar already, so nothing starts.
@@ -350,6 +394,73 @@ async fn after_a_restart_before_the_works_the_plan_is_still_built_from_the_doc()
     assert_eq!(models.fill_calls(), 1);
 }
 
+/// The daemon has to end while the model decides who owns the goals.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdown_during_the_call_about_the_goals_loses_no_answer() {
+    let text = doc(3);
+    let models = Models::new(&text, filled(&text, 3));
+    models.paused.store(true, Ordering::Relaxed);
+    models.undecided.store(true, Ordering::Relaxed);
+    let target = target();
+    let daemon = target.start(&models, quick).await;
+    let plan = create(&daemon, &text).await;
+    wait_until("the goals are asked about", async || {
+        !models.owned.lock().unwrap().is_empty()
+    })
+    .await;
+    let works = daemon.ctx.store.works().list_by_parent_id(&plan).await.unwrap();
+    assert!(works.is_empty(), "no phase starts without its goals");
+    DaemonHandle::from_context(&daemon.ctx).shutdown();
+    models.undecided.store(false, Ordering::Relaxed);
+    daemon.stop().await;
+    assert!(models.built.lock().unwrap().is_empty());
+
+    let daemon = target.start(&models, quick).await;
+    let works = chain(&daemon, &plan).await;
+    let goal = item(&text, "Every part");
+    assert!(
+        works
+            .iter()
+            .all(|w| w.plan_requirements.contains(&goal) && w.rule_items[0].rule == goal)
+    );
+    assert_eq!(models.fill_calls(), 1, "the drain waits for the answer");
+    assert_eq!(
+        *models.owned.lock().unwrap(),
+        [Some(plan.to_string())],
+        "its line in the trace"
+    );
+}
+
+/// Its reply cannot be read, three times. That never costs the Plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_an_answer_about_the_goals_the_plan_is_built_and_says_so() {
+    let text = doc(2);
+    let mut models = Models::new(&text, filled(&text, 2));
+    models.is_mute = true;
+    models.paused.store(true, Ordering::Relaxed);
+    let target = target();
+    let daemon = target.start(&models, quick).await;
+    let plan = create(&daemon, &text).await;
+    let works = chain(&daemon, &plan).await;
+    assert_eq!(models.owned.lock().unwrap().len(), 3);
+    let goal = item(&text, "Every part");
+    assert!(
+        works
+            .iter()
+            .all(|w| w.plan_requirements.contains(&goal) && w.rule_items.is_empty())
+    );
+    let why = daemon.plan(&plan).await.unproven_owners.expect("it is saved");
+    assert!(why.contains("gave no usable answer"), "{why}");
+    let summary = target
+        .dir
+        .path()
+        .join(format!(".loopr/records/plans/{plan}/summary.md"));
+    wait_until("the summary says so", async || {
+        std::fs::read_to_string(&summary).is_ok_and(|s| s.contains("**Without a proof:** "))
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn after_a_restart_in_the_first_phase_the_rest_is_built_and_audited_by_the_same_numbers() {
     if !tools::detect_bwrap_functional() {
@@ -357,7 +468,7 @@ async fn after_a_restart_in_the_first_phase_the_rest_is_built_and_audited_by_the
         return;
     }
     let text = doc(3);
-    let models = Models::new(filled(&text, 3));
+    let models = Models::new(&text, filled(&text, 3));
     models.paused.store(true, Ordering::Relaxed);
     let target = target();
     let with_audit = |config: &mut Config| {
@@ -403,7 +514,7 @@ async fn after_a_restart_in_the_first_phase_the_rest_is_built_and_audited_by_the
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_daemon_refuses_a_doc_that_it_cannot_build() {
-    let models = Models::new(json!({}));
+    let models = Models::new("", json!({}));
     let target = target();
     let daemon = target.start(&models, quick).await;
     let params = json!({ "doc": "# Notes\n\n- nothing\n", "repo": REPO });
@@ -431,7 +542,7 @@ async fn a_goal_that_no_work_owns_is_audited_on_the_merged_branch() {
         return;
     }
     let text = doc(1);
-    let models = Models::new(without_an_owner(&text));
+    let models = Models::new(&text, without_an_owner(&text));
     let target = target();
     let with_audit = |config: &mut Config| {
         quick(config);
@@ -443,7 +554,8 @@ async fn a_goal_that_no_work_owns_is_audited_on_the_merged_branch() {
         daemon.plan(&plan).await.status == PlanStatus::Complete
     })
     .await;
-    assert_eq!(models.fill_calls(), 2, "it is asked about once");
+    assert_eq!(models.fill_calls(), 1);
+    assert_eq!(models.owned.lock().unwrap().len(), 2, "it is asked about once");
     let goal = item(&text, "the oldest");
     let background = daemon.plan(&plan).await.background.unwrap();
     let kept = background.iter().find(|b| b.number == goal).unwrap();
@@ -461,7 +573,7 @@ async fn a_goal_that_no_work_owns_is_audited_on_the_merged_branch() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn without_the_audit_a_goal_that_no_work_owns_stalls_the_plan() {
     let text = doc(1);
-    let models = Models::new(without_an_owner(&text));
+    let models = Models::new(&text, without_an_owner(&text));
     let target = target();
     let daemon = target.start(&models, quick).await;
     let plan = create(&daemon, &text).await;
@@ -484,7 +596,7 @@ async fn a_goal_that_two_works_share_without_parts_stalls_the_plan() {
         .as_object_mut()
         .unwrap()
         .remove("part");
-    let models = Models::new(reply);
+    let models = Models::new(&text, reply);
     let target = target();
     let daemon = target.start(&models, quick).await;
     let plan = create(&daemon, &text).await;
@@ -547,7 +659,7 @@ async fn save(target: &Target, plan: &Plan, works: &[Work]) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn works_that_were_saved_halfway_are_found_by_a_restart_and_not_made_twice() {
     let text = doc(3);
-    let models = Models::new(filled(&text, 3));
+    let models = Models::new(&text, filled(&text, 3));
     models.paused.store(true, Ordering::Relaxed);
     let target = target();
     let daemon = target.start(&models, quick).await;
@@ -602,7 +714,7 @@ async fn a_missing_or_double_phase_stalls_the_plan_at_the_start_and_nothing_is_b
             };
             let target = target();
             save(&target, &plan, &works).await;
-            let models = Models::new(json!({}));
+            let models = Models::new("", json!({}));
             let daemon = target.start(&models, quick).await;
             let reason = stalls(&daemon, &plan.id).await;
             assert!(reason.contains(&told), "{reason}");
@@ -632,7 +744,7 @@ async fn my_order_for_a_phase_is_refused_until_the_one_before_is_done() {
     plan.stall("it stalled".to_string(), domain::Role::Director).unwrap();
     let target = target();
     save(&target, &plan, &works).await;
-    let models = Models::new(json!({}));
+    let models = Models::new("", json!({}));
     models.paused.store(true, Ordering::Relaxed);
     let daemon = target.start(&models, quick).await;
     let to = async |work: &Work, status: &str| {
@@ -675,7 +787,7 @@ async fn a_plan_that_is_too_long_for_one_answer_is_shown_stalled_and_revived() {
     works[0].brief = Some("b".repeat(ipc::MAX_LINE_BYTES));
     let target = target();
     save(&target, &plan, &works).await;
-    let models = Models::new(json!({}));
+    let models = Models::new("", json!({}));
     models.paused.store(true, Ordering::Relaxed);
     let daemon = target.start(&models, quick).await;
 
@@ -723,7 +835,7 @@ async fn the_command_lists_the_phases_and_show_says_what_a_work_may_change() {
         "## Acceptance",
         "### Operator step 1: buy paper (before Phase 1)\n- now\n\n## Acceptance",
     );
-    let mut models = Models::new(filled(&text, 2));
+    let mut models = Models::new(&text, filled(&text, 2));
     models.paused = Arc::new(AtomicBool::new(true));
     let target = target();
     let daemon = target.start(&models, quick).await;
@@ -763,7 +875,13 @@ async fn the_command_lists_the_phases_and_show_says_what_a_work_may_change() {
         { "path": "README.md", "use": "read" },
     ]);
     assert_eq!(shown["record"]["work"]["sorted_paths"], paths, "{shown}");
+    let items = json!([
+        { "rule": item(&text, "Every part"), "items": [{ "number": item(&text, "parts/part-1.txt"), "text": "Write `parts/part-1.txt`" }] },
+        { "rule": item(&text, "the oldest"), "items": [{ "number": item(&text, "parts/part-1.txt"), "text": "Write `parts/part-1.txt`" }] },
+    ]);
+    assert_eq!(shown["record"]["work"]["rule_items"], items, "{shown}");
     let (shown, _) = run(&["show", &id]).await;
+    assert_eq!(shown["record"]["plan"]["unproven_owners"], Value::Null);
     let plan = &shown["record"]["plan"];
     assert_eq!(plan["doc"]["phases"][1]["heading"], heading(2));
     let unchecked = plan["background"].as_array().unwrap().iter();

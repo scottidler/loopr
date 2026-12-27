@@ -439,6 +439,7 @@ fn a_plan_from_before_the_doc_field_loads_and_a_doc_survives_json() {
         "background": [{"number": 1, "text": "a", "headings": [], "reason": "b"}]}"#;
     let mut plan: Plan = serde_json::from_str(old).unwrap();
     assert_eq!(plan.doc, None);
+    assert_eq!(plan.unproven_owners, None);
     assert!(!plan.background.as_ref().unwrap()[0].checked_by_no_work);
     plan.doc = Some(domain::SourceDoc {
         title: "A".to_string(),

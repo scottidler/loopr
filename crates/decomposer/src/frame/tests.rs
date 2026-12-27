@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use domain::{PathUse, Plan, SortedPath, Work};
-use llm::{LlmError, ScriptedLlm, ToolCall};
+use llm::{LlmClient, LlmError, Message, RetryableReason, ScriptedLlm, ToolCall, ToolSchema, Usage};
 
 use super::{Asked, Frame, read_doc_reply};
 use crate::config::DecomposerConfig;
@@ -14,7 +14,7 @@ use crate::error::DecomposerError;
 use crate::{binding_sentences, numbered_plan, plan_items};
 
 mod asked;
-mod sharing;
+mod reasons;
 
 const REPO: &str = "acme/shop";
 const CART: &str = "Phase 1: Add the cart";
@@ -160,11 +160,40 @@ fn submitted(input: &Value) -> Result<ToolCall, LlmError> {
     })
 }
 
+/// Answers about the phases, and never about the owners of the goals. So the goals keep the
+/// owners of the reply about the phases, which is what these tests look at.
+struct OnlyPhases<'a>(&'a ScriptedLlm);
+
+impl LlmClient for OnlyPhases<'_> {
+    async fn complete_with_tool(
+        &self,
+        system: &str,
+        user: &str,
+        tool: ToolSchema,
+        model: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        match tool.name.as_str() {
+            "submit_phases" => self.0.complete_with_tool(system, user, tool, model).await,
+            _ => Err(LlmError::Retryable {
+                reason: RetryableReason::Overloaded,
+            }),
+        }
+    }
+
+    async fn complete_free(&self, _: &str, _: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
+        unreachable!("the decomposer makes no such call")
+    }
+
+    fn model(&self) -> &str {
+        self.0.model()
+    }
+}
+
 async fn run(replies: &[Value]) -> Result<Decomposition, DecomposerError> {
     let llm = ScriptedLlm::new();
     replies.iter().for_each(|reply| llm.queue_tool(submitted(reply)));
     let dir = TempDir::new().expect("tempdir");
-    let result = decompose(&plan(DOC), dir.path(), &llm, &DecomposerConfig::default()).await;
+    let result = decompose(&plan(DOC), dir.path(), &OnlyPhases(&llm), &DecomposerConfig::default()).await;
     assert!(llm.is_empty(), "a reply was not asked for");
     result
 }
@@ -326,7 +355,7 @@ async fn what_is_for_no_work_is_background_with_its_reason() {
 /// The final audit reads the plan again, and names its sentences by number.
 #[tokio::test]
 async fn the_numbers_are_the_same_for_the_works_and_the_audit() {
-    let Decomposition { works, background } = run(&[reply()]).await.expect("accepted");
+    let Decomposition { works, background, .. } = run(&[reply()]).await.expect("accepted");
     let mut all: Vec<usize> = background.iter().map(|b| b.number).collect();
     for work in &works {
         all.extend(work.plan_requirements.iter().chain(&work.plan_criteria));
@@ -379,7 +408,7 @@ async fn the_model_sees_only_the_numbers_that_it_assigns() {
     );
     llm.queue_tool_keyed(&needle, submitted(&reply()));
     let dir = TempDir::new().expect("tempdir");
-    let done = decompose(&plan(DOC), dir.path(), &llm, &DecomposerConfig::default()).await;
+    let done = decompose(&plan(DOC), dir.path(), &OnlyPhases(&llm), &DecomposerConfig::default()).await;
     assert_eq!(done.expect("accepted").works.len(), 3);
 }
 
@@ -410,7 +439,7 @@ async fn an_item_that_stays_where_it_is_does_no_harm() {
     again["phases"][2]["plan_criteria"] = json!([format!("{first}-{last}")]);
     again["phases"][1]["plan_criteria"] = json!([item("Add up the prices").to_string()]);
     again["background"] = json!([]);
-    let Decomposition { works, background } = run(&[again]).await.expect("accepted");
+    let Decomposition { works, background, .. } = run(&[again]).await.expect("accepted");
     assert_eq!(works[2].plan_criteria, [item("`cargo test receipt`"), first, last]);
     assert!(background.iter().any(|b| b.number == item("it does")));
     assert!(works[1].plan_requirements.contains(&item("Add up the prices")));
@@ -532,7 +561,7 @@ async fn all_faults_are_named_at_once_and_the_retry_repairs_them() {
     );
     llm.queue_tool_keyed(&faults, submitted(&reply()));
     let dir = TempDir::new().expect("tempdir");
-    let done = decompose(&plan(DOC), dir.path(), &llm, &DecomposerConfig::default()).await;
+    let done = decompose(&plan(DOC), dir.path(), &OnlyPhases(&llm), &DecomposerConfig::default()).await;
     assert_eq!(done.expect("the second reply").works.len(), 3);
 }
 
@@ -558,7 +587,7 @@ async fn run_on(doc: &str, files: &[&str], change: impl Fn(&mut Value)) -> Resul
     change(&mut reply);
     let llm = ScriptedLlm::new();
     (0..3).for_each(|_| llm.queue_tool(submitted(&reply)));
-    let result = decompose(&plan(doc), dir.path(), &llm, &DecomposerConfig::default()).await;
+    let result = decompose(&plan(doc), dir.path(), &OnlyPhases(&llm), &DecomposerConfig::default()).await;
     result.map_err(|error| error.to_string())
 }
 
@@ -744,7 +773,7 @@ async fn a_long_list_of_faults_reaches_the_model_to_its_end() {
     let last = format!("{:?}.\n", phase(30));
     llm.queue_tool_keyed(&last, submitted(&filled(json!([{"path": "a.rs", "use": "change"}]))));
     let dir = TempDir::new().expect("tempdir");
-    let done = decompose(&plan(&doc), dir.path(), &llm, &DecomposerConfig::default()).await;
+    let done = decompose(&plan(&doc), dir.path(), &OnlyPhases(&llm), &DecomposerConfig::default()).await;
     assert_eq!(done.expect("the second reply").works.len(), 30);
 }
 
@@ -778,7 +807,9 @@ async fn a_doc_with_24_phases_gives_24_works() {
     let config = DecomposerConfig::default();
     assert!(config.max_children < 24);
     let dir = TempDir::new().expect("tempdir");
-    let done = decompose(&plan, dir.path(), &llm, &config).await.expect("accepted");
+    let done = decompose(&plan, dir.path(), &OnlyPhases(&llm), &config)
+        .await
+        .expect("accepted");
     assert_eq!(done.works.len(), 24);
     for (work, phase) in done.works.iter().zip(&read.phases) {
         assert_eq!(work.title, phase.heading);
@@ -796,7 +827,7 @@ async fn a_doc_that_is_no_longer_accepted_costs_no_call() {
     plan.goal = plan.goal.replace("None.", "- Who pays?");
     let llm = ScriptedLlm::new();
     let dir = TempDir::new().expect("tempdir");
-    let error = decompose(&plan, dir.path(), &llm, &DecomposerConfig::default()).await;
+    let error = decompose(&plan, dir.path(), &OnlyPhases(&llm), &DecomposerConfig::default()).await;
     let error = error.expect_err("refused");
     assert!(matches!(error, DecomposerError::Refused(_)), "{error:?}");
     assert!(error.to_string().contains("Who pays?"), "{error}");

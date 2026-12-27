@@ -7,6 +7,7 @@ mod decompose;
 mod doc;
 mod error;
 mod frame;
+mod goals;
 mod items;
 mod label;
 mod owners;

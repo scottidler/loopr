@@ -812,6 +812,29 @@ fn a_work_from_before_the_unsorted_paths_loads() {
 }
 
 #[test]
+fn a_work_from_before_the_items_of_its_rules_loads_and_they_survive_json() {
+    let mut work = Work::new(domain::PlanId::new(), "a".to_string());
+    let mut row = serde_json::to_value(&work).unwrap();
+    row.as_object_mut().unwrap().remove("rule_items").unwrap();
+    let old: Work = serde_json::from_value(row).unwrap();
+    assert!(old.rule_items.is_empty());
+    work.rule_items = vec![domain::RuleItems {
+        rule: 3,
+        items: vec![domain::PhaseItem {
+            number: 12,
+            text: "do it".to_string(),
+        }],
+    }];
+    let row = serde_json::to_value(&work).unwrap();
+    assert_eq!(
+        row["rule_items"],
+        serde_json::json!([{"rule": 3, "items": [{"number": 12, "text": "do it"}]}])
+    );
+    let back: Work = serde_json::from_value(row).unwrap();
+    assert_eq!(back.rule_items, work.rule_items);
+}
+
+#[test]
 fn a_work_from_before_the_sorted_paths_loads_and_a_path_says_its_use() {
     let work = Work::new(domain::PlanId::new(), "a".to_string());
     let mut row = serde_json::to_value(&work).unwrap();

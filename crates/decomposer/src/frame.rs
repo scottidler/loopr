@@ -1,7 +1,7 @@
 //! A planning doc as Works: one per phase, in the order of the doc, each depending
 //! on the one before. Code decides all that the doc says. The model fills in the
 //! rest: the brief, the use of each path, sharper criteria, and who owns the items
-//! that are about the whole doc.
+//! that are about the whole doc. The owners of the goals come from `crate::goals`.
 //!
 //! [`Frame::merge`] puts both together, and `owners` checks the result.
 
@@ -9,8 +9,8 @@ mod answers;
 mod asked;
 mod named;
 mod paths;
+mod reasons;
 mod reply;
-mod sharing;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ use crate::doc::{DocPhase, PlanDoc};
 use crate::items::{ItemKind, PlanItem, number_items};
 use crate::label::is_about_the_phase;
 use crate::owners::{as_ranges, is_block, one_line, read_range};
+use crate::section::{Section, section_of};
 use crate::tool::{BackgroundEntry, DecomposeChild, DecomposeResponse, RequirementEntry};
 
 use paths::{Tree, abbreviated, conflicts, invalid_change, is_among, named_paths, paths_to_change, sort_paths};
@@ -50,6 +51,8 @@ pub(crate) struct Frame {
     background: BTreeMap<usize, String>,
     /// The items about the whole doc. The model assigns them, and no others.
     open: BTreeSet<usize>,
+    /// The goals and non-goals among them.
+    goals: BTreeSet<usize>,
 }
 
 /// The reply of the model in the frame.
@@ -83,7 +86,12 @@ impl Frame {
         let is_open = |item: &&PlanItem| {
             !background.contains_key(&item.number) && !doc.phases.iter().any(|phase| phase.holds(item.number))
         };
-        let open = doc.items.iter().filter(is_open).map(|item| item.number).collect();
+        let open: BTreeSet<usize> = doc.items.iter().filter(is_open).map(|item| item.number).collect();
+        let is_goal = |number: &usize| {
+            let section = section_of(&doc.items[number - 1], &doc.items);
+            matches!(section, Some((Section::Rules, _)))
+        };
+        let goals = open.iter().copied().filter(is_goal).collect();
         let phases = doc.phases.iter();
         let named = phases.clone().map(|phase| named_paths(texts(phase, &doc.items), &tree));
         let to_change = phases.map(|phase| {
@@ -95,6 +103,7 @@ impl Frame {
             to_change: to_change.collect(),
             background,
             open,
+            goals,
             doc,
             tree,
             target: target.to_path_buf(),
@@ -105,8 +114,17 @@ impl Frame {
         &self.doc.items
     }
 
+    pub fn doc(&self) -> &PlanDoc {
+        &self.doc
+    }
+
     pub fn open(&self) -> &BTreeSet<usize> {
         &self.open
+    }
+
+    /// The goals and non-goals about the whole doc.
+    pub fn goals(&self) -> &BTreeSet<usize> {
+        &self.goals
     }
 
     /// The doc with `[N]` in front of the items that the model has to assign. The
@@ -134,7 +152,7 @@ impl Frame {
     }
 
     /// The place of the phase with this heading.
-    fn place(&self, heading: &str) -> Option<usize> {
+    pub fn place(&self, heading: &str) -> Option<usize> {
         let heading = one_line(heading);
         self.doc.phases.iter().position(|phase| phase.heading == heading)
     }
@@ -225,7 +243,9 @@ impl Frame {
             let requirements: Vec<RequirementEntry> = requirements.collect();
             let criteria = self.keep_open(&entry.plan_criteria, Some(phase), &mut faults);
             let mut acceptance_criteria = entry.acceptance_criteria;
-            let numbers = phase.criteria.iter().copied().chain(numbers_in(&criteria));
+            // A goal is a requirement, wherever the reply lists it.
+            let of_doc = numbers_in(&criteria).filter(|number| !self.goals.contains(number));
+            let numbers = phase.criteria.iter().copied().chain(of_doc);
             acceptance_criteria.extend(numbers.filter_map(|number| self.pointer_to_a_block(number)));
             children.push(DecomposeChild {
                 title: phase.heading.clone(),

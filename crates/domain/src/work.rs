@@ -191,6 +191,11 @@ pub struct Work {
     /// The goals and non-goals among both.
     #[serde(default)]
     pub rules: Vec<crate::PlanRule>,
+    /// For each of the `rules` of a phase, what the phase does for it. A rule that is not
+    /// here was given to the phase without a proof. Empty for a Plan from a goal, and on
+    /// rows from before the field.
+    #[serde(default)]
+    pub rule_items: Vec<crate::RuleItems>,
     /// The audit whose blocking findings this Work fixes. `None` on every Work
     /// of the decomposition. An audit has at most one.
     #[serde(default)]
@@ -244,6 +249,7 @@ impl Work {
             plan_requirements: Vec::new(),
             plan_criteria: Vec::new(),
             rules: Vec::new(),
+            rule_items: Vec::new(),
             fixes_audit: None,
             sorted_paths: Vec::new(),
             unsorted_paths: Vec::new(),

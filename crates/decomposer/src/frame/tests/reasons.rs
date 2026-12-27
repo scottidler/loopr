@@ -1,10 +1,8 @@
-//! Who owns a goal when the reply does not say it well. The doc is made up, and has another
-//! shape than those of operator step 7: letters for phases, labels only at some goals, and
-//! goals in a table of their own words.
+//! A reason in the background that names the phase that builds it. The doc is made up, and
+//! has another shape than those of operator step 7: letters for phases, and labels only at
+//! some goals.
 
 use std::sync::Mutex;
-
-use llm::{LlmClient, Message, RetryableReason, ToolSchema, Usage};
 
 use super::*;
 use crate::doc_sentences;
@@ -70,7 +68,6 @@ fn put_off(texts: &[&str], reason: &str) -> Value {
     json!({"items": numbers, "reason": reason})
 }
 
-/// Phases A and B share no file with another one. C and D share the case.
 fn tides(owned: [Vec<Value>; 4], background: Vec<Value>) -> Value {
     let phases = [
         ("Phase A: Read the table", vec!["table.c"]),
@@ -140,8 +137,12 @@ impl LlmClient for Recorder {
         tool: ToolSchema,
         model: Option<&str>,
     ) -> Result<(ToolCall, Usage), LlmError> {
-        self.prompts.lock().expect("the prompts").push(user.to_string());
-        self.llm.complete_with_tool(system, user, tool, model).await
+        if tool.name == "submit_phases" {
+            self.prompts.lock().expect("the prompts").push(user.to_string());
+        }
+        OnlyPhases(&self.llm)
+            .complete_with_tool(system, user, tool, model)
+            .await
     }
 
     async fn complete_free(&self, _: &str, _: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
@@ -192,10 +193,6 @@ fn part_in(made: &Decomposition, phase: usize, part: &str) -> bool {
     brief.contains(&format!("This Work's part: {part}."))
 }
 
-const ASKS: &str = "Goals and non-goals that can lack one of their phases, to look at once more.";
-
-// ---------- A goal in the background goes to the phase that its reason names ----------
-
 #[tokio::test]
 async fn a_good_reply_is_taken_at_once() {
     let (made, errors) = split_all(&[&good()]).await;
@@ -221,22 +218,9 @@ async fn a_goal_in_the_background_goes_to_the_phases_that_its_reason_names() {
         put_off(&["No alarm", "No radio"], "Excluded. The box of Phase D keeps it"),
         put_off(&["is round"], "The rationale of a decision that Phase B implements"),
     ]);
-    let (made, errors) = split_all(&[&reply, &reply]).await;
-    // Code moves them, and nobody is asked about the background. Phase C changes the lid of
-    // the box too, which is a question of its own.
-    let [error] = &errors[..] else {
-        panic!("one question: {errors:#?}");
-    };
-    assert!(!error.contains("in `background`"), "{error}");
-    let line = format!(
-        "- {}-{}: only at Phase D. Also at Phase C?\n",
-        at("No alarm"),
-        at("No radio")
-    );
-    assert!(
-        error.contains(&line) && error.matches("only at").count() == 1,
-        "{error}"
-    );
+    // Code moves them, and nobody is asked about the background.
+    let (made, errors) = split_all(&[&reply]).await;
+    assert_eq!(errors, Vec::<String>::new());
     for (text, expected) in [
         ("high tide", "B"),
         ("R1-R2", "AC"),
@@ -257,7 +241,8 @@ async fn a_goal_in_the_background_goes_to_the_phases_that_its_reason_names() {
     assert_eq!(made.works.iter().map(tasks).collect::<Vec<_>>(), [1, 1, 1, 1]);
 }
 
-/// Every one of them is asked about, as before, and then it is recorded.
+/// The decision is asked about, and then it is recorded. The goal is recorded at once, because
+/// a call of its own asks about it.
 #[tokio::test]
 async fn a_reason_that_names_no_phase_for_sure_moves_nothing() {
     for reason in [
@@ -268,11 +253,14 @@ async fn a_reason_that_names_no_phase_for_sure_moves_nothing() {
         "it is done",
     ] {
         let mut reply = good();
-        reply["phases"][1]["plan_requirements"] = json!([owns(&["is round"], "")]);
-        reply["background"] = json!([put_off(&["high tide"], reason)]);
+        reply["phases"][1]["plan_requirements"] = json!([]);
+        reply["background"] = json!([put_off(&["high tide"], reason), put_off(&["is round"], reason)]);
         let (made, errors) = split_all(&[&reply, &reply]).await;
-        assert_eq!(owners(&made, "high tide"), "", "{reason}");
-        let asked = format!("in `background`, to look at once more: {}.", at("high tide"));
+        for text in ["high tide", "is round"] {
+            assert_eq!(owners(&made, text), "", "{reason}");
+            assert!(made.background.iter().any(|b| b.number == at(text)), "{reason}");
+        }
+        let asked = format!("Decisions in `background`, to look at once more: {}.", at("is round"));
         assert!(errors[0].contains(&asked), "{reason}: {errors:#?}");
     }
 }
@@ -345,178 +333,45 @@ async fn a_retry_that_drops_a_moved_goal_keeps_it_at_its_phase() {
     assert_eq!(owners(&made, "high tide"), "B");
 }
 
-// ---------- A goal that can lack a phase is asked about once ----------
-
-/// The battery is only at Phase C, and Phase D can change the same lid.
-fn without_the_box() -> Value {
-    let mut reply = good();
-    let of_box = reply["phases"][3]["plan_requirements"].as_array_mut().expect("a list");
-    of_box.remove(0);
-    reply
-}
-
+/// An answer about one decision is none about another.
 #[tokio::test]
-async fn a_goal_that_lacks_a_phase_is_asked_for_with_the_phase_named() {
-    let (made, errors) = split_all(&[&without_the_box(), &good()]).await;
-    let [error] = &errors[..] else {
-        panic!("one question: {errors:#?}");
+async fn each_decision_is_asked_about() {
+    let without = |text: &str| {
+        let mut reply = good();
+        reply["phases"][0]["plan_requirements"] = json!([owns(&["R1-R2"], "R1 is gone"), owns(&["in UTC"], "")]);
+        let phase = if text == "in UTC" { 0 } else { 1 };
+        let list = reply["phases"][phase]["plan_requirements"].as_array_mut();
+        list.expect("a list").pop();
+        if phase == 1 {
+            reply["phases"][1]["plan_requirements"] = json!([owns(&["high tide"], "")]);
+        }
+        reply["background"] = json!([put_off(&[text], "it is done already")]);
+        reply
     };
+    let (utc, round) = (without("in UTC"), without("is round"));
+    let (made, errors) = split_all(&[&utc, &round, &utc]).await;
+    assert_eq!(errors.len(), 2);
+    assert!(made.background.iter().any(|b| b.number == at("in UTC")));
+    split_all(&[&utc, &utc]).await;
+
+    let mut bad = good();
+    bad["phases"][1]["brief"] = json!("");
+    let replies = [&utc, &bad, &round].map(submitted).into_iter().collect();
+    let (refused, _) = split(replies, &DecomposerConfig::default()).await;
+    let text = refused.expect_err("nobody asked about this one");
     assert!(
-        error.contains("the reply fills the phases of the doc. One question is left."),
-        "{error}"
+        text.contains(&format!("to look at once more: {}.", at("is round"))),
+        "{text}"
     );
-    let line = format!("- {}: only at Phase C. Also at Phase D?\n", at("One battery"));
-    assert!(error.contains(ASKS) && error.contains(&line), "{error}");
-    assert_eq!(error.matches("only at").count(), 1, "nothing else is asked: {error}");
-    assert_eq!(owners(&made, "One battery"), "CD");
-    assert!(part_in(&made, 3, "it fits"), "{:?}", made.works[3].brief);
 }
 
-/// The second reply is still missing the phase. That is its answer.
-#[tokio::test]
-async fn a_model_that_insists_is_not_asked_again() {
-    let (made, errors) = split_all(&[&without_the_box(), &without_the_box()]).await;
-    assert_eq!(errors.len(), 1);
-    assert_eq!(owners(&made, "One battery"), "C");
-}
-
-/// The label of a goal says more than a file: "(R1)" is in Phase A.
-#[tokio::test]
-async fn a_phase_that_names_the_label_of_a_goal_is_named() {
-    let mut reply = good();
-    reply["phases"][0]["plan_requirements"] = json!([owns(&["in UTC"], "")]);
-    let (made, errors) = split_all(&[&reply, &good()]).await;
-    // Phase D changes a file of Phase C, and has nothing to do with R1 and R2.
-    let line = format!("- {}: only at Phase C. Also at Phase A?\n", at("R1-R2"));
-    assert!(errors[0].contains(&line), "{errors:#?}");
-    assert_eq!(owners(&made, "R1-R2"), "AC");
-}
-
-#[tokio::test]
-async fn a_phase_that_the_reply_names_beside_the_owner_is_asked_for() {
-    let line = format!("- {}: only at Phase B. Also at Phase A?\n", at("high tide"));
-    let mut in_a_part = good();
-    in_a_part["phases"][1]["plan_requirements"] = json!([
-        owns(&["high tide"], "draw it, from what is read in Phase A"),
-        owns(&["is round"], "built by Phase C"),
-    ]);
-    let mut in_a_reason = good();
-    in_a_reason["background"] = json!([put_off(&["high tide"], "built by Phases A and B")]);
-    for reply in [in_a_part, in_a_reason] {
-        let (made, errors) = split_all(&[&reply, &reply]).await;
-        assert!(errors[0].contains(&line), "{errors:#?}");
-        // A decision has one builder, so it is not asked about.
-        assert_eq!(errors[0].matches("only at").count(), 1, "{errors:#?}");
-        assert_eq!(owners(&made, "high tide"), "B");
-    }
-}
-
-/// One call for both, because there are only three.
-#[tokio::test]
-async fn the_question_stands_behind_the_faults_of_the_same_reply() {
-    let mut wrong = without_the_box();
-    wrong["phases"][0]["brief"] = json!(" ");
-    let (made, errors) = split_all(&[&wrong, &without_the_box()]).await;
-    assert!(
-        errors[0].contains("the reply does not fill the phases of the doc."),
-        "{errors:#?}"
-    );
-    assert!(
-        errors[0].contains("Phases with a blank `brief`: \"Phase A: Read the table\"."),
-        "{errors:#?}"
-    );
-    assert!(errors[0].contains("only at Phase C. Also at Phase D?"), "{errors:#?}");
-    assert_eq!(owners(&made, "One battery"), "C");
-}
-
-/// The answer to the question drops an item that the first reply had.
-#[tokio::test]
-async fn an_answer_that_drops_another_goal_keeps_its_old_owner() {
-    let mut second = good();
-    second["phases"][1]["plan_requirements"] = json!([]);
-    let (made, errors) = split_all(&[&without_the_box(), &second]).await;
-    assert_eq!(errors.len(), 1);
-    assert_eq!(owners(&made, "high tide"), "B");
-    assert_eq!(owners(&made, "One battery"), "CD");
-}
-
-/// A question is worth a reply and never the Plan.
-#[tokio::test]
-async fn when_no_later_reply_can_be_taken_the_one_with_the_question_is() {
-    let mut worse = good();
-    worse["phases"].as_array_mut().expect("phases").pop();
-    let broken = || {
-        Err(LlmError::Retryable {
-            reason: RetryableReason::Overloaded,
-        })
-    };
-    let first = || submitted(&without_the_box());
-    for (second, third) in [
-        (submitted(&worse), submitted(&worse)),
-        (broken(), broken()),
-        (submitted(&worse), broken()),
-        // Nobody has seen the question, so it is asked again, and there is no fourth call.
-        (broken(), first()),
-    ] {
-        let (made, _) = split(vec![first(), second, third], &DecomposerConfig::default()).await;
-        let made = made.expect("the first reply was fine");
-        assert_eq!(made.works.len(), 4);
-        assert_eq!(owners(&made, "One battery"), "C");
-    }
-    // A reply that was never fine is still refused.
-    let (made, _) = split(
-        (0..3).map(|_| submitted(&worse)).collect(),
-        &DecomposerConfig::default(),
-    )
-    .await;
-    assert!(made.expect_err("refused").contains("without an entry in `phases`"));
-}
-
-/// With 60 phases, all their questions are longer than what a retry shows.
-#[tokio::test]
-async fn a_question_that_does_not_fit_is_left_out_and_asked_later() {
-    let count = 60;
-    let phases = (1..=count).map(|at| format!("## Phase {at}: Part {at}\n- Build it\n- **Success criteria:** it is\n"));
-    let goals = (1..=count).map(|at| format!("- It has part number {at}\n"));
-    let doc = format!(
-        "# Many\n\n## Goals\n\n{}\n{}",
-        goals.collect::<String>(),
-        phases.collect::<String>()
-    );
-    let filled = (1..=count).map(|at| {
-        json!({
-            "phase": format!("Phase {at}: Part {at}"),
-            "brief": "Build it.",
-            "paths": [{"path": "a.rs", "use": "change"}],
-            "plan_requirements": [{"items": [at.to_string()]}],
-        })
-    });
-    let reply = json!({"phases": filled.collect::<Vec<_>>()});
-    let llm = Recorder::new((0..3).map(|_| submitted(&reply)));
-    let dir = TempDir::new().expect("tempdir");
-    let made = decompose(&plan(&doc), dir.path(), &llm, &DecomposerConfig::default()).await;
-    assert_eq!(made.expect("it was fine from the start").works.len(), count);
-    let asked = |user: &String| -> Vec<String> {
-        let lines = user.lines().filter_map(|line| line.trim().strip_prefix("- "));
-        let goals = lines.filter_map(|line| line.split_once(": only at "));
-        goals.map(|(goal, _)| goal.to_string()).collect()
-    };
-    let prompts = llm.prompts();
-    let (first, second) = (asked(&prompts[1]), asked(&prompts[2]));
-    assert!(!first.is_empty() && !second.is_empty());
-    assert!(first.iter().all(|goal| !second.contains(goal)), "each one once");
-    assert!(prompts.iter().all(|user| !user.contains("[error truncated from")));
-}
-
+/// The call about the goals decides this, so the big prompt does not ask for it.
 #[test]
-fn the_prompt_says_which_phases_own_a_goal() {
+fn the_prompt_about_the_phases_does_not_speak_about_sharing_goals() {
     let loader = context::PromptLoader::new(None, None).expect("the prompts");
     let rules = crate::prompt::assemble_doc_system(&loader, "(empty)", true).expect("the rules");
-    for sentence in [
-        "A goal that a phase builds is no such item, also when other items of that phase say the same",
-        "When several phases change something for a goal, such as one that builds a part and one that puts it to use, \
-         each of them owns it.",
-    ] {
-        assert!(rules.contains(sentence), "{sentence}");
+    for gone in ["When several phases change something for a goal", "A non-goal"] {
+        assert!(!rules.contains(gone), "{gone}");
     }
+    assert!(rules.contains("A rule that every change has to keep goes to each phase that could break it"));
 }

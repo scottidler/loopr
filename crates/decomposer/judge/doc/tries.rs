@@ -33,6 +33,9 @@ const ENDED: &str = "try.json";
 /// One call of the model.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Call {
+    /// What it had to submit. Empty in a call from before there were two kinds.
+    #[serde(default)]
+    pub tool: String,
     pub system: String,
     pub user: String,
     /// The input of the tool, or why there is none.
@@ -316,9 +319,15 @@ impl Run {
         }
         let ended = match (seen.cut, result) {
             (Some(why), _) => Ended::Cut(why),
+            // The product goes on without the owners. A try that lacks them because a call
+            // broke off says nothing about the model.
+            (None, Ok(made)) if seen.broken_off && made.unproven_owners.is_some() => {
+                Ended::NoReply(made.unproven_owners.unwrap_or_default())
+            }
             (None, Ok(made)) => Ended::Made(Made {
                 works: made.works,
                 background: made.background,
+                unproven_owners: made.unproven_owners,
             }),
             // A call that broke off took one of the three attempts from the model.
             (None, Err(error)) if seen.broken_off => Ended::NoReply(error.to_string()),
@@ -400,6 +409,7 @@ impl<L: LlmClient + Send + Sync> LlmClient for Recorder<'_, L> {
                 return Err(refusal(why));
             }
         }
+        let submits = tool.name.clone();
         let begun = Instant::now();
         let result = self.paid.complete_with_tool(system, user, tool, model).await;
         let seconds = begun.elapsed().as_secs_f64();
@@ -412,6 +422,7 @@ impl<L: LlmClient + Send + Sync> LlmClient for Recorder<'_, L> {
         seen.calls += 1;
         seen.broken_off |= result.as_ref().is_err_and(|error| error.billed_usage().is_none());
         let call = Call {
+            tool: submits,
             system: system.to_string(),
             user: user.to_string(),
             reply: match &result {

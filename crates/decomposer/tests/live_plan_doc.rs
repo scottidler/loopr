@@ -25,6 +25,9 @@
 //! what became of it, without a verdict (`judge/doc/others.rs`). It is paid from the same
 //! money. Its tries are in the folder `others` of the results and count for nothing else.
 //!
+//! `owners::live_owners_on_saved_replies` tries the call about the owners of the goals
+//! alone, on saved replies, with money and results of its own.
+//!
 //! The other ignored tests are free: `everything_is_ready` before a paid run, and
 //! `the_results_so_far` judges the saved tries again. The rest is the offline twin, with a
 //! scripted model.
@@ -46,6 +49,8 @@ use paid::{Budget, Limits};
 mod doc;
 #[path = "live_plan_doc/offline.rs"]
 mod offline;
+#[path = "live_plan_doc/owners.rs"]
+mod owners;
 #[path = "live_plan_doc/replay.rs"]
 mod replay;
 // What the paid tests of all crates have for their money.

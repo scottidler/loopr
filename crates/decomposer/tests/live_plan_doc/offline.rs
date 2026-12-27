@@ -3,8 +3,8 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use decomposer::{ItemKind, PlanItem, plan_items};
 use llm::{LlmClient, LlmConfig, LlmError, Message, RetryableReason, ToolCall, ToolSchema, Usage};
@@ -32,37 +32,46 @@ const USAGE: (u64, u64) = (10_000, 2_000);
 
 type Twist = Box<dyn Fn(usize, &Case, Value) -> Result<Value, LlmError> + Send + Sync>;
 
-struct Scripted {
+pub struct Scripted {
     /// Counts over all clones of the counter.
     calls: Arc<AtomicUsize>,
     twist: Twist,
+    /// The last reply about the phases.
+    phases: Mutex<Value>,
 }
 
 /// A model that answers as the list wants it, apart from what `twist` does with the reply
-/// to call `n`, counted from 1.
+/// about the phases in call `n`, counted from 1. Asked about the goals, it says the same.
 fn model(twist: impl Fn(usize, &Case, Value) -> Result<Value, LlmError> + Send + Sync + 'static) -> Scripted {
     Scripted {
         calls: Arc::default(),
         twist: Box::new(twist),
+        phases: Mutex::default(),
     }
 }
 
-fn good_model() -> Scripted {
+pub fn good_model() -> Scripted {
     model(|_, _, reply| Ok(reply))
 }
 
 impl LlmClient for Scripted {
     async fn complete_with_tool(
         &self,
-        _system: &str,
+        system: &str,
         user: &str,
         tool: ToolSchema,
         _model: Option<&str>,
     ) -> Result<(ToolCall, Usage), LlmError> {
         let number = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        let title = |case: &&Case| user.contains(case.doc.lines().next().unwrap());
-        let case = CASES.iter().find(title).unwrap();
-        let input = (self.twist)(number, case, expected_reply(case, user))?;
+        let input = if tool.name == "submit_owners" {
+            same_owners(system, user, &self.phases.lock().unwrap())
+        } else {
+            let title = |case: &&Case| user.contains(case.doc.lines().next().unwrap());
+            let case = CASES.iter().find(title).unwrap();
+            let input = (self.twist)(number, case, expected_reply(case, user))?;
+            *self.phases.lock().unwrap() = input.clone();
+            input
+        };
         let usage = Usage {
             input_tokens: USAGE.0,
             output_tokens: USAGE.1,
@@ -112,6 +121,49 @@ pub fn asked_items(user: &str) -> Vec<usize> {
     ranges
         .flat_map(|(from, to)| from.parse::<usize>().unwrap()..=to.parse().unwrap())
         .collect()
+}
+
+fn number_in(line: &str) -> Option<usize> {
+    let line = line.trim_start();
+    let line = line.strip_prefix("- ").unwrap_or(line);
+    line.strip_prefix('[')?.split_once(']')?.0.parse().ok()
+}
+
+/// A reply about the owners of the goals. `owners` says for a goal which phases have it, by
+/// their heading. Each one names the first item that the doc in `system` has below it.
+pub fn owners_reply(system: &str, user: &str, owners: impl Fn(usize) -> Vec<String>) -> Value {
+    let first_item = |heading: &str| {
+        let mut lines = system.lines();
+        let is_it = |line: &str| line.starts_with('#') && line.trim_start_matches('#').trim() == heading;
+        lines.find(|line| is_it(line)).unwrap();
+        lines.find_map(number_in).unwrap()
+    };
+    let (_, goals) = user.split_once("## Goals and non-goals to decide\n").unwrap();
+    let goals = goals.split("\n## ").next().unwrap().lines().filter_map(number_in);
+    let goals = goals.map(|goal| {
+        let owners = owners(goal).into_iter().map(|heading| {
+            let item = first_item(&heading);
+            json!({"phase": heading, "items": [item.to_string()], "part": "what it does for it"})
+        });
+        let owners: Vec<Value> = owners.collect();
+        json!({"goal": goal.to_string(), "needs": ["a line"], "owners": owners, "reason": "it is done"})
+    });
+    json!({"goals": goals.collect::<Vec<_>>()})
+}
+
+/// The owners that `phases`, a reply about the phases, names.
+fn same_owners(system: &str, user: &str, phases: &Value) -> Value {
+    owners_reply(system, user, |goal| {
+        let is_it = |entry: &Value| entry["items"].as_array().unwrap().contains(&json!(goal.to_string()));
+        let owns = |phase: &&Value| {
+            let of_goal = |list: &str| phase[list].as_array().into_iter().flatten();
+            of_goal("plan_requirements").any(is_it) || of_goal("plan_criteria").any(|n| *n == json!(goal.to_string()))
+        };
+        let phases = phases["phases"].as_array().unwrap().iter().filter(owns);
+        phases
+            .map(|phase| phase["phase"].as_str().unwrap().to_string())
+            .collect()
+    })
 }
 
 /// Every expected file is to change, every other path of the prompt is to read, and each
@@ -175,7 +227,7 @@ fn expected_reply(case: &Case, user: &str) -> Value {
     json!({"phases": phases, "background": [{"items": criteria, "reason": "it needs several phases"}]})
 }
 
-fn state() -> State {
+pub fn own_state() -> State {
     let config = LlmConfig::default();
     State::now(&config.model, config.max_tokens, Path::new("/no/such/folder")).unwrap()
 }
@@ -186,7 +238,7 @@ fn begin(results: &Path, cases: &'static [Case], dollars: Option<&str>) -> (Run,
         cases,
         tries: TRIES,
         results: results.to_path_buf(),
-        state: state(),
+        state: own_state(),
     };
     let budget = run.budget(budget(dollars, LONGEST_REPLY).unwrap()).unwrap();
     (run, budget)
@@ -260,10 +312,9 @@ fn the_expected_files_fit_the_docs() {
     assert_eq!(item_at(&items, 49).unwrap().kind, ItemKind::Entry);
 }
 
-/// The phases of each doc change some files together, so each try is asked once whether a
-/// goal lacks a phase. The same reply again is the answer.
+/// One call about the phases, and one about the owners of the goals.
 #[tokio::test]
-async fn nine_good_tries_pass_with_one_question_each() {
+async fn nine_good_tries_pass_with_two_calls_each() {
     let results = TempDir::new().unwrap();
     let (run, budget) = begin(results.path(), CASES, None);
     let model = good_model();
@@ -281,13 +332,9 @@ async fn nine_good_tries_pass_with_one_question_each() {
         let Ended::Made(made) = &tried.ended else {
             panic!("{tried:?}");
         };
-        let [reason] = &reasons(&tried.calls)[..] else {
-            panic!("one question: {tried:?}");
-        };
-        assert!(
-            reason.starts_with("the reply fills the phases of the doc. One question is left."),
-            "{reason}"
-        );
+        assert_eq!(reasons(&tried.calls), ["the owners of the goals"]);
+        assert_eq!(tried.calls[1].tool, "submit_owners");
+        assert_eq!(made.unproven_owners, None);
         let score = score(case, made);
         assert_eq!(score.failures(), Vec::<String>::new());
         assert_eq!(score.not_allowed, Vec::<String>::new());
@@ -572,9 +619,9 @@ async fn a_retry_is_one_try_with_its_reason() {
     });
     run.go(model, &budget, |_, _| {}).await.unwrap();
     let tries = run.saved().unwrap();
-    assert_eq!(tries.iter().map(|t| t.calls.len()).collect::<Vec<_>>(), [2, 2, 2]);
-    let [reason] = &reasons(&tries[0].calls)[..] else {
-        panic!("one retry has one reason");
+    assert_eq!(tries.iter().map(|t| t.calls.len()).collect::<Vec<_>>(), [3, 2, 2]);
+    let [reason, _] = &reasons(&tries[0].calls)[..] else {
+        panic!("one retry, and the goals");
     };
     assert!(reason.contains("editor/test/linkbox.test.ts"), "{reason}");
     assert!(!reason.contains("Keep what is right"), "{reason}");
@@ -585,10 +632,13 @@ async fn a_retry_is_one_try_with_its_reason() {
 
     let text = report(&CASES[0], &tries[0], LONGEST_REPLY);
     for expected in [
-        "=== riki try 1: 2 calls, ",
-        "$0.1200, begun 1 times",
+        "=== riki try 1: 3 calls, ",
+        "$0.1800, begun 1 times",
         "call 2 (model unknown): 10000 input, 0 cache write, 0 cache read, 2000 of 20000 output tokens, ",
         "why call 2 was needed: ",
+        "why call 3 was needed: the owners of the goals",
+        "--- goals whose owners nobody has proved: 0",
+        "  [21] Phase 4 (",
         "--- acceptance criteria that no Work checks: 6",
         "  change: core/src/store.rs",
         "--- longest brief: ",
@@ -705,6 +755,47 @@ async fn a_call_that_breaks_off_is_no_result_and_its_try_is_begun_again() {
     );
 }
 
+/// Each call about the goals breaks off.
+struct WithoutGoals(Scripted);
+
+impl LlmClient for WithoutGoals {
+    async fn complete_with_tool(
+        &self,
+        system: &str,
+        user: &str,
+        tool: ToolSchema,
+        model: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        match tool.name.as_str() {
+            "submit_owners" => Err(overloaded()),
+            _ => self.0.complete_with_tool(system, user, tool, model).await,
+        }
+    }
+
+    async fn complete_free(&self, _: &str, _: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
+        unreachable!("the decomposer makes no such call")
+    }
+
+    fn model(&self) -> &str {
+        MODEL
+    }
+}
+
+/// The product goes on with the first owners, and they say nothing about the model.
+#[tokio::test]
+async fn a_try_without_an_answer_about_the_goals_is_no_result() {
+    let results = TempDir::new().unwrap();
+    let (run, budget) = begin(results.path(), &CASES[CLAUDE..=CLAUDE], None);
+    run.go(WithoutGoals(good_model()), &budget, |_, _| {}).await.unwrap();
+    let tries = run.saved().unwrap();
+    assert_eq!(tries[0].calls.len(), 4);
+    assert!(
+        matches!(&tries[0].ended, Ended::NoReply(why) if why.contains("overloaded")),
+        "{:?}",
+        tries[0].ended
+    );
+}
+
 /// The run is killed while the model writes its second reply.
 #[tokio::test]
 async fn a_killed_try_keeps_its_calls_and_is_begun_again() {
@@ -722,7 +813,7 @@ async fn a_killed_try_keeps_its_calls_and_is_begun_again() {
             cases,
             tries: TRIES,
             results: results.path().to_path_buf(),
-            state: state(),
+            state: own_state(),
         };
         let budget = Arc::clone(&budget);
         let died = tokio::task::spawn_local(async move { run.go(killed, &budget, |_, _| {}).await });
@@ -794,12 +885,12 @@ fn the_prompts_of_the_user_are_a_part_of_the_state() {
     let config = LlmConfig::default();
     let own = TempDir::new().unwrap();
     let now = || State::now(&config.model, config.max_tokens, own.path()).unwrap();
-    assert_eq!(now(), state());
+    assert_eq!(now(), own_state());
     let rules = own.path().join("decompose/doc/rules.pmt");
     std::fs::create_dir_all(rules.parent().unwrap()).unwrap();
     std::fs::write(&rules, "Do it.").unwrap();
     let first = now();
-    assert_ne!(first, state());
+    assert_ne!(first, own_state());
     std::fs::write(&rules, "Do it well.").unwrap();
     assert_ne!(now(), first);
 }
@@ -853,7 +944,7 @@ async fn a_goal_that_no_work_owns_is_named_and_counted() {
     })
     .await;
     let calls = tried.calls.len();
-    assert_eq!(calls, 2, "the product asks once");
+    assert_eq!(calls, 3, "the phases, the goals, and one question");
     let Ended::Made(made) = &tried.ended else {
         panic!("{tried:?}");
     };
@@ -883,13 +974,14 @@ impl LlmClient for OfOther {
     async fn complete_with_tool(
         &self,
         system: &str,
-        _user: &str,
+        user: &str,
         tool: ToolSchema,
         _model: Option<&str>,
     ) -> Result<(ToolCall, Usage), LlmError> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        assert!(system.contains("\n    src/till.rs\n"), "{system}");
-        let input = json!({
+        let is_about_goals = tool.name == "submit_owners";
+        assert!(is_about_goals || system.contains("\n    src/till.rs\n"), "{system}");
+        let phases = json!({
             "phases": [{
                 "phase": "Phase 1: Build it",
                 "brief": "Build it.",
@@ -898,6 +990,7 @@ impl LlmClient for OfOther {
             }],
             "background": [{"items": ["2"], "reason": "it is done"}],
         });
+        let input = if is_about_goals { same_owners(system, user, &phases) } else { phases };
         let usage = Usage {
             input_tokens: USAGE.0,
             output_tokens: USAGE.1,
@@ -938,20 +1031,24 @@ async fn another_doc_is_tried_once_from_the_same_money_and_gets_no_verdict() {
         cases: Vec::leak(cases()),
         tries: 1,
         results: at("results").join("others"),
-        state: state(),
+        state: own_state(),
     };
     let calls = Arc::new(AtomicUsize::new(0));
     run.go(OfOther(Arc::clone(&calls)), &budget, |_, _| {}).await.unwrap();
     run.go(OfOther(Arc::clone(&calls)), &budget, |_, _| {}).await.unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 2, "one split, with one retry");
-    assert!((budget.spent_dollars() - 0.12).abs() < 1e-9);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        4,
+        "one retry for the path, and one question"
+    );
+    assert!((budget.spent_dollars() - 0.24).abs() < 1e-9);
     assert_eq!(known.saved().unwrap().len(), 0, "it is no try of the three docs");
     assert!(!known.check_state().unwrap());
 
     let tries = run.saved().unwrap();
     let text = others::report(&run.cases[0], &tries[0]);
     let expected = format!(
-        "=== {}: accepted, 2 calls, $0.1200\n--- goals, non-goals and decisions that no Work owns: 1\n  \
+        "=== {}: accepted, 4 calls, $0.2400\n--- goals, non-goals and decisions that no Work owns: 1\n  \
          [2] Goals: It is there (it is done)\n--- acceptance criteria that no Work checks: 0\n\
          --- paths that were not sorted: 1\n  Phase 1: Build it: docs/shop.md",
         run.cases[0].name

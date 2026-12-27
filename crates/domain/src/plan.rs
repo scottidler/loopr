@@ -125,6 +125,11 @@ pub struct Plan {
     /// Plan from a goal, and on rows from before the field.
     #[serde(default)]
     pub doc: Option<crate::SourceDoc>,
+    /// Which goals of the doc have the owners that the reply about the phases names, and
+    /// why nobody has proved them. `None` when every owner is proved, on a Plan from a
+    /// goal, and on rows from before the field.
+    #[serde(default)]
+    pub unproven_owners: Option<String>,
 }
 
 impl Plan {
@@ -146,6 +151,7 @@ impl Plan {
             branch: None,
             base_commit: None,
             doc: None,
+            unproven_owners: None,
         }
     }
 

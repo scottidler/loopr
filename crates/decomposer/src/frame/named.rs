@@ -439,34 +439,5 @@ fn next_word<'a>(text: &mut &'a str) -> Option<&'a str> {
     Some(word)
 }
 
-/// The labels in `text`, such as "B4", "D1" or "AC2". "B1-B3" has three.
-pub(crate) fn labels(text: &str) -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
-    let mut last: Option<(&str, u8)> = None;
-    let mut rest = text;
-    loop {
-        let behind = rest;
-        let Some(word) = next_word(&mut rest) else { break };
-        let between = &behind[..behind.len() - rest.len() - word.len()];
-        let label = label_of(word);
-        if let Some((letters, number)) = label {
-            let is_range = matches!(between.trim(), "-" | "\u{2013}");
-            let first = last.filter(|(known, first)| is_range && *known == letters && *first < number);
-            let numbers = first.map_or(number, |(_, first)| first)..=number;
-            found.extend(numbers.map(|number| format!("{letters}{number}")));
-        }
-        last = label;
-    }
-    found
-}
-
-fn label_of(word: &str) -> Option<(&str, u8)> {
-    let digits = word.find(|c: char| c.is_ascii_digit())?;
-    let (letters, number) = word.split_at(digits);
-    let is_short = (1..=3).contains(&letters.len()) && number.len() <= 2;
-    let is_label = is_short && letters.chars().all(|c| c.is_ascii_uppercase());
-    number.parse().ok().filter(|_| is_label).map(|number| (letters, number))
-}
-
 #[cfg(test)]
 mod tests;

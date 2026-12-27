@@ -2,7 +2,6 @@
 //! recorded when it comes back. The rest is refused as often as it comes.
 
 use domain::{SentenceKind, WorkId};
-use llm::RetryableReason;
 
 use super::*;
 
@@ -34,23 +33,24 @@ async fn answers(replies: Vec<Result<ToolCall, LlmError>>, config: &DecomposerCo
     let llm = ScriptedLlm::new();
     replies.into_iter().for_each(|reply| llm.queue_tool(reply));
     let dir = TempDir::new().expect("tempdir");
-    let result = decompose(&plan(DOC), dir.path(), &llm, config).await;
+    let result = decompose(&plan(DOC), dir.path(), &OnlyPhases(&llm), config).await;
     assert!(llm.is_empty(), "a reply was not asked for");
     result.map_err(|error| error.to_string())
 }
 
 #[tokio::test]
-async fn a_goal_that_stays_in_the_background_is_asked_about_once_and_then_recorded() {
+async fn a_decision_that_stays_in_the_background_is_asked_about_once_and_then_recorded() {
     let llm = ScriptedLlm::new();
     llm.queue_tool(submitted(&without_owners()));
+    // The goals are asked about in a call of their own.
     let question = format!(
-        "    Goals, non-goals and decisions in `background`, to look at once more: {}. Decide for each one.",
-        left_out()
+        "    Decisions in `background`, to look at once more: {}. Decide for each one.",
+        item("are integers")
     );
     llm.queue_tool_keyed(&question, submitted(&without_owners()));
     let dir = TempDir::new().expect("tempdir");
-    let done = decompose(&plan(DOC), dir.path(), &llm, &DecomposerConfig::default()).await;
-    let Decomposition { works, background } = done.expect("the second reply");
+    let done = decompose(&plan(DOC), dir.path(), &OnlyPhases(&llm), &DecomposerConfig::default()).await;
+    let Decomposition { works, background, .. } = done.expect("the second reply");
     assert!(llm.is_empty(), "nobody asked");
 
     let sentences = binding_sentences(DOC, &works);
@@ -96,38 +96,6 @@ fn the_prompt_says_whether_a_goal_can_be_background() {
     assert!(!rules(false).contains(asks_for_no_work) && rules(false).contains(refused));
 }
 
-/// An answer about one goal is none about another.
-#[tokio::test]
-async fn each_goal_is_asked_about() {
-    let (goal, decision) = ("never wrong", "are integers");
-    let with = |text: &str| {
-        let mut reply = reply();
-        let other = if text == goal { decision } else { goal };
-        reply["phases"][1]["plan_requirements"][1]["items"] = json!(items(&[other]));
-        put_off(&mut reply, &[text]);
-        submitted(&reply)
-    };
-    let config = DecomposerConfig::default();
-    let made = answers(vec![with(goal), with(decision), with(goal)], &config).await;
-    let background = made.expect("it was asked before").background;
-    assert!(
-        background
-            .iter()
-            .any(|b| b.number == item(goal) && b.checked_by_no_work)
-    );
-
-    let last = answers(vec![with(goal), with(goal)], &config).await;
-    last.expect("the same one again");
-    let mut bad = reply();
-    bad["phases"][1]["brief"] = json!("");
-    let refused = answers(vec![with(goal), submitted(&bad), with(decision)], &config).await;
-    let text = refused.expect_err("nobody asked about this one");
-    assert!(
-        text.contains(&format!("to look at once more: {}.", item(decision))),
-        "{text}"
-    );
-}
-
 /// The prompt after it has only the new error, so nobody has seen the question.
 #[tokio::test]
 async fn after_a_call_that_broke_off_it_is_asked_again() {
@@ -145,7 +113,10 @@ async fn after_a_call_that_broke_off_it_is_asked_again() {
 async fn a_question_that_was_cut_off_is_asked_again() {
     let phase = |at: usize| format!("Phase {at}: {}", "A long name for a small part ".repeat(4).trim());
     let phases = (1..=50).map(|at| format!("## {}\n- Build it\n- **Success criteria:** it is there\n", phase(at)));
-    let doc = format!("# Many\n\n## Goals\n\n- It is fast\n\n{}", phases.collect::<String>());
+    let doc = format!(
+        "# Many\n\n## Decisions\n\n- It is fast\n\n{}",
+        phases.collect::<String>()
+    );
     let filled = |brief: &str, paths: Value| {
         let entries = (1..=50).map(|at| json!({"phase": phase(at), "brief": brief, "paths": paths}));
         let background = json!([{"items": ["1"], "reason": "it is"}]);
@@ -157,7 +128,7 @@ async fn a_question_that_was_cut_off_is_asked_again() {
     llm.queue_tool_keyed("[error truncated from", good());
     llm.queue_tool_keyed("to look at once more: 1.", good());
     let dir = TempDir::new().expect("tempdir");
-    let done = decompose(&plan(&doc), dir.path(), &llm, &DecomposerConfig::default()).await;
+    let done = decompose(&plan(&doc), dir.path(), &OnlyPhases(&llm), &DecomposerConfig::default()).await;
     assert_eq!(done.expect("the third reply").works.len(), 50);
     assert!(llm.is_empty(), "it was not asked a second time");
 }
@@ -168,7 +139,7 @@ async fn an_item_with_an_owner_is_no_background_whatever_else_the_reply_says() {
     put_off(&mut twice, &LEFT_OUT);
     let blank = json!({"items": items(&["lives in memory"]), "reason": " "});
     twice["background"].as_array_mut().expect("a list").push(blank);
-    let Decomposition { works, background } = run(&[twice]).await.expect("accepted at once");
+    let Decomposition { works, background, .. } = run(&[twice]).await.expect("accepted at once");
     let owners = |text: &str| {
         let number = item(text);
         assert!(!background.iter().any(|b| b.number == number), "{text}");
@@ -343,7 +314,7 @@ async fn a_folder_that_was_narrowed_does_not_come_back() {
     [&wide, &narrow, &narrow]
         .iter()
         .for_each(|reply| llm.queue_tool(submitted(reply)));
-    let made = decompose(&plan(DOC), dir.path(), &llm, &DecomposerConfig::default()).await;
+    let made = decompose(&plan(DOC), dir.path(), &OnlyPhases(&llm), &DecomposerConfig::default()).await;
     let made = made.expect("the third reply");
     assert!(llm.is_empty(), "nobody asked for the file");
     assert_eq!(made.works[0].files, ["src/lib.rs"]);
@@ -364,7 +335,7 @@ async fn a_path_that_was_refused_does_not_come_back() {
     [&reply(), &silent, &silent]
         .iter()
         .for_each(|reply| llm.queue_tool(submitted(reply)));
-    let made = decompose(&plan(DOC), dir.path(), &llm, &DecomposerConfig::default()).await;
+    let made = decompose(&plan(DOC), dir.path(), &OnlyPhases(&llm), &DecomposerConfig::default()).await;
     let works = made.expect("the third reply").works;
     assert_eq!(works[0].files, ["src/lib.rs"]);
     assert_eq!(works[0].unsorted_paths, ["src/cart.rs"]);

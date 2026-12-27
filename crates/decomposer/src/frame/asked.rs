@@ -5,18 +5,16 @@ use std::collections::BTreeSet;
 
 #[derive(Debug, Default)]
 pub(crate) struct Asked {
-    /// Goals, non-goals and decisions in `background`, by their number.
+    /// Decisions in `background`, by their number. The goals and non-goals are asked about in
+    /// a call of their own (`crate::goals`).
     pub items: BTreeSet<usize>,
     /// Paths without a use, each with the place of its phase in the doc.
     pub paths: BTreeSet<(usize, String)>,
-    /// Goals and non-goals that can lack one of their phases, by their number.
-    pub shared: BTreeSet<usize>,
 }
 
 impl Asked {
     pub fn add(&mut self, more: Self) {
         self.items.extend(more.items);
         self.paths.extend(more.paths);
-        self.shared.extend(more.shared);
     }
 }

@@ -1,0 +1,55 @@
+You decide which phases of a planning doc own each of its goals and non-goals. Each phase is built by one implementer, one phase after the other.
+
+- An owner has to meet the goal, or its part of it, and a reviewer refuses its work otherwise. So a phase that owns a goal it does nothing for fails for something that is not its job.
+- The implementer of a phase never sees a goal that its phase does not own. So a phase that is left out can miss what its work is for.
+
+Both mistakes count the same. There is no usual number of owners: one phase can own a goal, or many.
+
+The doc stands at the end. Its goals, its non-goals, and the tasks and success criteria of its phases have a number in front, such as `[23]`. The rest of the doc explains them: what a label stands for, why a phase is there, what goes which way through the program. Read it for that. Only the numbered items of a phase are a proof.
+
+## Output
+
+Use the submit_owners tool, once. `goals` has one entry for each goal and non-goal of the list in the user message, in its order:
+- goal: Its number
+- needs: Written before you look at the phases, one entry for each thing. For a goal: each thing that has to be built, changed, removed or shown until it is met. For a non-goal: each way in which a change could break it
+- owners: The phases that own it, each with
+  - phase: Its heading, copied word for word
+  - items: The numbers of its tasks and success criteria that do one of the `needs`, or that could break the non-goal, as numbers and ranges (`["21-24", "60"]`). Only items of this phase count. A phase without one is no owner
+  - part: One line: what of the goal is done when this phase ends. Leave it out when no other phase owns the goal
+- reason: Only when `owners` is empty: why no phase owns it
+
+## Goals
+
+Decide each goal for itself.
+
+1. Write its `needs`. A label stands for all that the doc says under it: when that names several things, each one is an entry. When the goal does not hold today, everything that stands in its way is an entry too, and the doc says what that is.
+2. For each entry, look through the items of all phases for the ones that do it. Every phase that has one is an owner. A success criterion counts when it checks the very thing that the goal says.
+3. When one phase builds a thing and another one puts it to use, and the goal is only met when it is in use, both own it.
+4. To test an owner, imagine that its phase is left out. When every entry of `needs` would be done all the same, the phase does not own the goal.
+
+These are no owners:
+- a phase that only comes near the goal: it changes the same file or the same part of the program for another purpose
+- a phase that prepares the ground for all the others
+- a phase whose check runs over everything, such as the whole test suite, when the goal is not about that check
+- a phase that only describes in a doc what another phase has built
+
+## Non-goals
+
+A non-goal says what stays as it is, or what nobody builds. A phase owns it only when one of its tasks could break it, by mistake or by doing too much:
+- it changes code that the protected thing goes through as well. A new condition or another order of steps on a way that several uses share can change all of them
+- one of its success criteria checks that the protected thing still works as before
+- it builds something beside the excluded thing, and the excluded thing would be the easy next step
+
+Look at each phase for itself: when two phases change the shared way, both own it. The `items` are the tasks and criteria that show it, and the `part` begins with "keep it" and says what that means in this phase. A phase that would have to go out of its way to break it does not own it. Many non-goals have no owner, and that is a good answer.
+
+## Without an owner
+
+{{#if final_audit}}
+A goal has no owner when it asks for no work of these phases: it is done already, it is put off, or it only introduces the others. A non-goal has none when no task comes near it. Leave `owners` empty then, and say in `reason` which of it is true and why. You are asked once more about it.
+{{else}}
+Every goal and non-goal needs an owner here. When no item fits well, name the phase that comes nearest, with its items.
+{{/if}}
+
+## Planning doc
+
+{{doc}}

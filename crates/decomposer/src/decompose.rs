@@ -21,7 +21,8 @@
 //!
 //! For a Plan from a planning doc, the phases are the Works (`frame`). The model fills
 //! them in through `submit_phases`, and its reply goes through the same checks after it
-//! was merged with what the doc says.
+//! was merged with what the doc says. A second, small call then decides who owns the goals
+//! (`goals`).
 //!
 //! The function is pure with respect to the store: no persistence.
 //! The caller (`loopr`'s `plan.create` handler) is responsible for
@@ -33,7 +34,10 @@ use std::path::{Path, PathBuf};
 use tracing::{info, instrument, warn};
 
 use context::PromptLoader;
-use domain::{AcceptanceCriteria, BackgroundItem, GraphError, Plan, PlanRule, Work, WorkGraph, WorkId};
+use domain::{
+    AcceptanceCriteria, BackgroundItem, GraphError, PhaseItem, Plan, PlanRule, RuleItems, SortedPath, Work, WorkGraph,
+    WorkId,
+};
 use llm::{CallContext, LlmClient, ToolCall, ToolSchema};
 use tools::path::{THROUGH_A_LINK, goes_through_a_link, invalid_scope_path};
 
@@ -42,6 +46,7 @@ use crate::copy::{copy_into_brief, copy_into_criteria, headings_below_title, joi
 use crate::doc::read_doc;
 use crate::error::DecomposerError;
 use crate::frame::{Answers, Asked, Frame, read_doc_reply, submit_phases_schema};
+use crate::goals::decide_owners;
 use crate::items::{PlanItem, number_items, plan_items};
 use crate::owners::{OpenItems, OwnedItems, Owners, assign_items, assign_open_items, phase_of};
 use crate::prompt::{
@@ -59,6 +64,8 @@ pub struct Decomposition {
     /// The items that no Work owns, in the order of the plan. Empty for a goal
     /// with one item, which is the job of its Works.
     pub background: Vec<BackgroundItem>,
+    /// Which goals of a planning doc have owners that nobody has proved, and why.
+    pub unproven_owners: Option<String>,
 }
 
 /// Decompose a `Plan` into a batch of child `Work`s.
@@ -110,22 +117,11 @@ pub async fn decompose<L: LlmClient>(
 
     let mut earlier = Earlier::default();
     let mut attempt: u32 = 1;
-    loop {
+    let accepted = loop {
         CallContext::begin_iteration(attempt);
         let (error, outcome, reply) = match try_llm_once(llm, &system, &user, request.schema()).await {
             Ok(tool_call) => match request.accept(&tool_call.input, plan, &mut earlier) {
-                Ok(decomposition) => {
-                    let child_count = decomposition.works.len();
-                    span.record("outcome", "ok");
-                    span.record("child_count", child_count);
-                    info!(
-                        child_count,
-                        background_count = decomposition.background.len(),
-                        attempt,
-                        "decompose: produced works"
-                    );
-                    return Ok(decomposition);
-                }
+                Ok(accepted) => break accepted,
                 Err(failure) => (failure.error, failure.outcome, Some(tool_call.input)),
             },
             Err(e) => {
@@ -136,12 +132,6 @@ pub async fn decompose<L: LlmClient>(
         };
         span.record("outcome", outcome);
         if attempt >= MAX_DECOMPOSE_ATTEMPTS {
-            if let Some(decomposition) = earlier.good_enough.take() {
-                warn!(outcome, error = %error, "decompose: no better reply came; taking the one that only left a question");
-                span.record("outcome", "ok");
-                span.record("child_count", decomposition.works.len());
-                return Ok(decomposition);
-            }
             warn!(outcome, error = %error, "decompose: failed after the last retry; bailing");
             return Err(error);
         }
@@ -152,21 +142,56 @@ pub async fn decompose<L: LlmClient>(
         };
         user = request.user(&loader, Some(&failed))?;
         attempt += 1;
-    }
+    };
+    let decomposition = match accepted {
+        Accepted::Works(decomposition) => decomposition,
+        Accepted::Phases(mut filled, frame) => {
+            let owners = &mut filled.owners;
+            let unproven = decide_owners(llm, &loader, frame, &plan.goal, owners, config.final_audit, attempt).await?;
+            let made = filled.into_works(plan, frame, unproven);
+            made.map_err(|failure| {
+                span.record("outcome", failure.outcome);
+                failure.error
+            })?
+        }
+    };
+    let child_count = decomposition.works.len();
+    span.record("outcome", "ok");
+    span.record("child_count", child_count);
+    info!(
+        child_count,
+        background_count = decomposition.background.len(),
+        attempt,
+        "decompose: produced works"
+    );
+    Ok(decomposition)
 }
 
 /// Maximum total `decompose` attempts (initial + two retries). The retry
-/// budget is shared across LLM errors and validation errors.
-const MAX_DECOMPOSE_ATTEMPTS: u32 = 3;
+/// budget is shared across LLM errors and validation errors. The call about the owners of
+/// the goals has as many of its own.
+pub(crate) const MAX_DECOMPOSE_ATTEMPTS: u32 = 3;
 
 /// What the earlier replies for a planning doc have settled.
 #[derive(Default)]
 struct Earlier {
     asked: Asked,
     answers: Answers,
-    /// The last one with no fault, only with a question that was worth another reply. It is
-    /// taken when no later one can be: a question never costs the Plan.
-    good_enough: Option<Decomposition>,
+}
+
+/// A reply that can be used.
+enum Accepted<'a> {
+    Works(Decomposition),
+    /// The goals still need their owners.
+    Phases(Box<Filled>, &'a Frame),
+}
+
+/// The phases of a planning doc with what the model said about them.
+struct Filled {
+    response: DecomposeResponse,
+    owners: Owners,
+    /// Per phase, the paths that were sorted, and those that were not.
+    paths: Vec<(Vec<SortedPath>, Vec<String>)>,
 }
 
 /// What the model is asked, and what its reply has to be.
@@ -244,15 +269,18 @@ impl Request {
         input: &serde_json::Value,
         plan: &Plan,
         earlier: &mut Earlier,
-    ) -> Result<Decomposition, Box<ValidationFailure>> {
+    ) -> Result<Accepted<'_>, Box<ValidationFailure>> {
         match self {
             Self::Goal {
                 items,
                 max_children,
                 target,
                 ..
-            } => parse_and_validate(input, plan, items, *max_children, target),
-            Self::Doc { frame, final_audit, .. } => fill_phases(input, plan, frame, earlier, *final_audit),
+            } => parse_and_validate(input, plan, items, *max_children, target).map(Accepted::Works),
+            Self::Doc { frame, final_audit, .. } => {
+                let filled = fill_phases(input, frame, earlier, *final_audit)?;
+                Ok(Accepted::Phases(Box::new(filled), frame))
+            }
         }
     }
 }
@@ -390,16 +418,14 @@ fn parse_and_validate(
 /// at once: with many phases, one retry each would not be enough.
 fn fill_phases(
     input: &serde_json::Value,
-    plan: &Plan,
     frame: &Frame,
     earlier: &mut Earlier,
     final_audit: bool,
-) -> Result<Decomposition, Box<ValidationFailure>> {
+) -> Result<Filled, Box<ValidationFailure>> {
     let mut reply = read_doc_reply(input)
         .map_err(|e| ValidationFailure::boxed(DecomposerError::MalformedChildren(e), "malformed_children"))?;
     earlier.answers.complete(&mut reply, frame);
     frame.follow_reasons(&mut reply);
-    let said = frame.said(&reply);
     earlier.answers.learn_paths(&reply, frame);
     let merged = frame.merge(reply, &earlier.asked);
     let mut faults = merged.faults;
@@ -407,9 +433,12 @@ fn fill_phases(
         paths: merged.asks_for,
         ..Default::default()
     };
+    // A goal in the background is no reason to write all phases again: the call about the
+    // owners asks about it.
+    let may_be_background = earlier.asked.items.union(frame.goals()).copied().collect();
     let of_doc = OpenItems {
         open: frame.open(),
-        asked: final_audit.then_some(&earlier.asked.items),
+        asked: final_audit.then_some(&may_be_background),
     };
     let (owners, faulty) = match assign_open_items(frame.items(), &merged.response, &of_doc) {
         Ok(owners) => (owners, BTreeSet::new()),
@@ -420,46 +449,43 @@ fn fill_phases(
         }
     };
     earlier.answers.learn_items(&owners, &faulty, frame);
-    let ask = |text: &str, asked: &Asked| {
-        let skip = |number: usize| faulty.contains(&number) || asked.shared.contains(&number);
-        let most_bytes = DOC_RETRY_ERROR_MAX_BYTES.saturating_sub(text.len() + 1);
-        frame.ask_for_other_phases(&owners, &merged.response.children, &said, skip, most_bytes)
-    };
     if !faults.is_empty() {
-        let mut text = format!("the reply does not fill the phases of the doc.\n{}", faults.join("\n"));
+        let text = format!("the reply does not fill the phases of the doc.\n{}", faults.join("\n"));
         // The end of a longer error is cut off, and so is what it asks there.
         if text.len() <= DOC_RETRY_ERROR_MAX_BYTES {
-            if let Some(question) = ask(&text, &earlier.asked) {
-                text = format!("{text}\n{}", question.text);
-                asks.shared = question.items;
-            }
             earlier.asked.add(asks);
         }
         return Err(ValidationFailure::boxed(DecomposerError::Phases(text), "phases"));
     }
-    let question = ask(ONLY_A_QUESTION, &earlier.asked);
-    let mut decomposition = build_works(plan, frame.items(), &merged.response, || Ok(owners))?;
-    let paths = merged.sorted.into_iter().zip(merged.unsorted);
-    for (work, (sorted, unsorted)) in decomposition.works.iter_mut().zip(paths) {
-        work.sorted_paths = sorted;
-        work.unsorted_paths = unsorted;
-    }
-    // The doc says which items belong to a phase, whatever their headings look like. What
-    // code put into the background is no open check.
-    for item in &mut decomposition.background {
-        let section = section_of(&frame.items()[item.number - 1], frame.items());
-        item.checked_by_no_work = frame.open().contains(&item.number) && section.is_some();
-    }
-    let Some(question) = question else {
-        return Ok(decomposition);
-    };
-    earlier.asked.shared.extend(question.items);
-    earlier.good_enough = Some(decomposition);
-    let text = format!("{ONLY_A_QUESTION}\n{}", question.text);
-    Err(ValidationFailure::boxed(DecomposerError::Phases(text), "question"))
+    Ok(Filled {
+        response: merged.response,
+        owners,
+        paths: merged.sorted.into_iter().zip(merged.unsorted).collect(),
+    })
 }
 
-const ONLY_A_QUESTION: &str = "the reply fills the phases of the doc. One question is left.";
+impl Filled {
+    fn into_works(
+        self,
+        plan: &Plan,
+        frame: &Frame,
+        unproven_owners: Option<String>,
+    ) -> Result<Decomposition, Box<ValidationFailure>> {
+        let mut decomposition = build_works(plan, frame.items(), &self.response, || Ok(self.owners))?;
+        for (work, (sorted, unsorted)) in decomposition.works.iter_mut().zip(self.paths) {
+            work.sorted_paths = sorted;
+            work.unsorted_paths = unsorted;
+        }
+        // The doc says which items belong to a phase, whatever their headings look like. What
+        // code put into the background is no open check.
+        for item in &mut decomposition.background {
+            let section = section_of(&frame.items()[item.number - 1], frame.items());
+            item.checked_by_no_work = frame.open().contains(&item.number) && section.is_some();
+        }
+        decomposition.unproven_owners = unproven_owners;
+        Ok(decomposition)
+    }
+}
 
 /// Works from a reply whose children are fine one by one: with their ids, resolved
 /// dependencies, and the items of their owners. `assign` says who owns what.
@@ -549,6 +575,7 @@ fn build_works(
         work.plan_requirements = owned.requirements.keys().copied().collect();
         work.plan_criteria = owned.criteria.iter().copied().collect();
         work.rules = rules(owned, items);
+        work.rule_items = rule_items(owned, items);
         works.push(work);
     }
     if let Some(title) = empty_ac_title {
@@ -575,6 +602,7 @@ fn build_works(
     Ok(Decomposition {
         works,
         background: background.collect(),
+        unproven_owners: None,
     })
 }
 
@@ -596,8 +624,21 @@ fn rules(owned: &OwnedItems, items: &[PlanItem]) -> Vec<PlanRule> {
     rules.collect()
 }
 
+/// What the phase does for each goal and non-goal that it owns.
+fn rule_items(owned: &OwnedItems, items: &[PlanItem]) -> Vec<RuleItems> {
+    let named = |number: &usize| PhaseItem {
+        number: *number,
+        text: join_lines(&items[number - 1].text),
+    };
+    let proofs = owned.proofs.iter().map(|(rule, proof)| RuleItems {
+        rule: *rule,
+        items: proof.iter().map(named).collect(),
+    });
+    proofs.collect()
+}
+
 #[instrument(level = "debug", skip_all, fields(system_chars = system.len(), user_chars = user.len()), err)]
-async fn try_llm_once<L: LlmClient>(
+pub(crate) async fn try_llm_once<L: LlmClient>(
     llm: &L,
     system: &str,
     user: &str,

@@ -41,6 +41,9 @@ pub(crate) struct OwnedItems {
     pub requirements: BTreeMap<usize, Option<String>>,
     /// Never in `requirements` as well.
     pub criteria: BTreeSet<usize>,
+    /// By the number of a goal or a non-goal, the items of this phase that do something for
+    /// it or could break it. Empty for a goal whose owners nobody has proved.
+    pub proofs: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 impl OwnedItems {
@@ -58,8 +61,9 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
 /// The items of a planning doc that the model assigns, and what it was asked about them.
 pub(crate) struct OpenItems<'a> {
     pub open: &'a BTreeSet<usize>,
-    /// The goals, non-goals and decisions that may be background, because the model was
-    /// asked once whether they ask for no work. `None`: none ever may.
+    /// The goals, non-goals and decisions that may be background: a decision because the
+    /// model was asked once whether it asks for no work, and a goal because it is asked
+    /// about in a call of its own. `None`: none ever may.
     pub asked: Option<&'a BTreeSet<usize>>,
 }
 
@@ -208,7 +212,7 @@ fn assign(items: &[PlanItem], response: &DecomposeResponse, of_doc: Option<&Open
             " Decide for each one: it goes to the Works that change the code it is about.",
         ),
         Some(_) => (
-            "Goals, non-goals and decisions in `background`, to look at once more",
+            "Decisions in `background`, to look at once more",
             " Decide for each one. When a phase does something for it or has to know it, or a change could break it, it goes \
              to those phases. When it really asks for no work, leave it in `background`, and say in the reason why: \
              then it is accepted.",
@@ -432,11 +436,11 @@ pub(crate) fn is_metadata(item: &PlanItem) -> bool {
     item.kind == ItemKind::Paragraph && item.text.lines().all(is_note)
 }
 
-fn not_blank(text: &str) -> Option<&str> {
+pub(crate) fn not_blank(text: &str) -> Option<&str> {
     Some(text.trim()).filter(|t| !t.is_empty())
 }
 
-fn join(first: String, second: String) -> String {
+pub(crate) fn join(first: String, second: String) -> String {
     format!("{first}; {second}")
 }
 

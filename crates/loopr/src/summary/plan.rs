@@ -2,13 +2,15 @@
 //!
 //! Output path: `<target>/.loopr/records/plans/<plan-id>/summary.md`.
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io;
 use std::path::Path;
 
-use domain::{Audit, BackgroundItem, Plan, PlanStatus, SourceDoc, Work};
+use domain::{Audit, BackgroundItem, Plan, PlanRule, PlanStatus, SourceDoc, Work};
 
 use crate::summary::markdown::{block, code, inline};
+use crate::summary::work::push_rule_items;
 use crate::summary::{atomic_write, audit, records_root};
 
 /// Render a Plan's summary markdown. Pure: no I/O.
@@ -74,6 +76,10 @@ pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str
         s.push('\n');
     }
 
+    if plan.doc.is_some() {
+        push_owners(&mut s, plan, children);
+    }
+
     push_added_files(&mut s, children);
 
     let unchecked = plan.background.iter().flatten().filter(|item| item.checked_by_no_work);
@@ -98,6 +104,39 @@ pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str
     }
 
     s
+}
+
+/// Which phases own each goal and non-goal, and what each of them does for it.
+fn push_owners(s: &mut String, plan: &Plan, children: &[Work]) {
+    let phases = || children.iter().filter(|work| work.fixes_audit.is_none());
+    let rules: BTreeMap<usize, &PlanRule> = phases()
+        .flat_map(|work| &work.rules)
+        .map(|rule| (rule.number, rule))
+        .collect();
+    if rules.is_empty() && plan.unproven_owners.is_none() {
+        return;
+    }
+    s.push_str(
+        "## Owners of the goals\nEach phase with its tasks and success criteria that do something for the goal, or \
+         that could break the non-goal. The model named them, and loopr checked only that they are of that phase.\n",
+    );
+    if let Some(why) = &plan.unproven_owners {
+        let _ = writeln!(s, "\n**Without a proof:** {}\n", inline(why));
+    }
+    for rule in rules.values() {
+        let _ = writeln!(
+            s,
+            "- [{}] {}: {}",
+            rule.number,
+            inline(&rule.heading),
+            inline(&rule.text)
+        );
+        for work in phases().filter(|work| work.rules.iter().any(|own| own.number == rule.number)) {
+            let _ = writeln!(s, "  - {}", inline(&work.title));
+            push_rule_items(s, work, rule.number, 2);
+        }
+    }
+    s.push('\n');
 }
 
 /// The files that joined the list of a phase after the split of the doc.
@@ -306,6 +345,57 @@ mod tests {
                        - Phase 1: Cart (Model: opus, only shown)\n- Phase 2: Till\n\
                        - After the last phase, by you: Sell\n\n## Goal\n";
         assert!(out.contains(section), "{out}");
+    }
+
+    #[test]
+    fn render_plan_shows_the_items_beside_each_owner_of_a_goal() {
+        let mut p = sample_plan();
+        let mut children = [
+            sample_work(&p.id, "wk-1", domain::WorkStatus::Done),
+            sample_work(&p.id, "wk-2", domain::WorkStatus::Pending),
+        ];
+        let rule = PlanRule {
+            number: 3,
+            text: "it is fast".to_string(),
+            heading: "Goals".to_string(),
+        };
+        for (work, number) in children.iter_mut().zip([12, 15]) {
+            work.rules = vec![rule.clone()];
+            work.rule_items = vec![domain::RuleItems {
+                rule: 3,
+                items: vec![domain::PhaseItem {
+                    number,
+                    text: format!("task {number}"),
+                }],
+            }];
+        }
+        assert!(
+            !render_plan(&p, &children, Ok(&[])).contains("## Owners"),
+            "a Plan from a goal"
+        );
+        p.doc = Some(SourceDoc {
+            title: "A shop".to_string(),
+            repo: "shop".to_string(),
+            phases: Vec::new(),
+            steps_before: Vec::new(),
+            steps_after: Vec::new(),
+        });
+        let out = render_plan(&p, &children, Ok(&[]));
+        let section = "are of that phase.\n- [3] Goals: it is fast\n  - title wk-1\n    - [12] task 12\n  \
+                       - title wk-2\n    - [15] task 15\n\n## Background";
+        assert!(out.contains(section), "{out}");
+
+        children[1].rule_items.clear();
+        p.unproven_owners = Some("3: no usable answer".to_string());
+        let out = render_plan(&p, &children, Ok(&[]));
+        assert!(
+            out.contains("\n**Without a proof:** 3: no usable answer\n\n- [3] Goals"),
+            "{out}"
+        );
+        assert!(
+            out.contains("  - title wk-2\n    - no task or success criterion was named for it\n"),
+            "{out}"
+        );
     }
 
     #[test]
