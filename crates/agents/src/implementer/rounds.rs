@@ -64,6 +64,14 @@ where
     run_log: RunLog,
     lifeguard: Lifeguard,
     in_a_row: InARow,
+    last_failure: Option<ToolFailure>,
+}
+
+/// A tool that failed itself. One that did not run, because an earlier one of the
+/// same reply had failed, is none.
+struct ToolFailure {
+    tool: String,
+    error: String,
 }
 
 /// What happened in the last replies without a break.
@@ -102,6 +110,7 @@ where
         run_log: RunLog::default(),
         lifeguard: Lifeguard::new(deps.config.max_repeat_action),
         in_a_row: InARow::default(),
+        last_failure: None,
     };
     attempt.run().await
 }
@@ -189,13 +198,14 @@ where
                 let tool = tool.to_string();
                 return Err(ImplementerError::ended(FailureCause::ActionRepeated { tool }, reason));
             }
-            let refusal = refusal.or_else(|| match failed {
-                Some(earlier) if builds_on_the_earlier_tools(&action) => Some(format!(
+            let skipped = match failed {
+                Some(earlier) if refusal.is_none() && builds_on_the_earlier_tools(&action) => Some(format!(
                     "`{tool}` did not run, because `{earlier}` failed earlier in the same reply. Read that result first."
                 )),
                 _ => None,
-            });
-            let result = match refusal {
+            };
+            let is_skipped = skipped.is_some();
+            let result = match refusal.or(skipped) {
                 Some(refusal) => {
                     self.files.refused(&action, &refusal);
                     ResultText::error(refusal)
@@ -227,6 +237,12 @@ where
                     "implementer: tool failed; the model is told"
                 );
                 failed.get_or_insert(tool);
+                if !is_skipped {
+                    self.last_failure = Some(ToolFailure {
+                        tool: tool.to_string(),
+                        error: result.shown(LAST_ERROR_CHARS),
+                    });
+                }
             }
             results.push(result);
         }
@@ -284,9 +300,7 @@ where
             );
             if self.in_a_row.cut_off == MAX_CUT_OFF {
                 return Err(ImplementerError::ended(
-                    FailureCause::RepliesCutOff {
-                        limit: limit.to_string(),
-                    },
+                    FailureCause::RepliesCutOff { limit },
                     format!("{MAX_CUT_OFF} replies in a row were cut off. The last one: {why}"),
                 ));
             }
@@ -296,22 +310,18 @@ where
         }
 
         // A round without tools says nothing about them.
-        if let Some(last) = results.last() {
+        if !results.is_empty() {
             if results.iter().all(ResultText::is_error) {
                 self.in_a_row.failed_rounds += 1;
             } else {
                 self.in_a_row.failed_rounds = 0;
             }
-            if self.in_a_row.failed_rounds == MAX_FAILED_ROUNDS {
-                let last_tool = reply.requests().last().map_or("not named", |(tool, _)| tool);
+            if self.in_a_row.failed_rounds == MAX_FAILED_ROUNDS
+                && let Some(ToolFailure { tool, error }) = self.last_failure.take()
+            {
                 return Err(ImplementerError::ended(
-                    FailureCause::ToolsFailed {
-                        tool: last_tool.to_string(),
-                    },
-                    format!(
-                        "every tool failed in {MAX_FAILED_ROUNDS} rounds in a row. The last error: {}",
-                        last.shown(LAST_ERROR_CHARS)
-                    ),
+                    FailureCause::ToolsFailed { tool },
+                    format!("every tool failed in {MAX_FAILED_ROUNDS} rounds in a row. The last error: {error}"),
                 ));
             }
             if self.in_a_row.failed_rounds == FAILED_ROUNDS_HINT {
@@ -425,18 +435,19 @@ fn input_tokens(usage: &Usage) -> u64 {
 
 /// The limit that cut the reply off, and why it is unfinished. `None` when it is
 /// complete. A reply that reached `llm.max-tokens` has exactly that many output
-/// tokens.
-fn cut_off(stop_reason: StopReason, usage: &Usage) -> Option<(&'static str, String)> {
+/// tokens. The limit has its number, because a raised one is another limit: a
+/// further attempt can end otherwise.
+fn cut_off(stop_reason: StopReason, usage: &Usage) -> Option<(String, String)> {
     match stop_reason {
         StopReason::MaxTokens => Some((
-            "llm.max-tokens",
+            format!("llm.max-tokens {}", usage.output_tokens),
             format!(
                 "your reply was cut off at the limit of {} output tokens (`llm.max-tokens`)",
                 usage.output_tokens
             ),
         )),
         StopReason::ContextFull => Some((
-            "the context window",
+            "the context window".to_string(),
             "your reply was cut off, because this conversation filled the model's context window".to_string(),
         )),
         StopReason::ToolUse | StopReason::EndTurn | StopReason::Refusal => None,

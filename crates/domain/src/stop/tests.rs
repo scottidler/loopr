@@ -67,10 +67,10 @@ fn without_an_edit() -> Vec<(FailureCause, FailureCause)> {
         ),
         (
             RepliesCutOff {
-                limit: tool("llm.max-tokens"),
+                limit: tool("llm.max-tokens 20000"),
             },
             RepliesCutOff {
-                limit: tool("the context window"),
+                limit: tool("llm.max-tokens 40000"),
             },
         ),
         (ToolsFailed { tool: tool("read") }, ToolsFailed { tool: tool("bash") }),

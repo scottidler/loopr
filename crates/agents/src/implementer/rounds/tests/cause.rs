@@ -82,7 +82,7 @@ async fn every_end_of_an_attempt_has_its_cause() {
         ),
         (
             FailureCause::RepliesCutOff {
-                limit: name("llm.max-tokens"),
+                limit: name("llm.max-tokens 20000"),
             },
             Model::of((0..4).map(|_| cut_off(asks([write("README.md")])))),
             rounds(9),
@@ -104,6 +104,13 @@ async fn every_end_of_an_attempt_has_its_cause() {
         (
             FailureCause::ToolsFailed { tool: name("read") },
             failing(),
+            rounds(9),
+            nothing,
+        ),
+        // The commit did not run, so it is not what failed.
+        (
+            FailureCause::ToolsFailed { tool: name("read") },
+            Model::of((0..5).map(|n| asks([read(&format!("absent-{n}")), commit()]))),
             rounds(9),
             nothing,
         ),

@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -52,6 +53,9 @@ struct Script {
     implementer: Arc<Mutex<VecDeque<Does>>>,
     /// The last one is repeated.
     reviewer: Arc<Mutex<VecDeque<&'static str>>>,
+    /// How much `llm.max-tokens` was raised. A reply that is cut off has exactly
+    /// that many tokens.
+    raised_by: Arc<AtomicU64>,
 }
 
 impl LlmClient for Script {
@@ -108,7 +112,7 @@ impl LlmClient for Script {
         };
         let usage = Usage {
             model: Some("claude-sonnet-4-6".to_string()),
-            output_tokens: 1_000,
+            output_tokens: 1_000 + self.raised_by.load(Ordering::Relaxed),
             ..Usage::default()
         };
         Ok((turn, usage))
@@ -386,7 +390,7 @@ async fn every_limit_of_an_attempt_is_on_the_work() {
         ),
         Case::new(
             FailureCause::RepliesCutOff {
-                limit: tool("llm.max-tokens"),
+                limit: tool("llm.max-tokens 1000"),
             },
             "4 replies in a row were cut off",
             (0..4).map(|_| Does::CutOff(vec![write("half")])).collect(),
@@ -450,6 +454,40 @@ async fn every_other_end_of_an_attempt_is_on_the_work() {
         .with_edit(),
     ])
     .await;
+}
+
+/// The Implementer names what makes two failures the same, so the comparison is
+/// made here with what it wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_failed_tool_or_a_raised_limit_is_not_the_same_failure() {
+    let bad = |tool: &str, n: u32| match tool {
+        "read" => ("read", json!({ "path": format!("absent-{n}") })),
+        _ => (
+            "edit",
+            json!({ "path": "a.txt", "old_string": format!("absent {n}"), "new_string": "x" }),
+        ),
+    };
+    // Every reply ends in a commit that does not run.
+    let failing = |tool: &str| {
+        (0..5)
+            .map(|n| Does::Ask(vec![bad(tool, n), commit("it works")]))
+            .collect()
+    };
+    let cut_off = || (0..4).map(|_| Does::CutOff(vec![write("half")])).collect();
+
+    let rig = Rig::new(|_| {}).await;
+    rig.attempt(1, failing("read"), &[]).await;
+    let work = rig.attempt(2, failing("edit"), &[]).await;
+    assert_eq!(work.no_retry(), None, "{:?}", work.failed_attempts);
+    let work = rig.attempt(3, failing("edit"), &[]).await;
+    assert!(work.no_retry().is_some(), "{:?}", work.failed_attempts);
+
+    rig.attempt(4, cut_off(), &[]).await;
+    rig.script.raised_by.store(1_000, Ordering::Relaxed);
+    let work = rig.attempt(5, cut_off(), &[]).await;
+    assert_eq!(work.no_retry(), None, "{:?}", work.failed_attempts);
+    let work = rig.attempt(6, cut_off(), &[]).await;
+    assert!(work.no_retry().is_some(), "{:?}", work.failed_attempts);
 }
 
 fn numbered(attempts: &[FailedAttempt]) -> Vec<(u32, String, bool)> {

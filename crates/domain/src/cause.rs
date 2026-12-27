@@ -36,9 +36,12 @@ pub enum FailureCause {
         tool: String,
     },
     RepliesCutOff {
+        /// Its name, and its number when it has one.
         limit: String,
     },
     ToolsFailed {
+        /// The last one that failed itself. One that was skipped after it is not
+        /// named.
         tool: String,
     },
     ModelRefused,
