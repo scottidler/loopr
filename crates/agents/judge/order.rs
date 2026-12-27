@@ -31,6 +31,22 @@ pub fn decision(work: &Work, replies: &[Result<String, String>], broke_off: Opti
             Err(why) => return Decision::Neither(format!("no reply could be read, the last one: {why}")),
         },
     };
+    // loopr carries out nothing of such a reply. It is the last one, so it did not
+    // ask again either.
+    for action in &actions {
+        if let DirectorAction::RetryWork {
+            work_id,
+            failed_attempt,
+            ..
+        } = action
+            && (*work_id != work.id.to_string() || *failed_attempt != work.attempt_count)
+        {
+            return Decision::Neither(format!(
+                "loopr refuses a retry of {work_id} after attempt {failed_attempt}: {} failed in attempt {}",
+                work.id, work.attempt_count
+            ));
+        }
+    }
     // Whatever stands beside it, the Plan stalls.
     for action in &actions {
         if let DirectorAction::NeedHelp { reason } = action {
@@ -38,19 +54,7 @@ pub fn decision(work: &Work, replies: &[Result<String, String>], broke_off: Opti
         }
     }
     for action in &actions {
-        if let DirectorAction::RetryWork {
-            work_id,
-            failed_attempt: attempt,
-            start,
-            guidance,
-        } = action
-        {
-            if *work_id != work.id.to_string() || *attempt != work.attempt_count {
-                return Decision::Neither(format!(
-                    "loopr skips a retry of {work_id} after attempt {attempt}: {} failed in attempt {}",
-                    work.id, work.attempt_count
-                ));
-            }
+        if let DirectorAction::RetryWork { start, guidance, .. } = action {
             return Decision::Retry(Guidance {
                 start: *start,
                 text: guidance.clone(),
