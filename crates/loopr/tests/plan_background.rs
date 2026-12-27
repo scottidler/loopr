@@ -161,7 +161,7 @@ async fn the_operator_reads_why_a_plan_stalled_and_what_is_background() {
     let params = json!({"plan_id": id, "target_status": "active"});
     let answer = request(&mut client, MethodName::PlanOverride, params).await;
     let revived: PlanOverrideResult = serde_json::from_value(answer).unwrap();
-    assert_eq!(revived.plan.stalled_reason, None);
+    assert_eq!(revived.plan.status, domain::PlanStatus::Active);
 
     let shown = show_stalled(&mut client, &id).await;
     let reason = "the Director stopped: the Work cannot be built";

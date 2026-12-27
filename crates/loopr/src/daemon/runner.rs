@@ -25,7 +25,7 @@ use store::StoreError;
 use tracing::{debug, error, info, warn};
 
 use crate::daemon::DaemonContext;
-use crate::daemon::context::{is_finished, panic_message, stall_and_persist_plan, start_waiting_works};
+use crate::daemon::context::{fault_of, is_finished, panic_message, stall_and_persist_plan, start_waiting_works};
 use crate::transport::handler::decompose_and_dispatch;
 
 const WAITS_FOR_THE_BUDGET: &str = "the Plan waits for the budget. Raise `budgets.per-run-cost-usd` and restart the \
@@ -275,17 +275,29 @@ async fn look<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<DaemonContext<L>>,
         Err(StoreError::RecordNotFound { .. }) => return None,
         Err(e) => return Some(Job::Stall(format!("the Plan could not be read: {e}"))),
     };
-    match plan.status {
-        PlanStatus::Auditing => return Some(Job::Audit),
-        PlanStatus::Active => {}
-        _ => return None,
+    if !plan.status.is_live() {
+        return None;
     }
+    let is_in_audit = plan.status == PlanStatus::Auditing;
     // A failed read is not "no Works": that would decompose the Plan again.
     let works = match ctx.store.works().list_by_parent_id(plan_id).await {
         Ok(works) => works,
+        // The audit reads them itself, and tries again.
+        Err(_) if is_in_audit => return Some(Job::Audit),
         Err(e) => return Some(Job::Stall(format!("the Works of the Plan could not be read: {e}"))),
     };
+    if !works.is_empty()
+        && let Some(fault) = fault_of(&plan, &works)
+    {
+        return Some(Job::Stall(fault));
+    }
+    if is_in_audit {
+        return Some(Job::Audit);
+    }
     if works.is_empty() {
+        if let Some(reason) = works_only_in_the_file(ctx, plan_id).await {
+            return Some(Job::Stall(reason));
+        }
         if ctx.budget_blocks_spawn("decomposer", plan_id.as_ref()) {
             warn!(plan_id = %plan_id, "{WAITS_FOR_THE_BUDGET}");
             return None;
@@ -300,6 +312,25 @@ async fn look<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<DaemonContext<L>>,
         return None;
     }
     Some(Job::Direct)
+}
+
+/// Works can be saved in the file of the store and be missing in its index, when a write
+/// failed halfway. Another decomposition would add a second set to them, and the next
+/// start of the daemon reads all of the file.
+async fn works_only_in_the_file<L: LlmClient + Send + Sync + 'static>(
+    ctx: &Arc<DaemonContext<L>>,
+    plan_id: &PlanId,
+) -> Option<String> {
+    match ctx.store.works().list_by_parent_id_in_file(plan_id).await {
+        Ok(works) if works.is_empty() => None,
+        Ok(works) => Some(format!(
+            "{} Works of the Plan were saved only halfway: the store has them in its file and not in its index. A \
+             restart of the daemon reads them again. To go on:\n    loopr daemon stop\n    loopr plan override {plan_id} \
+             --to active",
+            works.len()
+        )),
+        Err(e) => Some(format!("the Works of the Plan could not be read: {e}")),
+    }
 }
 
 /// Stall a live Plan. When that cannot be saved, stalling it is the next job,

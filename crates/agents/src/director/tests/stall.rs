@@ -288,3 +288,30 @@ async fn a_phase_without_attempts_left_should_be_split_in_the_doc() {
         assert!(!reason.contains("split"), "{reason}");
     }
 }
+
+/// `loopr work override` refuses a phase after one that was given up, so the reason names
+/// no such order.
+#[tokio::test]
+async fn a_stall_after_a_phase_that_was_given_up_asks_for_a_new_plan() {
+    for from_a_doc in [true, false] {
+        let mut work = make_work(PlanId::new(), "w", WorkStatus::Blocked);
+        work.blocked_cause = Some(FailureCause::DependencyGaveUp);
+        let command = format!("loopr work override {} --status ready", work.id);
+        let mut plan = Plan::new("doc".to_string());
+        plan.doc = from_a_doc.then(|| domain::SourceDoc {
+            title: "A".to_string(),
+            repo: "shop".to_string(),
+            phases: Vec::new(),
+            steps_before: Vec::new(),
+            steps_after: Vec::new(),
+        });
+        let order = json!([{ "action": "need_help", "reason": "stuck" }]).to_string();
+        let store = FakeStore::with_plan(vec![work], vec![], plan);
+        let llm = FakeLlm::new(vec![order]);
+        let deps = make_deps(llm, store, Arc::default(), fast_config(), Shutdown::default());
+        run_director(&PlanId::new(), &deps).await.expect_err("it stops");
+        let reason = deps.store.stalled_reason().unwrap();
+        assert_eq!(reason.contains(&command), !from_a_doc, "{reason}");
+        assert_eq!(reason.contains("loopr plan create --doc"), from_a_doc, "{reason}");
+    }
+}

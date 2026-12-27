@@ -13,6 +13,14 @@ pub struct WorksStore<'a> {
     update_lock: &'a Mutex<()>,
 }
 
+fn of_plan(plan_id: &PlanId) -> Filter {
+    Filter {
+        field: "parent_id".to_string(),
+        op: FilterOp::Eq,
+        value: IndexValue::String(plan_id.to_string()),
+    }
+}
+
 impl<'a> WorksStore<'a> {
     pub(crate) fn new(inner: &'a AsyncStore, update_lock: &'a Mutex<()>) -> Self {
         Self { inner, update_lock }
@@ -175,14 +183,16 @@ impl<'a> WorksStore<'a> {
         err,
     )]
     pub async fn list_by_parent_id(&self, plan_id: &PlanId) -> Result<Vec<Work>, StoreError> {
-        let filter = Filter {
-            field: "parent_id".to_string(),
-            op: FilterOp::Eq,
-            value: IndexValue::String(plan_id.to_string()),
-        };
-        let result = self.inner.list::<Work>(&[filter]).await?;
+        let result = self.inner.list::<Work>(&[of_plan(plan_id)]).await?;
         tracing::Span::current().record("count", result.len());
         Ok(result)
+    }
+
+    /// [`list_by_parent_id`](Self::list_by_parent_id), read from the JSONL file. It has
+    /// more when a write reached the file and failed in the SQLite index. A line that is
+    /// no Work is left out: the start of the daemon reports it.
+    pub async fn list_by_parent_id_in_file(&self, plan_id: &PlanId) -> Result<Vec<Work>, StoreError> {
+        Ok(self.list_tolerant(&[of_plan(plan_id)]).await?.records)
     }
 
     /// Persist a status / field change on an existing Work with

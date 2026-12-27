@@ -86,6 +86,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - Whoever sets a Plan to `Active` holds that lock from before the write until `run_again`. Otherwise the Director that has just stalled the Plan would stall it once more on its way out.
 - A live Plan (`Active` or `Auditing`) never stays without a runner. The next job starts, with `agents.director.max-restarts` as the limit when the same job follows itself. Or the Plan stalls with the reason, and a stall that cannot be saved is tried until it is. Or the Plan waits for the budget, also before its decomposition: then nothing runs. Over the cap, only a higher cap and a restart of the daemon help. The cap is read at the start of the daemon, and `loopr budget reset` only looks again.
 - Works that cannot be read are never "no Works": a revival is refused, and a runner stalls the Plan.
+- Works that are in the JSONL file and not in the index are not "no Works" either (`works_only_in_the_file`): the write of a decomposition failed halfway. Another one would save a second set beside them, so the Plan stalls until a restart of the daemon has read the file.
 - Never lock `runners` while holding the lock of a task pool. A drain holds the pool's lock and waits for jobs that need the registry.
 - Whether the Plan is active is checked in `spawn_implementer_for_work`, after the queue. An order for a Work of a stalled Plan leaves the Work as it is, and the revival starts it. Two orders for one Work are harmless: the store lets one begin, `implementer_abort_handles` keeps both handles, and the live ids (`ScopedIdGuard`) are counted, so the end of the losing order does not make the running attempt look dead.
 - Over a shutdown, the Director makes no further model call, also no retry of a failed one (`reply::call_until`). The Implementer and the Reviewer keep their retries: they have their drain to finish, and an error would be saved as the reason of a failed attempt.
@@ -156,17 +157,28 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - `transport/handler/doc.rs` reads the text again: the daemon does not trust its clients. The Plan keeps the text as `goal` and what was read as `doc`. So the file has no effect afterwards, and `decomposer::decompose` takes the way of a doc also after a restart.
 - `loopr show <work-id>` and the summary of a Work have the sorted paths. `loopr show <plan-id>` and its summary have the phases, the steps, and the criteria that no Work checks (`checked_by_no_work`).
 - The Director of a chain with more phases than `decomposer.max-children` gets its limits in multiples (`DirectorConfig::for_a_chain`): they are made for what a goal is cut into.
+- **The Works are the phases** (`daemon/context/phases.rs`). `fault_of` compares them with `Plan.doc`: one per phase, each waiting for the one before, and a saved background. `runner.rs:look` asks it before every job, so before the first Work starts and after a restart. A difference stalls the Plan and names the phase, and nothing repairs it.
+- **No phase starts before the one before it is `Done`.** `why_it_waits` is asked in `spawn_implementer_for_work`, whoever gave the order. `work override --status ready` and a retry of the Director are refused with it before anything is written. For a Plan from a goal, it never says anything.
 - When the attempts of a phase are used up, the reason of the stall says that the phase can be split in the doc.
 - `tests/plan_doc.rs` runs the command against a daemon in the test's own process, with a process that only has the right name in `daemon.pid`.
 
 ## Background and stalled reason of a Plan
 
-- `transport/handler.rs:decompose_and_dispatch` is a job of `daemon/runner.rs`. It reads the Plan again after the decomposition. When it is no longer active, nothing is saved. Else the background is saved first and then the Works, because a Plan without Works is decomposed again at start. `save_and_start_works` reads the status again right before the Works are saved, and again before the first one starts.
-- A second decomposition begins without a background: the revival of a Plan without Works empties it, and `decompose_and_dispatch` does so first of all through `forget_background`. When that write fails, the Plan stalls.
-- When only the background cannot be saved, the Plan goes on. The list is in the output of the `decompose` stage in the trace.
+- `transport/handler/decomposition.rs:decompose_and_dispatch` is a job of `daemon/runner.rs`. The background is saved first and then the Works, because a Plan without Works is decomposed again at start.
+- Both belong to one decomposition, and `Plan.updated_at` says which one is current: only the operator writes the Plan meanwhile. A Plan that was stalled and revived since then gets neither, and the runner decomposes it again. `save_and_start_works` holds `runners` from that check until the Works are saved, so no revival comes in between.
+- A second decomposition begins without a background: `decompose_and_dispatch` empties it first of all through `forget_background`. When that write fails, the Plan stalls. The revival leaves it alone, because Works that were saved halfway still need it.
+- When the background cannot be saved, no Work is saved and the Plan stalls. The list is in the output of the `decompose` stage in the trace.
 - Four steps stall a Plan, and each leaves a reason through `Plan::stall`: the runner (`try_to_stall`, also for a failed decomposition), a merge that landed without a green validation (`attempt.rs:stall_plan`), the Director, and `plan override --to stalled`. A new one needs `daemon/context/transition.rs:stall_and_persist_plan`.
 - The Director writes through `SummaryFanout` as well (`DirectorStore`), so its stall reaches `summary.md` and the event bus. The events `plan.stalled` and `plan.terminal` have the whole reason in `stalled_reason`.
 - `loopr show <plan-id>` (`ipc::ShownPlan`, the Plan with its audits) and `summary.md` print both. "Not recorded" is `null` in `show`, and "none" is `[]`.
+
+## What fits into one answer
+
+`size.rs`. An answer is one line of at most `ipc::MAX_LINE_BYTES`.
+
+- `plan create` refuses a Plan whose record cannot fit, before anything is saved. `why_too_big` measures the JSON with every item as background: a long lead-in above a long list is in each of its items. For a doc, the command says so before a daemon starts.
+- `record.get` sends what fits as it is. In a longer record, `fit` cuts the long texts, each with a mark, and then leaves out audits and background items of a Plan, which `ShownPlan.left_out` says. The store keeps all of it.
+- `plan override` and `work override` answer with a summary, so an order that was carried out never fails because of its answer.
 
 ## An attempt owns its Bundle
 

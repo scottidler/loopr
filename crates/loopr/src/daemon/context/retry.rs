@@ -279,6 +279,17 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             warn!(status = %work.status, attempt_count = work.attempt_count, "retry refused: the Work has moved on");
             return;
         }
+        match self.why_it_waits(&work).await {
+            Ok(None) => {}
+            Ok(Some(why)) => {
+                warn!(%why, "retry refused: the Work cannot start yet");
+                return;
+            }
+            Err(e) => {
+                warn!(error = %e, "retry refused: the phases before the Work cannot be read");
+                return;
+            }
+        }
         info!(work_id = %work_id, attempt, start = ?guidance.start, guidance = %guidance.text, "the Director orders the next attempt");
         match retry_and_persist_work(&*self.summary_fanout, &mut work, guidance, &self.snapshot).await {
             Ok(()) => {}

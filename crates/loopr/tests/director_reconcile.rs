@@ -352,7 +352,7 @@ async fn restart_replaces_the_background_of_a_lost_decomposition() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restart_shows_no_old_background_when_the_new_one_cannot_be_saved() {
     let (plan, work_count) = restart_after_a_lost_decomposition(false, true).await;
-    assert_eq!(work_count, 1, "the Plan goes on");
+    assert_eq!(work_count, 0, "no Work without its background");
     assert_eq!(plan.background, None);
 }
 

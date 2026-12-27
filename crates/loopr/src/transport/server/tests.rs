@@ -299,7 +299,7 @@ async fn oversize_line_closes_connection_daemon_stays_up() {
 }
 
 // Phase 6 F6 (2026-07-11-verified-swarm): an oversized `record.get` result
-// (over `handler::RECORD_GET_MAX_RESULT_BYTES`) must be caught before the
+// (over `size::MAX_RECORD_BYTES`, also with its texts cut) must be caught before the
 // response line is handed to `LinesCodec`, and surfaced as a typed
 // `RpcError::PayloadTooLarge` on the SAME connection — unlike the oversize
 // *inbound* line above (`oversize_line_closes_connection_daemon_stays_up`,
@@ -313,12 +313,11 @@ async fn record_get_oversized_result_yields_typed_error_connection_survives() {
     let listener = bind_listener(&socket).unwrap();
     let ctx = ctx_for_test(td.path().to_path_buf()).await;
 
-    // Seed a Plan whose `goal` alone guarantees the serialized
-    // `RecordResult::Plan` blows the `record.get` byte budget.
-    let huge_goal = "x".repeat(ipc::MAX_LINE_BYTES);
-    let plan = domain::Plan::new(huge_goal);
-    let plan_id = plan.id.clone();
-    ctx.store.plans().create(plan).await.unwrap();
+    // Short texts are not cut, so many of them stay too long.
+    let mut work = domain::Work::new(domain::PlanId::new(), "w".to_string());
+    work.files = vec!["src/a.rs".to_string(); ipc::MAX_LINE_BYTES / 8];
+    let work_id = work.id.clone();
+    ctx.store.works().create(work).await.unwrap();
 
     let ctx_server = ctx.clone();
     let server = tokio::spawn(async move { accept_loop(listener, ctx_server).await });
@@ -330,7 +329,7 @@ async fn record_get_oversized_result_yields_typed_error_connection_survives() {
     let get_req = DaemonRequest {
         id: 2,
         method: "record.get".into(),
-        params: serde_json::json!({ "id": plan_id.to_string() }),
+        params: serde_json::json!({ "id": work_id.to_string() }),
     };
     framed.send(serde_json::to_string(&get_req).unwrap()).await.unwrap();
     let line = timeout(Duration::from_secs(2), framed.next())

@@ -433,3 +433,27 @@ async fn serde_roundtrip_across_statuses() {
         assert_eq!(got.acceptance_criteria.len(), 1);
     }
 }
+
+/// What a batch leaves whose write reached the file and failed in the SQLite index.
+#[tokio::test]
+async fn works_that_are_only_in_the_file_are_told_apart_and_found_after_a_reopen() {
+    let (dir, store, plan) = fresh_store_with_plan().await;
+    let works = [
+        sample_work(&plan, "w"),
+        sample_work(&Plan::new("other".to_string()), "w"),
+    ];
+    let rows = works.iter().map(|work| serde_json::to_string(work).unwrap() + "\n");
+    let file = dir.path().join(".loopr/taskstore/works.jsonl");
+    std::fs::write(file, rows.collect::<String>()).unwrap();
+    let ids = |works: Vec<Work>| works.into_iter().map(|w| w.id).collect::<Vec<_>>();
+
+    assert!(store.works().list_by_parent_id(&plan.id).await.unwrap().is_empty());
+    let in_file = store.works().list_by_parent_id_in_file(&plan.id).await.unwrap();
+    assert_eq!(ids(in_file), [works[0].id.clone()]);
+    store.close().await.unwrap();
+
+    let store = Store::open(dir.path()).await.unwrap();
+    let found = store.works().list_by_parent_id(&plan.id).await.unwrap();
+    assert_eq!(ids(found), [works[0].id.clone()]);
+    store.close().await.unwrap();
+}

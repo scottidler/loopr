@@ -8,10 +8,11 @@ use std::process::Command;
 
 use context::one_line;
 use decomposer::{Refusal, read_doc};
-use domain::SourceDoc;
+use domain::{Plan, SourceDoc};
 use tools::env::scrubbed;
 
 use crate::error::LooprError;
+use crate::size::why_too_big;
 
 /// A planning doc that loopr can build.
 #[derive(Debug)]
@@ -49,6 +50,11 @@ pub fn read(path: &Path, target: &Path, repo: Option<&str>) -> Result<Doc, Loopr
         }
         refuse(reason)
     })?;
+    let mut plan = Plan::new(text.clone());
+    plan.doc = Some(doc.source(&name.name));
+    if let Some(why) = why_too_big(&plan) {
+        return Err(refuse(format!("the doc is too big: {why}")));
+    }
     Ok(Doc {
         source: doc.source(&name.name),
         params: ipc::PlanCreateDocParams {

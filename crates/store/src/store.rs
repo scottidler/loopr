@@ -157,6 +157,12 @@ impl Store {
                 .await);
             }
         }
+        // taskstore learns which fields it indexes from its first write that succeeds. When
+        // the first Works reached only the JSONL file, it reads them at this open without
+        // the index, and `list_by_parent_id` would find none.
+        if let Err(e) = inner.rebuild_indexes::<domain::Work>().await {
+            return Err(close_on_open_err(inner, e.into()).await);
+        }
         Ok(Self {
             inner,
             bundle_update_lock: Mutex::new(()),

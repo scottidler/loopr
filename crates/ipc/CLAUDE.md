@@ -12,11 +12,13 @@ Typed wire protocol between the daemon and its clients (short-lived CLI dispatch
 
 ## A Plan from a planning doc
 
-`plan.create_doc` is a method beside `plan.create`, because loopr never guesses from a text which of the two it is. It answers with a `PlanSummary`, whose `goal` is the title of the doc. `MAX_DOC_BYTES` keeps `record.get` of such a Plan below `MAX_LINE_BYTES`.
+`plan.create_doc` is a method beside `plan.create`, because loopr never guesses from a text which of the two it is. It answers with a `PlanSummary`, whose `goal` is the title of the doc. `MAX_DOC_BYTES` is only the first check of its length: `loopr` also measures the record that the doc would make (`size.rs`).
 
 ## What a record.get returns
 
-`RecordResult` holds the whole record. Two have more around it: a Bundle is `ShownBundle`, with its `last_review`, and a Plan is `ShownPlan`, with its final audits, the last round first.
+`RecordResult` holds the whole record. Two have more around it: a Bundle is `ShownBundle`, with its `last_review`, and a Plan is `ShownPlan`, with its final audits, the last round first, and `left_out`, which says what did not fit into the answer.
+
+`plan.override` and `work.override` answer with a `PlanSummary` and a `WorkSummary`.
 
 `ShownAudit` (`audit.rs`) is no `domain::Audit`: it is what a person needs of one, in the order in which they need it. `loopr` makes it (`summary/audit.rs`), and `summary.md`, `loopr show`, the trace and `loopr watch` all use that one.
 

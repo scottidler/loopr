@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString, IntoStaticStr};
 
-use domain::{Plan, Work};
+use domain::Plan;
 
 use crate::envelope::DaemonRequest;
 use crate::error::RpcError;
-use crate::records::{RecordGetParams, RecordListParams};
+use crate::records::{PlanSummary, RecordGetParams, RecordListParams, WorkSummary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr)]
 pub enum MethodName {
@@ -125,7 +125,8 @@ pub struct PlanCreateDocParams {
 }
 
 /// The longest planning doc, in bytes. `loopr show` sends a Plan as one line of at most
-/// [`crate::MAX_LINE_BYTES`], with the doc in it and once more what is background.
+/// [`crate::MAX_LINE_BYTES`], with the doc in it and once more what is background. A shorter
+/// doc can still be refused: the daemon also measures the record that it would make.
 pub const MAX_DOC_BYTES: usize = 256 * 1024;
 
 /// Why a planning doc cannot be sent.
@@ -178,13 +179,12 @@ pub struct PlanOverrideParams {
     pub target_status: String,
 }
 
-/// `plan.override` response: the updated Plan record post-transition.
-/// `Plan` does not implement `PartialEq`/`Eq`; wire round-trip is
-/// asserted via byte stability in the seam tests.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `plan.override` response, after the change is saved. No whole record: one that is too
+/// long to send would look like an override that failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanOverrideResult {
-    pub plan: Plan,
+    pub plan: PlanSummary,
 }
 
 /// `work.override` request. The operator nominates a target FSM status for
@@ -202,13 +202,11 @@ pub struct WorkOverrideParams {
     pub target_status: String,
 }
 
-/// `work.override` response: the updated Work record post-transition.
-/// `Work` does not implement `PartialEq`/`Eq`; wire round-trip is asserted
-/// via byte stability in the seam tests.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `work.override` response. A summary for the same reason as [`PlanOverrideResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkOverrideResult {
-    pub work: Work,
+    pub work: WorkSummary,
 }
 
 /// `audit.dismiss` request.
@@ -440,7 +438,7 @@ pub struct PlanCreateResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanCreateDocResult {
-    pub plan: crate::PlanSummary,
+    pub plan: PlanSummary,
 }
 
 /// `budget.reset` response. `was_tripped` tells the operator whether the
