@@ -1259,11 +1259,20 @@ async fn a_retry_of_an_attempt_that_is_over_is_not_carried_out() {
     let store = FakeStore::with_plan(vec![work], vec![], Plan::new("moved-on".to_string()));
     let spawner = Arc::new(RecordingSpawner::default());
     let llm = FakeLlm::repeating(order.to_string());
-    let deps = make_deps(llm, store, spawner.clone(), fast_config(), Shutdown::default());
+    let config = DirectorConfig {
+        max_requeries: 2,
+        ..fast_config()
+    };
+    let deps = make_deps(llm, store, spawner.clone(), config, Shutdown::default());
 
     let mut session = DirectorSession::new(plan_id, &deps.config);
     session.run_once(&deps).await.expect("run_once Ok");
 
+    assert_eq!(
+        deps.llm.calls(),
+        2,
+        "it does not fit what was shown, so the model is asked again"
+    );
     assert!(spawner.retry_work_calls.lock().unwrap().is_empty());
     assert_eq!(deps.store.plan_status(), Some(PlanStatus::Active));
 }
