@@ -289,3 +289,21 @@ fn plan_items_of_the_whitespace_plan_are_all_numbered() {
     }
     assert!(numbered.contains("] - Never scan or rewrite a file that today's walk skips (subset)\n"));
 }
+
+#[test]
+fn what_was_observed_is_an_item_of_its_own() {
+    let texts = |plan: &str| -> Vec<String> { plan_items(plan).into_iter().map(|i| i.text).collect() };
+    assert_eq!(
+        texts("- [ ] it sells\n  `Observed on main:` it does not,\n  not one"),
+        ["it sells", "`Observed on main:` it does not,\nnot one"]
+    );
+    assert_eq!(
+        texts("- it shows what was\n  observed on main: nothing\n  Observed values: none"),
+        ["it shows what was\nobserved on main: nothing\nObserved values: none"],
+        "a sentence that goes on"
+    );
+    let items = plan_items("Observed on main: it does not sell.\n\n- it sells");
+    assert_eq!(items[1].context, Vec::<String>::new());
+    let items = plan_items("Observed on main:\n\n- it does not sell");
+    assert_eq!(items[0].context, ["Observed on main:"]);
+}

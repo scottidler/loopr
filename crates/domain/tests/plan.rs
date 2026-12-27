@@ -432,3 +432,24 @@ fn plan_loses_its_stalled_reason_only_when_it_is_active_again() {
     stalled.override_status(PlanStatus::Active, Role::Director).unwrap();
     assert_eq!(stalled.stalled_reason, None);
 }
+
+#[test]
+fn a_plan_from_before_the_doc_field_loads_and_a_doc_survives_json() {
+    let old = r#"{"id": "pl-k7m2p", "updated_at": 1, "created_at": 1, "goal": "test", "status": "active",
+        "background": [{"number": 1, "text": "a", "headings": [], "reason": "b"}]}"#;
+    let mut plan: Plan = serde_json::from_str(old).unwrap();
+    assert_eq!(plan.doc, None);
+    assert!(!plan.background.as_ref().unwrap()[0].checked_by_no_work);
+    plan.doc = Some(domain::SourceDoc {
+        title: "A".to_string(),
+        repo: "acme/shop".to_string(),
+        phases: vec![domain::SourcePhase {
+            heading: "Phase 1: Cart".to_string(),
+            model: Some("opus".to_string()),
+        }],
+        steps_before: vec!["Buy paper".to_string()],
+        steps_after: Vec::new(),
+    });
+    let back: Plan = serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
+    assert_eq!(back.doc, plan.doc);
+}

@@ -835,6 +835,7 @@ async fn plan_items_that_nobody_owns_are_returned_with_place_and_reason() {
         headings: vec!["Background".to_string()],
         context: Vec::new(),
         reason: "history".to_string(),
+        checked_by_no_work: false,
     };
     assert_eq!(decomposition.background, [expected]);
 }

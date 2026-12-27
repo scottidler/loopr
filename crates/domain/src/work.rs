@@ -195,6 +195,10 @@ pub struct Work {
     /// of the decomposition. An audit has at most one.
     #[serde(default)]
     pub fixes_audit: Option<crate::AuditId>,
+    /// The paths that the phase of this Work names, sorted by the decomposer. Empty
+    /// for a Plan from a goal, and on rows from before the field.
+    #[serde(default)]
+    pub sorted_paths: Vec<crate::SortedPath>,
 }
 
 impl Work {
@@ -233,6 +237,7 @@ impl Work {
             plan_criteria: Vec::new(),
             rules: Vec::new(),
             fixes_audit: None,
+            sorted_paths: Vec::new(),
         }
     }
 

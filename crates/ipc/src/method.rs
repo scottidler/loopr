@@ -17,6 +17,10 @@ pub enum MethodName {
     SystemStatus,
     #[strum(serialize = "plan.create")]
     PlanCreate,
+    /// A Plan from a planning doc, one Work per phase. Its own method, so that loopr
+    /// never guesses from a text which of the two it is.
+    #[strum(serialize = "plan.create_doc")]
+    PlanCreateDoc,
     #[strum(serialize = "record.list")]
     RecordList,
     #[strum(serialize = "record.get")]
@@ -80,6 +84,7 @@ pub enum Method {
     Handshake(HandshakeParams),
     Status,
     PlanCreate(PlanCreateParams),
+    PlanCreateDoc(PlanCreateDocParams),
     RecordList(RecordListParams),
     RecordGet(RecordGetParams),
     DirectorChat(DirectorChatParams),
@@ -107,6 +112,30 @@ pub struct HandshakeParams {
 #[serde(deny_unknown_fields)]
 pub struct PlanCreateParams {
     pub goal: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanCreateDocParams {
+    /// The whole text of the doc.
+    pub doc: String,
+    /// The name of the target repo: "org/name", or only the name. A phase for another
+    /// repo is refused.
+    pub repo: String,
+}
+
+/// The longest planning doc, in bytes. `loopr show` sends a Plan as one line of at most
+/// [`crate::MAX_LINE_BYTES`], with the doc in it and once more what is background.
+pub const MAX_DOC_BYTES: usize = 256 * 1024;
+
+/// Why a planning doc cannot be sent.
+pub fn too_long(doc: &str) -> Option<String> {
+    (doc.len() > MAX_DOC_BYTES).then(|| {
+        format!(
+            "the doc has {} bytes, and at most {MAX_DOC_BYTES} are possible. Split it",
+            doc.len()
+        )
+    })
 }
 
 /// `director.chat` request. The operator submits a message routed
@@ -273,6 +302,11 @@ impl TryFrom<&DaemonRequest> for Method {
                     serde_json::from_value(req.params.clone()).map_err(|e| RpcError::InvalidParams(e.to_string()))?;
                 Ok(Method::PlanCreate(params))
             }
+            MethodName::PlanCreateDoc => {
+                let params: PlanCreateDocParams =
+                    serde_json::from_value(req.params.clone()).map_err(|e| RpcError::InvalidParams(e.to_string()))?;
+                Ok(Method::PlanCreateDoc(params))
+            }
             MethodName::RecordList => {
                 let params: RecordListParams =
                     serde_json::from_value(req.params.clone()).map_err(|e| RpcError::InvalidParams(e.to_string()))?;
@@ -400,6 +434,13 @@ pub struct StatusResult {
 #[serde(deny_unknown_fields)]
 pub struct PlanCreateResult {
     pub plan: Plan,
+}
+
+/// Success payload for `plan.create_doc`. The doc itself is not sent back.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanCreateDocResult {
+    pub plan: crate::PlanSummary,
 }
 
 /// `budget.reset` response. `was_tripped` tells the operator whether the

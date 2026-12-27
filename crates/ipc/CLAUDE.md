@@ -10,6 +10,10 @@ Typed wire protocol between the daemon and its clients (short-lived CLI dispatch
 - Serde derives, versioning, and forward/backward compat rules
 - Round-trip tests: message to bytes to message, byte stability
 
+## A Plan from a planning doc
+
+`plan.create_doc` is a method beside `plan.create`, because loopr never guesses from a text which of the two it is. It answers with a `PlanSummary`, whose `goal` is the title of the doc. `MAX_DOC_BYTES` keeps `record.get` of such a Plan below `MAX_LINE_BYTES`.
+
 ## What a record.get returns
 
 `RecordResult` holds the whole record. Two have more around it: a Bundle is `ShownBundle`, with its `last_review`, and a Plan is `ShownPlan`, with its final audits, the last round first.

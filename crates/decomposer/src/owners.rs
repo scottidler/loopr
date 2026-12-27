@@ -12,8 +12,9 @@ use std::ops::RangeInclusive;
 use crate::copy::headings_below_title;
 use crate::error::DecomposerError;
 use crate::items::{Heading, ItemKind, PlanItem};
+use crate::label::is_about_the_phase;
 use crate::prompt::RETRY_ERROR_MAX_BYTES;
-use crate::section::{Section, is_beyond_a_work, section_of};
+use crate::section::{Section, is_beyond_a_work, is_observed, section_of};
 use crate::tool::DecomposeResponse;
 
 /// How much of a missing item the error quotes.
@@ -53,8 +54,28 @@ impl OwnedItems {
 
 /// Read who owns the items. The error names every fault of the reply at once,
 /// because the model gets only a few tries.
-#[tracing::instrument(level = "debug", skip_all, fields(item_count = items.len()))]
 pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> Result<Owners, DecomposerError> {
+    assign(items, response, None)
+}
+
+/// The same for a planning doc, whose phases are the Works. Only the items in `open`
+/// were assigned by the model, so only they can be in the wrong place. An acceptance
+/// criterion of the whole doc may be background: the phases are fixed, and it can be
+/// that none of them alone can meet it.
+pub(crate) fn assign_open_items(
+    items: &[PlanItem],
+    response: &DecomposeResponse,
+    open: &BTreeSet<usize>,
+) -> Result<Owners, DecomposerError> {
+    assign(items, response, Some(open))
+}
+
+#[tracing::instrument(level = "debug", skip_all, fields(item_count = items.len(), open = open.map(BTreeSet::len)))]
+fn assign(
+    items: &[PlanItem],
+    response: &DecomposeResponse,
+    open: Option<&BTreeSet<usize>>,
+) -> Result<Owners, DecomposerError> {
     let mut entries = EntryReader::new(items.len());
     let mut owners = Owners::default();
     let mut without_reason = BTreeSet::new();
@@ -117,13 +138,16 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
     let missing = numbers_of(&|n| !is_owned(n) && !is_background(n));
     let doubled = numbers_of(&|n| is_owned(n) && is_background(n));
     let (mut wrongly_background, mut dropped_criteria) = (BTreeSet::new(), BTreeSet::new());
-    for item in items.iter().filter(|i| is_background(i.number)) {
+    let is_open = |number: usize| open.is_none_or(|open| open.contains(&number));
+    for item in items.iter().filter(|i| is_background(i.number) && is_open(i.number)) {
         match section_of(item, items) {
             Some((Section::Rules | Section::Decisions, _)) => {
                 wrongly_background.insert(item.number);
             }
             // The criteria of a phase are in `faults_of_phases`.
-            Some((Section::AcceptanceCriteria, _)) if phase_of(item, items).is_none() && !is_beyond_a_work(item) => {
+            Some((Section::AcceptanceCriteria, _))
+                if open.is_none() && phase_of(item, items).is_none() && !is_beyond_a_work(item) =>
+            {
                 dropped_criteria.insert(item.number);
             }
             _ => {}
@@ -184,10 +208,12 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
     }
     add(
         &mut faults,
-        &numbers_of(&|n| is_background(n) && is_drawn_design(&items[n - 1], items)),
+        &numbers_of(&|n| is_background(n) && is_open(n) && is_drawn_design(&items[n - 1], items)),
         "Fenced blocks of the proposed solution in `background`, which belong to the Work that builds what they show",
     );
-    faults.extend(faults_of_phases(items, response, &owners));
+    if open.is_none() {
+        faults.extend(faults_of_phases(items, response, &owners));
+    }
     faults.extend(entries.faults());
     if !items.iter().any(|i| is_owned(i.number)) {
         faults.push("No Work owns any item.".to_string());
@@ -228,7 +254,9 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
 fn faults_of_phases(items: &[PlanItem], response: &DecomposeResponse, owners: &Owners) -> Vec<String> {
     let mut phases: Vec<(&[Heading], Vec<&PlanItem>)> = Vec::new();
     for item in items {
-        let Some(phase) = phase_of(item, items) else { continue };
+        let Some(phase) = phase_of(item, items).filter(|_| !is_observed(item)) else {
+            continue;
+        };
         match phases.iter_mut().find(|(known, _)| *known == phase) {
             Some((_, members)) => members.push(item),
             None => phases.push((phase, vec![item])),
@@ -285,7 +313,7 @@ fn faults_of_phases(items: &[PlanItem], response: &DecomposeResponse, owners: &O
 }
 
 /// Whether `item` has a shape that a criterion, which is one line, would lose.
-fn is_block(item: &PlanItem) -> bool {
+pub(crate) fn is_block(item: &PlanItem) -> bool {
     matches!(item.kind, ItemKind::Fence | ItemKind::Table | ItemKind::Quote)
 }
 
@@ -301,7 +329,7 @@ fn is_drawn_design(item: &PlanItem, items: &[PlanItem]) -> bool {
 
 /// The headings of `item` down to the innermost "Phase N" or "Step N". The
 /// title of the plan does not count.
-fn phase_of<'a>(item: &'a PlanItem, items: &[PlanItem]) -> Option<&'a [Heading]> {
+pub(crate) fn phase_of<'a>(item: &'a PlanItem, items: &[PlanItem]) -> Option<&'a [Heading]> {
     let title_count = item.headings.len() - headings_below_title(item, items).len();
     let last = item.headings.iter().rposition(|h| {
         let text = h.text.to_lowercase();
@@ -317,7 +345,7 @@ fn phase_of<'a>(item: &'a PlanItem, items: &[PlanItem]) -> Option<&'a [Heading]>
 /// Whether "Success criteria" or "Acceptance criteria" begins a heading below
 /// the phase, a lead-in, or the item itself, as in "**Success criteria:**
 /// `otto ci` exits 0".
-fn is_success_criterion(item: &PlanItem, phase_depth: usize) -> bool {
+pub(crate) fn is_success_criterion(item: &PlanItem, phase_depth: usize) -> bool {
     let headings = item.headings[phase_depth..].iter().map(|h| &h.text);
     headings.chain(&item.context).chain([&item.text]).any(|text| {
         let text = text.trim_start_matches(|c: char| !c.is_alphabetic()).to_lowercase();
@@ -329,7 +357,7 @@ fn is_success_criterion(item: &PlanItem, phase_depth: usize) -> bool {
 
 /// Whether `item` is a paragraph of nothing but lines such as "**Model:** opus",
 /// which nobody can build. A bullet of that form counts as a task.
-fn is_metadata(item: &PlanItem) -> bool {
+pub(crate) fn is_metadata(item: &PlanItem) -> bool {
     let is_label_with_value = |line: &str| {
         let Some((label, value)) = line.trim().strip_prefix("**").and_then(|l| l.split_once("**")) else {
             return false;
@@ -338,7 +366,7 @@ fn is_metadata(item: &PlanItem) -> bool {
             true => Some(value),
             false => value.strip_prefix(':'),
         };
-        value.is_some_and(|v| v.split_whitespace().count() <= METADATA_MAX_WORDS)
+        is_about_the_phase(line) || value.is_some_and(|v| v.split_whitespace().count() <= METADATA_MAX_WORDS)
     };
     item.kind == ItemKind::Paragraph && item.text.lines().all(is_label_with_value)
 }
@@ -414,7 +442,7 @@ impl EntryReader {
     }
 }
 
-fn read_range(entry: &str) -> Option<RangeInclusive<usize>> {
+pub(crate) fn read_range(entry: &str) -> Option<RangeInclusive<usize>> {
     let (first, last) = entry.split_once('-').unwrap_or((entry, entry));
     let first: usize = first.trim().parse().ok()?;
     let last: usize = last.trim().parse().ok()?;
@@ -422,7 +450,7 @@ fn read_range(entry: &str) -> Option<RangeInclusive<usize>> {
 }
 
 /// "3, 7-9", in the notation of the reply.
-fn as_ranges(numbers: &BTreeSet<usize>) -> String {
+pub(crate) fn as_ranges(numbers: &BTreeSet<usize>) -> String {
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     for &number in numbers {
         match ranges.last_mut() {

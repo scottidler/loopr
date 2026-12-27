@@ -1,4 +1,4 @@
-use super::{Section, section_named, section_of};
+use super::{Section, is_observation, section_named, section_of};
 use crate::items::plan_items;
 
 #[test]
@@ -74,4 +74,24 @@ Decisions:
     );
     assert_eq!(section("by foot"), Some((Section::Decisions, "Decisions:".to_string())));
     assert_eq!(section("run"), Some((Section::Rules, "Non-Goals > Speed".to_string())));
+}
+
+#[test]
+fn an_observation_can_say_where_and_when() {
+    for text in [
+        "Observed on main: 3 tests fail",
+        "**Observed on `main` (`8a6836b`, 2026-12-26):** exit 1",
+        "Observed 2026-12-26: exit 1",
+        "Observed after Phase 3: exit 0",
+        "Observed: exit 1",
+    ] {
+        assert!(is_observation(text), "{text}");
+    }
+    for text in [
+        "Observed on main",
+        "Observed values: they are stored",
+        "What was observed on main: nothing",
+    ] {
+        assert!(!is_observation(text), "{text}");
+    }
 }

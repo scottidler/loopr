@@ -1225,3 +1225,53 @@ fn watch_frame_gap_wire_bytes_stable() {
         crate::WatchFrame::Gap { dropped: 3 }
     );
 }
+
+// --- plan.create_doc ---
+
+#[test]
+fn a_plan_from_a_doc_has_a_method_of_its_own() {
+    let request = |params| DaemonRequest {
+        id: 1,
+        method: "plan.create_doc".into(),
+        params,
+    };
+    let params = crate::PlanCreateDocParams {
+        doc: "# A".into(),
+        repo: "acme/shop".into(),
+    };
+    let sent = serde_json::to_value(&params).unwrap();
+    assert_eq!(sent, json!({"doc": "# A", "repo": "acme/shop"}));
+    assert_eq!(Method::try_from(&request(sent)).unwrap(), Method::PlanCreateDoc(params));
+    for wrong in [
+        json!({"doc": "# A"}),
+        json!({"goal": "# A", "repo": "x"}),
+        json!({"doc": "", "repo": "", "x": 1}),
+    ] {
+        assert!(matches!(
+            Method::try_from(&request(wrong)),
+            Err(RpcError::InvalidParams(_))
+        ));
+    }
+}
+
+/// A list of ten Plans with a doc each has to fit into one line.
+#[test]
+fn a_summary_of_a_plan_from_a_doc_has_its_title() {
+    let mut plan = Plan::new("# A shop\n\nthe whole doc".into());
+    plan.doc = Some(domain::SourceDoc {
+        title: "A shop".into(),
+        repo: "shop".into(),
+        phases: Vec::new(),
+        steps_before: Vec::new(),
+        steps_after: Vec::new(),
+    });
+    assert_eq!(crate::PlanSummary::from(&plan).goal, "A shop");
+}
+
+/// `loopr show` sends the doc, and all of it once more as background.
+#[test]
+fn the_longest_doc_fits_twice_into_one_line() {
+    assert!(crate::too_long(&"x".repeat(crate::MAX_DOC_BYTES)).is_none());
+    assert!(crate::too_long(&"x".repeat(crate::MAX_DOC_BYTES + 1)).is_some());
+    const { assert!(crate::MAX_DOC_BYTES * 3 < crate::MAX_LINE_BYTES) };
+}

@@ -35,6 +35,7 @@ fn slow_item() -> BackgroundItem {
         headings: Vec::new(),
         context: Vec::new(),
         reason: "history".to_string(),
+        checked_by_no_work: false,
     }
 }
 

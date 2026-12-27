@@ -7,6 +7,8 @@
 use std::iter::successors;
 use std::ops::RangeInclusive;
 
+use crate::section::is_observation;
+
 /// A block belongs to a list entry when it is indented this much deeper than
 /// the mark of the entry. Markdown asks for the width of the mark; people
 /// write two spaces under `1.` as well.
@@ -86,7 +88,9 @@ pub fn plan_items(plan: &str) -> Vec<PlanItem> {
             context = match closed {
                 Some(list) => list.context,
                 None => {
-                    context.extend(intro.as_ref().map(|i| i.text.clone()));
+                    // The list after what was observed is not a part of that.
+                    let intro = intro.as_ref().filter(|i| i.is_lead_in || !is_observation(&i.text));
+                    context.extend(intro.map(|i| i.text.clone()));
                     context
                 }
             };
@@ -144,6 +148,21 @@ pub(crate) fn number_items(plan: &str, items: &[PlanItem]) -> String {
         format!("{indent}[{}] {content}", item.number)
     });
     lines.collect::<Vec<_>>().join("\n")
+}
+
+/// Every heading of `plan` with its line, which counts from 1.
+pub(crate) fn plan_headings(plan: &str) -> Vec<(usize, Heading)> {
+    let headings = read_blocks(plan).into_iter().filter_map(|block| match block.kind {
+        BlockKind::Heading(level) => Some((
+            block.first_line,
+            Heading {
+                level,
+                text: block.text,
+            },
+        )),
+        BlockKind::Item(_) => None,
+    });
+    headings.collect()
 }
 
 fn push_item(items: &mut Vec<PlanItem>, kind: ItemKind, block: &Block, headings: &[Heading], context: Vec<String>) {
@@ -296,6 +315,7 @@ fn read_blocks(plan: &str) -> Vec<Block> {
         });
         let kind = kind_of(entry.as_ref().map_or(content, |e| e.text));
         if entry.is_none()
+            && !starts_an_observation(content)
             && let Some(block) = open
             && (kind == ItemKind::Paragraph || block.kind == BlockKind::Item(kind))
         {
@@ -329,6 +349,13 @@ fn read_blocks(plan: &str) -> Vec<Block> {
         });
     }
     blocks
+}
+
+/// "Observed on main: ..." right under a criterion says what was seen before the
+/// work. It is an item of its own, so that nobody has to build it. A wrapped line
+/// that only has the word is part of its sentence.
+fn starts_an_observation(content: &str) -> bool {
+    content.trim_start_matches(['*', '_', '`']).starts_with("Observed") && is_observation(content)
 }
 
 fn kind_of(content: &str) -> ItemKind {

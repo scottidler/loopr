@@ -1,0 +1,105 @@
+use super::{is_finished, is_none, records_an_approval, says_no_code, waits_for_a_yes};
+
+#[test]
+fn a_phase_without_code_says_so_in_a_statement() {
+    for text in [
+        "Zero code.",
+        "Zero repo code. Scratch files only.",
+        "curl the endpoint with a token, zero code",
+        "Phase 0: Prove the token (zero code)",
+        "Prove the flag with zero code",
+        "Zero code in the repo. Run the probe",
+        "No repo code.",
+    ] {
+        assert!(says_no_code(text).is_some(), "{text}");
+    }
+    for text in [
+        "Move it into the zero-code phase",
+        "No code reads the old field any more",
+        "Set the two knobs in the config file, no code",
+        "This costs zero code changes",
+    ] {
+        assert_eq!(says_no_code(text), None, "{text}");
+    }
+}
+
+#[test]
+fn a_phase_that_waits_for_a_person_is_found() {
+    for text in [
+        "Push the branch, on the author's yes.",
+        "Run it with the author\u{2019}s explicit approval",
+        "Ship on Anna's explicit go-ahead",
+        "Update the wiki (gated on approval)",
+        "Publish only on his approval",
+        "Blocked on owner sign-off",
+        "Anna confirms that the page draws",
+        "The operator approves the list",
+    ] {
+        assert!(waits_for_a_yes(text, Some("anna")).is_some(), "{text}");
+    }
+    for text in [
+        "Print yes when the check passes",
+        "The operator confirms the dialog with Enter",
+        "Rename the approval field",
+        "Bob confirms the test plan",
+    ] {
+        assert_eq!(waits_for_a_yes(text, Some("anna")), None, "{text}");
+    }
+}
+
+#[test]
+fn an_approval_needs_the_action_and_a_date() {
+    assert!(records_an_approval(
+        "**Approved by author: one paid run, capped at $5 (2026-12-26)**"
+    ));
+    assert!(records_an_approval(
+        "Approved by author: one run (the third) (2026-12-26)"
+    ));
+    for text in [
+        "Approved by author: (2026-12-26)",
+        "Approved by author: one run",
+        "Approved by author: one run (the third)",
+        "Approved (2026-12-26)",
+    ] {
+        assert!(!records_an_approval(text), "{text}");
+    }
+}
+
+#[test]
+fn no_open_question_can_be_written_in_a_few_ways() {
+    for text in [
+        "None.",
+        "none",
+        "(none)",
+        "_None._",
+        "N/A",
+        "<!-- one bullet each -->",
+        "None. <!-- x -->",
+    ] {
+        assert!(is_none(text), "{text}");
+    }
+    for text in ["None of them is closed", "None blocking.", "Which port?"] {
+        assert!(!is_none(text), "{text}");
+    }
+}
+
+#[test]
+fn a_finished_status_is_not_a_status_that_mentions_it() {
+    for status in [
+        "Implemented",
+        "IMPLEMENTED (v1.2)",
+        "Superseded by `x.md`",
+        "Draft, shape SUPERSEDED (see below)",
+    ] {
+        assert!(is_finished(status), "{status}");
+    }
+    for status in [
+        "In Review",
+        "Approved",
+        "Not implemented",
+        "Draft. The old one was implemented",
+        "",
+    ] {
+        assert!(!is_finished(status), "{status}");
+    }
+}

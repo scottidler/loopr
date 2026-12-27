@@ -34,7 +34,7 @@ This crate orchestrates. It does not implement any pipeline stage. If you catch 
 The client-side IPC and CLI bodies open spans so a `loopr <subcommand>` invocation produces a self-describing trace under its own per-process run dir:
 
 - `client.connect_or_wait`, `client.connect`, `client.handshake`, `client.request` — debug/info+err with socket path / method / session_id.
-- `client.plan_command`, `client.list`, `client.show` — info+err with `target`, `subcommand`, and the command-specific payload (`goal_len`, `kind`, `record_id`).
+- `client.plan_command`, `client.plan_doc_command`, `client.list`, `client.show` — info+err with `target`, `subcommand`, and the command-specific payload (`goal_len`, `kind`, `record_id`).
 
 The handshake span carries the caller's `session_id` so the daemon-side `ipc.connection` span records it as `client_session_id` (see Phase 6 of the layout doc). That is the correlation key for stitching client-side and daemon-side logs of the same request.
 
@@ -148,6 +148,16 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - **The trace:** the stage `audit` has the shown audit as its output. Each configured check on the merged branch writes a `check` line with the role `auditor`, the ones of the integrator too.
 - `UNTESTED` in the summary of a Bundle is about the tests of that Bundle, and says so. It is no finding of the audit.
 - `Work.fixes_audit` is shown on both sides: the Work names the audit, and the audit names the Work.
+
+## A Plan from a planning doc
+
+- `loopr plan create --doc <path>`. `doc.rs` reads the file, before a daemon starts, and prints the phases and the operator steps to stderr. A doc that cannot be built exits 1 with every reason. A relative path begins at `-C`, as for git, else at the current folder.
+- **The name of the target repo** is `--repo`, else the one in the address of the remote `origin`, else the folder. The refusal of a phase for another repo says which of them it was.
+- `transport/handler/doc.rs` reads the text again: the daemon does not trust its clients. The Plan keeps the text as `goal` and what was read as `doc`. So the file has no effect afterwards, and `decomposer::decompose` takes the way of a doc also after a restart.
+- `loopr show <work-id>` and the summary of a Work have the sorted paths. `loopr show <plan-id>` and its summary have the phases, the steps, and the criteria that no Work checks (`checked_by_no_work`).
+- The Director of a chain with more phases than `decomposer.max-children` gets its limits in multiples (`DirectorConfig::for_a_chain`): they are made for what a goal is cut into.
+- When the attempts of a phase are used up, the reason of the stall says that the phase can be split in the doc.
+- `tests/plan_doc.rs` runs the command against a daemon in the test's own process, with a process that only has the right name in `daemon.pid`.
 
 ## Background and stalled reason of a Plan
 

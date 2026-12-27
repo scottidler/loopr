@@ -339,6 +339,15 @@ impl DirectorConfig {
         }
         Ok(())
     }
+
+    /// The same with more iterations and time, for a Plan with `works` Works that run
+    /// one after the other. The values in the config are for up to `usual` of them.
+    pub fn for_a_chain(mut self, works: usize, usual: usize) -> Self {
+        let times = u32::try_from(works.div_ceil(usual.max(1))).unwrap_or(u32::MAX).max(1);
+        self.max_iterations = self.max_iterations.saturating_mul(times);
+        self.max_wall_clock_secs = self.max_wall_clock_secs.saturating_mul(times.into());
+        self
+    }
 }
 
 impl Default for DirectorConfig {

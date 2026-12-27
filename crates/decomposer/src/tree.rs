@@ -39,6 +39,10 @@ mod tests;
 /// workspaces.
 const MAX_ENTRIES: usize = 500;
 
+/// The same for a planning doc. Its phases are fixed, so the model has to find their
+/// files and nothing else, and what the tree leaves out can be in no Work.
+const DOC_MAX_ENTRIES: usize = 2000;
+
 /// Maximum recursion depth for the `std::fs` fallback walk.
 const FALLBACK_MAX_DEPTH: usize = 4;
 
@@ -57,6 +61,19 @@ const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".venv", "dist", 
 /// targets surface as `DecomposerError::WorkspaceScanFailed`.
 #[tracing::instrument(level = "debug", skip_all, fields(target = %target.display(), tree_chars = tracing::field::Empty), err)]
 pub(crate) fn collect_workspace_tree(target: &Path) -> Result<String, DecomposerError> {
+    let result = format_entries(&workspace_files(target)?, MAX_ENTRIES);
+    tracing::Span::current().record("tree_chars", result.len());
+    tracing::debug!(tree_chars = result.len(), "decomposer: workspace tree collected");
+    Ok(result)
+}
+
+/// The listing for a planning doc.
+pub(crate) fn doc_tree(files: &[String]) -> String {
+    format_entries(files, DOC_MAX_ENTRIES)
+}
+
+/// Every file of `target`, relative to it, sorted.
+pub(crate) fn workspace_files(target: &Path) -> Result<Vec<String>, DecomposerError> {
     if !target.exists() {
         return Err(DecomposerError::WorkspaceScanFailed(format!(
             "target does not exist: {}",
@@ -70,15 +87,10 @@ pub(crate) fn collect_workspace_tree(target: &Path) -> Result<String, Decomposer
         )));
     }
 
-    let entries = match collect_via_git(target) {
-        Ok(entries) => entries,
-        Err(_) => collect_via_walk(target)?,
-    };
-
-    let result = format_entries(entries);
-    tracing::Span::current().record("tree_chars", result.len());
-    tracing::debug!(tree_chars = result.len(), "decomposer: workspace tree collected");
-    Ok(result)
+    match collect_via_git(target) {
+        Ok(entries) => Ok(entries),
+        Err(_) => collect_via_walk(target),
+    }
 }
 
 /// Primary path: `git ls-files -z --cached --others --exclude-standard`
@@ -155,16 +167,15 @@ fn walk(root: &Path, current: &Path, depth: usize, out: &mut Vec<String>) -> std
     Ok(())
 }
 
-/// Format the collected entries, applying the `MAX_ENTRIES` cap and
-/// the empty-workspace sentinel.
-fn format_entries(entries: Vec<String>) -> String {
+/// Format the collected entries, applying the cap and the empty-workspace sentinel.
+fn format_entries(entries: &[String], max: usize) -> String {
     if entries.is_empty() {
         return "(empty workspace)".to_string();
     }
     let total = entries.len();
-    let mut lines: Vec<String> = entries.into_iter().take(MAX_ENTRIES).collect();
-    if total > MAX_ENTRIES {
-        lines.push(format!("... and {} more entries", total - MAX_ENTRIES));
+    let mut lines: Vec<String> = entries.iter().take(max).cloned().collect();
+    if total > max {
+        lines.push(format!("... and {} more entries", total - max));
     }
     lines.join("\n")
 }

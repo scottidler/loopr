@@ -7,8 +7,9 @@ use std::io;
 use std::path::Path;
 
 use context::dynamic_fence;
-use domain::{Work, WorkStatus};
+use domain::{PathUse, Work, WorkStatus};
 
+use crate::summary::markdown::code;
 use crate::summary::{atomic_write, attempts, records_root};
 
 /// Render a Work's summary markdown. Pure: no I/O.
@@ -55,6 +56,20 @@ pub fn render_work(work: &Work) -> String {
         }
     }
     s.push('\n');
+
+    if !work.sorted_paths.is_empty() {
+        s.push_str("## Paths\nThe paths that the phase names or needs. The Work may change only the first kind.\n");
+        for (purpose, label) in [
+            (PathUse::Change, "change"),
+            (PathUse::Read, "read"),
+            (PathUse::Example, "example"),
+        ] {
+            for sorted in work.sorted_paths.iter().filter(|p| p.purpose == purpose) {
+                let _ = writeln!(s, "- {label}: {}", code(&sorted.path));
+            }
+        }
+        s.push('\n');
+    }
 
     if !work.dependencies.is_empty() {
         s.push_str("## Dependencies\n");
@@ -143,6 +158,26 @@ mod tests {
     #[test]
     fn render_work_without_brief_has_no_brief_section() {
         assert!(!render_work(&sample_work()).contains("## Brief"));
+    }
+
+    #[test]
+    fn render_work_says_what_each_path_is_for() {
+        let mut w = sample_work();
+        assert!(!render_work(&w).contains("## Paths"));
+        let sorted = |path: &str, purpose| domain::SortedPath {
+            path: path.to_string(),
+            purpose,
+        };
+        w.sorted_paths = vec![
+            sorted("~/x.yml", PathUse::Example),
+            sorted("a.rs", PathUse::Read),
+            sorted("b.rs", PathUse::Change),
+        ];
+        let out = render_work(&w);
+        assert!(
+            out.contains("only the first kind.\n- change: `b.rs`\n- read: `a.rs`\n- example: `~/x.yml`\n\n## Raw"),
+            "{out}"
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::fs;
 
 use tempfile::TempDir;
 
-use super::{MAX_ENTRIES, collect_workspace_tree};
+use super::{MAX_ENTRIES, collect_workspace_tree, doc_tree};
 
 /// Create a git repo at `target` with `git init` + an initial empty
 /// commit. Returns `Ok(())` only when git is on PATH and the commands
@@ -172,4 +172,18 @@ fn git_hook_does_not_get_the_key_from_the_decomposer() {
     collect_workspace_tree(dir.path()).expect("collect");
     let seen = fs::read_to_string(seen).expect("the hook did not run");
     assert!(seen.contains("PATH=") && !seen.contains("CARGO_MANIFEST_DIR"), "{seen}");
+}
+
+/// What the tree leaves out can be in no Work of a planning doc.
+#[test]
+fn the_tree_for_a_doc_shows_four_times_as_many_files() {
+    let files = |count: usize| (0..count).map(|n| format!("f{n:04}.rs")).collect::<Vec<_>>();
+    assert_eq!(doc_tree(&files(2000)).lines().count(), 2000);
+    let cut = doc_tree(&files(2001));
+    assert!(
+        cut.ends_with("f1999.rs\n... and 1 more entries"),
+        "{}",
+        &cut[cut.len() - 60..]
+    );
+    assert_eq!(MAX_ENTRIES * 4, 2000);
 }

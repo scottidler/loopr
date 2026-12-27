@@ -127,10 +127,23 @@ fn is_about_an_operator_step(text: &str) -> bool {
         && next.is_some_and(|word| word.starts_with(|c: char| c.is_ascii_digit()) || matches!(word, "pass" | "passes"))
 }
 
-/// "Observed on main: 3 tests fail."
-fn is_observation(text: &str) -> bool {
-    let label = text.split_once(':').map(|(label, _)| words(label));
-    label.is_some_and(|label| label.len() == 3 && label[..2] == ["observed", "on"])
+/// Whether `item`, or something it stands under, says what was seen before the
+/// work. Nobody has to build or to check that.
+pub(crate) fn is_observed(item: &PlanItem) -> bool {
+    item.context.iter().chain([&item.text]).any(|text| is_observation(text))
+}
+
+/// "Observed on main: 3 tests fail.", also with a place or a date before the
+/// colon: "Observed on main (2026-12-26): ...", "Observed after Phase 3: ...".
+pub(crate) fn is_observation(text: &str) -> bool {
+    let Some(label) = text.split_once(':').map(|(label, _)| words(label)) else {
+        return false;
+    };
+    label.first().is_some_and(|word| word == "observed")
+        && label.get(1).is_none_or(|word| {
+            word.starts_with(|c: char| c.is_ascii_digit())
+                || matches!(word.as_str(), "after" | "at" | "before" | "in" | "live" | "now" | "on")
+        })
 }
 
 fn is_for_later(text: &str) -> bool {
@@ -144,7 +157,7 @@ fn is_for_later(text: &str) -> bool {
     (0..words.len()).any(|at| words[at] == "after" && comes_after(at))
 }
 
-fn words(text: &str) -> Vec<String> {
+pub(crate) fn words(text: &str) -> Vec<String> {
     let text = text.to_lowercase();
     let words = text.split(|c: char| !c.is_alphanumeric());
     words.filter(|w| !w.is_empty()).map(str::to_string).collect()

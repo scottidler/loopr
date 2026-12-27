@@ -12,9 +12,10 @@ use tracing::{debug, info, instrument, warn};
 use ipc::{
     BudgetResetResult, BundleSummary, DIRECTOR_CHAT_MESSAGE_BYTE_CAP, DaemonRequest, DaemonResponse,
     DirectorChatParams, DirectorChatResult, DirectorStatusParams, DirectorStatusResult, DirectorStatusSnapshot,
-    HandshakeParams, HandshakeResult, Method, PROTOCOL_VERSION, PlanCreateParams, PlanCreateResult, PlanOverrideParams,
-    PlanOverrideResult, PlanSummary, RecordGetParams, RecordKind, RecordListParams, RecordResult, RecordsResult,
-    RpcError, ShownBundle, ShownPlan, StatusResult, TickSummary, WorkOverrideParams, WorkOverrideResult, WorkSummary,
+    HandshakeParams, HandshakeResult, Method, PROTOCOL_VERSION, PlanCreateDocResult, PlanCreateResult,
+    PlanOverrideParams, PlanOverrideResult, PlanSummary, RecordGetParams, RecordKind, RecordListParams, RecordResult,
+    RecordsResult, RpcError, ShownBundle, ShownPlan, StatusResult, TickSummary, WorkOverrideParams, WorkOverrideResult,
+    WorkSummary,
 };
 use llm::LlmClient;
 use store::{PlanUpdateError, PlanUpdateSink, StoreError};
@@ -25,6 +26,7 @@ use crate::daemon::runner::{self, Ended};
 use crate::daemon::{DAEMON_VERSION, DaemonContext};
 
 mod dismiss;
+mod doc;
 
 /// Per-connection handshake state. Every new connection starts `Pending`;
 /// after the client sends `system.handshake` with a matching protocol
@@ -80,7 +82,18 @@ where
     match method {
         Method::Handshake(params) => handle_handshake(req.id, params, state),
         Method::Status => handle_status(req.id, ctx).await,
-        Method::PlanCreate(params) => handle_plan_create(req.id, params, ctx).await,
+        Method::PlanCreate(params) => {
+            let created = create_plan(req.id, domain::Plan::new(params.goal), ctx).await;
+            answer(req.id, "plan.create", created.map(|plan| PlanCreateResult { plan }))
+        }
+        Method::PlanCreateDoc(params) => {
+            let created = match doc::plan_from(params) {
+                Ok(plan) => create_plan(req.id, plan, ctx).await,
+                Err(e) => Err(e),
+            };
+            let result = created.map(|plan| PlanCreateDocResult { plan: (&plan).into() });
+            answer(req.id, "plan.create_doc", result)
+        }
         Method::RecordList(params) => handle_record_list(req.id, params, ctx).await,
         Method::RecordGet(params) => handle_record_get(req.id, params, ctx).await,
         Method::DirectorChat(params) => handle_director_chat(req.id, params, ctx).await,
@@ -273,21 +286,17 @@ async fn handle_budget_reset<L: LlmClient + Send + Sync + 'static>(
     name = "ipc.plan_create",
     level = "info",
     skip_all,
-    fields(request_id = id, goal_len = params.goal.len(), plan_id = tracing::field::Empty),
+    fields(request_id = id, goal_len = plan.goal.len(), plan_id = tracing::field::Empty),
 )]
-async fn handle_plan_create<L>(id: u64, params: PlanCreateParams, ctx: &Arc<DaemonContext<L>>) -> DaemonResponse
+async fn create_plan<L>(id: u64, plan: domain::Plan, ctx: &Arc<DaemonContext<L>>) -> Result<domain::Plan, RpcError>
 where
     L: LlmClient + Send + Sync + 'static,
 {
     // Plan::new births PlanStatus::Active, so no Draft->Active transition is
     // needed here.
-    let plan = match save_new_plan(ctx, domain::Plan::new(params.goal)).await {
-        Ok(plan) => plan,
-        Err(e) => {
-            warn!(request_id = id, error = %e, "plan.create failed");
-            return DaemonResponse::err(id, e);
-        }
-    };
+    let plan = save_new_plan(ctx, plan)
+        .await
+        .inspect_err(|e| warn!(request_id = id, error = %e, "plan.create failed"))?;
     tracing::Span::current().record("plan_id", plan.id.to_string().as_str());
 
     // Phase 4: the Plan record just persisted successfully (creation, not
@@ -310,11 +319,14 @@ where
     // longer blocks on decompose and never trips the request timeout on a
     // successful Plan.
     runner::start(ctx, &plan.id).await;
+    Ok(plan)
+}
 
-    let result = PlanCreateResult { plan };
-    match serde_json::to_value(&result) {
-        Ok(v) => DaemonResponse::ok(id, v),
-        Err(e) => DaemonResponse::err(id, RpcError::Internal(format!("serialize plan.create: {e}"))),
+fn answer<T: serde::Serialize>(id: u64, method: &str, result: Result<T, RpcError>) -> DaemonResponse {
+    match result.map(|result| serde_json::to_value(result)) {
+        Ok(Ok(v)) => DaemonResponse::ok(id, v),
+        Ok(Err(e)) => DaemonResponse::err(id, RpcError::Internal(format!("serialize {method}: {e}"))),
+        Err(e) => DaemonResponse::err(id, e),
     }
 }
 

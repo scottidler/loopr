@@ -801,3 +801,21 @@ fn any_dep_irrecoverable_done_returns_none() {
     w.dependencies = vec![dep.id.clone()];
     assert!(w.any_dep_irrecoverable(&[dep]).is_none());
 }
+
+#[test]
+fn a_work_from_before_the_sorted_paths_loads_and_a_path_says_its_use() {
+    let work = Work::new(domain::PlanId::new(), "a".to_string());
+    let mut row = serde_json::to_value(&work).unwrap();
+    row.as_object_mut().unwrap().remove("sorted_paths").unwrap();
+    let mut work: Work = serde_json::from_value(row).unwrap();
+    assert!(work.sorted_paths.is_empty());
+    work.sorted_paths = vec![domain::SortedPath {
+        path: "a.rs".to_string(),
+        purpose: domain::PathUse::Change,
+    }];
+    let row = serde_json::to_value(&work).unwrap();
+    assert_eq!(
+        row["sorted_paths"],
+        serde_json::json!([{"path": "a.rs", "use": "change"}])
+    );
+}
