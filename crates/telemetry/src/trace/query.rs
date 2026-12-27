@@ -45,11 +45,10 @@ impl TraceEntry {
 
     /// Whether the line belongs to what was asked for. A broken line and a
     /// `lost` line can stand for a line of any Work, so they always do.
-    pub fn matches(&self, work: Option<&str>) -> bool {
-        match (&self.line, work) {
-            (Ok(line), Some(work)) => line["work"] == work || line["kind"] == LOST_KIND,
-            _ => true,
-        }
+    pub fn matches(&self, work: Option<&str>, attempt: Option<u32>) -> bool {
+        let Ok(line) = &self.line else { return true };
+        let asked_for = work.is_none_or(|work| line["work"] == work) && attempt.is_none_or(|n| line["attempt"] == n);
+        asked_for || line["kind"] == LOST_KIND
     }
 }
 

@@ -120,7 +120,7 @@ fn reply_that_failed_after_its_stop_reason_is_shown_as_failed() {
 #[test]
 fn work_filter_leaves_the_other_work_out_and_keeps_the_lost_lines() {
     let mut kept = entries(&two_works());
-    kept.retain(|e| e.matches(Some("wk-b")));
+    kept.retain(|e| e.matches(Some("wk-b"), None));
     let expected = "\
 00:00:02  implementer  wk-b  a1  t1    call sonnet: NO REPLY
 00:00:05  director     -     -   -     LOST: 2 trace lines could not be written

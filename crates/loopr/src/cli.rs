@@ -361,6 +361,10 @@ pub enum LogsCmd {
         #[arg(long, value_name = "WORK_ID")]
         work: Option<String>,
 
+        /// Only the lines of one attempt of the Work.
+        #[arg(long, value_name = "NUMBER", requires = "work")]
+        attempt: Option<u32>,
+
         /// Print prompts, replies and outputs whole in the timeline. The
         /// plain lines always hold them whole.
         #[arg(long)]

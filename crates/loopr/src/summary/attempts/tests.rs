@@ -71,7 +71,7 @@ fn two_failed_attempts_show_their_causes_and_the_guidance_of_the_second() {
 
 Bundle: [bd-one](../../bundles/bd-one/summary.md)
 
-Trace: `loopr logs trace --run pc-one --work wk-xyz`
+Trace: `loopr logs trace --run pc-one --work wk-xyz --attempt 1`
 
 Changed files:
 - ``src/a`b.rs`` +3 -1, edited in this attempt

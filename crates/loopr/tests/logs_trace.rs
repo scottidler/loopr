@@ -322,6 +322,27 @@ fn newest_run_with_a_trace_is_shown_and_can_be_chosen_and_filtered() {
     assert!(none.ends_with("no lines for Work wk-none\n"), "{none}");
 }
 
+/// `summary.md` of a Work prints this command for each failed attempt.
+#[test]
+fn one_attempt_of_a_work_can_be_shown() {
+    let target = TempDir::new().unwrap();
+    init_git_repo(target.path());
+    let data = TempDir::new().unwrap();
+    let line = |work: &str, attempt: u32| {
+        format!("{{\"ts\":1,\"kind\":\"tool\",\"work\":\"{work}\",\"attempt\":{attempt},\"data\":{{}}}}\n")
+    };
+    let trace = [line("wk-a", 1), line("wk-a", 2), line("wk-b", 2)].concat();
+    install_trace(data.path(), target.path(), "pc-both", trace.as_bytes());
+
+    let shown = |args: &[&str]| stdout_of(loopr(data.path(), target.path()).args(["logs", "trace"]).args(args));
+    assert_eq!(shown(&["--work", "wk-a", "--attempt", "2"]), line("wk-a", 2));
+    let none = shown(&["-o", "text", "--work", "wk-a", "--attempt", "3"]);
+    assert!(none.ends_with("no lines for attempt 3 of Work wk-a\n"), "{none}");
+    // The number says nothing without its Work.
+    let mut alone = loopr(data.path(), target.path());
+    alone.args(["logs", "trace", "--attempt", "2"]).assert().failure();
+}
+
 #[test]
 fn missing_trace_is_an_error_that_names_the_directory() {
     let target = TempDir::new().unwrap();

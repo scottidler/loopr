@@ -28,20 +28,21 @@ const UNDER: &str = "          ";
     name = "client.logs_trace",
     level = "info",
     skip_all,
-    fields(target = %target.display(), run, work, full, subcommand = "logs-trace"),
+    fields(target = %target.display(), run, work, attempt, full, subcommand = "logs-trace"),
     err,
 )]
 pub fn handle_trace(
     target: &Path,
     run: Option<&str>,
     work: Option<&str>,
+    attempt: Option<u32>,
     full: bool,
     format: Option<Format>,
 ) -> Result<(), LooprError> {
     let query_error = |e: telemetry::QueryError| LooprError::LogsQuery(e.to_string());
     let path = telemetry::find_trace(target, run).map_err(query_error)?;
     let mut entries = telemetry::read_trace(&path).map_err(query_error)?;
-    entries.retain(|e| e.matches(work));
+    entries.retain(|e| e.matches(work, attempt));
 
     let mut out = io::stdout().lock();
     let written = match Format::resolve_text(format) {
@@ -49,7 +50,10 @@ pub fn handle_trace(
         Format::Text => {
             let offset = Local::now().offset().fix();
             writeln!(out, "trace: {}", path.display()).and_then(|()| match work {
-                Some(work) if entries.is_empty() => writeln!(out, "no lines for Work {work}"),
+                Some(work) if entries.is_empty() => match attempt {
+                    Some(attempt) => writeln!(out, "no lines for attempt {attempt} of Work {work}"),
+                    None => writeln!(out, "no lines for Work {work}"),
+                },
                 _ => out.write_all(render(&entries, full, offset).as_bytes()),
             })
         }

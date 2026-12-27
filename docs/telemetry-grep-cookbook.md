@@ -21,6 +21,7 @@ For what a run did (model calls, stages, tools, files), read the trace, not
 ```
 loopr -C <target> logs trace                        # timeline of the newest run that has a trace
 loopr -C <target> logs trace --work <work-id>        # one Work
+loopr -C <target> logs trace --work <work-id> --attempt 2   # one attempt of it
 loopr -C <target> logs trace --full                  # with prompts, replies and outputs
 loopr -C <target> logs trace --run <process-id>      # an earlier run
 loopr -C <target> -o text logs trace | less          # the timeline through a pipe

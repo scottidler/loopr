@@ -74,7 +74,10 @@ fn ended(s: &mut String, work: &Work, at: usize) {
         let _ = writeln!(s, "Bundle: [{id}](../../bundles/{id}/summary.md)\n");
     }
     let trace = match &entry.implementer_run {
-        Some(run) => code(&format!("loopr logs trace --run {run} --work {}", work.id)),
+        Some(run) => code(&format!(
+            "loopr logs trace --run {run} --work {} --attempt {}",
+            work.id, entry.attempt
+        )),
         None => "the run is not recorded".to_string(),
     };
     let _ = writeln!(s, "Trace: {trace}\n");

@@ -62,22 +62,23 @@ fn broken_line_keeps_its_number_and_does_not_end_the_reading() {
 }
 
 #[test]
-fn work_filter_keeps_the_lines_of_the_work_and_what_could_be_one() {
+fn the_filter_keeps_the_lines_of_the_work_and_what_could_be_one() {
     let lines = [
-        r#"{"kind":"call","work":"wk-a"}"#,
-        r#"{"kind":"call","work":"wk-b"}"#,
+        r#"{"kind":"call","work":"wk-a","attempt":1}"#,
+        r#"{"kind":"call","work":"wk-b","attempt":1}"#,
         r#"{"kind":"stage","work":null}"#,
         r#"{"kind":"lost","work":null}"#,
         "half a li",
+        r#"{"kind":"call","work":"wk-a","attempt":2}"#,
     ];
-    let kept: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .map(|(at, l)| TraceEntry::parse(at + 1, l.as_bytes()))
-        .filter(|e| e.matches(Some("wk-a")))
-        .map(|e| e.number)
-        .collect();
-    assert_eq!(kept, [1, 4, 5]);
+    let kept = |work, attempt| -> Vec<usize> {
+        let entries = lines.iter().zip(1..).map(|(l, at)| TraceEntry::parse(at, l.as_bytes()));
+        let kept = entries.filter(|e| e.matches(work, attempt));
+        kept.map(|e| e.number).collect()
+    };
+    assert_eq!(kept(Some("wk-a"), None), [1, 4, 5, 6]);
+    assert_eq!(kept(Some("wk-a"), Some(2)), [4, 5, 6]);
+    assert_eq!(kept(None, None), [1, 2, 3, 4, 5, 6]);
 }
 
 #[test]
