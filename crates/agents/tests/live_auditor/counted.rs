@@ -235,13 +235,14 @@ fn only_three_tries_of_both_reviewers_are_a_measurement() {
         let mut failed = full(3);
         failed.audit.reviewer("codex", ReviewerJob::Branch).outcome =
             Some(ReviewerOutcome::Failed("no login".to_string()));
-        let mut no_money = full(3);
-        no_money.audit.reviewer(OPUS, ReviewerJob::Sentences).outcome = Some(ReviewerOutcome::OutOfMoney);
+        let mut first_failed = full(3);
+        first_failed.audit.reviewer(OPUS, ReviewerJob::Sentences).outcome =
+            Some(ReviewerOutcome::Failed("the cost cap".to_string()));
         let mut answered = full(3);
         answered.audit.reviewer(SONNET, ReviewerJob::Confirmation).outcome = Some(ReviewerOutcome::Finished);
         let mut alone = full(3);
         alone.pair.pop();
-        for third in [failed, no_money, answered, alone] {
+        for third in [failed, first_failed, answered, alone] {
             let why = kind(condition, &[full(1), full(2), third.clone()], 3);
             assert!(why.contains("2 full tries, and 1 more are needed"), "{why}");
             assert!(why.contains("LOOPR_AUDIT_TRIES=4 makes room"), "{why}");
@@ -255,6 +256,29 @@ fn only_three_tries_of_both_reviewers_are_a_measurement() {
             Some(ReviewerOutcome::Failed("the cost cap".to_string()));
         let done = kind(condition, &[full(1), full(2), asked], 3);
         assert!(!done.contains("more are needed"), "{done}");
+    }
+}
+
+/// The allowance of the product is a normal end, and the cap of the paid run is none.
+#[test]
+fn a_try_that_used_up_its_allowance_is_a_full_one_and_one_that_the_cap_ended_is_not() {
+    let known: &[(AuditFinding, &[&str])] = &[(blocks(), &["one"])];
+    let without_money = |n, state| {
+        let mut tried = tried(n, state, known);
+        tried.audit.reviewer(OPUS, ReviewerJob::Sentences).outcome = Some(ReviewerOutcome::OutOfMoney);
+        tried
+    };
+    for (condition, done) in [(FindsADefect, "pass"), (NoFalseAlarm, "pass"), (Nothing, "reported")] {
+        let all = [1, 2, 3].map(|n| without_money(n, Finished));
+        assert_eq!(kind(condition, &all, &Words::new()), done);
+        for state in [Capped, Stalled, Unfinished] {
+            let last = [
+                without_money(1, Finished),
+                without_money(2, Finished),
+                without_money(3, state),
+            ];
+            assert_eq!(kind(condition, &last, &Words::new()), "inconclusive", "{state:?}");
+        }
     }
 }
 

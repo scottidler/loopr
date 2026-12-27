@@ -593,6 +593,44 @@ async fn a_proof_that_cannot_tell_with_a_repair_is_not_attributed() {
     );
 }
 
+/// Normal for a big plan: the first reviewer gets to a part of it, and Codex to all.
+#[tokio::test]
+async fn a_try_that_used_up_the_allowance_of_the_product_counts() {
+    let codex = Codex::new(&found(&[symlink_write()]), &Value::Null);
+    let Some(twin) = Twin::new(&SMALL, codex) else { return };
+    let models = Models {
+        usage: Usage {
+            input_tokens: 100_000,
+            ..Usage::default()
+        },
+        ..Models::default()
+    };
+    let mut run = twin.run(3);
+    (run.config.max_cost_usd, run.config.second_round_cost_usd) = (2.3, 0.3);
+    let outcome = run.measure(models, &twin.budget("20")).await.unwrap();
+    assert!(matches!(outcome, Outcome::Pass(_)), "{outcome:?}");
+    let tried = run.saved().unwrap().remove(0);
+    assert_eq!(tried.state, State::Finished);
+    let left: Vec<usize> = tried
+        .audit
+        .sentences
+        .iter()
+        .filter(|s| !s.was_audited_alone())
+        .map(|s| s.number)
+        .collect();
+    assert!(!left.is_empty() && left.len() < 3, "{left:?}");
+    let items: Vec<String> = left.iter().map(|number| format!("[{number}]")).collect();
+    let limit = format!(
+        "limit reached: claude-opus-4-7 used up what the product lets a round cost, after ${:.2} in all. \
+         Only codex looked at: {}\n",
+        tried.audit.spent_micros() as f64 / 1e6,
+        items.join(", ")
+    );
+    let (report, _) = run.summary().unwrap();
+    assert!(report.contains(&format!("\n{limit}")), "{limit} {report}");
+    assert!(report.contains(&format!("small/1, {limit}")), "{report}");
+}
+
 /// What Codex proved before the cap is no result. A restart has the money that is left, and
 /// only a run with a new name has more.
 #[tokio::test]
@@ -616,6 +654,11 @@ async fn only_a_run_with_a_new_number_has_a_new_cap() {
     assert!(calls > 0);
     let tried = &run.saved().unwrap()[0];
     assert_eq!((tried.state, tried.shows.len()), (State::Capped, 1));
+    // The cap is not taken for the allowance of the product.
+    let first = tried.audit.reviewers.iter().find(|r| r.model == "claude-opus-4-7");
+    let outcome = first.unwrap().outcome.as_ref();
+    assert_ne!(outcome, Some(&domain::ReviewerOutcome::OutOfMoney));
+    assert!(!twin.report(3).contains("limit reached: claude"));
     assert!(
         twin.report(3)
             .contains("INCONCLUSIVE, the cost cap of the run ended it")

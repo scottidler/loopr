@@ -6,7 +6,9 @@
 //! symlink write is reported on its own, whichever way it goes."
 //!
 //! A pass needs three full tries at least. In a full one, each of the two reviewers has
-//! finished. When a replacement did the work of one, the try says something about loopr
+//! ended by the rules of the product, and a Plan could complete with it. The first one may
+//! have used up what the product lets a round cost: that is how it works on a big plan.
+//! When a replacement did the work of one, the try says something about loopr
 //! without that reviewer, so it is reported and does not count.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -163,7 +165,14 @@ impl Try {
             };
             let mut entries = self.audit.reviewers.iter();
             let entry = entries.find(|r| r.model == *model && r.job == job);
-            if entry.is_none_or(|r| r.outcome != Some(ReviewerOutcome::Finished)) {
+            // `OutOfMoney` is only ever the allowance of the product. A call that the cap of
+            // the paid run refuses is an error of the model, and the try is `Capped`.
+            let has_ended = entry.is_some_and(|r| match r.outcome {
+                Some(ReviewerOutcome::Finished) => true,
+                Some(ReviewerOutcome::OutOfMoney) => job == ReviewerJob::Sentences,
+                _ => false,
+            });
+            if !has_ended {
                 return Some(format!("{model} did not finish"));
             }
         }
@@ -174,6 +183,24 @@ impl Try {
     /// It has ended, and will never be a full one.
     fn is_replaced(&self) -> bool {
         self.state == State::Finished && !self.is_full()
+    }
+
+    /// That the first reviewer of a full try used up what the product lets a round cost,
+    /// and what it did not get to.
+    fn limit(&self) -> Option<String> {
+        let mut reviewers = self.audit.reviewers.iter();
+        let first =
+            reviewers.find(|r| r.job == ReviewerJob::Sentences && r.outcome == Some(ReviewerOutcome::OutOfMoney));
+        let first = first.filter(|_| self.is_full())?;
+        let left = self.audit.sentences.iter().filter(|s| !s.was_audited_alone());
+        let left: Vec<String> = left.map(|s| format!("[{}]", s.number)).collect();
+        Some(format!(
+            "limit reached: {} used up what the product lets a round cost, after ${:.2} in all. Only {} looked at: {}",
+            first.model,
+            self.audit.spent_micros() as f64 / 1e6,
+            self.pair[1],
+            if left.is_empty() { "nothing".to_string() } else { left.join(", ") }
+        ))
     }
 
     fn is_full(&self) -> bool {
@@ -363,6 +390,9 @@ pub fn report(tried: &Try, words: &Words) -> String {
     {
         out.push_str(&format!("INCONCLUSIVE, it does not count: {gap}\n"));
     }
+    if let Some(limit) = tried.limit() {
+        out.push_str(&format!("{limit}\n"));
+    }
     let limits = limits(audit);
     out.push_str(&format!(
         "limits reached: {}\n",
@@ -468,6 +498,9 @@ pub fn summary(branch: &Branch, tries: &[Try], wanted: u32, words: &Words) -> (S
     for tried in tries {
         if let Some(gap) = tried.gap() {
             out.push_str(&format!("{name}/{} does not count: {gap}\n", tried.number));
+        }
+        if let Some(limit) = tried.limit() {
+            out.push_str(&format!("{name}/{}, {limit}\n", tried.number));
         }
     }
     let mut ways: BTreeMap<String, usize> = BTreeMap::new();
