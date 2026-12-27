@@ -19,6 +19,12 @@ pub trait WorkSpawner: Send + Sync + 'static {
     /// Work's deps are not all Done.
     fn assign_work(&self, work_id: WorkId);
 
+    /// Whether the daemon would start a Director for this Plan now. Asked before
+    /// each restart inside a run, which makes paid calls like a new start.
+    fn may_start_director(&self, _plan_id: &PlanId) -> bool {
+        true
+    }
+
     // ---------- Phase 2 stuck-state recovery surface ----------
     //
     // These methods support `reconcile_director`'s detection of

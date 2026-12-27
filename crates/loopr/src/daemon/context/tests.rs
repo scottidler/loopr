@@ -367,6 +367,17 @@ mod budget {
         ))
     }
 
+    /// The Director asks it before each restart inside its run.
+    #[tokio::test]
+    async fn a_spent_budget_forbids_the_restart_of_a_director() {
+        for (cap, may_start) in [(Some(0.0), false), (Some(1.0), true), (None, true)] {
+            let td = TempDir::new().unwrap();
+            let spawner = crate::daemon::context::DaemonSpawner(ctx_with_cap(td.path().to_path_buf(), cap).await);
+            let asked = agents::WorkSpawner::may_start_director(&spawner, &domain::PlanId::new());
+            assert_eq!(asked, may_start, "{cap:?}");
+        }
+    }
+
     /// A daemon that never breached its cap has nothing to reset.
     #[tokio::test]
     async fn reset_on_a_never_tripped_daemon_is_a_no_op_reporting_false() {

@@ -233,6 +233,12 @@ Per-area contract tests in `tests/agents_visibility.rs`, `tests/reviewer_ac_visi
 - The Director reads the Plan's status before each pass (`director/active.rs`), and again when a reply came. On a Plan that is not active it carries out nothing and `run_director` returns `Ok`. The notes of the operator stay unread then. A status that cannot be read is an error, never "active".
 - `Shutdown` (`shutdown.rs`) is the flag and the wake-up of the daemon in one. `notify_waiters` wakes only who waits at that moment, so `requested()` is read before each model call, and `wait()` reads the flag before it sleeps. The Director calls the model through `reply::call_until`, so a failed call is not tried again either. The Implementer and the Reviewer use `reply::call` and finish within their drain. Never wait on the bare `Notify`. A test ends a run with `Shutdown::request`, as the daemon does.
 
+## The limits of a Director
+
+- `director/limits.rs` counts passes and time over all restarts inside one `run_director`. A session that failed after ten good passes gets its restarts back, so a limit per session never ended. A Plan without a failure has always had the same limits, so none stalls earlier than that. The revival of the Plan starts a new count.
+- Before each restart inside a run, `WorkSpawner::may_start_director` asks the gate that the daemon asks before it starts a Director. When the budget is spent, the run ends, and the Plan waits for the budget.
+- A test that needs a restart has to fail with an error that is not retryable: `reply::call_until` tries the others again itself.
+
 ## What the Director sees
 
 - `director/state.rs` builds the state from the store, `context` renders it. A Reviewed Bundle has the evidence of its review.

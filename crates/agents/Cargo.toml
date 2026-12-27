@@ -24,6 +24,7 @@ uuid = { version = "1.23.1", features = ["v7"] }
 sha2 = "0.11.0"
 
 [dev-dependencies]
+tokio = { version = "1.52.1", features = ["test-util"] }
 tempfile = "3.27.0"
 llm = { path = "../llm", features = ["stub"] }
 tracing-subscriber = { workspace = true }

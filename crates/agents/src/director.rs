@@ -36,13 +36,14 @@
 //! Store, Context, Parse, Lifeguard). History is cleared on every restart
 //! because the LLM context that led to the error is suspect; the reconcile
 //! sweep re-derives ground truth from the store at the top of every
-//! iteration.
+//! iteration. The limits on passes and time (`limits.rs`) go on over a
+//! restart, and one that the budget forbids is not made.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::RwLock as StdRwLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 use thiserror::Error;
@@ -233,10 +234,12 @@ where
 {
     let max_restarts = deps.config.max_restarts;
     let mut restart: u32 = 0;
+    let mut limits = Limits::new();
 
     'restart: loop {
         let mut iterations_completed: u32 = 0;
-        let result: Result<(), DirectorError> = run_director_inner(plan_id, deps, &mut iterations_completed).await;
+        let result: Result<(), DirectorError> =
+            run_director_inner(plan_id, deps, &mut limits, &mut iterations_completed).await;
         match result {
             Ok(()) => return Ok(()),
             Err(DirectorError::NeedHelp(reason)) => return Err(DirectorError::NeedHelp(reason)),
@@ -274,6 +277,11 @@ where
                         return Ok(());
                     }
                     _ = tokio::time::sleep(backoff) => {}
+                }
+                // The gate that the daemon asks before it starts a Director.
+                if !deps.spawner.may_start_director(plan_id) {
+                    warn!(plan_id = %plan_id, "director: no restart, the budget is spent");
+                    return Ok(());
                 }
                 continue 'restart;
             }
@@ -894,6 +902,7 @@ impl DirectorSession {
 async fn run_director_inner<L, S, C, P>(
     plan_id: &PlanId,
     deps: &DirectorDeps<L, S, C, P>,
+    limits: &mut Limits,
     iterations_completed: &mut u32,
 ) -> Result<(), DirectorError>
 where
@@ -903,7 +912,6 @@ where
     P: WorkSpawner,
 {
     let mut session = DirectorSession::new(plan_id.clone(), &deps.config);
-    let session_start = Instant::now();
     loop {
         match session.run_once(deps).await? {
             DirectorIterOutcome::GoalDone | DirectorIterOutcome::PlanInactive | DirectorIterOutcome::ShuttingDown => {
@@ -914,40 +922,11 @@ where
                 // (bullet 7): this is the count of iterations that
                 // completed without erroring.
                 *iterations_completed = session.iteration();
-                // Absolute backstops (bullet 2): a stuck Plan must not poll
-                // the LLM forever. The pattern tracker + NeedsOperator grace
-                // are the primary brakes; these are the hard caps. On
-                // exhaustion stall the Plan and exit with NeedHelp (same
-                // posture as the other terminal Director exits).
-                let elapsed_secs = session_start.elapsed().as_secs();
-                if session.iteration() >= deps.config.max_iterations {
-                    warn!(
-                        plan_id = %plan_id,
-                        iteration = session.iteration(),
-                        max_iterations = deps.config.max_iterations,
-                        "director: max_iterations reached; transitioning Plan -> Stalled"
-                    );
-                    return Err(stall_plan_and_need_help(
-                        deps,
-                        plan_id,
-                        format!("max_iterations reached ({} iterations)", session.iteration()),
-                    )
-                    .await);
-                }
-                if elapsed_secs >= deps.config.max_wall_clock_secs {
-                    warn!(
-                        plan_id = %plan_id,
-                        iteration = session.iteration(),
-                        elapsed_secs,
-                        max_wall_clock_secs = deps.config.max_wall_clock_secs,
-                        "director: wall-clock budget exceeded; transitioning Plan -> Stalled"
-                    );
-                    return Err(stall_plan_and_need_help(
-                        deps,
-                        plan_id,
-                        format!("wall-clock budget exceeded ({elapsed_secs}s)"),
-                    )
-                    .await);
+                // The pattern tracker and the NeedsOperator grace are the
+                // primary brakes; these are the hard caps.
+                if let Some(limit) = limits.after_a_pass(&deps.config) {
+                    warn!(plan_id = %plan_id, iteration = session.iteration(), %limit, "director: a limit is reached; transitioning Plan -> Stalled");
+                    return Err(stall_plan_and_need_help(deps, plan_id, limit).await);
                 }
                 let secs = if took_action {
                     deps.config.poll_interval_secs
@@ -997,6 +976,7 @@ fn pattern_observation_trigger(obs: &PatternObservation) -> &'static str {
 
 mod action;
 mod active;
+mod limits;
 mod log;
 pub mod mode;
 pub mod pattern;
@@ -1011,6 +991,7 @@ mod state;
 pub use action::{DirectorAction, parse_director_actions};
 use action::{action_target_id, fingerprint_for_action};
 use active::plan_is_active;
+use limits::Limits;
 use log::{Answer, Logs};
 pub use mode::{DirectorMode, next_mode};
 pub use pattern::{ActionFingerprint, DirectorPatternTracker, PatternConfig, PatternObservation, compute_state_hash};

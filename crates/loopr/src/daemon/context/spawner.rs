@@ -378,6 +378,10 @@ where
         });
     }
 
+    fn may_start_director(&self, plan_id: &PlanId) -> bool {
+        !self.0.budget_blocks_spawn("director", plan_id.as_ref())
+    }
+
     // ---------- Phase 2 stuck-state recovery surface ----------
 
     /// Re-spawn a Reviewer task for a Bundle stuck at `Proposed` or

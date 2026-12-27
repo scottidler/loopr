@@ -674,6 +674,7 @@ struct RecordingSpawner {
     spawn_integrator_calls: Mutex<Vec<BundleId>>,
     recover_in_progress_calls: Mutex<Vec<(WorkId, String)>>,
     repair_in_review_calls: Mutex<Vec<WorkId>>,
+    budget_is_spent: Mutex<bool>,
     live_work_ids: Mutex<Vec<WorkId>>,
     live_reviewer_bundle_ids: Mutex<Vec<BundleId>>,
     live_integrator_bundle_ids: Mutex<Vec<BundleId>>,
@@ -687,6 +688,10 @@ impl WorkSpawner for Arc<RecordingSpawner> {
     fn retry_work(&self, plan_id: &PlanId, work_id: WorkId, attempt: u32, guidance: Guidance) {
         self.ordered_by.lock().unwrap().push(plan_id.clone());
         self.retry_work_calls.lock().unwrap().push((work_id, attempt, guidance));
+    }
+
+    fn may_start_director(&self, _plan_id: &PlanId) -> bool {
+        !*self.budget_is_spent.lock().unwrap()
     }
 
     fn override_work(&self, work_id: WorkId, target_status: WorkStatus, reason: String) {

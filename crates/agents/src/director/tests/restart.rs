@@ -14,10 +14,11 @@ use std::sync::Mutex;
 use serde_json::json;
 
 use domain::{PlanId, WorkStatus};
-use llm::{LlmClient, LlmError, Message, RetryableReason, ToolCall, ToolSchema as LlmToolSchema, Usage};
+use llm::{FatalReason, LlmClient, LlmError, Message, ToolCall, ToolSchema as LlmToolSchema, Usage};
 
 use super::{FakeStore, RecordingSpawner, fast_config, make_deps, make_work};
-use crate::director::run_director;
+use crate::config::DirectorConfig;
+use crate::director::{DirectorError, run_director};
 use crate::shutdown::Shutdown;
 
 /// `FakeLlm` variant that returns `Err` on specific 1-based call numbers
@@ -82,8 +83,9 @@ impl LlmClient for FlakyLlm {
             shutdown.request();
         }
         if self.error_at.contains(&count) {
-            return Err(LlmError::Retryable {
-                reason: RetryableReason::ServerError { status: 503 },
+            // A retryable one is tried again inside the call, and no session ends.
+            return Err(LlmError::Fatal {
+                reason: FatalReason::BadRequest("flaky".to_string()),
             });
         }
         Ok((
@@ -133,4 +135,65 @@ async fn run_director_healthy_run_resets_budget_on_final_restart_arm() {
         "expected the Director to reach a 3rd restart attempt (>= 13 LLM calls); got {}",
         deps.llm.calls()
     );
+}
+
+/// Ten good passes give the restarts back, so sessions that fail after them follow
+/// each other for ever, unless the limits go on. The shutdown ends the test on code
+/// that counts per session.
+async fn stopped_over_restarts(config: DirectorConfig) -> (String, u32) {
+    let store = FakeStore::with(vec![make_work(PlanId::new(), "w", WorkStatus::Pending)], vec![]);
+    let shutdown = Shutdown::default();
+    let failures = (1..20).map(|n| n * 11).collect();
+    let llm = FlakyLlm::new(failures).with_shutdown_after(shutdown.clone(), 100);
+    let deps = make_deps(llm, store, Arc::new(RecordingSpawner::default()), config, shutdown);
+    match run_director(&PlanId::new(), &deps).await {
+        Err(DirectorError::NeedHelp(reason)) => (reason, deps.llm.calls()),
+        other => panic!("no limit ended it: {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_limit_on_passes_goes_on_over_restarts() {
+    let config = DirectorConfig {
+        max_restarts: 1,
+        max_iterations: 25,
+        ..fast_config()
+    };
+    let (reason, calls) = stopped_over_restarts(config).await;
+    assert!(
+        reason.starts_with("max_iterations reached (25 iterations)\n"),
+        "{reason}"
+    );
+    assert_eq!(calls, 27, "25 passes and the two calls that failed");
+}
+
+/// A session of ten passes takes 6,000 seconds.
+#[tokio::test(start_paused = true)]
+async fn the_limit_on_time_goes_on_over_restarts() {
+    let config = DirectorConfig {
+        max_restarts: 1,
+        idle_interval_secs: 600,
+        max_wall_clock_secs: 10_000,
+        ..fast_config()
+    };
+    let (reason, _) = stopped_over_restarts(config).await;
+    assert!(reason.starts_with("wall-clock budget exceeded (10"), "{reason}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn over_the_budget_there_is_no_restart() {
+    for (spent, calls) in [(true, 1), (false, 2)] {
+        let store = FakeStore::with(vec![make_work(PlanId::new(), "w", WorkStatus::Pending)], vec![]);
+        let shutdown = Shutdown::default();
+        let llm = FlakyLlm::new(vec![1]).with_shutdown_after(shutdown.clone(), 2);
+        let spawner = Arc::new(RecordingSpawner::default());
+        *spawner.budget_is_spent.lock().unwrap() = spent;
+        let config = DirectorConfig {
+            max_restarts: 1,
+            ..fast_config()
+        };
+        let deps = make_deps(llm, store, spawner, config, shutdown);
+        run_director(&PlanId::new(), &deps).await.unwrap();
+        assert_eq!(deps.llm.calls(), calls);
+    }
 }
