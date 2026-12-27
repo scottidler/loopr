@@ -74,6 +74,8 @@ async fn a_path_that_climbs_out_of_a_missing_folder_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("worktree");
     std::fs::create_dir(&root).unwrap();
+    // With a link in the folder of the tests, another check would refuse the path already.
+    let root = root.canonicalize().unwrap();
     let mut c = ctx(&root);
     c.sandbox = SandboxMode::Required;
     for path in ["nope/../../out.txt", "nope/deeper/../../../out.txt"] {
