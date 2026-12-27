@@ -139,6 +139,7 @@ impl<S> SummaryFanout<S> {
             serde_json::json!({
                 "plan_id": plan.id.to_string(),
                 "status": format!("{:?}", plan.status),
+                "stalled_reason": plan.stalled_reason,
             }),
         );
     }

@@ -40,6 +40,11 @@ fn lines(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(|line| line.split('\t').map(one_line).collect::<Vec<_>>().join("\t"))
 }
 
+/// A text of several lines, fenced and with its control characters escaped.
+pub(super) fn block(text: &str) -> String {
+    dynamic_fence(&lines(text).collect::<Vec<_>>().join("\n"))
+}
+
 /// The edit as removed and added lines, fenced, under a list item.
 pub(super) fn edit(old: &str, new: &str) -> String {
     let removed = lines(old).map(|line| format!("-{line}"));

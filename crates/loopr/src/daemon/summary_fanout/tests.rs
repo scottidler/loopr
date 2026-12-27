@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 
-use domain::{Bundle, Plan, PlanStatus, Role, TargetKind, Work, WorkStatus};
+use domain::{Bundle, Plan, Role, TargetKind, Work, WorkStatus};
 use store::Store;
 use store::{BundleUpdateSink, PlanUpdateSink, WorkUpdateSink};
 
@@ -237,12 +237,14 @@ async fn stalled_plan_emits_daemon_event() {
     let (events, mut rx) = tokio::sync::broadcast::channel(8);
     let fanout = SummaryFanout::with_events(Arc::clone(&store), target.clone(), Arc::clone(&store), events);
 
-    plan.status = PlanStatus::Stalled;
+    let expected_updated_at = plan.updated_at;
+    plan.stall("no reply\n\nTo go on: ...".to_string(), Role::Reactor)
+        .unwrap();
     PlanUpdateSink::update(
         &fanout,
         plan.clone(),
         vec![],
-        plan.updated_at,
+        expected_updated_at,
         Role::Reactor,
         TargetKind::Normal,
     )
@@ -250,6 +252,7 @@ async fn stalled_plan_emits_daemon_event() {
     .unwrap();
     let event = rx.try_recv().expect("plan.stalled event emitted");
     assert_eq!(event.event, "plan.stalled");
+    assert_eq!(event.data["stalled_reason"], "no reply\n\nTo go on: ...");
     assert_eq!(event.data["plan_id"], plan.id.to_string());
 }
 

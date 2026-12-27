@@ -83,6 +83,20 @@ loopr -C <target> logs trace --work <work-id> --full
 Each call shows only the messages that are new, so the output reads as the
 conversation.
 
+**How much of each tool result was the implementer shown?**
+
+```
+loopr -C <target> logs trace --work <work-id> \
+  | jq -c 'select(.kind == "turn" and .data.shown != null)
+           | {attempt, round: .iteration, shown: .data.shown}'
+```
+
+`shown` has one `{shown, of}` per tool of the round, in the order of its `tool`
+lines, in characters. The `tool` line has the whole result. `shown` is `null`
+when the attempt ended before the model could read the results, and it is
+missing in a trace from before the field. The timeline has it only with
+`--full`.
+
 **How big was the conversation at each round?**
 
 ```
@@ -307,6 +321,36 @@ grep '"message":"director.mode_change"' events.log \
 event with `to == "Normal"`; grep for `to=Normal` to find Plans the
 operator pulled out of escalation via `loopr director chat`.
 
+**Which retries did the Director order, and with which guidance?**
+
+```
+grep '"message":"the Director orders the next attempt"' events.log \
+  | jq '{work_id: .fields.work_id, after_attempt: .fields.attempt,
+         start: .fields.start, guidance: .fields.guidance}'
+```
+
+**Which Plans were Stalled because another attempt would not help?**
+
+```
+grep '"message":"director: no further attempt; transitioning Plan -> Stalled"' events.log \
+  | jq '{plan_id: .fields.plan_id, work_id: .fields.work_id, why: .fields.why}'
+```
+
+`why` says that two attempts failed the same way, that the operator stopped the
+Work, or that a Work which it needs was given up.
+
+**Which logs of attempts did the Director open, and which was it refused?**
+
+```
+grep -E '"message":"director: log of an attempt (opened|refused)"' events.log \
+  | jq '{work_id: .fields.work_id, attempt: .fields.attempt,
+         chars: .fields.chars, why: .fields.why}'
+```
+
+`chars` is the length of an opened log, `why` the reason of a refusal. After
+three replies in one pass that got no log, the next one ends the pass, with
+`director: it keeps asking for logs that it cannot have; ending the pass`.
+
 **Which Plans were Stalled by the NeedsOperator grace timeout?**
 
 ```
@@ -341,6 +385,21 @@ grep '"message":"director iteration start"' events.log \
 ```
 
 ## Per-record summaries
+
+**Why did the attempts of a Work fail, and what did the Director say for each?**
+
+```
+less <target>/.loopr/records/works/<work-id>/summary.md
+```
+
+The section "Attempts" has the cause, the changed files, the guidance and the
+reason of each one, and the command that shows its trace.
+
+**Why did a Plan stall?**
+
+`<target>/.loopr/records/plans/<plan-id>/summary.md` has it under "Stalled", and
+`loopr show <plan-id>` as `stalled_reason`. While it happens, `loopr watch`
+prints the event `plan.stalled` with the same `stalled_reason`.
 
 **What was the terminal state and attempt count for every Work in this run?**
 

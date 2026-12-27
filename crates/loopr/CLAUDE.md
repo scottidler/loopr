@@ -96,7 +96,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - A second decomposition begins without a background: the revival of a Plan without Works empties it, and `decompose_and_dispatch` does so first of all through `forget_background`. When that write fails, the Plan stalls.
 - When only the background cannot be saved, the Plan goes on. The list is in the output of the `decompose` stage in the trace.
 - Four steps stall a Plan, and each leaves a reason through `Plan::stall`: the runner (`try_to_stall`, also for a failed decomposition), a merge that landed without a green validation (`attempt.rs:stall_plan`), the Director, and `plan override --to stalled`. A new one needs `daemon/context/transition.rs:stall_and_persist_plan`.
-- The Director writes through `SummaryFanout` as well (`DirectorStore`), so its stall reaches `summary.md` and the event bus.
+- The Director writes through `SummaryFanout` as well (`DirectorStore`), so its stall reaches `summary.md` and the event bus. The events `plan.stalled` and `plan.terminal` have the whole reason in `stalled_reason`.
 - `loopr show <plan-id>` and `summary.md` print both. "Not recorded" is `null` in `show`, and "none" is `[]`.
 
 ## An attempt owns its Bundle
@@ -169,8 +169,15 @@ The newest Bundle (highest attempt number in `branch_name`):
 
 - `loopr show <bundle-id>` answers with `ipc::ShownBundle`: the Bundle and its last Review. When the reviews cannot be read, the request fails.
 - `summary.md` of a Bundle has the same Review (`summary/review.rs`): the breaks that blocked and those that did not, the status of each goal and non-goal, and the notes. `SummaryFanout` reads it when it writes the Bundle, and a Review is saved before the transition that it causes. A failed read is written as such, never left out.
-- **What a model or a check wrote is data.** It goes into a Bundle summary only through `summary/markdown.rs` or a fence of `context::dynamic_fence`, so that it opens no heading and closes no fence. The summaries of a Plan and of a Work do not do this yet.
+- **What a model or a check wrote is data.** It goes into a Bundle summary only through `summary/markdown.rs` or a fence of `context::dynamic_fence`, so that it opens no heading and closes no fence. The stalled reason of a Plan and the attempts of a Work do the same. The goal, the background, titles and criteria do not do this yet.
 - `loopr logs trace` shows a `break` line as what it is: a failed check is wanted there, and only a weak test is in capital letters.
+
+## What a person sees of the attempts
+
+- `summary.md` of a Work has a section "Attempts" (`summary/attempts.rs`): per failed attempt the cause, the Bundle, the command for its trace, the changed files, the guidance and the reason. It is not there for a Work that never failed and has no guidance.
+- An abort and a dependency that gave up have no entry. They are shown while the Work is `Blocked`, from `blocked_cause`. An earlier attempt without an entry is "not recorded".
+- `context::changed_files` renders the files for this section and for the Director, so both read the same words.
+- `loopr show <work-id>` prints the whole record, with `failed_attempts`, `guidance` and `carry_after`.
 
 ## Where a review's checks run
 

@@ -173,7 +173,7 @@ async fn the_operator_reads_why_a_plan_stalled_and_what_is_background() {
     for part in ["number: 3", "text: Call git", "- Alternatives", "reason: not chosen"] {
         assert!(shown.contains(part), "no {part:?} in {shown}");
     }
-    let summary = wait_for_summary(daemon.target(), &id, &format!("## Stalled\n{reason}\n")).await;
+    let summary = wait_for_summary(daemon.target(), &id, &format!("## Stalled\n```\n{reason}\n")).await;
     assert!(
         summary.contains("- [3] Alternatives\n  Reason: not chosen\n\n  > Call git\n"),
         "{summary}"

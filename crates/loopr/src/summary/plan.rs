@@ -8,6 +8,7 @@ use std::path::Path;
 
 use domain::{BackgroundItem, Plan, PlanStatus, Work};
 
+use crate::summary::markdown::block;
 use crate::summary::{atomic_write, records_root};
 
 /// Render a Plan's summary markdown. Pure: no I/O.
@@ -24,14 +25,13 @@ pub fn render_plan(plan: &Plan, children: &[Work]) -> String {
     let _ = writeln!(s, "**Children:** {}", children.len());
     s.push('\n');
 
-    // A reason of several lines needs room of its own.
     let stalled_reason = match (&plan.stalled_reason, plan.status) {
-        (Some(reason), _) => Some(reason.as_str()),
-        (None, PlanStatus::Stalled) => Some("Not recorded."),
+        (Some(reason), _) => Some(block(reason)),
+        (None, PlanStatus::Stalled) => Some("Not recorded.\n".to_string()),
         (None, _) => None,
     };
     if let Some(reason) = stalled_reason {
-        let _ = writeln!(s, "## Stalled\n{reason}\n");
+        let _ = writeln!(s, "## Stalled\n{reason}");
     }
 
     s.push_str("## Goal\n");
@@ -198,7 +198,21 @@ mod tests {
         p.status = PlanStatus::Stalled;
         assert!(render_plan(&p, &[]).contains("## Stalled\nNot recorded.\n"));
         p.stalled_reason = Some("no reply".to_string());
-        assert!(render_plan(&p, &[]).contains("## Stalled\nno reply\n"));
+        assert!(render_plan(&p, &[]).contains("## Stalled\n```\nno reply\n```\n\n## Goal\n"));
+    }
+
+    /// The Director's own words stand in it, and what the attempts said.
+    #[test]
+    fn a_stalled_reason_opens_no_section_and_keeps_its_commands() {
+        let mut p = sample_plan();
+        let command = "    loopr plan override pl-abc --to active";
+        p.stalled_reason = Some(format!("stop\r## Goal\n```\n## Goal\n\u{1b}[2J\n{command}"));
+        let out = render_plan(&p, &[]);
+        let shown = format!("stop\n## Goal\n```\n## Goal\n\\u{{1b}}[2J\n{command}");
+        assert!(
+            out.contains(&format!("## Stalled\n````\n{shown}\n````\n\n## Goal\nship X\n")),
+            "{out}"
+        );
     }
 
     #[test]

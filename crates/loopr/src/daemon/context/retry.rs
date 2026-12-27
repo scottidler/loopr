@@ -270,7 +270,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             warn!(status = %work.status, attempt_count = work.attempt_count, "retry refused: the Work has moved on");
             return;
         }
-        info!(start = ?guidance.start, guidance = %guidance.text, "the Director orders the next attempt");
+        info!(work_id = %work_id, attempt, start = ?guidance.start, guidance = %guidance.text, "the Director orders the next attempt");
         match retry_and_persist_work(&*self.summary_fanout, &mut work, guidance, &self.snapshot).await {
             Ok(()) => {}
             Err(e @ TransitionError::Stale { .. }) => {

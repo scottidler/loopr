@@ -6356,3 +6356,94 @@ By the orchestrator, with these reasons:
   }
 ]
 ```
+
+## Phase 14: Show the attempts to me
+### Design decisions
+- `loopr/src/summary/attempts.rs:render` writes the section "Attempts" of a Work's `summary.md`, before the Brief. Each failed attempt has its cause, a link to its Bundle, the command that shows its trace, the changed files, the guidance that it had and the reason. An attempt that has not failed is shown only when it has guidance.
+- An abort and a dependency that gave up have no entry. They are shown from `blocked_cause` while the Work is Blocked, also when the last attempt had failed before. An earlier attempt without an entry is "not recorded", with a sentence that says which ones have none. It is not named as a failure from before the upgrade, because an abort that was retried looks the same.
+- `context::changed_files` is the function that the Director's section used already, now public and with the quoting of a path as an argument. So "not known" and "differs from attempt 1" have the same words in both places.
+- `summary/markdown.rs:block` fences a text of several lines, takes every line ending that Markdown knows and escapes the other control characters. The reasons, the guidance and the stalled reason of a Plan go through it. The stalled reason was written raw, and since Phase 12 it holds words of the Director and of the attempts.
+- `plan.stalled` has `stalled_reason`, like `work.blocked` has `blocked_reason`. `plan.terminal` comes from the same function and has it too: it is not null when a stalled Plan was given up.
+- The log line "the Director orders the next attempt" has `work_id` and `attempt` as fields now. They were only in a span of the level DEBUG, so the default log did not say which Work was meant.
+- The keys and their checks were in the template of `loopr init` since Phases 10 and 13, and nothing was missing there.
+### Deviations
+- None.
+### Tradeoffs
+- The reason of an entry, up to 2,000 bytes, vs the issues of the review and the output of the validation that the Director reads: the summary of a Work is made from the Work alone, and it links the Bundle, whose summary has the Review.
+- `loopr watch` prints the whole reason in one line of JSON vs a shorter one: a cut could lose the commands that go on.
+- The title and the criteria of a Work and the goal, the background and the table of a Plan are still written raw. They come from my plan and from the decomposer, and not from an attempt. The question from Phase 7 stays open for them.
+### Open questions
+- None.
+### For later phases
+- Phase 15: nothing here changes a prompt. The state of the Director is the same, word for word.
+- Phases 20 and 21: text of a reviewer in the summary of a Plan can go through `block` or `inline` of `summary/markdown.rs`.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the cause of an attempt is not shown",
+    "file": "crates/loopr/src/summary/attempts.rs",
+    "old": "\"### Attempt {number}: {}\\n\", entry.cause)",
+    "new": "\"### Attempt {number}: {}\\n\", \"failed\")",
+    "run": "cargo test -p loopr --lib summary::attempts",
+    "tests": ["two_failed_attempts_show_their_causes_and_the_guidance_of_the_second"]
+  },
+  {
+    "break": "the guidance of a failed attempt is not shown",
+    "file": "crates/loopr/src/summary/attempts.rs",
+    "old": "    guided(s, entry.guidance.as_ref());\n",
+    "new": "",
+    "run": "cargo test -p loopr --test directed_retry the_summary_shows",
+    "tests": ["the_summary_shows_both_causes_and_the_guidance_of_the_second_attempt"]
+  },
+  {
+    "break": "a missing entry is not named",
+    "file": "crates/loopr/src/summary/attempts.rs",
+    "old": "} else if !recorded {\n            let _ = writeln!(s, \"### Attempt {number}: not recorded\\n\");",
+    "new": "} else if !recorded && number == 0 {\n            let _ = writeln!(s, \"### Attempt {number}: not recorded\\n\");",
+    "run": "cargo test -p loopr --lib summary::attempts",
+    "tests": ["an_attempt_without_an_entry_is_not_recorded_and_unknown_files_are_named_so"]
+  },
+  {
+    "break": "an abort after a failed attempt is hidden",
+    "file": "crates/loopr/src/summary/attempts.rs",
+    "old": "(!recorded || from_outside)",
+    "new": "(!recorded && from_outside)",
+    "run": "cargo test -p loopr --lib summary::attempts",
+    "tests": ["an_abort_and_a_dependency_that_gave_up_have_a_heading_without_an_entry"]
+  },
+  {
+    "break": "the guidance of the current attempt is hidden until it fails",
+    "file": "crates/loopr/src/summary/attempts.rs",
+    "old": "blocked || work.guidance.is_some()",
+    "new": "blocked",
+    "run": "cargo test -p loopr --lib summary::attempts",
+    "tests": ["the_guidance_of_an_attempt_that_has_not_failed_is_shown"]
+  },
+  {
+    "break": "a Work that never failed gets an empty section",
+    "file": "crates/loopr/src/summary/attempts.rs",
+    "old": "if numbers.is_empty() {",
+    "new": "if numbers.len() > 1000 {",
+    "run": "cargo test -p loopr --lib summary::attempts",
+    "tests": ["a_work_that_never_failed_has_no_section"]
+  },
+  {
+    "break": "foreign text is not fenced",
+    "file": "crates/loopr/src/summary/markdown.rs",
+    "old": "dynamic_fence(&lines(text).collect::<Vec<_>>().join(\"\\n\"))",
+    "new": "format!(\"{text}\\n\")",
+    "run": "cargo test -p loopr --lib summary",
+    "tests": ["foreign_text_opens_no_section", "a_stalled_reason_opens_no_section_and_keeps_its_commands"]
+  },
+  {
+    "break": "the event does not say why the Plan stalled",
+    "file": "crates/loopr/src/daemon/summary_fanout.rs",
+    "old": "\"stalled_reason\": plan.stalled_reason,",
+    "new": "\"stalled_reason\": null,",
+    "run": "cargo test -p loopr --lib summary_fanout",
+    "tests": ["stalled_plan_emits_daemon_event"]
+  }
+]
+```

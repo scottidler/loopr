@@ -9,7 +9,7 @@ use std::path::Path;
 use context::dynamic_fence;
 use domain::{Work, WorkStatus};
 
-use crate::summary::{atomic_write, records_root};
+use crate::summary::{atomic_write, attempts, records_root};
 
 /// Render a Work's summary markdown. Pure: no I/O.
 pub fn render_work(work: &Work) -> String {
@@ -29,6 +29,8 @@ pub fn render_work(work: &Work) -> String {
     s.push_str(&work.title);
     s.push('\n');
     s.push('\n');
+
+    attempts::render(&mut s, work);
 
     if let Some(brief) = &work.brief {
         s.push_str("## Brief\n");

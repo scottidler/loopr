@@ -514,6 +514,33 @@ async fn the_same_failure_twice_stalls_the_plan_and_my_own_retry_goes_on() {
     daemon.stop().await;
 }
 
+// ---------- What I see ----------
+
+/// The summary is written after the Work, so it can be a moment behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_summary_shows_both_causes_and_the_guidance_of_the_second_attempt() {
+    let daemon = Daemon::after_a_first_attempt(vec![write_and_propose("one\n")], Some(CHANGES)).await;
+    daemon
+        .directed(RetryStart::Continue, GUIDANCE, vec![asks_for_help()])
+        .await;
+    let records = daemon.dir.path().join(".loopr/records/works");
+    let path = records.join(daemon.work_id.to_string()).join("summary.md");
+    let read = || std::fs::read_to_string(&path).unwrap_or_default();
+    wait_until("the second attempt is in the summary", async || {
+        read().contains("### Attempt 2: asked-for-help\n")
+    })
+    .await;
+    let summary = read();
+    let (first, second) = summary.split_once("### Attempt 2: ").unwrap();
+    assert!(first.contains("### Attempt 1: changes-requested\n"), "{summary}");
+    assert!(first.contains("`src/a.txt` +1 -0, edited in this attempt"), "{summary}");
+    assert!(!first.contains("Guidance from the Director"), "{summary}");
+    let guided = format!("Guidance from the Director (start: continue):\n```\n{GUIDANCE}\n```\n");
+    assert!(second.contains(&guided), "{summary}");
+    assert!(second.contains("Why:\n```\nwhich lock?\n```\n"), "{summary}");
+    daemon.stop().await;
+}
+
 // ---------- The log of one attempt ----------
 
 /// The first daemon ends while the Implementer works, so its Bundle is reviewed by

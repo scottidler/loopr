@@ -17,6 +17,7 @@ mod implementer;
 mod loader;
 mod reviewer;
 
+pub use director::changed_files;
 pub use history::trim_history;
 
 pub use implementer::InlineContextBuilder;

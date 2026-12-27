@@ -10,6 +10,8 @@ use crate::{AssembledContext, BundleLine, ContextError, DirectorState, WorkLine}
 
 mod blocked;
 
+pub use blocked::changed_files;
+
 #[derive(Serialize)]
 struct WorkLineCtx<'a> {
     id: &'a str,

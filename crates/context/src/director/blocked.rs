@@ -95,9 +95,7 @@ fn attempts(work: &Work) -> Vec<(String, String)> {
     for &number in &numbers {
         let known = out.len();
         for (at, entry) in entries.iter().enumerate().filter(|(_, e)| e.attempt == number) {
-            let before = at.checked_sub(1).map(|at| &entries[at]);
-            let before = before.filter(|before| before.attempt + 1 == number);
-            out.push((heading(number, &entry.cause.to_string()), ended(entry, before)));
+            out.push((heading(number, &entry.cause.to_string()), ended(entries, at)));
         }
         if out.len() > known {
             continue;
@@ -135,8 +133,9 @@ fn how_it_ended(reason: &str) -> String {
     format!("How it ended:\n{}", indented(reason))
 }
 
-fn ended(entry: &FailedAttempt, before: Option<&FailedAttempt>) -> String {
-    let mut out = changed(entry, before);
+fn ended(entries: &[FailedAttempt], at: usize) -> String {
+    let entry = &entries[at];
+    let mut out = changed_files(entries, at, |path| format!("`{}`", one_line(path)));
     if let Some(guidance) = &entry.guidance {
         let start = match guidance.start {
             domain::RetryStart::Continue => "continue",
@@ -151,7 +150,12 @@ fn ended(entry: &FailedAttempt, before: Option<&FailedAttempt>) -> String {
     out
 }
 
-fn changed(entry: &FailedAttempt, before: Option<&FailedAttempt>) -> String {
+/// The changed files of `entries[at]`, one per line, compared with the attempt
+/// before it when that one has an entry too. `name` puts a path into the text.
+pub fn changed_files(entries: &[FailedAttempt], at: usize, name: impl Fn(&str) -> String) -> String {
+    let entry = &entries[at];
+    let before = at.checked_sub(1).map(|at| &entries[at]);
+    let before = before.filter(|before| before.attempt + 1 == entry.attempt);
     let (files, more) = match &entry.changed_files {
         ChangedFiles::Unknown => {
             return "Changed files: not known. That does not mean that there was no edit.".to_string();
@@ -162,7 +166,7 @@ fn changed(entry: &FailedAttempt, before: Option<&FailedAttempt>) -> String {
     let differing = before.map(|before| (before.attempt, entry.differs_from(before)));
     let mut out = "Changed files:".to_string();
     for file in files.iter().take(FILES_CAP) {
-        let _ = write!(out, "\n- {}", changed_file(file));
+        let _ = write!(out, "\n- {}", changed_file(file, &name));
         if let Some((number, Some(differing))) = &differing {
             let same = if differing.contains(&file.path.as_str()) {
                 "differs from"
@@ -182,8 +186,8 @@ fn changed(entry: &FailedAttempt, before: Option<&FailedAttempt>) -> String {
     out
 }
 
-fn changed_file(file: &ChangedFile) -> String {
-    let mut out = format!("`{}`", one_line(&file.path));
+fn changed_file(file: &ChangedFile, name: impl Fn(&str) -> String) -> String {
+    let mut out = name(&file.path);
     if let Some(added) = file.added {
         let _ = write!(out, " +{added}");
     }
