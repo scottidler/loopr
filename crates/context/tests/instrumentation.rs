@@ -156,6 +156,7 @@ fn context_smoke_spans_director_and_researcher() {
         blocked: Vec::new(),
         max_failure_chars: 16_000,
         operator_notes: Vec::new(),
+        omitted_notes: 0,
         max_work_attempts: 3,
     };
     builder.build_for_director(&state, &[], large_budget).unwrap();

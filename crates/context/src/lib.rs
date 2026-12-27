@@ -208,8 +208,8 @@ pub struct DirectorState {
     /// so callers that pre-date Phase 6 still render a sensible label.
     pub mode: String,
     /// Operator-submitted note bodies that arrived since the previous
-    /// Director iteration. Rendered as a `## Operator Notes` section
-    /// in the user prompt. Phase 9 of
+    /// Director iteration. Rendered in the section `### Operator Notes`,
+    /// which ends every user prompt. Phase 9 of
     /// `docs/design/2026-05-09-director-phase-2.md`. Empty by default
     /// so callers that pre-date Phase 9 still produce a valid prompt.
     /// The Director loop reads `NotesStore::list_unread_notes_for_plan`
@@ -217,6 +217,9 @@ pub struct DirectorState {
     /// (after a successful LLM round-trip) marks the notes read so the
     /// next iteration's vector is empty unless a new note arrived.
     pub operator_notes: Vec<String>,
+    /// Older notes that wait for a later iteration. They count in the number of
+    /// notes at the top of the user prompt.
+    pub omitted_notes: usize,
     /// Operator-tunable retry budget (`agents.director.max-work-attempts`,
     /// default 3) rendered into the user prompt's retry guidance. The
     /// Director loop sets this from `deps.config.max_work_attempts` each

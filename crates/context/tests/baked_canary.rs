@@ -83,7 +83,10 @@ const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
             "works": [],
             "bundles": [],
             "blocked": [],
+            "note_count": 0,
             "operator_notes": [],
+            "omitted_notes": 0,
+            "shown_notes": 0,
         })
     }),
     ("decompose/work/rules.pmt", || json!({"tree": "(empty)"})),

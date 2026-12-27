@@ -939,10 +939,12 @@ async fn every_state_is_the_one_of_its_point() {
             name.contains("-2") && !["scope-2", "testfile-2"].contains(&name),
             "{name}"
         );
-        assert!(
-            !state.contains("\n### Operator Notes"),
-            "no point has a real note: {name}"
-        );
+        // No point has a real note, and the state says so before and after the
+        // failures.
+        let (before, after) = state.split_once("### Why these Works are Blocked").unwrap();
+        assert!(before.contains("\n**New notes from the operator:** none."), "{state}");
+        assert!(after.contains("\n### Operator Notes\n\nNone."), "{state}");
+        assert_eq!(state.matches("\n### Operator Notes\n").count(), 1, "{state}");
     }
 }
 

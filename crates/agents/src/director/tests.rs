@@ -782,7 +782,7 @@ impl ContextBuilder for StubContextBuilder {
         // Notes` section so tests asserting on the rendered notes work
         // against the same shape they would see in production.
         if !state.operator_notes.is_empty() {
-            user.push_str("\n\n### Operator Notes\n");
+            user.push_str(&format!("\n\n### Operator Notes\n[{} omitted]\n", state.omitted_notes));
             for n in &state.operator_notes {
                 user.push_str("- ");
                 user.push_str(n);

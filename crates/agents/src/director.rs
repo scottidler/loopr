@@ -483,18 +483,11 @@ impl DirectorSession {
             // is marked read after the round-trip; notes beyond the cap
             // stay unread so they render (and get marked read) on a later
             // iteration once the queue drains below the cap.
-            let total = unread_notes.len();
-            if total > OPERATOR_NOTES_RENDER_CAP {
-                let skipped = total - OPERATOR_NOTES_RENDER_CAP;
-                let mut rendered: Vec<String> = vec![format!(
-                    "[{skipped} older operator note(s) omitted; showing newest {OPERATOR_NOTES_RENDER_CAP}]"
-                )];
-                rendered.extend(unread_notes.iter().skip(skipped).map(|n| n.message.clone()));
-                state.operator_notes = rendered;
-                rendered_note_ids = unread_notes.iter().skip(skipped).map(|n| n.id.clone()).collect();
-            } else {
-                state.operator_notes = unread_notes.iter().map(|n| n.message.clone()).collect();
-            }
+            let skipped = unread_notes.len().saturating_sub(OPERATOR_NOTES_RENDER_CAP);
+            let shown = &unread_notes[skipped..];
+            state.operator_notes = shown.iter().map(|n| n.message.clone()).collect();
+            state.omitted_notes = skipped;
+            rendered_note_ids = shown.iter().map(|n| n.id.clone()).collect();
             let next = next_mode(self.current_mode, &PatternObservation::OperatorNoteArrived);
             if next != self.current_mode {
                 info!(

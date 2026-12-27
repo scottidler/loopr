@@ -165,6 +165,7 @@ fn no_text_opens_a_section_of_the_director_or_the_researcher() {
         blocked: vec![work()],
         max_failure_chars: 16_000,
         operator_notes: vec![forged()],
+        omitted_notes: 0,
         mode: forged(),
         max_work_attempts: 3,
     };

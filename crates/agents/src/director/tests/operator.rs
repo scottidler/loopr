@@ -198,8 +198,8 @@ async fn nine_unread_notes_renders_and_reads_only_the_newest_eight() {
     let prompts = deps.llm.last_user_messages();
     let last_prompt = prompts.last().expect("at least one LLM call");
     assert!(
-        last_prompt.contains("1 older operator note(s) omitted"),
-        "prompt must carry the omitted-count marker: {last_prompt}"
+        last_prompt.contains("\n[1 omitted]\n- note-1\n"),
+        "the omitted note must be counted and not be shown: {last_prompt}"
     );
 }
 

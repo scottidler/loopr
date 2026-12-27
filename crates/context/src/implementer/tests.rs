@@ -673,6 +673,7 @@ fn sample_director_state(mode: &str) -> DirectorState {
         blocked: Vec::new(),
         max_failure_chars: 16_000,
         operator_notes: Vec::new(),
+        omitted_notes: 0,
         max_work_attempts: 3,
     }
 }
@@ -722,19 +723,6 @@ fn director_user_prompt_renders_operator_notes_section() {
     assert!(
         user.contains("check the env var FOO"),
         "user prompt must include second note body: {user}"
-    );
-}
-
-#[test]
-fn director_user_prompt_omits_operator_notes_section_when_empty() {
-    let builder = InlineContextBuilder::new();
-    let state = sample_director_state("Normal");
-    assert!(state.operator_notes.is_empty(), "sample state defaults to no notes");
-    let out = builder.build_for_director(&state, &[], 100_000).unwrap();
-    let user = out.first_user_text().expect("director state user message");
-    assert!(
-        !user.contains("### Operator Notes"),
-        "user prompt must NOT include the Operator Notes section when the vector is empty: {user}"
     );
 }
 

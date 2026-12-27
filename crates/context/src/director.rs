@@ -36,7 +36,11 @@ struct DirectorUserCtx<'a> {
     bundles: Vec<BundleLineCtx<'a>>,
     /// One section per Blocked Work.
     blocked: Vec<Block>,
+    /// All that wait, with the omitted ones.
+    note_count: usize,
     operator_notes: Vec<Block>,
+    omitted_notes: usize,
+    shown_notes: usize,
     /// Operator-tunable retry budget (`max_work_attempts`). Rendered into
     /// the user message so the prompt's retry guidance tracks config
     /// instead of a hardcoded "3" baked into the cache-stable system
@@ -97,6 +101,9 @@ impl InlineContextBuilder {
                 .iter()
                 .map(|work| Block::trusted(blocked::section(work, state.max_failure_chars)))
                 .collect(),
+            note_count: state.operator_notes.len() + state.omitted_notes,
+            omitted_notes: state.omitted_notes,
+            shown_notes: state.operator_notes.len(),
             operator_notes: state.operator_notes.iter().map(|note| Block::hanging(note)).collect(),
             max_work_attempts: state.max_work_attempts,
         };

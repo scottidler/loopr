@@ -119,6 +119,7 @@ pub async fn build_director_state<S: DirectorStore>(
         // before calling the context builder. Empty here is the
         // test-only path's no-notes baseline.
         operator_notes: Vec::new(),
+        omitted_notes: 0,
         // `run_once` overrides this from `deps.config.max_work_attempts`
         // before the context builder runs (mirrors `mode`). The 3 here is
         // the test-only baseline matching the config default.
