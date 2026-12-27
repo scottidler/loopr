@@ -21,7 +21,7 @@ use worktree::Worktree;
 use super::{AttemptEnd, AttemptFiles, KeptAttempt, finish_attempt, grep_path, name_of};
 use crate::config::ImplementerConfig;
 use crate::dispatch::RealTools;
-use crate::implementer::{BundleSink, BundleSinkError, Deps, run_implementer};
+use crate::implementer::{AttemptStore, AttemptStoreError, Deps, run_implementer};
 
 mod changed;
 
@@ -73,11 +73,19 @@ impl LlmClient for Script {
 #[derive(Clone, Default)]
 struct Saved(Arc<Mutex<Vec<Bundle>>>);
 
-impl BundleSink for Saved {
-    async fn persist(&self, bundle: Bundle) -> Result<BundleId, BundleSinkError> {
+impl AttemptStore for Saved {
+    async fn persist(&self, bundle: Bundle) -> Result<BundleId, AttemptStoreError> {
         let id = bundle.id.clone();
         self.0.lock().unwrap().push(bundle);
         Ok(id)
+    }
+
+    async fn current_work(&self, _: &domain::WorkId) -> Result<Work, AttemptStoreError> {
+        unreachable!("no attempt here asks for a file")
+    }
+
+    async fn save_work(&self, _: Work, _: i64) -> Result<i64, store::WorkUpdateError> {
+        unreachable!("no attempt here asks for a file")
     }
 }
 
@@ -162,17 +170,19 @@ impl Rig {
                 Vec::new(),
                 Some(self.dir.path().join("output")),
             ),
-            bundles: self.saved.clone(),
+            store: self.saved.clone(),
             context: InlineContextBuilder::new(),
             config,
             tool_schemas: Vec::new(),
             state: StateSummary::default(),
             run_id: Some("pc-tests".to_string()),
+            path_deny_patterns: Vec::new(),
         };
         let mut files = AttemptFiles::begin(context.clone(), &self.worktree).await;
-        let agent = run_implementer(&self.work, &self.worktree, &deps, &mut files);
+        let mut work = self.work.clone();
+        let agent = run_implementer(&mut work, &self.worktree, &deps, &mut files);
         let end = catch_panic(AssertUnwindSafe(CallContext::scope(context, agent))).await;
-        let kept = finish_attempt(&self.work, &self.worktree, &deps, files, AttemptEnd::of(&end)).await;
+        let kept = finish_attempt(&work, &self.worktree, &deps, files, AttemptEnd::of(&end)).await;
         let lines = std::fs::read_to_string(&trace).unwrap();
         (kept, lines.lines().map(|l| serde_json::from_str(l).unwrap()).collect())
     }

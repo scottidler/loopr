@@ -47,6 +47,10 @@ pub enum MethodName {
     /// `plan.override`.
     #[strum(serialize = "work.override")]
     WorkOverride,
+    /// The operator adds a file to a Blocked Work that builds a phase of a planning doc,
+    /// with a reason. It does not start the Work: that is `work.override`.
+    #[strum(serialize = "work.allow")]
+    WorkAllow,
     /// The operator overrules one finding of a final audit, with a reason. There is no
     /// method that skips an audit.
     #[strum(serialize = "audit.dismiss")]
@@ -90,6 +94,7 @@ pub enum Method {
     DirectorChat(DirectorChatParams),
     PlanOverride(PlanOverrideParams),
     WorkOverride(WorkOverrideParams),
+    WorkAllow(WorkAllowParams),
     AuditDismiss(AuditDismissParams),
     DirectorStatus(DirectorStatusParams),
     BudgetReset,
@@ -207,6 +212,29 @@ pub struct WorkOverrideParams {
 #[serde(deny_unknown_fields)]
 pub struct WorkOverrideResult {
     pub work: WorkSummary,
+}
+
+/// `work.allow` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkAllowParams {
+    pub work_id: String,
+    /// One file, relative to the root of the repo. It can be new.
+    pub path: String,
+    /// The Reviewer reads it.
+    pub reason: String,
+}
+
+/// `work.allow` response, as the operator reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkAllowResult {
+    pub work: WorkSummary,
+    pub path: String,
+    /// `false` when the Work might change the file already. Then nothing was written.
+    pub added: bool,
+    /// What the Work still asks for, and how it goes on.
+    pub next: String,
 }
 
 /// `audit.dismiss` request.
@@ -329,6 +357,11 @@ impl TryFrom<&DaemonRequest> for Method {
                 let params: WorkOverrideParams =
                     serde_json::from_value(req.params.clone()).map_err(|e| RpcError::InvalidParams(e.to_string()))?;
                 Ok(Method::WorkOverride(params))
+            }
+            MethodName::WorkAllow => {
+                let params: WorkAllowParams =
+                    serde_json::from_value(req.params.clone()).map_err(|e| RpcError::InvalidParams(e.to_string()))?;
+                Ok(Method::WorkAllow(params))
             }
             MethodName::AuditDismiss => {
                 let params: AuditDismissParams =

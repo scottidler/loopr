@@ -24,7 +24,7 @@ use crate::changes::patch::Patch;
 use crate::changes::{FileLists, Snapshot};
 use crate::conversation::Shown;
 use crate::dispatch::{ActionResult, DispatchError, ToolExecutor};
-use crate::implementer::{BundleSink, Deps, ImplementerError, commit_context};
+use crate::implementer::{AttemptStore, Deps, ImplementerError, commit_context};
 
 const TOOL_KIND: &str = "tool";
 const TURN_KIND: &str = "turn";
@@ -367,7 +367,7 @@ pub async fn finish_attempt<L, T, S, C>(
 where
     L: LlmClient,
     T: ToolExecutor,
-    S: BundleSink,
+    S: AttemptStore,
     C: ContextBuilder,
 {
     // Still open after a panic.

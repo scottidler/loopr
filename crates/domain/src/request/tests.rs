@@ -1,0 +1,69 @@
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use crate::{FailureCause, NoRetry, PlanId};
+
+fn answered(attempt: u32, path: &str, answer: FileAnswer) -> FileRequest {
+    FileRequest {
+        attempt,
+        call: Some(1),
+        path: path.to_string(),
+        reason: Some("the caller is there".to_string()),
+        without_it: None,
+        answer,
+        answer_text: "may it?".to_string(),
+        answered_by: AnsweredBy::Director,
+        answered_at: 7,
+    }
+}
+
+fn asked() -> Work {
+    let mut work = Work::new(PlanId::new(), "w".to_string());
+    work.attempt_count = 2;
+    work.blocked_cause = Some(FailureCause::AskedForHelp);
+    work.file_requests = vec![
+        answered(1, "old.rs", FileAnswer::Ask),
+        answered(2, "no.rs", FileAnswer::Refuse),
+        answered(2, "a.rs", FileAnswer::Ask),
+        answered(2, "b.rs", FileAnswer::Ask),
+    ];
+    work
+}
+
+#[test]
+fn a_question_is_open_until_its_file_is_allowed_or_another_attempt_begins() {
+    let mut work = asked();
+    assert_eq!(work.open_question().unwrap(), "`a.rs`: may it?\n`b.rs`: may it?");
+    work.files.push("a.rs".to_string());
+    assert_eq!(work.open_question().unwrap(), "`b.rs`: may it?");
+    work.attempt_count += 1;
+    assert_eq!(work.open_question(), None);
+}
+
+#[test]
+fn an_open_question_is_a_reason_against_another_attempt() {
+    let mut work = asked();
+    let Some(why @ NoRetry::OpenQuestion(_)) = work.no_retry() else {
+        panic!("{:?}", work.no_retry());
+    };
+    assert!(why.to_string().contains("`a.rs`: may it?"), "{why}");
+    // Whatever ended the attempt after the question was saved.
+    work.blocked_cause = Some(FailureCause::OperatorAbort);
+    assert!(matches!(work.no_retry(), Some(NoRetry::OpenQuestion(_))));
+    work.files = vec!["a.rs".to_string(), "b.rs".to_string()];
+    assert_eq!(work.no_retry(), Some(NoRetry::OperatorAbort));
+}
+
+#[test]
+fn a_request_survives_the_store_and_a_row_from_before_has_none() {
+    let row = serde_json::to_value(asked()).unwrap();
+    assert_eq!(row["file_requests"][1]["answer"], "refuse");
+    assert_eq!(row["file_requests"][1]["answered_by"], "director");
+    let back: Work = serde_json::from_value(row.clone()).unwrap();
+    assert_eq!(back.file_requests, asked().file_requests);
+
+    let mut old = row;
+    old.as_object_mut().unwrap().remove("file_requests").unwrap();
+    let old: Work = serde_json::from_value(old).unwrap();
+    assert!(old.file_requests.is_empty());
+}

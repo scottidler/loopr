@@ -80,6 +80,38 @@ where
     DirectorError::NeedHelp(reason)
 }
 
+/// Why the Plan stalls for the operator: a Blocked Work asks whether it may change a file.
+/// With the commands that answer it. `None` without such a question.
+///
+/// Code stalls the Plan for it, without an order of the Director's model.
+pub fn waits_for_an_answer(plan_id: &PlanId, works: &[Work]) -> Option<String> {
+    let question = open_questions(works)?;
+    // Only a phase of a planning doc can ask.
+    Some(format!("{question}\n\n{}", how_to_go_on(plan_id, works, true)))
+}
+
+pub(super) fn open_questions(works: &[Work]) -> Option<String> {
+    let mut out = String::new();
+    for work in works.iter().filter(|w| w.status == WorkStatus::Blocked) {
+        let mut questions = work.open_questions().peekable();
+        if questions.peek().is_none() {
+            continue;
+        }
+        let _ = write!(
+            out,
+            "{}{} ({}) asks whether it may change a file:",
+            if out.is_empty() { "" } else { "\n" },
+            work.id,
+            one_line(&work.title)
+        );
+        for request in questions {
+            let question = one_line(&request.answer_text);
+            let _ = write!(out, "\n- `{}`: {question}", one_line(&request.path));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// The attempts of every Blocked Work with one line each, the commands that go
 /// on, and what becomes of the Works that still run.
 fn how_to_go_on(plan_id: &PlanId, works: &[Work], is_a_doc: bool) -> String {
@@ -110,7 +142,13 @@ fn how_to_go_on(plan_id: &PlanId, works: &[Work], is_a_doc: bool) -> String {
     out.push_str("To go on:\n");
     // In a doc, `work override` refuses the phases after one that was given up.
     let can_go_on = |work: &&&Work| !is_a_doc || work.blocked_cause != Some(FailureCause::DependencyGaveUp);
+    let mut has_question = false;
     for work in blocked.iter().filter(can_go_on) {
+        for request in work.open_questions() {
+            has_question = true;
+            let path = shell_word(&request.path);
+            let _ = writeln!(out, "    loopr work allow {} {path} --reason \"...\"", work.id);
+        }
         let _ = writeln!(out, "    loopr work override {} --status ready", work.id);
     }
     let _ = write!(out, "    loopr plan override {plan_id} --to active");
@@ -119,6 +157,9 @@ fn how_to_go_on(plan_id: &PlanId, works: &[Work], is_a_doc: bool) -> String {
             "\nThe order for a Work only marks it, and the one for the Plan starts it. With a Work that is still \
              Blocked, the Plan can stop again at once.",
         );
+    }
+    if has_question {
+        out.push_str("\nWithout `loopr work allow`, the next attempt goes on without that file.");
     }
 
     let unfinished: Vec<String> = works
@@ -135,6 +176,15 @@ fn how_to_go_on(plan_id: &PlanId, works: &[Work], is_a_doc: bool) -> String {
         );
     }
     out
+}
+
+/// `path` as one word of a shell.
+fn shell_word(path: &str) -> String {
+    let is_plain = |c: char| c.is_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '+' | '@');
+    match path.chars().all(is_plain) && !path.starts_with('-') {
+        true => path.to_string(),
+        false => format!("'{}'", path.replace('\'', "'\\''")),
+    }
 }
 
 /// loopr never splits a phase of a planning doc, so its author has to.

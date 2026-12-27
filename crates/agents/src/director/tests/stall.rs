@@ -315,3 +315,44 @@ async fn a_stall_after_a_phase_that_was_given_up_asks_for_a_new_plan() {
         assert_eq!(reason.contains("loopr plan create --doc"), from_a_doc, "{reason}");
     }
 }
+
+/// Another attempt would close the question without an answer.
+#[tokio::test]
+async fn a_question_for_the_operator_stalls_the_plan_before_the_model_is_asked() {
+    let mut work = after(vec![(FailureCause::AskedForHelp, edits(true), "may it?")]);
+    let request = |path: &str| domain::FileRequest {
+        attempt: 1,
+        call: Some(1),
+        path: path.to_string(),
+        reason: None,
+        without_it: None,
+        answer: domain::FileAnswer::Ask,
+        answer_text: "a non-goal\nnames it".to_string(),
+        answered_by: domain::AnsweredBy::Director,
+        answered_at: 1,
+    };
+    work.file_requests = vec![request("src/a.rs"), request("src/it's a.rs"), request("src/b.rs")];
+    work.files.push("src/b.rs".to_string());
+    let id = work.id.to_string();
+    let (deps, outcome) = one_pass(vec![work.clone()], retry_of(&work)).await;
+    assert!(matches!(outcome, Err(DirectorError::NeedHelp(_))));
+    assert_eq!(deps.llm.calls(), 0);
+    assert!(deps.spawner.retry_work_calls.lock().unwrap().is_empty());
+    let reason = deps.store.stalled_reason().unwrap();
+    let question = format!(
+        "the Director stopped: {id} (the lock file) asks whether it may change a file:\n\
+         - `src/a.rs`: a non-goal\\nnames it\n- `src/it's a.rs`: a non-goal\\nnames it\n\n"
+    );
+    assert!(reason.starts_with(&question), "{reason}");
+    let commands = format!(
+        "To go on:\n    \
+             loopr work allow {id} src/a.rs --reason \"...\"\n    \
+             loopr work allow {id} 'src/it'\\''s a.rs' --reason \"...\"\n    \
+             loopr work override {id} --status ready\n"
+    );
+    assert!(reason.contains(&commands), "{reason}");
+    assert!(
+        reason.contains("the next attempt goes on without that file."),
+        "{reason}"
+    );
+}

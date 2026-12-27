@@ -163,6 +163,20 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - When the attempts of a phase are used up, the reason of the stall says that the phase can be split in the doc.
 - `tests/plan_doc.rs` runs the command against a daemon in the test's own process, with a process that only has the right name in `daemon.pid`.
 
+## A file that is not on the list of a phase
+
+- **`loopr work allow <work-id> <path> --reason "..."`** (`transport/handler/allow.rs`) adds a file to a Blocked Work that builds a phase of a planning doc, whether it asked or not. The path is checked on the branch of the Plan, because a Blocked Work has no checkout and the target can have another branch checked out. A second call for the same file changes nothing and says so. It starts nothing: `work override` and `plan override` do.
+- **A question for the operator** is an `ask` in `Work.file_requests`. While it is open, no attempt starts by itself, and the Plan stalls with the question and the commands. `work allow` for that file closes it, and so does `work override --status ready`.
+- `end_attempt` stalls the Plan right after it has blocked such a Work. A crash or a failed write can come before that:
+
+  | What was saved last | Who goes on |
+  |---|---|
+  | the question, the Work is `InProgress` | `end_attempt` blocks the Work with the question instead of `Ready`, for the sweep. `repair_ended_attempt` does it at the start of the daemon |
+  | the Work is `Blocked`, the Plan is `Active` | `runner.rs:look` before every job, also without a budget. A Director that runs already does it in its next pass |
+  | the Plan is `Stalled` | nobody. A revival without an answer stalls it again |
+
+- `spawn_implementer_for_work` owns the one Work of an attempt. See "More files for a running attempt" in `agents/CLAUDE.md`.
+
 ## Background and stalled reason of a Plan
 
 - `transport/handler/decomposition.rs:decompose_and_dispatch` is a job of `daemon/runner.rs`. The background is saved first and then the Works, because a Plan without Works is decomposed again at start.

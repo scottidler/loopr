@@ -592,7 +592,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// Takes `Arc<Self>` so the method body can be moved into a
     /// `tokio::spawn` task owned by `self.implementer_tasks`. All
     /// inputs to `run_implementer` are assembled from this context:
-    /// LLM client, tool registry, Store as BundleSink, context builder,
+    /// LLM client, tool registry, the store, context builder,
     /// and config. The worktree is sandboxed at
     /// `<target>/.loopr/worktrees/<work-id>-<attempt>/`.
     ///
@@ -774,12 +774,13 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         let deps = Deps {
             llm: Arc::clone(&self.llm),
             tools,
-            bundles: &self.store,
+            store: &*self.summary_fanout,
             context: Arc::clone(&self.context_builder),
             config: self.implementer_config.clone(),
             tool_schemas,
             state,
             run_id: Some(self.process_id.to_string()),
+            path_deny_patterns: self.path_deny_patterns.clone(),
         };
 
         // After the carry, so that carried edits do not count as the agent's.
@@ -799,7 +800,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             // Boxed: the spawn chain nests implementer, reviewer and integrator
             // futures, and rustc's layout query overflows its depth limit on
             // them. A warm incremental cache hides that error.
-            Box::pin(run_implementer(&work, &worktree, &deps, &mut files)),
+            Box::pin(run_implementer(&mut work, &worktree, &deps, &mut files)),
         ))
         .catch_unwind()
         .await;

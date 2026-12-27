@@ -5,6 +5,7 @@ pub mod env;
 pub mod error;
 pub mod jail;
 pub mod lane;
+pub mod path;
 pub mod router;
 pub mod sandbox;
 pub mod schema;

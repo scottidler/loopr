@@ -13,7 +13,7 @@ use llm::{CallContext, LlmClient, asks};
 use worktree::Worktree;
 
 use self::model::Model;
-use super::{BundleSink, BundleSinkError, Deps, ImplementerError, run_implementer};
+use super::{AttemptStore, AttemptStoreError, Deps, ImplementerError, run_implementer};
 use crate::attempt::AttemptFiles;
 use crate::config::ImplementerConfig;
 use crate::dispatch::{DispatchError, RealTools, ToolExecutor};
@@ -42,11 +42,19 @@ pub(crate) struct CollectingSink {
     pub(crate) persisted: Mutex<Vec<domain::Bundle>>,
 }
 
-impl BundleSink for CollectingSink {
-    async fn persist(&self, bundle: domain::Bundle) -> Result<BundleId, BundleSinkError> {
+impl AttemptStore for CollectingSink {
+    async fn persist(&self, bundle: domain::Bundle) -> Result<BundleId, AttemptStoreError> {
         let id = bundle.id.clone();
         self.persisted.lock().unwrap().push(bundle);
         Ok(id)
+    }
+
+    async fn current_work(&self, _: &WorkId) -> Result<Work, AttemptStoreError> {
+        unreachable!("no attempt here asks for a file")
+    }
+
+    async fn save_work(&self, _: Work, _: i64) -> Result<i64, store::WorkUpdateError> {
+        unreachable!("no attempt here asks for a file")
     }
 }
 
@@ -97,12 +105,13 @@ fn make_deps<L: LlmClient>(
     Deps {
         llm,
         tools: FakeTools,
-        bundles: CollectingSink::default(),
+        store: CollectingSink::default(),
         context: InlineContextBuilder::new(),
         config,
         tool_schemas: vec![],
         state: StateSummary::default(),
         run_id: None,
+        path_deny_patterns: Vec::new(),
     }
 }
 
@@ -118,7 +127,7 @@ async fn attempt_files(worktree: &Worktree) -> AttemptFiles {
 #[tokio::test]
 async fn happy_path_propose_bundle_on_first_call() {
     let (_dir, repo, base) = init_repo();
-    let work = make_work();
+    let mut work = make_work();
     let wt = fake_worktree(&repo, &base, work.id.clone());
 
     // Finding 1: propose_bundle now rejects a propose with no new
@@ -129,7 +138,7 @@ async fn happy_path_propose_bundle_on_first_call() {
     let llm = Model::of([asks([("propose_bundle", json!({"claims":["it compiles"]}))])]);
     let deps = make_deps(llm, ImplementerConfig::default());
 
-    let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+    let bundle = run_implementer(&mut work, &wt, &deps, &mut attempt_files(&wt).await)
         .await
         .unwrap();
     assert_eq!(bundle.work_id, work.id);
@@ -138,7 +147,7 @@ async fn happy_path_propose_bundle_on_first_call() {
     // Finding 4: base sha persisted so the reviewer can diff base..head.
     assert_eq!(bundle.base_commit.as_deref(), Some(base.as_str()));
     assert!(bundle.head_commit.is_some());
-    assert_eq!(deps.bundles.persisted.lock().unwrap().len(), 1);
+    assert_eq!(deps.store.persisted.lock().unwrap().len(), 1);
 }
 
 /// More than any of these attempts takes.
@@ -150,7 +159,7 @@ async fn force_propose_fires_at_iteration_cap() {
     // Need a bigger max_repeat_action so we don't escalate via the
     // repeat-action path before hitting the iteration cap.
     let (_dir, repo, base) = init_repo();
-    let work = make_work();
+    let mut work = make_work();
     let wt = fake_worktree(&repo, &base, work.id.clone());
 
     // Make a tracked modification so force-propose has something to commit.
@@ -164,7 +173,7 @@ async fn force_propose_fires_at_iteration_cap() {
     };
     let deps = make_deps(llm, config);
 
-    let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+    let bundle = run_implementer(&mut work, &wt, &deps, &mut attempt_files(&wt).await)
         .await
         .unwrap();
     assert!(bundle.force_proposed, "force_proposed must be true on iteration-cap");
@@ -181,7 +190,7 @@ async fn force_propose_fires_at_iteration_cap() {
     );
     // Finding 4: base sha persisted for the reviewer's range diff.
     assert_eq!(bundle.base_commit.as_deref(), Some(base.as_str()));
-    assert_eq!(deps.bundles.persisted.lock().unwrap().len(), 1);
+    assert_eq!(deps.store.persisted.lock().unwrap().len(), 1);
     let reason = "iteration cap reached";
     assert_eq!(
         bundle.claims,
@@ -211,7 +220,7 @@ async fn force_propose_with_an_empty_net_diff_escalates_and_persists_nothing() {
         let llm = Model::of((0..ROUNDS).map(|_| asks([("echo", json!({}))])));
         let deps = make_deps(llm, config);
 
-        match run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+        match run_implementer(&mut work, &wt, &deps, &mut attempt_files(&wt).await)
             .await
             .unwrap_err()
         {
@@ -221,21 +230,21 @@ async fn force_propose_with_an_empty_net_diff_escalates_and_persists_nothing() {
             ),
             other => panic!("expected EscalationNeeded, got {other:?}"),
         }
-        assert!(deps.bundles.persisted.lock().unwrap().is_empty(), "revert={revert}");
+        assert!(deps.store.persisted.lock().unwrap().is_empty(), "revert={revert}");
     }
 }
 
 #[tokio::test]
 async fn need_help_escalates_and_leaves_the_edits_to_its_caller() {
     let (_dir, repo, base) = init_repo();
-    let work = make_work();
+    let mut work = make_work();
     let wt = fake_worktree(&repo, &base, work.id.clone());
     std::fs::write(wt.path().join("README.md"), "partial\n").unwrap();
 
     let llm = Model::of([asks([("need_help", json!({"reason":"blocked on specs"}))])]);
     let deps = make_deps(llm, ImplementerConfig::default());
 
-    let err = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+    let err = run_implementer(&mut work, &wt, &deps, &mut attempt_files(&wt).await)
         .await
         .unwrap_err();
     match err {
@@ -248,7 +257,7 @@ async fn need_help_escalates_and_leaves_the_edits_to_its_caller() {
 #[tokio::test]
 async fn force_propose_guard_escalates_when_too_many_files() {
     let (_dir, repo, base) = init_repo();
-    let work = make_work();
+    let mut work = make_work();
     let wt = fake_worktree(&repo, &base, work.id.clone());
 
     // First, seed the repo with 5 tracked files so we can modify
@@ -273,7 +282,7 @@ async fn force_propose_guard_escalates_when_too_many_files() {
     };
     let deps = make_deps(llm, config);
 
-    let err = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+    let err = run_implementer(&mut work, &wt, &deps, &mut attempt_files(&wt).await)
         .await
         .unwrap_err();
     match err {
@@ -288,7 +297,7 @@ async fn force_propose_guard_escalates_when_too_many_files() {
     }
     // No Bundle persisted - guard trip MUST NOT write zombie records.
     assert!(
-        deps.bundles.persisted.lock().unwrap().is_empty(),
+        deps.store.persisted.lock().unwrap().is_empty(),
         "guard trip must not persist any bundle"
     );
 }
@@ -296,18 +305,18 @@ async fn force_propose_guard_escalates_when_too_many_files() {
 #[tokio::test]
 async fn done_action_persists_noop_bundle() {
     let (_dir, repo, base) = init_repo();
-    let work = make_work();
+    let mut work = make_work();
     let wt = fake_worktree(&repo, &base, work.id.clone());
 
     let llm = Model::of([asks([("done", json!({"message":"nothing to do"}))])]);
     let deps = make_deps(llm, ImplementerConfig::default());
 
-    let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+    let bundle = run_implementer(&mut work, &wt, &deps, &mut attempt_files(&wt).await)
         .await
         .unwrap();
     assert_eq!(bundle.noop_reason, Some("nothing to do".to_string()));
     assert!(!bundle.force_proposed);
-    assert_eq!(deps.bundles.persisted.lock().unwrap().len(), 1);
+    assert_eq!(deps.store.persisted.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -392,17 +401,18 @@ async fn scoped_bundle(scope: &[&str], replies: Vec<Vec<Tool>>, config: Implemen
     let deps = Deps {
         llm: Model::of(replies.into_iter().map(asks)),
         tools: real_tools(),
-        bundles: CollectingSink::default(),
+        store: CollectingSink::default(),
         context: InlineContextBuilder::new(),
         config,
         tool_schemas: vec![],
         state: StateSummary::default(),
         run_id: None,
+        path_deny_patterns: Vec::new(),
     };
-    run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+    run_implementer(&mut work, &wt, &deps, &mut attempt_files(&wt).await)
         .await
         .unwrap();
-    deps.bundles.persisted.lock().unwrap().remove(0)
+    deps.store.persisted.lock().unwrap().remove(0)
 }
 
 #[tokio::test]
@@ -489,7 +499,7 @@ async fn force_proposed_bundle_records_the_dropped_paths() {
     let llm = Model::of((0..ROUNDS).map(|_| asks([("echo", json!({}))])));
     let deps = make_deps(llm, config);
 
-    let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+    let bundle = run_implementer(&mut work, &wt, &deps, &mut attempt_files(&wt).await)
         .await
         .unwrap();
     assert!(bundle.force_proposed);

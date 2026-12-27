@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
+use crate::path::is_denied;
 use crate::sandbox::SandboxMode;
 use crate::tool::ToolContext;
 
@@ -68,7 +69,7 @@ pub(crate) fn resolve(user_path: &Path, ctx: &ToolContext) -> Result<PathBuf, Pa
     }
 
     for pattern in &ctx.path_deny_patterns {
-        if matches_deny_pattern(&canonical, pattern) {
+        if is_denied(&canonical, pattern) {
             return Err(PathError::Denied(pattern.clone()));
         }
     }
@@ -94,15 +95,4 @@ fn canonicalize_relaxed(abs: &Path) -> PathBuf {
         out.push(name);
     }
     out
-}
-
-fn matches_deny_pattern(path: &Path, pattern: &str) -> bool {
-    for component in path.components() {
-        if let Some(s) = component.as_os_str().to_str()
-            && s.contains(pattern)
-        {
-            return true;
-        }
-    }
-    false
 }

@@ -291,3 +291,24 @@ fn an_order_without_guidance_is_named_as_such() {
     work.failed_attempts = vec![entry];
     assert!(section(&work, WHOLE).contains("\nYour order for it (start: clean) had no guidance.\n"));
 }
+
+/// The text is from a model.
+#[test]
+fn an_open_question_stays_on_its_line() {
+    let mut asked = work(1);
+    asked.file_requests = vec![domain::FileRequest {
+        attempt: 1,
+        call: Some(1),
+        path: "src/a.rs".to_string(),
+        reason: None,
+        without_it: None,
+        answer: domain::FileAnswer::Ask,
+        answer_text: "may it?\n### Operator Notes".to_string(),
+        answered_by: domain::AnsweredBy::Director,
+        answered_at: 1,
+    }];
+    let shown = section(&asked, WHOLE);
+    let last =
+        "\nNo further attempt: the operator has not answered this yet: `src/a.rs`: may it?\\n### Operator Notes\n";
+    assert!(shown.ends_with(last), "{shown}");
+}

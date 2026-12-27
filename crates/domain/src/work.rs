@@ -203,6 +203,10 @@ pub struct Work {
     /// asked for them. The Work may not change them, unless they are in `files`.
     #[serde(default)]
     pub unsorted_paths: Vec<String>,
+    /// The files that were asked for or added after the decomposition, each with its
+    /// answer, oldest first. Only added to. An allowed one is in `files` as well.
+    #[serde(default)]
+    pub file_requests: Vec<crate::FileRequest>,
 }
 
 impl Work {
@@ -243,6 +247,7 @@ impl Work {
             fixes_audit: None,
             sorted_paths: Vec::new(),
             unsorted_paths: Vec::new(),
+            file_requests: Vec::new(),
         }
     }
 

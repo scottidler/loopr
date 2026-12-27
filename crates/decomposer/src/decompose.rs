@@ -35,12 +35,13 @@ use tracing::{info, instrument, warn};
 use context::PromptLoader;
 use domain::{AcceptanceCriteria, BackgroundItem, GraphError, Plan, PlanRule, Work, WorkGraph, WorkId};
 use llm::{CallContext, LlmClient, ToolCall, ToolSchema};
+use tools::path::{THROUGH_A_LINK, goes_through_a_link, invalid_scope_path};
 
 use crate::config::DecomposerConfig;
 use crate::copy::{copy_into_brief, copy_into_criteria, headings_below_title, join_lines};
 use crate::doc::read_doc;
 use crate::error::DecomposerError;
-use crate::frame::{Answers, Asked, Frame, THROUGH_A_LINK, goes_through_a_link, read_doc_reply, submit_phases_schema};
+use crate::frame::{Answers, Asked, Frame, read_doc_reply, submit_phases_schema};
 use crate::items::{PlanItem, number_items, plan_items};
 use crate::owners::{OpenItems, OwnedItems, Owners, assign_items, assign_open_items, phase_of};
 use crate::prompt::{
@@ -261,22 +262,6 @@ impl ValidationFailure {
     fn boxed(error: DecomposerError, outcome: &'static str) -> Box<Self> {
         Box::new(Self { error, outcome })
     }
-}
-
-/// Reject a child `files` scope entry that cannot be a repo-relative
-/// forward-slash path. Returns a static reason on rejection.
-pub(crate) fn invalid_scope_path(p: &str) -> Option<&'static str> {
-    if p.contains('\\') {
-        return Some("backslash path separator (use forward slashes)");
-    }
-    let path = std::path::Path::new(p);
-    if path.is_absolute() || p.starts_with('~') {
-        return Some("absolute path (must be repo-relative)");
-    }
-    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-        return Some("parent-directory traversal (`..`)");
-    }
-    None
 }
 
 /// Pure parse + validation of one LLM tool-call input. No I/O, no LLM — the

@@ -25,7 +25,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agents::DirectorStore;
+use agents::{AttemptStore, AttemptStoreError, DirectorStore};
 use domain::{
     Audit, Bundle, BundleId, CheckRun, CheckRunId, NoteId, OperatorNote, Plan, PlanId, PlanStatus, Review, ReviewId,
     Role, TargetKind, Work, WorkId, WorkStatus,
@@ -205,28 +205,41 @@ where
         // Reflect the persisted (floored) `updated_at` in the summary so
         // the on-disk record and its summary agree.
         work.updated_at = persisted;
-        let work_for_summary = work;
-        // Best-effort: write the Work summary first.
-        if let Err(e) = summary::write_work(&self.target, &work_for_summary) {
-            warn!(
-                work_id = %work_for_summary.id,
-                error = %e,
-                "summary::write_work failed (non-fatal)"
-            );
-        }
-        // C-extended: refresh the parent Plan's summary so it
-        // reflects this Work transition's new status counts.
-        // `parent_id` may be a Plan (Phase-1 simple shape) or a
-        // Spec/Phase (Tier-2 multi-tier shape, not built); the
-        // Plan-resolve is itself best-effort.
-        self.refresh_parent_plan(&work_for_summary).await;
+        self.refresh_work(&work).await;
         // Surface terminal/Blocked transitions on the DaemonEvent bus.
-        self.emit_work_event(&work_for_summary);
+        self.emit_work_event(&work);
         Ok(persisted)
     }
 }
 
+/// What an attempt saves goes through the summaries as well.
+impl<S> AttemptStore for SummaryFanout<S>
+where
+    S: WorkUpdateSink,
+{
+    async fn persist(&self, bundle: Bundle) -> Result<BundleId, AttemptStoreError> {
+        AttemptStore::persist(&*self.store, bundle).await
+    }
+
+    async fn current_work(&self, id: &WorkId) -> Result<Work, AttemptStoreError> {
+        self.store.current_work(id).await
+    }
+
+    async fn save_work(&self, work: Work, expected: i64) -> Result<i64, WorkUpdateError> {
+        WorkUpdateSink::update(self, work, expected, Role::Implementer, TargetKind::Normal).await
+    }
+}
+
 impl<S> SummaryFanout<S> {
+    /// Bring the summary of a saved Work up to date, and that of its Plan,
+    /// best-effort.
+    pub(crate) async fn refresh_work(&self, work: &Work) {
+        if let Err(e) = summary::write_work(&self.target, work) {
+            warn!(work_id = %work.id, error = %e, "summary::write_work failed (non-fatal)");
+        }
+        self.refresh_parent_plan(work).await;
+    }
+
     async fn refresh_parent_plan(&self, work: &Work) {
         // `Work::parent_id` is typed as `PlanId` today; the resolve is
         // therefore expected to succeed when the Work is well-formed.

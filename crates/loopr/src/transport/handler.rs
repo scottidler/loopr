@@ -26,6 +26,7 @@ use crate::daemon::runner;
 use crate::daemon::{DAEMON_VERSION, DaemonContext};
 use crate::size;
 
+mod allow;
 mod decomposition;
 mod dismiss;
 mod doc;
@@ -103,6 +104,7 @@ where
         Method::DirectorChat(params) => handle_director_chat(req.id, params, ctx).await,
         Method::PlanOverride(params) => handle_plan_override(req.id, params, ctx).await,
         Method::WorkOverride(params) => handle_work_override(req.id, params, ctx).await,
+        Method::WorkAllow(params) => allow::handle_work_allow(req.id, params, ctx).await,
         Method::AuditDismiss(params) => dismiss::handle_audit_dismiss(req.id, params, ctx).await,
         Method::DirectorStatus(params) => handle_director_status(req.id, params, ctx).await,
         Method::BudgetReset => handle_budget_reset(req.id, ctx).await,
@@ -489,7 +491,7 @@ async fn handle_record_get<L: LlmClient + Send + Sync + 'static>(
         },
         "wk" => match domain::WorkId::from_str(&params.id) {
             Ok(wid) => match ctx.store.works().get(&wid).await {
-                Ok(work) => RecordResult::Work(work),
+                Ok(work) => RecordResult::Work(Box::new(work)),
                 Err(e) => return store_err_response(id, e, "works"),
             },
             Err(never) => match never {},

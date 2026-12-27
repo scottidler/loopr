@@ -159,7 +159,7 @@ async fn agents_smoke_spans_lifeguard_escalation() {
     let store = Store::open(&repo_path).await.unwrap();
     let plan = domain::Plan::new("instrumentation smoke".to_string());
     store.plans().create(plan.clone()).await.unwrap();
-    let work = Work::new(plan.id.clone(), "trigger lifeguard".to_string());
+    let mut work = Work::new(plan.id.clone(), "trigger lifeguard".to_string());
     store.works().create(work.clone()).await.unwrap();
 
     let worktree_root = repo_path.parent().unwrap().join("instr-wts");
@@ -182,12 +182,13 @@ async fn agents_smoke_spans_lifeguard_escalation() {
     let deps = Deps {
         llm,
         tools: EchoTools,
-        bundles: store,
+        store,
         context: InlineContextBuilder::new(),
         config,
         tool_schemas: vec![],
         state: StateSummary::default(),
         run_id: None,
+        path_deny_patterns: Vec::new(),
     };
 
     // `set_default` makes the subscriber thread-local; current_thread
@@ -195,7 +196,7 @@ async fn agents_smoke_spans_lifeguard_escalation() {
     // captured.
     telemetry::ensure_global_interested_default();
     let _guard = tracing::subscriber::set_default(subscriber);
-    let result = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await).await;
+    let result = run_implementer(&mut work, &wt, &deps, &mut attempt_files(&wt).await).await;
     drop(_guard);
 
     let err = result.expect_err("lifeguard should escalate after max_repeat hits");

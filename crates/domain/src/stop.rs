@@ -17,6 +17,8 @@ pub enum NoRetry {
     },
     OperatorAbort,
     DependencyGaveUp,
+    /// Whether the Work may change a file. Only the operator closes it: `Work::open_questions`.
+    OpenQuestion(String),
 }
 
 impl fmt::Display for NoRetry {
@@ -25,6 +27,7 @@ impl fmt::Display for NoRetry {
             Self::SameFailure { first, second } => write!(f, "attempts {first} and {second} failed the same way"),
             Self::OperatorAbort => f.write_str("the operator stopped this Work"),
             Self::DependencyGaveUp => f.write_str("a Work that this one needs was given up"),
+            Self::OpenQuestion(question) => write!(f, "the operator has not answered this yet: {question}"),
         }
     }
 }
@@ -35,6 +38,9 @@ impl Work {
     ///
     /// An `interrupted` attempt is passed over: a restart says nothing about it.
     pub fn no_retry(&self) -> Option<NoRetry> {
+        if let Some(question) = self.open_question() {
+            return Some(NoRetry::OpenQuestion(question));
+        }
         match self.blocked_cause {
             Some(FailureCause::OperatorAbort) => return Some(NoRetry::OperatorAbort),
             Some(FailureCause::DependencyGaveUp) => return Some(NoRetry::DependencyGaveUp),

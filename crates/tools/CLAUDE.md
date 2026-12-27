@@ -12,6 +12,7 @@ The subprocess-execution and capability-exposure layer. Owns the `Tool` trait, b
 - Lane classification: `fn classify(tool_name: &str) -> Lane` (v4-verbatim pattern)
 - Lane policy: `LanePolicy` with slot limits, timeouts, sandbox-net flag
 - `LaneRouter`: enforces per-lane concurrency caps via tokio semaphores
+- Which path a Work may get as one that it changes (`path.rs`). `invalid_change` is for a decomposition: a folder with `/` at its end and a link that is the file itself are possible. `invalid_file` is for a request in the middle of an attempt and for `loopr work allow`: one file, no link at any place, no denied path. It asks a function what stands at a path, so it works on a checkout and on a commit
 - Sandbox integration: `bwrap --unshare-net` wrapping for `Local` lane; slot limit for `Heavy` lane
 - `jail.rs`: a stricter sandbox for code that nobody has reviewed, for the final audit. See "The jail" below.
 - Sandbox detection + the `required|preferred|off` posture logic (per vision.md "Security" section)

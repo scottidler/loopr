@@ -7,8 +7,6 @@ use std::path::Path;
 
 use domain::{PathUse, SortedPath, scope_allows};
 
-use crate::decompose::invalid_scope_path;
-
 /// How many places of an abbreviated path the model is shown.
 const SHOWN_PLACES: usize = 3;
 
@@ -229,35 +227,8 @@ fn is_the_new(named: &str, path: &str) -> bool {
 
 /// Why a Work cannot get `path` as one that it changes.
 pub(super) fn invalid_change(path: &str, tree: &Tree, target: &Path) -> Option<&'static str> {
-    if path.trim_matches(['.', '/']).is_empty() {
-        return Some("it names no file");
-    }
-    if path.contains('*') {
-        return Some("a wildcard matches nothing (name each file, or a folder with `/` at its end)");
-    }
-    if [".git/", ".loopr/"]
-        .iter()
-        .any(|own| format!("{path}/").starts_with(own))
-    {
-        return Some("it belongs to git or to loopr");
-    }
-    if !path.ends_with('/') && tree.folders.contains(&format!("{path}/")) {
-        return Some("it is a folder (put a `/` at its end to allow what is in it)");
-    }
-    invalid_scope_path(path).or_else(|| goes_through_a_link(path, target).then_some(THROUGH_A_LINK))
-}
-
-pub(crate) const THROUGH_A_LINK: &str = "a folder in it is a symbolic link (write the path that the link leads to)";
-
-/// Whether `path` goes through a symbolic link of `target`. A tool that writes there writes
-/// somewhere else, outside the scope or outside the repo. A link that is the file itself
-/// can be meant: the Work can replace it.
-pub(crate) fn goes_through_a_link(path: &str, target: &Path) -> bool {
-    let ends = path
-        .char_indices()
-        .filter(|(_, c)| *c == '/')
-        .map(|(at, _)| &path[..at]);
-    ends.into_iter().any(|folder| target.join(folder).is_symlink())
+    let is_folder = |path: &str| tree.folders.contains(&format!("{path}/"));
+    tools::path::invalid_change(path, is_folder, target)
 }
 
 #[cfg(test)]

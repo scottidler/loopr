@@ -8,13 +8,14 @@ use std::time::Instant;
 use tracing::{info, warn};
 
 use context::{ContextBuilder, ContextError};
-use domain::{Bundle, FailureCause, Work};
+use domain::{Bundle, FailureCause, FileRequest, Work};
 use llm::{CallContext, LlmClient, Message, StopReason, Usage};
 use worktree::Worktree;
 
+use super::files::save_requests;
 use super::request::{self, INVALID_INPUT, Request};
 use super::spend::Spend;
-use super::{BundleSink, Deps, ImplementerError, commit_context, forced, format_dropped_note};
+use super::{AttemptStore, Deps, ImplementerError, commit_context, forced, format_dropped_note};
 use crate::action::AgentAction;
 use crate::attempt::AttemptFiles;
 use crate::conversation::{Conversation, Reply, ResultText, SUMMARY_PROMPT};
@@ -48,14 +49,15 @@ const CHANGE_APPROACH: &str = "Every tool failed in the last 3 rounds. Do not tr
 then use another tool or another way.";
 
 /// One attempt while it runs.
-struct Attempt<'a, L, T, S, C>
+pub(super) struct Attempt<'a, L, T, S, C>
 where
     L: LlmClient,
     T: ToolExecutor,
-    S: BundleSink,
+    S: AttemptStore,
     C: ContextBuilder,
 {
-    work: &'a Work,
+    /// The caller's own, see `run_implementer`.
+    pub(super) work: &'a mut Work,
     worktree: &'a Worktree,
     deps: &'a Deps<L, T, S, C>,
     files: &'a mut AttemptFiles,
@@ -89,7 +91,7 @@ enum Ran {
 }
 
 pub(super) async fn run<L, T, S, C>(
-    work: &Work,
+    work: &mut Work,
     worktree: &Worktree,
     deps: &Deps<L, T, S, C>,
     files: &mut AttemptFiles,
@@ -97,15 +99,15 @@ pub(super) async fn run<L, T, S, C>(
 where
     L: LlmClient,
     T: ToolExecutor,
-    S: BundleSink,
+    S: AttemptStore,
     C: ContextBuilder,
 {
     let attempt = Attempt {
+        commit_ctx: commit_context(work, deps),
         work,
         worktree,
         deps,
         files,
-        commit_ctx: commit_context(work, deps),
         spend: Spend::default(),
         run_log: RunLog::default(),
         lifeguard: Lifeguard::new(deps.config.max_repeat_action),
@@ -119,14 +121,14 @@ impl<L, T, S, C> Attempt<'_, L, T, S, C>
 where
     L: LlmClient,
     T: ToolExecutor,
-    S: BundleSink,
+    S: AttemptStore,
     C: ContextBuilder,
 {
     async fn run(mut self) -> Result<Bundle, ImplementerError> {
-        let (work, deps, config) = (self.work, self.deps, &self.deps.config);
+        let (deps, config) = (self.deps, &self.deps.config);
         let assembled = deps
             .context
-            .build_for_implementer(work, self.worktree.path(), &deps.state)?;
+            .build_for_implementer(self.work, self.worktree.path(), &deps.state)?;
         let first = assembled
             .first_user_text()
             .ok_or_else(|| ContextError::Assembly("the implementer's first message has no text".to_string()))?;
@@ -138,7 +140,7 @@ where
             self.files.end_turn().await;
             CallContext::begin_iteration(round);
             self.files.begin_turn();
-            info!(iteration = round, work_id = %work.id, "implementer iteration start");
+            info!(iteration = round, work_id = %self.work.id, "implementer iteration start");
 
             if summary_is_due {
                 self.summarize(&mut conversation).await?;
@@ -193,6 +195,11 @@ where
         let mut results = Vec::new();
         let mut failed: Option<&str> = None;
         for (tool, input) in reply.requests() {
+            #[cfg(feature = "scripted-files")]
+            if tool == super::scripted::TOOL {
+                results.push(self.scripted_files(input).await?);
+                continue;
+            }
             let Request { action, refusal } = Request::new(tool, input);
             if let Decision::Escalate(reason) = self.lifeguard.check_action(&action) {
                 let tool = tool.to_string();
@@ -249,6 +256,31 @@ where
         Ok(Ran::Results(results))
     }
 
+    /// The way to get more files into the running attempt: save `requests` with their
+    /// answers, and go on with the Work as it was saved. A question for the operator ends
+    /// the attempt.
+    #[cfg_attr(
+        not(feature = "scripted-files"),
+        expect(dead_code, reason = "the tool `request_files` calls it, which is not built yet")
+    )]
+    pub(super) async fn save_requests(
+        &mut self,
+        requests: Vec<FileRequest>,
+    ) -> Result<Vec<FileRequest>, ImplementerError> {
+        let denied = &self.deps.path_deny_patterns;
+        let files_before = self.work.files.len();
+        let saved = save_requests(self.work, &self.deps.store, self.worktree.path(), denied, requests).await?;
+        if self.work.files.len() > files_before {
+            // These runs did not watch the new files, so nobody knows whether one of them
+            // was changed after a run.
+            self.run_log.files_changed("request_files");
+        }
+        match self.work.open_question() {
+            Some(question) => Err(ImplementerError::ended(FailureCause::AskedForHelp, question)),
+            None => Ok(saved),
+        }
+    }
+
     fn of_commit(&self, what: &str, dropped: &[String]) -> ResultText {
         let note = format_dropped_note("this commit", dropped, &self.work.files);
         ResultText::plain(format!("{what}\n{note}").trim_end())
@@ -259,7 +291,7 @@ where
     /// `bash` call, and a commit, whose hooks belong to the target. A change
     /// makes the earlier runs stale, also when the action failed.
     async fn dispatch(&mut self, action: &AgentAction) -> Result<ActionResult, DispatchError> {
-        let (work, worktree) = (self.work, self.worktree);
+        let (work, worktree) = (&*self.work, self.worktree);
         let may_change_files = match action {
             AgentAction::RunTool { tool, .. } => tool == "bash",
             AgentAction::CommitChanges { .. } | AgentAction::ProposeBundle { .. } => true,
@@ -374,7 +406,7 @@ where
     async fn save(&self, mut bundle: Bundle) -> Result<Bundle, ImplementerError> {
         bundle.implementer_run = self.deps.run_id.clone();
         bundle.changed_files = self.files.changed_files(&self.work.files).await;
-        bundle.id = self.deps.bundles.persist(bundle.clone()).await?;
+        bundle.id = self.deps.store.persist(bundle.clone()).await?;
         Ok(bundle)
     }
 

@@ -174,6 +174,7 @@ impl Command {
             },
             Command::Work { cmd } => match cmd {
                 WorkCmd::Override { .. } => "work-override",
+                WorkCmd::Allow { .. } => "work-allow",
             },
             Command::Plans => "plans",
             Command::Works => "works",
@@ -298,6 +299,18 @@ pub enum WorkCmd {
         /// `show` displays) and `--status blocked` both parse.
         #[arg(long = "status", ignore_case = true)]
         status: WorkOverrideTo,
+    },
+    /// Add a file to the ones that a Work may change. Only for a Blocked Work that builds a
+    /// phase of a planning doc, whether it asked for the file or not. It does not start the
+    /// Work: go on with `loopr work override`, then `loopr plan override`.
+    Allow {
+        /// Target Work id, e.g. `wk-abc12`.
+        work_id: String,
+        /// One file, relative to the root of the repo. It can be a new one.
+        path: String,
+        /// Why the Work may change it. The reviewer reads this.
+        #[arg(long)]
+        reason: String,
     },
 }
 

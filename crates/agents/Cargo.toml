@@ -6,6 +6,12 @@ authors.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[features]
+# Test-only: a scripted model can add files to its Work without the Director, through the
+# request `scripted_files` of `implementer/scripted.rs`. Consumed by the integration tests
+# of `loopr`; never enabled in production `[dependencies]`.
+scripted-files = []
+
 [dependencies]
 domain = { path = "../domain" }
 store = { path = "../store" }

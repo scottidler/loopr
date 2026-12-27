@@ -118,6 +118,33 @@ fn a_dismissal_needs_a_finding_and_a_reason() {
 }
 
 #[test]
+fn an_added_file_needs_its_path_and_a_reason() {
+    let words = [
+        "loopr",
+        "work",
+        "allow",
+        "wk-abc12",
+        "src/a.rs",
+        "--reason",
+        "its caller",
+    ];
+    match Cli::parse_from(words).command.unwrap() {
+        Command::Work {
+            cmd: crate::cli::WorkCmd::Allow { work_id, path, reason },
+        } => assert_eq!(
+            (work_id.as_str(), path.as_str(), reason.as_str()),
+            ("wk-abc12", "src/a.rs", "its caller")
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(Cli::try_parse_from(&words[..5]).is_err(), "without a reason");
+    assert!(
+        Cli::try_parse_from([&words[..4], &words[5..]].concat()).is_err(),
+        "without a path"
+    );
+}
+
+#[test]
 fn test_cli_parses_work_override_status_rejects_unknown() {
     // Only the two operator edges (ready|blocked) are valid; a pipeline-
     // internal status like `inreview` must be rejected at parse time.

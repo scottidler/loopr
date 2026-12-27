@@ -7,7 +7,7 @@ use domain::{Bundle, FailureCause, Work};
 use llm::LlmClient;
 use worktree::Worktree;
 
-use super::{BundleSink, Deps, ImplementerError, list_paths, over_commit_limit};
+use super::{AttemptStore, Deps, ImplementerError, list_paths, over_commit_limit};
 use crate::dispatch::{
     CommitContext, ToolExecutor, compute_loc_changed, git_diff_name_only, git_status_porcelain, has_net_diff,
     rev_parse_head, run_git,
@@ -47,7 +47,7 @@ pub(super) async fn propose<L, T, S, C>(
 where
     L: LlmClient,
     T: ToolExecutor,
-    S: BundleSink,
+    S: AttemptStore,
     C: ContextBuilder,
 {
     // Route force-propose through the same

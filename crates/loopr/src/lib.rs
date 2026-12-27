@@ -246,6 +246,10 @@ fn dispatch(
         },
         Command::Work { cmd } => match cmd {
             cli::WorkCmd::Override { work_id, status } => work_override_command(target, work_id, status, output_format),
+            cli::WorkCmd::Allow { work_id, path, reason } => {
+                let params = ipc::WorkAllowParams { work_id, path, reason };
+                work_allow_command(target, &params, output_format)
+            }
         },
         Command::Plans => commands::list::run(target, output_format, ipc::RecordKind::Plan),
         Command::Audit { cmd } => match cmd {
@@ -484,6 +488,27 @@ fn work_override_command(
     let fmt = output::Format::resolve(output_format);
     let rendered =
         output::render(&result, fmt).map_err(|e| LooprError::ClientIo(format!("render work.override: {e}")))?;
+    println!("{rendered}");
+    Ok(())
+}
+
+/// `loopr work allow <work-id> <path> --reason "..."` body. The daemon decides whether the
+/// file can be added.
+#[tracing::instrument(
+    name = "client.work_allow_command",
+    level = "info",
+    skip_all,
+    fields(target = %target.display(), work_id = %params.work_id, path = %params.path, subcommand = "work-allow"),
+    err,
+)]
+fn work_allow_command(
+    target: &Path,
+    params: &ipc::WorkAllowParams,
+    output_format: Option<output::Format>,
+) -> Result<(), LooprError> {
+    let result: ipc::WorkAllowResult = transport::ipc_call(target, ipc::MethodName::WorkAllow, params)?;
+    let fmt = output::Format::resolve(output_format);
+    let rendered = output::render(&result, fmt).map_err(|e| LooprError::ClientIo(format!("render work.allow: {e}")))?;
     println!("{rendered}");
     Ok(())
 }

@@ -95,23 +95,21 @@ async fn play_with<T: ToolExecutor>(
     let deps = Deps {
         llm: model,
         tools,
-        bundles: CollectingSink::default(),
+        store: CollectingSink::default(),
         context: InlineContextBuilder::new(),
         config,
         tool_schemas: tools::all_schemas(),
         state: StateSummary::default(),
         run_id: None,
+        path_deny_patterns: Vec::new(),
     };
     let context = CallContext {
         trace: Some(Arc::new(Trace::new(dir.path().join("trace.jsonl")))),
         ..CallContext::default()
     };
     let mut files = AttemptFiles::begin(context, &worktree).await;
-    let result = run_implementer(&work, &worktree, &deps, &mut files).await;
-    assert_eq!(
-        deps.bundles.persisted.lock().unwrap().len(),
-        usize::from(result.is_ok())
-    );
+    let result = run_implementer(&mut work, &worktree, &deps, &mut files).await;
+    assert_eq!(deps.store.persisted.lock().unwrap().len(), usize::from(result.is_ok()));
     Played {
         dir,
         worktree,
@@ -899,14 +897,14 @@ async fn tool_loop_takes_a_failed_diff_for_an_error() {
         run(&repo, &["add", "-A"]);
         run(&repo, &["commit", "-q", "-m", "src"]);
         let base = run_capture(&repo, &["rev-parse", "HEAD"]);
-        let work = make_work();
+        let mut work = make_work();
         let worktree = fake_worktree(&repo, &base, work.id.clone());
         std::fs::write(worktree.path().join("src/a.txt"), "new\n").unwrap();
         let proposes = last.stop_reason == StopReason::ToolUse;
         let deps = Deps {
             llm: Model::of([asks([commit(), bash(BREAK_THE_DIFF)]), last, asks([stop()])]),
             tools: real_tools(),
-            bundles: CollectingSink::default(),
+            store: CollectingSink::default(),
             context: InlineContextBuilder::new(),
             config: ImplementerConfig {
                 max_iterations: if proposes { 3 } else { 2 },
@@ -915,10 +913,13 @@ async fn tool_loop_takes_a_failed_diff_for_an_error() {
             tool_schemas: Vec::new(),
             state: StateSummary::default(),
             run_id: None,
+            path_deny_patterns: Vec::new(),
         };
         let mut files = AttemptFiles::begin(CallContext::default(), &worktree).await;
-        let error = run_implementer(&work, &worktree, &deps, &mut files).await.unwrap_err();
-        assert!(deps.bundles.persisted.lock().unwrap().is_empty());
+        let error = run_implementer(&mut work, &worktree, &deps, &mut files)
+            .await
+            .unwrap_err();
+        assert!(deps.store.persisted.lock().unwrap().is_empty());
         let told = if proposes { deps.llm.results(3)[0].0.clone() } else { error.to_string() };
         assert!(told.contains("git diff --name-only failed"), "{told}");
     }

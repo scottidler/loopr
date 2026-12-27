@@ -77,7 +77,7 @@ async fn full_roundtrip_bundle_persists_in_real_store() {
     let store = Store::open(&repo_path).await.unwrap();
     let plan = domain::Plan::new("seam test plan".to_string());
     store.plans().create(plan.clone()).await.unwrap();
-    let work = Work::new(plan.id.clone(), "do the thing".to_string());
+    let mut work = Work::new(plan.id.clone(), "do the thing".to_string());
     store.works().create(work.clone()).await.unwrap();
 
     // Real worktree via the worktree crate, using the Work's ID.
@@ -105,15 +105,16 @@ async fn full_roundtrip_bundle_persists_in_real_store() {
     let deps = Deps {
         llm,
         tools,
-        bundles: store,
+        store,
         context: InlineContextBuilder::new(),
         config: ImplementerConfig::default(),
         tool_schemas: vec![],
         state: StateSummary::default(),
         run_id: None,
+        path_deny_patterns: Vec::new(),
     };
 
-    let bundle = run_implementer(&work, &wt, &deps, &mut attempt_files(&wt).await)
+    let bundle = run_implementer(&mut work, &wt, &deps, &mut attempt_files(&wt).await)
         .await
         .unwrap();
 
@@ -132,9 +133,9 @@ async fn full_roundtrip_bundle_persists_in_real_store() {
     }
 
     // Real store: Bundle is queryable by work_id.
-    let stored = deps.bundles.bundles().list_by_work_id(&work.id).await.unwrap();
+    let stored = deps.store.bundles().list_by_work_id(&work.id).await.unwrap();
     assert_eq!(stored.len(), 1, "exactly one bundle for this work");
     assert_eq!(stored[0].id, bundle.id);
     assert_eq!(stored[0].claims, bundle.claims);
-    deps.bundles.close().await.unwrap();
+    deps.store.close().await.unwrap();
 }

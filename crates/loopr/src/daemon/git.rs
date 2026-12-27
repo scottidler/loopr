@@ -8,6 +8,7 @@ use std::path::Path;
 
 use tokio::process::Command;
 use tools::env::scrubbed;
+use tools::path::Found;
 
 use domain::{PlanId, own_plan_branch};
 
@@ -62,6 +63,31 @@ pub async fn files_of(target: &Path, commit: &str) -> Result<Vec<String>, std::i
     }
     let files = String::from_utf8_lossy(&listed.stdout);
     Ok(files.split_terminator('\0').map(str::to_string).collect())
+}
+
+/// What `commit` has at `path`, without following a link.
+pub fn found_in(target: &Path, commit: &str, path: &str) -> Result<Found, std::io::Error> {
+    let listed = scrubbed(std::process::Command::new("git"))
+        .arg("--literal-pathspecs")
+        .arg("-C")
+        .arg(target)
+        .args(["ls-tree", "-z", "--full-tree", commit, "--", path])
+        .output()?;
+    if !listed.status.success() {
+        return Err(std::io::Error::other(format!(
+            "git ls-tree {commit} failed: {}",
+            String::from_utf8_lossy(&listed.stderr).trim()
+        )));
+    }
+    // "<mode> <type> <object>\t<path>"
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    Ok(match listed.split(' ').next().unwrap_or_default() {
+        "" => Found::Nothing,
+        "120000" => Found::Link,
+        // The second one is a submodule, whose files are not in this repo.
+        "040000" | "160000" => Found::Folder,
+        _ => Found::File,
+    })
 }
 
 async fn commit_of(target: &Path, rev: &str) -> Result<String, std::io::Error> {

@@ -30,10 +30,12 @@ pub use director::{
     ActionFingerprint, DirectorAction, DirectorDeps, DirectorError, DirectorMode, DirectorPatternTracker,
     DirectorStatusMap, DirectorStatusSnapshot, DirectorStore, PatternConfig, PatternObservation, WorkSpawner,
     build_director_state, compute_state_hash, director_accept_bundle, next_mode, parse_director_actions,
-    reconcile_director, restart_backoff, run_director,
+    reconcile_director, restart_backoff, run_director, waits_for_an_answer,
 };
 pub use dispatch::{ActionResult, CommitContext, DispatchError, RealTools, ToolExecutor, dispatch_action};
-pub use implementer::{BundleSink, BundleSinkError, Deps, ImplementerError, THE_STORE, list_paths, run_implementer};
+pub use implementer::{
+    AttemptStore, AttemptStoreError, Deps, ImplementerError, THE_STORE, list_paths, run_implementer,
+};
 pub use lifeguard::{Decision, Lifeguard, ParseFailures, canonical_hash};
 pub use parse::{DropReport, Parsed};
 pub use retry::{RETRY_BASE_DELAY_MS, RETRY_MAX_ATTEMPTS, RETRY_MAX_DELAY_MS, RetryPolicy, with_llm_retry};

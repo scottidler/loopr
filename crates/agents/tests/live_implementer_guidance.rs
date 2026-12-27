@@ -294,7 +294,7 @@ where
             inner: tools,
             calls: Arc::clone(&calls),
         },
-        bundles: &store,
+        store: &store,
         context: InlineContextBuilder::new(),
         config: ImplementerConfig::default(),
         tool_schemas: tools::all_schemas(),
@@ -306,9 +306,10 @@ where
             }),
         },
         run_id: None,
+        path_deny_patterns: Vec::new(),
     };
     let mut files = AttemptFiles::begin(CallContext::default(), &worktree).await;
-    let attempt = Box::pin(run_implementer(&work, &worktree, &deps, &mut files)).await;
+    let attempt = Box::pin(run_implementer(&mut work, &worktree, &deps, &mut files)).await;
     let diff = git(worktree.path(), &["diff", head]);
     let mut bundle = match attempt {
         Ok(bundle) => bundle,

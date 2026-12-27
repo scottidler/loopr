@@ -448,6 +448,11 @@ impl DirectorSession {
         // 2. Build state; stamp the current mode so the user-prompt
         //    label tells the LLM which mode-aware block to apply.
         let mut state = build_director_state(plan_id, &deps.store).await?;
+        // Before the model is asked: it can neither answer the question nor retry.
+        if let Some(question) = stall::open_questions(&state.blocked) {
+            warn!(plan_id = %plan_id, iteration, %question, "director: a Work waits for the operator; transitioning Plan -> Stalled");
+            return Err(stall_plan_and_need_help(deps, plan_id, question).await);
+        }
         state.mode = self.current_mode.as_str().to_string();
         // Render the operator-tunable retry budget into the user prompt
         // (bullet 16) so the LLM's retry guidance tracks config instead of
@@ -980,6 +985,7 @@ use seen::Seen;
 use skip::CallSkip;
 pub use spawner::WorkSpawner;
 use stall::stall_plan_and_need_help;
+pub use stall::waits_for_an_answer;
 pub use state::build_director_state;
 use state::{bundle_status_str, state_to_keep, work_status_str};
 

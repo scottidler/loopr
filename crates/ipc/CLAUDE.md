@@ -18,6 +18,8 @@ Typed wire protocol between the daemon and its clients (short-lived CLI dispatch
 
 `RecordResult` holds the whole record. Two have more around it: a Bundle is `ShownBundle`, with its `last_review`, and a Plan is `ShownPlan`, with its final audits, the last round first, and `left_out`, which says what did not fit into the answer.
 
+`work.allow` answers with the Work, whether the file was added now, and how it goes on.
+
 `plan.override` and `work.override` answer with a `PlanSummary` and a `WorkSummary`.
 
 `ShownAudit` (`audit.rs`) is no `domain::Audit`: it is what a person needs of one, in the order in which they need it. `loopr` makes it (`summary/audit.rs`), and `summary.md`, `loopr show`, the trace and `loopr watch` all use that one.

@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use agents::THE_STORE;
+use agents::{THE_STORE, waits_for_an_answer};
 use domain::{
     Bundle, BundleId, BundleStatus, ChangedFiles, FailureCause, FailureReason, PlanId, Role, Work, WorkId, WorkStatus,
 };
@@ -147,6 +147,12 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         // failure looks like an attempt that was only cut short.
         let saved = bundle.as_ref().filter(|_| failure.cause == FailureCause::Interrupted);
         let saved = saved.and_then(Failure::saved_with);
+        // The same when it had saved a question for the operator. Another attempt would
+        // close that without an answer.
+        let asked = work
+            .open_question()
+            .filter(|_| failure.cause == FailureCause::Interrupted);
+        let saved = saved.or(asked.map(|question| Failure::new(FailureCause::AskedForHelp, question)));
         let (failure, next) = match &saved {
             Some(saved) => (saved, NextStatus::Blocked),
             None => (failure, next),
@@ -154,7 +160,9 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         match settled {
             Settled::All => match next {
                 NextStatus::Blocked => {
-                    block_and_persist_work(sink, work, failure, bundle.as_ref(), role, snapshot).await
+                    block_and_persist_work(sink, work, failure, bundle.as_ref(), role, snapshot).await?;
+                    self.stall_for_a_question(work).await;
+                    Ok(())
                 }
                 NextStatus::Ready => {
                     failure.end_attempt(work, bundle.as_ref());
@@ -170,6 +178,20 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 warn!(work_id = %work.id, detail = failure.reason, "a Bundle of the attempt is still open; the Work keeps its status");
                 Ok(())
             }
+        }
+    }
+
+    /// Stall the Plan of a Work that was blocked with an open question. What a crash or a
+    /// failed write leaves undone, the runner of the Plan does before its next job, and
+    /// the Director in its next pass.
+    async fn stall_for_a_question(&self, work: &Work) {
+        if work.open_question().is_none() {
+            return;
+        }
+        let works = self.store.works().list_by_parent_id(&work.parent_id).await;
+        let works = works.unwrap_or_else(|_| vec![work.clone()]);
+        if let Some(reason) = waits_for_an_answer(&work.parent_id, &works) {
+            self.stall_plan(&work.parent_id, reason).await;
         }
     }
 
@@ -403,13 +425,23 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             let work = self.store.works().get(work_id).await?;
             Ok::<_, StoreError>((work, self.store.bundles().list_by_work_id(work_id).await?))
         };
-        let (work, bundles) = match read.await {
+        let (mut work, bundles) = match read.await {
             Ok(read) => read,
             Err(e) => {
                 warn!(error = %e, "a Work whose attempt may have ended could not be read; the next sweep tries again");
                 return;
             }
         };
+        // The Implementer saved a question for the operator, and could not end its attempt.
+        if work.status == WorkStatus::InProgress
+            && !self.has_live_implementer(work_id)
+            && let Some(question) = work.open_question()
+        {
+            warn!(work_id = %work_id, "ending an attempt that waits for the operator");
+            return self
+                .fail_attempt(&mut work, Failure::new(FailureCause::AskedForHelp, question))
+                .await;
+        }
         self.finish_ended_attempt(work, bundles, &live).await;
     }
 
@@ -462,6 +494,13 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 self.stall_plan(&work.parent_id, reason).await;
             }
         }
+    }
+
+    /// `true` also when it cannot be told.
+    fn has_live_implementer(&self, work_id: &WorkId) -> bool {
+        self.implementer_work_ids
+            .read()
+            .map_or(true, |ids| ids.contains_key(work_id))
     }
 
     /// The Bundles that a Reviewer or an integrator works on now.

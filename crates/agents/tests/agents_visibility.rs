@@ -166,9 +166,17 @@ impl ToolExecutor for NoTools {
 
 struct NullSink;
 
-impl agents::BundleSink for NullSink {
-    async fn persist(&self, bundle: Bundle) -> Result<BundleId, agents::BundleSinkError> {
+impl agents::AttemptStore for NullSink {
+    async fn persist(&self, bundle: Bundle) -> Result<BundleId, agents::AttemptStoreError> {
         Ok(bundle.id)
+    }
+
+    async fn current_work(&self, _: &domain::WorkId) -> Result<Work, agents::AttemptStoreError> {
+        unreachable!("no attempt here asks for a file")
+    }
+
+    async fn save_work(&self, _: Work, _: i64) -> Result<i64, store::WorkUpdateError> {
+        unreachable!("no attempt here asks for a file")
     }
 }
 
@@ -198,24 +206,25 @@ async fn events_of<T: ToolExecutor>(llm: ScriptedLlm, tools: T) -> Vec<Value> {
     git(&repo, &["config", "commit.gpgsign", "false"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "initial"]);
     let base = git(&repo, &["rev-parse", "HEAD"]);
-    let work = Work::new(PlanId::new(), "ship a feature".to_string());
+    let mut work = Work::new(PlanId::new(), "ship a feature".to_string());
     let worktree = Worktree::create(&repo, &dir.path().join("wts"), work.id.clone(), 1, &base).unwrap();
 
     let deps = Deps {
         llm,
         tools,
-        bundles: NullSink,
+        store: NullSink,
         context: InlineContextBuilder::new(),
         config: ImplementerConfig::default(),
         tool_schemas: vec![],
         state: StateSummary::default(),
         run_id: None,
+        path_deny_patterns: Vec::new(),
     };
 
     let log_dir = TempDir::new().unwrap();
     {
         let _guard = telemetry::init_for_test(log_dir.path(), "debug").expect("init_for_test");
-        run_implementer(&work, &worktree, &deps, &mut attempt_files(&worktree).await)
+        run_implementer(&mut work, &worktree, &deps, &mut attempt_files(&worktree).await)
             .await
             .expect("run ok");
     }

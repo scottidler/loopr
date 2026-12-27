@@ -61,6 +61,16 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 - The warning about a failed tool does not quote what the model wrote as input: `without_input` cuts it off the error. It is in the trace and in the result.
 - Paths in a note go through `list_paths`, because no limit cuts a note.
 
+## More files for a running attempt
+
+`Attempt::save_requests` (`implementer/rounds.rs`) is the one way to them. It takes requests that have their answers, checks each path (`tools::path::invalid_file`), and saves the paths and the entries in one write (`implementer/files.rs`).
+
+- **There is one Work per attempt.** The caller of `run_implementer` owns it and lends it as `&mut`, outside of what catches a panic, and ends the attempt with the same variable. Never clone it for the attempt: the end would be `Stale`, and `finish_attempt` would put an added file back to the base.
+- It is replaced only by what the store has. A write in between is tried again once on the fresh record. After a second one the attempt ends with an error of the store, and nothing is allowed. When the attempt is over in the store, nothing is written.
+- An `allow` empties the `RunLog`: those runs did not watch the new file.
+- An `ask` ends the attempt with `asked-for-help`, and its reason is the question.
+- **Tests add files without the Director** through `scripted_files` (`implementer/scripted.rs`), a request that a scripted model can make. It is there only with the feature `scripted-files`, which is for `[dev-dependencies]`. No model is offered it.
+
 ## The conversation with tools
 
 `conversation.rs` holds the messages of one attempt and the API's rules for them. It makes no model call and runs no tool.
@@ -331,6 +341,7 @@ Per-area contract tests in `tests/agents_visibility.rs`, `tests/reviewer_ac_visi
 - An order counts only for what its pass has shown (`director/seen.rs`): `accept_bundle` for a Bundle and `assign_work` for a Work of the Plan, and `retry_work` for a Work that was shown as `Blocked` on exactly that attempt. This is asked before a record is read. So an order cannot reach another Plan, and none is about an attempt that failed while the model answered.
 - **An order that does not fit is a wrong reply, not an outdated one.** Nothing of the reply is carried out, also no order beside it that fits: they were given together, and the next reply has them again. The Director is told what does not fit and is asked again in the same pass. `max-requeries` counts these replies and the ones that cannot be read together, and so does `max-parse-failures` with passes that got no usable reply. Never drop an order with a log line alone: the Director cannot learn from it.
 - `failed_attempt` of `retry_work` is the attempt that the Director has seen fail. The name `attempt` was read as the number of the attempt that is ordered. `WorkSpawner::retry_work` also takes the Plan. An order that did fit, but whose Work is not `Blocked` on that attempt any more, is outdated: it is skipped here, before the retry budget is looked at, and refused once more by the daemon before the write.
+- **An open question for the operator** (`Work::open_questions`) on a Blocked Work stalls the Plan in the next pass, before the model is asked. `waits_for_an_answer` has the text, and the daemon uses it too.
 - A `retry_work` for a Work with a `Work::no_retry` stalls the Plan with that reason, before the retry budget is looked at. The state has told the Director before.
 - Every stop of the Director goes through `director/stall.rs`. It adds to the reason the attempts of each Blocked Work, one line each, and the commands that go on. `DirectorError::NeedHelp` has the same text, because the runner saves it when the Director could not.
 - A missing or unknown field in any order is an error, and the Director is asked again. An empty `guidance` is legal.

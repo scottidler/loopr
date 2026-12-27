@@ -6,8 +6,6 @@
 mod common;
 
 use std::fmt::Write;
-use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,12 +15,12 @@ use domain::{AcceptanceCriteria, BackgroundItem, FailureCause, PathUse, Plan, Pl
 use ipc::{DaemonResponse, MethodName, PlanCreateDocResult, PlanOverrideResult, RecordResult};
 use llm::{CallContext, LlmClient, LlmError, Message, MessageContent, ToolCall, ToolSchema, Turn, Usage, asks};
 use loopr::config::Config;
-use loopr::daemon::{DAEMON_VERSION, DaemonHandle};
-use loopr::transport::{ClientTimeouts, IpcClient};
+use loopr::daemon::DaemonHandle;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use common::audited::{Daemon, Target, wait_until};
+use common::command::{Sentinel, ask, loopr};
 use common::init_git_repo;
 
 const REPO: &str = "acme/shop";
@@ -229,19 +227,6 @@ fn quick(config: &mut Config) {
     config.agents.director.max_iterations = u32::MAX;
     config.agents.director.needs_operator_grace_iters = u32::MAX;
     config.audit.enabled = false;
-}
-
-async fn ask(daemon: &Daemon<Models>, method: MethodName, params: Value) -> DaemonResponse {
-    let handle = DaemonHandle::from_context(&daemon.ctx);
-    wait_until("the daemon answers", async || {
-        tokio::net::UnixStream::connect(handle.socket_path()).await.is_ok()
-    })
-    .await;
-    let mut client = IpcClient::connect(handle.socket_path(), ClientTimeouts::default())
-        .await
-        .unwrap();
-    client.handshake(None).await.unwrap();
-    client.request(method, params).await.unwrap().0
 }
 
 async fn create(daemon: &Daemon<Models>, doc: &str) -> PlanId {
@@ -719,14 +704,6 @@ async fn a_plan_that_is_too_long_for_one_answer_is_shown_stalled_and_revived() {
 
 // ---------- The command ----------
 
-/// `loopr -C <target> <args>` with a data dir of its own.
-fn loopr(target: &Path, args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_loopr"));
-    let own = target.join(".loopr/xdg");
-    command.env("XDG_DATA_HOME", &own).env("XDG_CONFIG_HOME", &own);
-    command.arg("-C").arg(target).args(args).output().unwrap()
-}
-
 #[test]
 fn the_command_refuses_a_doc_without_phases_and_starts_no_daemon() {
     let target = target();
@@ -738,30 +715,6 @@ fn the_command_refuses_a_doc_without_phases_and_starts_no_daemon() {
     assert!(told.contains("The doc has no phase to build."), "{told}");
     assert!(output.stdout.is_empty());
     assert!(!repo.join(".loopr").exists(), "nothing was begun");
-}
-
-/// A process that the command takes for the daemon of `target`, because the one of the
-/// test has none. It is not asked anything.
-struct Sentinel(Child);
-
-impl Sentinel {
-    fn new(target: &Path) -> Self {
-        // The process has the name of the link.
-        let link = target.join(".loopr/loopr");
-        std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
-        let mut waits = Command::new(&link);
-        let child = waits.args(["-c", "read -r _"]).stdin(Stdio::piped()).spawn().unwrap();
-        std::fs::write(target.join(".loopr/daemon.version"), DAEMON_VERSION).unwrap();
-        std::fs::write(target.join(".loopr/daemon.pid"), child.id().to_string()).unwrap();
-        Self(child)
-    }
-}
-
-impl Drop for Sentinel {
-    fn drop(&mut self) {
-        self.0.kill().unwrap();
-        self.0.wait().unwrap();
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

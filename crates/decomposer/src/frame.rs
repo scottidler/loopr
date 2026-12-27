@@ -26,7 +26,6 @@ use reply::{DocReply, FilledPhase};
 
 pub(crate) use answers::Answers;
 pub(crate) use asked::Asked;
-pub(crate) use paths::{THROUGH_A_LINK, goes_through_a_link};
 pub(crate) use reply::{read_doc_reply, submit_phases_schema};
 
 /// How long the briefs of all phases together may be, so that the reply stays below

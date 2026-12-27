@@ -5,9 +5,12 @@
 //! none. When the model does not end it, loopr proposes what is in the worktree
 //! (`forced.rs`).
 
+mod files;
 mod forced;
 mod request;
 mod rounds;
+#[cfg(feature = "scripted-files")]
+mod scripted;
 mod spend;
 
 use std::path::Path;
@@ -15,8 +18,9 @@ use std::path::Path;
 use tracing::{instrument, warn};
 
 use context::{ContextBuilder, StateSummary};
-use domain::{Bundle, BundleId, FailureCause, Work};
+use domain::{Bundle, BundleId, FailureCause, Role, TargetKind, Work, WorkId};
 use llm::LlmClient;
+use store::{WorkUpdateError, WorkUpdateSink};
 use worktree::Worktree;
 
 use crate::attempt::AttemptFiles;
@@ -84,51 +88,59 @@ pub fn list_paths(paths: &[String]) -> String {
     }
 }
 
-/// Minimal store-write interface. Abstracting just the
-/// `Bundle`-create surface (not the full `Store`) keeps the
-/// Implementer's test fakes tiny.
+/// What an attempt reads and writes in the store. Just that and not the full
+/// `Store` keeps the Implementer's test fakes tiny.
 #[trait_variant::make(Send)]
-pub trait BundleSink: Send + Sync {
-    async fn persist(&self, bundle: Bundle) -> Result<BundleId, BundleSinkError>;
+pub trait AttemptStore: Send + Sync {
+    async fn persist(&self, bundle: Bundle) -> Result<BundleId, AttemptStoreError>;
+
+    /// The Work as it is now, after every write that has begun.
+    async fn current_work(&self, id: &WorkId) -> Result<Work, AttemptStoreError>;
+
+    /// Save `work` when the stored one still has the version `expected`. The result is
+    /// the new version.
+    async fn save_work(&self, work: Work, expected: i64) -> Result<i64, WorkUpdateError>;
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum BundleSinkError {
+pub enum AttemptStoreError {
     #[error("bundle persistence failed: {0}")]
     Persist(String),
+    #[error("the Work could not be read or saved: {0}")]
+    Work(String),
 }
 
-/// Real `BundleSink` backed by `store::Store`. Lives in `agents`
-/// (not `store`) because the trait is defined here; the impl does
-/// not require any change to the `store` crate.
-impl BundleSink for store::Store {
-    async fn persist(&self, bundle: Bundle) -> Result<BundleId, BundleSinkError> {
+/// Lives in `agents` (not `store`) because the trait is defined here.
+impl AttemptStore for store::Store {
+    async fn persist(&self, bundle: Bundle) -> Result<BundleId, AttemptStoreError> {
         self.bundles()
             .create(bundle)
             .await
-            .map_err(|e| BundleSinkError::Persist(e.to_string()))
+            .map_err(|e| AttemptStoreError::Persist(e.to_string()))
+    }
+
+    async fn current_work(&self, id: &WorkId) -> Result<Work, AttemptStoreError> {
+        let work = self.works().get_settled(id).await;
+        work.map_err(|e| AttemptStoreError::Work(e.to_string()))
+    }
+
+    async fn save_work(&self, work: Work, expected: i64) -> Result<i64, WorkUpdateError> {
+        WorkUpdateSink::update(self, work, expected, Role::Implementer, TargetKind::Normal).await
     }
 }
 
-/// Forwarding `BundleSink` for any reference to a `BundleSink`. Lets the
-/// daemon build `Deps { bundles: &self.store, .. }` without cloning the
-/// Store (which isn't `Clone`) or wrapping it in `Arc` (which would
-/// conflict with the Store shutdown contract requiring unique ownership
-/// at `Arc::try_unwrap` time).
-impl<B: BundleSink + ?Sized> BundleSink for &B {
-    async fn persist(&self, bundle: Bundle) -> Result<BundleId, BundleSinkError> {
+/// So that `Deps` can borrow the store.
+impl<S: AttemptStore + ?Sized> AttemptStore for &S {
+    async fn persist(&self, bundle: Bundle) -> Result<BundleId, AttemptStoreError> {
         (*self).persist(bundle).await
     }
-}
 
-/// Forwarding `BundleSink` for `Arc<B>`. Phase 6 of the Tier-1
-/// cleanup wraps `Store` in `Arc<Store>` so the daemon's
-/// `SummaryFanout` decorator can clone it; this impl lets the
-/// implementer take `bundles: &*self.store` (where `self.store:
-/// Arc<Store>`) without unwrapping.
-impl<B: BundleSink + ?Sized> BundleSink for std::sync::Arc<B> {
-    async fn persist(&self, bundle: Bundle) -> Result<BundleId, BundleSinkError> {
-        (**self).persist(bundle).await
+    async fn current_work(&self, id: &WorkId) -> Result<Work, AttemptStoreError> {
+        (*self).current_work(id).await
+    }
+
+    async fn save_work(&self, work: Work, expected: i64) -> Result<i64, WorkUpdateError> {
+        (*self).save_work(work, expected).await
     }
 }
 
@@ -139,8 +151,8 @@ pub enum ImplementerError {
     EscalationNeeded { cause: FailureCause, reason: String },
     #[error("llm error: {0}")]
     Llm(#[from] llm::LlmError),
-    #[error("bundle sink error: {0}")]
-    Sink(#[from] BundleSinkError),
+    #[error("store error: {0}")]
+    Store(#[from] AttemptStoreError),
     #[error("context error: {0}")]
     Context(#[from] context::ContextError),
     #[error("dispatch error: {0}")]
@@ -162,7 +174,7 @@ impl ImplementerError {
         match self {
             Self::EscalationNeeded { cause, .. } => cause.clone(),
             Self::Llm(_) => FailureCause::LlmError,
-            Self::Sink(_) => FailureCause::environment(THE_STORE),
+            Self::Store(_) => FailureCause::environment(THE_STORE),
             Self::Context(_) => FailureCause::environment("the prompt of the implementer"),
             Self::Dispatch(DispatchError::Git(_) | DispatchError::Io(_)) => FailureCause::GitError,
             // `dispatch_action` turns it into a result for the model.
@@ -184,12 +196,12 @@ pub struct Deps<L, T, S, C>
 where
     L: LlmClient,
     T: ToolExecutor,
-    S: BundleSink,
+    S: AttemptStore,
     C: ContextBuilder,
 {
     pub llm: L,
     pub tools: T,
-    pub bundles: S,
+    pub store: S,
     pub context: C,
     pub config: ImplementerConfig,
     /// The work tools that the model is offered, next to the four of
@@ -201,6 +213,8 @@ where
     /// Per-OS-process run id (telemetry `ProcessId`) for the
     /// `Loopr-Run` commit trailer. `None` in tests / when no run scope.
     pub run_id: Option<String>,
+    /// The paths that the file tools refuse. No Work gets a file with one of them.
+    pub path_deny_patterns: Vec<String>,
 }
 
 /// Identity and signing posture for every agent commit of one attempt.
@@ -208,7 +222,7 @@ pub(crate) fn commit_context<L, T, S, C>(work: &Work, deps: &Deps<L, T, S, C>) -
 where
     L: LlmClient,
     T: ToolExecutor,
-    S: BundleSink,
+    S: AttemptStore,
     C: ContextBuilder,
 {
     CommitContext {
@@ -221,9 +235,10 @@ where
     }
 }
 
-/// Run one attempt. What it does to files goes to `files`, which the caller
-/// keeps, so that it can finish the attempt after a panic too: see
-/// `finish_attempt`.
+/// Run one attempt. `work` is the one copy of the Work: the attempt can add files to it,
+/// and the caller ends the attempt with it, also after an error or a panic. So it has to
+/// be the same variable. What the attempt does to files goes to `files`,
+/// which the caller keeps for the same reason: see `finish_attempt`.
 #[instrument(
     level = "info",
     skip_all,
@@ -236,7 +251,7 @@ where
     err,
 )]
 pub async fn run_implementer<L, T, S, C>(
-    work: &Work,
+    work: &mut Work,
     worktree: &Worktree,
     deps: &Deps<L, T, S, C>,
     files: &mut AttemptFiles,
@@ -244,7 +259,7 @@ pub async fn run_implementer<L, T, S, C>(
 where
     L: LlmClient,
     T: ToolExecutor,
-    S: BundleSink,
+    S: AttemptStore,
     C: ContextBuilder,
 {
     // Boxed, because the futures below are nested so deep that rustc reaches its

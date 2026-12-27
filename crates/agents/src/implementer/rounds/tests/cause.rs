@@ -3,7 +3,7 @@
 use domain::FailureCause;
 
 use super::*;
-use crate::implementer::BundleSinkError;
+use crate::implementer::AttemptStoreError;
 
 type Prepare = fn(&Path);
 
@@ -158,7 +158,7 @@ async fn a_tripped_guard_keeps_the_limit_that_ended_the_attempt() {
 
 #[test]
 fn what_loopr_itself_cannot_do_is_the_environment() {
-    let store: ImplementerError = BundleSinkError::Persist("disk full".to_string()).into();
+    let store: ImplementerError = AttemptStoreError::Persist("disk full".to_string()).into();
     assert_eq!(store.cause(), FailureCause::environment("the store"));
     let prompt: ImplementerError = ContextError::Assembly("no text".to_string()).into();
     assert_eq!(

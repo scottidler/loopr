@@ -107,14 +107,15 @@ async fn implementer_writes_bundle_then_reviewer_accepts_it() {
     let impl_deps = Deps {
         llm: impl_llm,
         tools: GreenBash,
-        bundles: &store,
+        store: &store,
         context: InlineContextBuilder::new(),
         config: ImplementerConfig::default(),
         tool_schemas: vec![],
         state: StateSummary::default(),
         run_id: None,
+        path_deny_patterns: Vec::new(),
     };
-    let bundle = run_implementer(&work, &wt, &impl_deps, &mut attempt_files(&wt).await)
+    let bundle = run_implementer(&mut work, &wt, &impl_deps, &mut attempt_files(&wt).await)
         .await
         .unwrap();
     assert_eq!(bundle.status, BundleStatus::Proposed);

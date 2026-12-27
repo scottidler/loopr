@@ -12119,3 +12119,294 @@ All nine are accepted at the second call. The answers of earlier replies change 
   }
 ]
 ```
+
+## Phase 25: A list of files that can grow
+
+### Design decisions
+
+- **One Work per attempt, lent as `&mut`** (`agents/src/implementer.rs:run_implementer`). The daemon's variable in `spawn_implementer_for_work` is the only copy, and it lies outside of `catch_unwind`. So the proposal, the forced one, an error, a panic, `finish_attempt` and the write of the end all read the same list and the same version. No lock and no shared pointer is needed.
+- **The seam for Phase 26 is `Attempt::save_requests`** (`agents/src/implementer/rounds.rs`), on top of `implementer/files.rs:save_requests`. It takes `FileRequest`s that have their answers, one call of the tool at a time. It checks each path again, writes all entries and the allowed paths at once, replaces the Work, empties the `RunLog` after an `allow`, and ends the attempt after an `ask`. It returns the entries as they were saved, because code can turn an `allow` into a refusal.
+- **`work.file_requests` is the only record of a question.** `Work::open_questions` derives it: an `ask` of the current attempt whose path is still not in `files`. So `work allow` and `work override --status ready` close it without a flag, and nothing can disagree.
+- **Who stalls the Plan** (`daemon/context/attempt.rs`, `daemon/runner.rs:look`, `director.rs:iterate`). `end_attempt` does it right after it has blocked the Work. After a crash the runner does it before its next job, also without a budget. A running Director does it at the start of a pass, before it asks its model, for a stall that could not be saved. All three use the text of `agents::waits_for_an_answer`.
+- **A crash before the Work is blocked:** `end_attempt` turns an `Interrupted` with an open question into `AskedForHelp`, like it does for an abort that was saved with the Bundle. That covers the sweep of a running daemon. The start of the daemon ends such an attempt in `repair_ended_attempt`, so it does not wait for the sweep and its grace time.
+- **`work allow` checks the path on the tip of the Plan's branch** with `git ls-tree`, one call per folder of the path. `tools::path::invalid_file` asks a function what stands at a path, so the attempt gives it the disk and the daemon gives it the commit.
+- **The paths are in `tools::path`:** `invalid_change` for the split, moved as it was, and `invalid_file` for requests. The stricter one also refuses a `.git` at any depth, `.` and empty parts, and a place that cannot be read.
+- **How the tests add a file during an attempt:** the cargo feature `scripted-files` of `agents` has a request `scripted_files` for a scripted model (`implementer/scripted.rs`). It calls the same `save_requests`. Only `[dev-dependencies]` of `loopr` turn it on, as they do with `stub` of `llm`. No model is offered it, and the test model checks that. `cargo tree -p loopr -e features,no-dev -i agents` shows only the feature `default`. Without the feature, `save_requests` has no caller yet, and `expect(dead_code)` says so. The compiler complains when Phase 26 calls it and leaves that line.
+
+### Deviations
+
+- **`BundleSink` is `AttemptStore` now**, with `current_work` and `save_work`, and `Deps.bundles` is `Deps.store`. The attempt has to write its Work, and the old names would have been wrong. The daemon passes `SummaryFanout`, so that `summary.md` follows.
+- **After the second conflict the attempt's Work is replaced by the stored one**, although that write did not succeed. The doc says that it is replaced only after a success. With the old version, the error of the store could not be saved as the end of the attempt: it would be `Stale`, only logged, and the sweep would start another attempt. Nothing is allowed by it.
+- **The attempt that finds itself over ends with the cause `interrupted`.** Nothing of it is saved, because the write of its end is `Stale`, as the doc wants.
+- **An open question comes before the other reasons in `no_retry`**, also before an abort by the operator, because it is what the operator can answer.
+- **`work allow` does not send `work.blocked` again.** It writes to the store and then brings the summaries up to date. The event for `loopr watch` is in Phase 26.
+- `ipc::RecordResult::Work` is boxed, because clippy refuses the size difference now that `Work` has grown. The wire form is the same.
+- `common/command.rs` has the helpers of `tests/plan_doc.rs` that both tests need. Its tests are unchanged.
+
+### Tradeoffs
+
+- `&mut Work` vs a shared cell: every test that runs an attempt needs a `mut` now, and in return nobody can hold an old copy.
+- Checking the path a second time when it is saved vs trusting the caller: Phase 26 checks before the model call to save money. The check at the write is the one that protects the repo.
+- The path is written as git does, and `./src/a.rs` is refused in a request, vs a silent correction. The list is compared with what git prints.
+
+### Open questions
+
+- None. For Phase 26: the number of the call (`FileRequest.call`) comes from the caller, and entries answered by code count nothing. `Work.sorted_paths` still says `read` for a file that was added later, so whoever shows both has to say which one is newer. In a test of the tool, `scripted_files` can go, together with the feature.
+- The daemon hides one way to notice an old copy after a proposal: the Reviewer repairs a Work that is still `InProgress`. So the test of the proposal checks the Bundle, and the tests of the error and the panic check the version.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a question of an earlier attempt stays open",
+    "file": "crates/domain/src/request.rs",
+    "old": "request.attempt == self.attempt_count",
+    "new": "request.attempt <= self.attempt_count",
+    "run": "cargo test -p domain --lib request::",
+    "tests": [
+      "request::tests::a_question_is_open_until_its_file_is_allowed_or_another_attempt_begins"
+    ]
+  },
+  {
+    "break": "an open question is no reason against a retry",
+    "file": "crates/domain/src/stop.rs",
+    "old": "= self.open_question() {",
+    "new": "= self.open_question().filter(|_| false) {",
+    "run": "cargo test -p domain --lib request::",
+    "tests": [
+      "request::tests::an_open_question_is_a_reason_against_another_attempt"
+    ]
+  },
+  {
+    "break": "a row without requests cannot be read",
+    "file": "crates/domain/src/work.rs",
+    "old": "    #[serde(default)]\n    pub file_requests:",
+    "new": "    pub file_requests:",
+    "run": "cargo test -p domain --lib request::",
+    "tests": [
+      "request::tests::a_request_survives_the_store_and_a_row_from_before_has_none"
+    ]
+  },
+  {
+    "break": "a backslash is fine",
+    "file": "crates/tools/src/path.rs",
+    "old": "if path.contains('\\\\') {",
+    "new": "if path.contains(\"\\\\\\\\\") {",
+    "run": "cargo test -p tools --lib path::tests::",
+    "tests": [
+      "path::tests::each_kind_of_path_is_refused_with_its_reason_in_both_modes"
+    ]
+  },
+  {
+    "break": "a request may name a link",
+    "file": "crates/tools/src/path.rs",
+    "old": "Ok(Found::Link) => refused(\"it is a symbolic link (name the file that it leads to)\"),",
+    "new": "Ok(Found::Link) => None,",
+    "run": "cargo test -p tools --lib path::tests::",
+    "tests": [
+      "path::tests::only_a_request_refuses_folders_links_and_denied_paths"
+    ]
+  },
+  {
+    "break": "a new file cannot be told",
+    "file": "crates/tools/src/path.rs",
+    "old": "io::ErrorKind::NotFound | io::ErrorKind::NotADirectory",
+    "new": "io::ErrorKind::NotADirectory",
+    "run": "cargo test -p tools --lib path::tests::",
+    "tests": [
+      "path::tests::a_file_may_be_there_or_be_new"
+    ]
+  },
+  {
+    "break": "a folder that cannot be looked at is no link",
+    "file": "crates/tools/src/path.rs",
+    "old": "Err(e) => return Some(cannot_tell(folder, &e)),",
+    "new": "Err(_) => {}",
+    "run": "cargo test -p tools --lib path::tests::",
+    "tests": [
+      "path::tests::a_path_that_cannot_be_looked_at_is_refused"
+    ]
+  },
+  {
+    "break": "a question adds its file",
+    "file": "crates/agents/src/implementer/files.rs",
+    "old": "request.answer == FileAnswer::Allow &&",
+    "new": "request.answer != FileAnswer::Refuse &&",
+    "run": "cargo test -p agents --lib implementer::files::",
+    "tests": [
+      "implementer::files::tests::the_answers_of_one_request_are_saved_at_once_and_only_an_allow_adds_its_file"
+    ]
+  },
+  {
+    "break": "a write in between ends the request",
+    "file": "crates/agents/src/implementer/files.rs",
+    "old": "const TRIES: usize = 2;",
+    "new": "const TRIES: usize = 1;",
+    "run": "cargo test -p agents --lib implementer::files::",
+    "tests": [
+      "implementer::files::tests::a_write_in_between_is_kept_and_the_file_is_added_to_it"
+    ]
+  },
+  {
+    "break": "after two conflicts the attempt keeps its old Work",
+    "file": "crates/agents/src/implementer/files.rs",
+    "old": "could not be saved either.\n    *work = current;",
+    "new": "could not be saved either.",
+    "run": "cargo test -p agents --lib implementer::files::",
+    "tests": [
+      "implementer::files::tests::after_the_second_write_in_between_nothing_is_allowed_and_the_end_can_be_saved"
+    ]
+  },
+  {
+    "break": "an attempt that is over gets its file",
+    "file": "crates/agents/src/implementer/files.rs",
+    "old": "current.status == WorkStatus::InProgress && current.attempt_count == work.attempt_count",
+    "new": "current.id == work.id && work.status == WorkStatus::InProgress",
+    "run": "cargo test -p agents --lib implementer::files::",
+    "tests": [
+      "implementer::files::tests::an_attempt_that_is_over_gets_no_file"
+    ]
+  },
+  {
+    "break": "the Director asks its model first",
+    "file": "crates/agents/src/director.rs",
+    "old": "stall::open_questions(&state.blocked) {",
+    "new": "stall::open_questions(&state.blocked).filter(|_| false) {",
+    "run": "cargo test -p agents --lib director::tests::stall::",
+    "tests": [
+      "director::tests::stall::a_question_for_the_operator_stalls_the_plan_before_the_model_is_asked"
+    ]
+  },
+  {
+    "break": "the question can open a section",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "one_line(&why.to_string())",
+    "new": "why",
+    "run": "cargo test -p context --lib director::blocked::",
+    "tests": [
+      "director::blocked::tests::an_open_question_stays_on_its_line"
+    ]
+  },
+  {
+    "break": "the method has another name",
+    "file": "crates/ipc/src/method.rs",
+    "old": "serialize = \"work.allow\"",
+    "new": "serialize = \"work.add\"",
+    "run": "cargo test -p ipc --lib an_added_file",
+    "tests": [
+      "tests::an_added_file_needs_a_work_a_path_and_a_reason"
+    ]
+  },
+  {
+    "break": "the reason can be left out",
+    "file": "crates/loopr/src/cli.rs",
+    "old": "The reviewer reads this.\n        #[arg(long)]",
+    "new": "The reviewer reads this.\n        #[arg(long, default_value = \"\")]",
+    "run": "cargo test -p loopr --lib cli::tests::an_added_file",
+    "tests": [
+      "cli::tests::an_added_file_needs_its_path_and_a_reason"
+    ]
+  },
+  {
+    "break": "runs from before the file still count",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "self.run_log.files_changed(\"request_files\");",
+    "new": "let _ = &self.run_log;",
+    "run": "cargo test -p loopr --test file_requests a_bundle_has",
+    "tests": [
+      "a_bundle_has_the_added_file_and_no_run_from_before"
+    ]
+  },
+  {
+    "break": "the attempt works on a Work of its own",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "run_implementer(&mut work,",
+    "new": "run_implementer(&mut work.clone(),",
+    "run": "cargo test -p loopr --test file_requests an_error_and",
+    "tests": [
+      "an_error_and_a_panic_keep_the_edits_in_the_added_file"
+    ]
+  },
+  {
+    "break": "the file is noted and not added",
+    "file": "crates/loopr/src/transport/handler/allow.rs",
+    "old": "        work.files.push(path.clone());\n",
+    "new": "",
+    "run": "cargo test -p loopr --test file_requests until_the_operator",
+    "tests": [
+      "a_question_stalls_the_plan_until_the_operator_answers_it"
+    ]
+  },
+  {
+    "break": "my order for another attempt leaves the question open",
+    "file": "crates/domain/src/request.rs",
+    "old": "request.attempt == self.attempt_count",
+    "new": "request.attempt <= self.attempt_count",
+    "run": "cargo test -p loopr --test file_requests another_attempt",
+    "tests": [
+      "another_attempt_that_i_order_goes_on_without_the_file"
+    ]
+  },
+  {
+    "break": "the runner leaves the question to the Director",
+    "file": "crates/loopr/src/daemon/runner.rs",
+    "old": "waits_for_an_answer(plan_id, &works) {",
+    "new": "waits_for_an_answer(plan_id, &works).filter(|_| false) {",
+    "run": "cargo test -p loopr --test file_requests after_a_crash",
+    "tests": [
+      "after_a_crash_at_any_point_the_plan_stalls_and_no_attempt_starts"
+    ]
+  },
+  {
+    "break": "the start of the daemon leaves an attempt with a question to the sweep",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "            && !self.has_live_implementer(work_id)\n",
+    "new": "            && self.has_live_implementer(work_id)\n",
+    "run": "cargo test -p loopr --test file_requests after_a_crash",
+    "tests": [
+      "after_a_crash_at_any_point_the_plan_stalls_and_no_attempt_starts"
+    ]
+  },
+  {
+    "break": "the sweep starts another attempt",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": ".filter(|_| failure.cause == FailureCause::Interrupted);\n        let saved = saved.or(",
+    "new": ".filter(|_| false);\n        let saved = saved.or(",
+    "run": "cargo test -p loopr --test file_requests whose_attempt_is_gone",
+    "tests": [
+      "a_question_whose_attempt_is_gone_stalls_the_plan_in_a_running_daemon"
+    ]
+  },
+  {
+    "break": "the end of the attempt leaves the Plan active",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "                    self.stall_for_a_question(work).await;\n",
+    "new": "",
+    "run": "cargo test -p loopr --test file_requests whose_attempt_is_gone",
+    "tests": [
+      "a_question_whose_attempt_is_gone_stalls_the_plan_in_a_running_daemon"
+    ]
+  },
+  {
+    "break": "a Work that repairs an audit gets files",
+    "file": "crates/loopr/src/transport/handler/allow.rs",
+    "old": "plan.doc.is_none() || work.fixes_audit.is_some()",
+    "new": "plan.doc.is_none()",
+    "run": "cargo test -p loopr --test file_requests only_to_a_blocked",
+    "tests": [
+      "a_file_is_added_only_to_a_blocked_phase"
+    ]
+  },
+  {
+    "break": "a link on the branch is a file",
+    "file": "crates/loopr/src/daemon/git.rs",
+    "old": "\"120000\" => Found::Link,",
+    "new": "\"120000\" => Found::File,",
+    "run": "cargo test -p loopr --test file_requests on_the_branch",
+    "tests": [
+      "an_added_file_is_checked_on_the_branch_of_the_plan"
+    ]
+  }
+]
+```

@@ -18,7 +18,7 @@ use std::mem::{Discriminant, discriminant};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use agents::restart_backoff;
+use agents::{restart_backoff, waits_for_an_answer};
 use domain::{Plan, PlanId, PlanStatus, Role};
 use llm::LlmClient;
 use store::StoreError;
@@ -290,6 +290,10 @@ async fn look<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<DaemonContext<L>>,
         && let Some(fault) = fault_of(&plan, &works)
     {
         return Some(Job::Stall(fault));
+    }
+    // Not left to the Director, which does not run without a budget.
+    if let Some(question) = waits_for_an_answer(plan_id, &works) {
+        return Some(Job::Stall(question));
     }
     if is_in_audit {
         return Some(Job::Audit);

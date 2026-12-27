@@ -8,6 +8,7 @@
 
 pub mod audited;
 pub mod codex;
+pub mod command;
 pub mod harness;
 
 use std::fs;

@@ -99,7 +99,7 @@ impl DirectorStore for store::Store {
 }
 
 /// Forwarding `DirectorStore` impl for `Arc<S>`. Mirrors the pattern used
-/// by `BundleSink` in this crate. (No `&S` forwarding impl: `DirectorStore`
+/// by `AttemptStore` in this crate. (No `&S` forwarding impl: `DirectorStore`
 /// requires `'static` ownership for `tokio::spawn` of the per-Plan task,
 /// and a borrowed reference cannot satisfy that bound.)
 impl<S: DirectorStore + ?Sized> DirectorStore for Arc<S> {

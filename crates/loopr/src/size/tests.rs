@@ -119,5 +119,5 @@ fn what_is_too_many_is_left_out_and_the_plan_says_so() {
 fn a_record_of_many_short_texts_does_not_fit() {
     let mut work = domain::Work::new(PlanId::new(), "w".to_string());
     work.files = vec!["src/a.rs".to_string(); MAX_RECORD_BYTES / 8];
-    assert!(!fit(&mut json!(RecordResult::Work(work))));
+    assert!(!fit(&mut json!(RecordResult::Work(Box::new(work)))));
 }

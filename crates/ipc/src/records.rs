@@ -158,7 +158,7 @@ pub enum RecordsResult {
 #[serde(tag = "kind", content = "record", rename_all = "kebab-case")]
 pub enum RecordResult {
     Plan(ShownPlan),
-    Work(Work),
+    Work(Box<Work>),
     Bundle(ShownBundle),
     Tick(Tick),
 }

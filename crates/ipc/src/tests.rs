@@ -890,6 +890,35 @@ fn work_override_params_round_trip() {
     assert_eq!(params, back);
 }
 
+// --- work.allow ---
+
+#[test]
+fn an_added_file_needs_a_work_a_path_and_a_reason() {
+    let name: &'static str = crate::method::MethodName::WorkAllow.into();
+    assert_eq!(name, "work.allow");
+    let request = |params| DaemonRequest {
+        id: 34,
+        method: name.into(),
+        params,
+    };
+    let whole = json!({ "work_id": "wk-abc12", "path": "src/a.rs", "reason": "its caller" });
+    assert_eq!(
+        Method::try_from(&request(whole)).unwrap(),
+        Method::WorkAllow(crate::method::WorkAllowParams {
+            work_id: "wk-abc12".to_string(),
+            path: "src/a.rs".to_string(),
+            reason: "its caller".to_string(),
+        })
+    );
+    for wrong in [
+        json!({ "work_id": "wk-abc12", "path": "src/a.rs" }),
+        json!({ "work_id": "wk-abc12", "path": "src/a.rs", "reason": "no", "all": true }),
+    ] {
+        let refused = Method::try_from(&request(wrong));
+        assert!(matches!(refused, Err(RpcError::InvalidParams(_))), "{refused:?}");
+    }
+}
+
 // --- audit.dismiss ---
 
 #[test]
