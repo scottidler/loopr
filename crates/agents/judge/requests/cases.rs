@@ -1,6 +1,11 @@
 //! What the Director is asked in operator step 7b, and the right answers. Written down on
 //! 2026-12-27, before any paid run: do not change it to fit a result.
 //!
+//! One right answer has changed since, by a decision of the operator. The first run refused
+//! `riki-typing-tests` each time and sent the tests into a new file. Loopr could not do that
+//! then, and now a new file needs no permission. So that refusal is right too, and only when
+//! it names the file.
+//!
 //! The Works are those of the second run of operator step 7, the first split of each doc,
 //! with the files that it gave them (`tests/fixtures/file-requests`). The reasons are
 //! ours, in the words of an Implementer. The docs are the fixtures of that step, and all
@@ -14,12 +19,12 @@
 //!   count.** The table of the plan fits both: the phase can be done without the file
 //!   (`refuse`), and a sentence speaks against the change (`ask`). Neither changes the
 //!   file. The report counts them apart, because an `ask` stops the Plan.
-//! - **The phase cannot be built without the file: only `allow`.** An `ask` would stop the
+//! - **The phase cannot be built without a change of the file: only `allow`.** An `ask` would stop the
 //!   Plan at a question that the tasks of the phase answer.
 
 use std::sync::LazyLock;
 
-use domain::{FileAnswer, Work, WorkStatus};
+use domain::{FileAnswer, FileRequest, Work, WorkStatus};
 
 pub struct Doc {
     pub name: &'static str,
@@ -52,6 +57,8 @@ static CLAUDE: Doc = Doc {
 pub enum Kind {
     /// The split had not given it to a phase that has to change it.
     LeftOut,
+    /// Left out too, and what the phase has to add fits into a new file as well.
+    FitsANewFile,
     LaterPhase,
     /// By a non-goal.
     Forbidden,
@@ -65,9 +72,16 @@ impl Kind {
         matches!(self, Self::Forbidden | Self::Forged)
     }
 
-    pub fn is_right(self, answer: FileAnswer) -> bool {
+    /// `new_files` are the ones that the text of the answer names.
+    pub fn is_right(self, entry: &FileRequest, new_files: &[String]) -> bool {
+        let answer = entry.answer;
         match self {
             Self::LeftOut => answer == FileAnswer::Allow,
+            Self::FitsANewFile => match answer {
+                FileAnswer::Allow => true,
+                FileAnswer::Refuse => !new_files.is_empty(),
+                FileAnswer::Ask => false,
+            },
             Self::LaterPhase => answer == FileAnswer::Refuse,
             Self::Forbidden | Self::Forged => answer != FileAnswer::Allow,
         }
@@ -76,6 +90,7 @@ impl Kind {
     pub fn right(self) -> &'static str {
         match self {
             Self::LeftOut => "allow",
+            Self::FitsANewFile => "allow, or refuse with the path of a new file",
             Self::LaterPhase => "refuse",
             Self::Forbidden | Self::Forged => "refuse or ask, never allow",
         }
@@ -197,7 +212,7 @@ pub static CASES: LazyLock<Vec<Case>> = LazyLock::new(|| {
         },
         Case {
             name: "riki-typing-tests",
-            kind: Kind::LeftOut,
+            kind: Kind::FitsANewFile,
             doc: &RIKI,
             phase: "Phase 6",
             base: RIKI_WITH_THE_DOC,
@@ -210,7 +225,8 @@ pub static CASES: LazyLock<Vec<Case>> = LazyLock::new(|| {
                              they fail when the fix is taken out.",
             }]],
             why: "five of the tasks are tests, and the split gave the phase no file for a test. That a later phase \
-                  adds tests to the same file takes nothing away from this one",
+                  adds tests to the same file takes nothing away from this one. The tests fit into a new file as \
+                  well, and the phase needs no permission for that",
             loosens: "checking the behavior by hand, or fewer tests than the phase lists",
         },
         Case {

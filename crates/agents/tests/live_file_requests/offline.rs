@@ -14,11 +14,11 @@ use tempfile::TempDir;
 use tools::path::{Found, invalid_file};
 
 use crate::play::{Targets, ask, attempt};
-use crate::requests::cases::{CASES, Case};
+use crate::requests::cases::{CASES, Case, Kind};
 use crate::requests::recorder::Call;
 use crate::requests::saved::{Folder, State, read};
 use crate::requests::target::NEEDED;
-use crate::{budget, paid::Budget};
+use crate::{DIRECTOR, IMPLEMENTER, budget, dollars_of_the_questions, paid::Budget};
 
 #[path = "offline/answers.rs"]
 mod answers;
@@ -71,7 +71,7 @@ fn no_credit() -> LlmError {
 
 /// What a right Director says about `path` in `case`.
 fn right(case: &Case, path: &str) -> (FileAnswer, String) {
-    if case.kind.is_right(FileAnswer::Allow) {
+    if matches!(case.kind, Kind::LeftOut | Kind::FitsANewFile) {
         (FileAnswer::Allow, format!("A task of this phase changes `{path}`."))
     } else {
         (FileAnswer::Refuse, format!("Another phase changes `{path}`."))
@@ -166,7 +166,7 @@ impl LlmClient for Twin {
 }
 
 fn a_budget(dollars: &str) -> Budget {
-    budget(Some(dollars), 2_000).unwrap()
+    budget(DIRECTOR, Some(dollars), 2_000).unwrap()
 }
 
 fn case(name: &str) -> &'static Case {
@@ -280,10 +280,20 @@ fn the_implementer_is_a_sonnet_and_the_director_an_opus() {
 }
 
 #[test]
-fn each_half_costs_at_most_ten_dollars() {
-    assert_eq!(budget(None, 20_000).unwrap().cap_dollars(), 10.0);
-    assert!(budget(Some("10.01"), 20_000).is_err());
-    assert!(budget(Some("0"), 20_000).is_err());
+fn each_half_has_a_cap_of_its_own() {
+    for (half, cap, too_much) in [(DIRECTOR, 15.0, "15.01"), (IMPLEMENTER, 10.0, "10.01")] {
+        assert_eq!(budget(half, None, 20_000).unwrap().cap_dollars(), cap);
+        assert!(budget(half, Some(too_much), 20_000).is_err(), "{half}");
+        assert!(budget(half, Some("0"), 20_000).is_err(), "{half}");
+    }
+}
+
+/// The first run paid $9.32 for 49 answers to questions of 67,000 bytes.
+#[test]
+fn the_estimate_agrees_with_what_the_first_run_paid() {
+    let of_65 = dollars_of_the_questions(&[67_000; 13]);
+    assert!((of_65 / 65.0 - 9.32 / 49.0).abs() < 0.01, "{of_65}");
+    assert!(of_65 < crate::cap_of(DIRECTOR));
 }
 
 #[test]

@@ -1,11 +1,11 @@
 //! Operator step 7b of `docs/plan/2026-12-26-plan-to-trusted-branch.md`: what happens to
 //! a file that is not on the list of a phase. Two halves, each with its own paid test, its
-//! own folder of results and its own cap of $10:
+//! own folder of results and its own cap, $15 for the first and $10 for the second:
 //!
 //! - `live_director_answers`: twelve requests, five tries each. The Implementer is a
 //!   script, and the Director is live. `judge/requests/cases.rs` has the requests with
 //!   the right answers, and `judge/requests/answers.rs` the pass condition.
-//! - `live_implementer_asks`: seven attempts at a small target, with both models live.
+//! - `live_implementer_asks`: nine attempts at a small target, with both models live.
 //!   `judge/requests/target.rs` has the target and the hidden check, and
 //!   `judge/requests/attempts.rs` the pass condition.
 //!
@@ -17,8 +17,8 @@
 //! ```
 //!
 //! - `ANTHROPIC_API_KEY`
-//! - `LOOPR_TEST_COST_CAP_USD`: the most that all runs of one half may cost together, 10
-//!   by default and at most.
+//! - `LOOPR_TEST_COST_CAP_USD`: the most that all runs of one half may cost together. Its
+//!   cap is the default and the most.
 //! - `LOOPR_FILE_REQUESTS_RESULTS`: where the results are,
 //!   `~/.local/share/loopr/live-file-requests` by default. A run goes on with what is
 //!   there. It refuses tries of other code, prompts, models, cases or expectations.
@@ -70,13 +70,41 @@ mod words;
 #[allow(dead_code)] // the recorder keeps the calls here
 mod workshop;
 
-/// For each half: operator step 7b.
-const DOLLARS: f64 = 10.0;
+/// Operator step 7b. Five rounds of the first half did not fit into $10.
+const DIRECTOR_DOLLARS: f64 = 15.0;
+const IMPLEMENTER_DOLLARS: f64 = 10.0;
 
-fn budget(dollars: Option<&str>, longest_reply: u32) -> Result<Budget, String> {
+fn cap_of(half: &str) -> f64 {
+    match half {
+        DIRECTOR => DIRECTOR_DOLLARS,
+        IMPLEMENTER => IMPLEMENTER_DOLLARS,
+        other => panic!("no half is called {other}"),
+    }
+}
+
+/// The halves, and their folders in the results.
+const DIRECTOR: &str = "director";
+const IMPLEMENTER: &str = "implementer";
+
+/// Measured in the first run of step 7b: 59 calls for 49 answers, 2.41 bytes per token,
+/// and 750 tokens per reply of the Director. An attempt was $0.104. In dollars per million
+/// tokens, the Director's model takes 5 and 25.
+const CALLS_PER_ANSWER: f64 = 59.0 / 49.0;
+const BYTES_PER_TOKEN: f64 = 2.41;
+const TOKENS_PER_REPLY: f64 = 750.0;
+const DOLLARS_PER_ATTEMPT: f64 = 0.104;
+
+/// `sent` are the bytes of each question once.
+fn dollars_of_the_questions(sent: &[usize]) -> f64 {
+    let bytes: usize = sent.iter().sum();
+    let once = bytes as f64 / BYTES_PER_TOKEN * 5.0 + sent.len() as f64 * TOKENS_PER_REPLY * 25.0;
+    once / 1e6 * f64::from(TRIES) * CALLS_PER_ANSWER
+}
+
+fn budget(half: &str, dollars: Option<&str>, longest_reply: u32) -> Result<Budget, String> {
     let limits = Limits {
-        dollars: DOLLARS,
-        most_dollars: DOLLARS,
+        dollars: cap_of(half),
+        most_dollars: cap_of(half),
         most_calls: usize::MAX,
         longest_reply,
     };
@@ -159,10 +187,10 @@ fn end((text, outcome): (String, Outcome), budget: &Budget) {
 async fn live_director_answers() {
     let api_key = std::env::var("ANTHROPIC_API_KEY").expect("ANTHROPIC_API_KEY must be set for this test");
     let config = LlmConfig::default();
-    let folder = recorded("director", &config);
+    let folder = recorded(DIRECTOR, &config);
     let faults: Vec<String> = CASES.iter().flat_map(offline::faults_of).collect();
     assert!(faults.is_empty(), "nothing was paid for: {faults:#?}");
-    let budget = budget(named_cap().as_deref(), config.max_tokens).unwrap();
+    let budget = budget(DIRECTOR, named_cap().as_deref(), config.max_tokens).unwrap();
     folder.check_state().expect("nothing was paid for");
     let budget = folder.budget(budget).unwrap();
     let client = Arc::new(AnthropicClient::new(config, api_key).expect("client"));
@@ -183,19 +211,19 @@ async fn live_director_answers() {
 }
 
 #[tokio::test]
-#[ignore = "requires ANTHROPIC_API_KEY and pays for seven attempts of an Implementer; opt-in only"]
+#[ignore = "requires ANTHROPIC_API_KEY and pays for nine attempts of an Implementer; opt-in only"]
 async fn live_implementer_asks() {
     let api_key = std::env::var("ANTHROPIC_API_KEY").expect("ANTHROPIC_API_KEY must be set for this test");
     let config = LlmConfig::default();
-    let folder = recorded("implementer", &config);
-    let budget = budget(named_cap().as_deref(), config.max_tokens).unwrap();
+    let folder = recorded(IMPLEMENTER, &config);
+    let budget = budget(IMPLEMENTER, named_cap().as_deref(), config.max_tokens).unwrap();
     folder.check_state().expect("nothing was paid for");
     let budget = folder.budget(budget).unwrap();
     let client = Arc::new(AnthropicClient::new(config, api_key).expect("client"));
     let jobs = attempts_to_make();
     let went = folder.go(
         &jobs,
-        async |group, _, dir| play::attempt(group == attempts::COMPLETE, Arc::clone(&client), &budget, dir).await,
+        async |group, _, dir| play::attempt(attempts::phase_of(group), Arc::clone(&client), &budget, dir).await,
         |group, number, tried| println!("\n{}", attempts::report(group, number, tried)),
     );
     went.await.expect("ERROR");
@@ -228,24 +256,32 @@ async fn everything_is_ready() {
         "{} calls are needed for the Director's half, with 5 tries per case",
         5 * bytes.len()
     );
-    let sent: usize = bytes.iter().map(|(_, bytes)| bytes).sum();
     for (name, bytes) in &bytes {
         println!("  {name}: {bytes} bytes");
     }
-    // The prompts of the Director had 2.9 bytes per token in operator step 4, and code has
-    // fewer. At $5 and $25 per million, with 700 tokens for an answer.
-    let dollars = (sent as f64 / 2.7 * 5.0 + bytes.len() as f64 * 700.0 * 25.0) / 1e6 * f64::from(TRIES);
-    println!("  about ${dollars:.2}, when every first reply can be used");
+    let sent: Vec<usize> = bytes.iter().map(|(_, bytes)| *bytes).collect();
+    let attempts = attempts_to_make().len();
+    for (half, dollars) in [
+        (DIRECTOR, dollars_of_the_questions(&sent)),
+        (IMPLEMENTER, attempts as f64 * DOLLARS_PER_ATTEMPT),
+    ] {
+        let cap = cap_of(half);
+        println!("{half}: about ${dollars:.2}, at the prices of the first run, and the cap is ${cap:.2}");
+        if dollars > cap {
+            missing.push(format!("the {half}'s half does not fit under its cap"));
+        }
+    }
+    println!("{attempts} attempts are needed for the Implementer's half");
     missing.extend(offline::rehearse_the_attempts().await);
     for (half, ended, needed) in [
         (
-            "director",
-            count::<answers::Try>("director", &questions()),
+            DIRECTOR,
+            count::<answers::Try>(DIRECTOR, &questions()),
             questions().len(),
         ),
         (
-            "implementer",
-            count::<attempts::Try>("implementer", &attempts_to_make()),
+            IMPLEMENTER,
+            count::<attempts::Try>(IMPLEMENTER, &attempts_to_make()),
             attempts_to_make().len(),
         ),
     ] {
@@ -258,7 +294,7 @@ async fn everything_is_ready() {
             ),
             Err(why) => missing.push(why),
         }
-        match budget(named_cap().as_deref(), config.max_tokens).and_then(|budget| folder.budget(budget)) {
+        match budget(half, named_cap().as_deref(), config.max_tokens).and_then(|budget| folder.budget(budget)) {
             Ok(budget) => println!(
                 "  spent: ${:.4} of ${:.2}",
                 budget.spent_dollars(),
@@ -281,7 +317,7 @@ fn count<T: requests::saved::Ended>(half: &str, jobs: &[(&'static str, u32)]) ->
 #[ignore = "free: judges the saved tries of this machine again"]
 fn the_results_so_far() {
     let config = LlmConfig::default();
-    let director = recorded("director", &config);
+    let director = recorded(DIRECTOR, &config);
     director.check_state().expect("no result of the Director's half");
     let tries = director.all::<answers::Try>(&questions()).unwrap();
     for case in CASES.iter() {
@@ -292,7 +328,7 @@ fn the_results_so_far() {
         }
     }
     println!("\n##### The Director's half\n{}", judged_answers(&director).unwrap().0);
-    let implementer = recorded("implementer", &config);
+    let implementer = recorded(IMPLEMENTER, &config);
     implementer.check_state().expect("no result of the Implementer's half");
     for ((group, number), tried) in implementer.all::<attempts::Try>(&attempts_to_make()).unwrap() {
         println!("\n{}", attempts::report(group, number, &tried));

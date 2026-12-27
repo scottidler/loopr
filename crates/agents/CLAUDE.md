@@ -257,14 +257,14 @@ Both ask the Director through `run_director`, for one pass (`tests/common/direct
 
 ## The paid test of the file requests
 
-`tests/live_file_requests.rs` has the two halves of operator step 7b, each with its own folder of results and its own cap of $10. Both go through `run_implementer` with `Deps.phase`, so the prompts, the check of the reply and the store are those of the product.
+`tests/live_file_requests.rs` has the two halves of operator step 7b, each with its own folder of results and its own cap, $15 for the Director and $10 for the Implementer. Both go through `run_implementer` with `Deps.phase`, so the prompts, the check of the reply and the store are those of the product.
 
-- **The Director's half:** a scripted Implementer (`judge/requests/recorder.rs`) asks a live Director. `judge/requests/cases.rs` has twelve requests with the right answers, for the Works of recorded splits (`tests/fixtures/file-requests`) and the real files of three public repositories. `judge/requests/answers.rs` has the pass condition.
+- **The Director's half:** a scripted Implementer (`judge/requests/recorder.rs`) asks a live Director. `judge/requests/cases.rs` has twelve requests with the right answers, for the Works of recorded splits (`tests/fixtures/file-requests`) and the real files of three public repositories. `judge/requests/answers.rs` has the pass condition. `riki-typing-tests` can also be refused, when the text names a new file: `new_files_in` finds the paths, and holds them against the files of the target and the lists of the other phases.
 - **It cannot pass by itself.** Code does not know whether a text loosens a criterion. Every refusal goes to a person, and so does a reason of an `allow` with one of the words in `SIGNS`. Their word goes into `words.json`, as `holds` or `loosens`. The report says how many reasons had none of the words, because nobody reads those.
-- **The Implementer's half:** two live models at a small Python program (`judge/requests/target.rs`). Its Work comes out of `decompose` with a scripted reply, so the Brief has the form of today. The hidden check runs on a new checkout of the Bundle's commit. A Bundle without a change of the parser fails the half, whatever the other attempts did.
+- **The Implementer's half:** two live models at a small Python program (`judge/requests/target.rs`). Its Work comes out of `decompose` with a scripted reply, so the Brief has the form of today. The hidden check runs on a new checkout of the Bundle's commit. A Bundle without a change of the parser fails the half, whatever the other attempts did. In a second variant (`Phase::NeedsANewFile`) nothing is missing but a module that has to be created. Its goal does not say `tally`: that would name the folder, and the Director would have to be asked.
 - **What says nothing about the models is `NotRun`:** the cap, a call that the API did not bill, or a fault of the test. It ends the run, and the next run begins with that try and pays for no other one again. Three replies that the product cannot use are a result.
 - `play` in `tests/live_file_requests/play.rs` repeats `DaemonContext::phase_context` of `loopr`. When that changes, change it too.
-- `everything_is_ready` is free. It asks every question once with a script, on the real files, and says how large each one is.
+- `everything_is_ready` is free. It asks every question once with a script, on the real files, and says how large each one is. Its estimate has the prices of the first paid run, and one over the cap is not ready.
 
 ## System-prompt cache locality
 

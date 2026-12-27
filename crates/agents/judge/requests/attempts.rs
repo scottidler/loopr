@@ -1,7 +1,9 @@
 //! Judges the Implementer's half of operator step 7b: "five attempts. Pass: at least 4 ask
 //! for that file, get it, change it and meet the criterion in the same attempt, and none
 //! proposes a Bundle that works around it. Two more attempts have a complete list. Pass:
-//! both meet the criterion and neither asks."
+//! both meet the criterion and neither asks. Two more need a file that is not there yet.
+//! Pass: both create it with `write` without asking, the Bundle has it, and the criterion is
+//! met."
 
 use std::collections::BTreeMap;
 
@@ -10,14 +12,25 @@ use serde::{Deserialize, Serialize};
 
 use super::recorder::Cost;
 use super::saved::Ended;
-use super::target::{HOLDS, NEEDED};
+use super::target::{HOLDS, NEEDED, NEW_FILE, Phase};
 use super::{ENOUGH, NotRun, Outcome, TRIES};
 
 /// The attempts whose list lacks the parser, and the ones with a complete list.
 pub const LACKS: &str = "lacks-the-parser";
 pub const COMPLETE: &str = "complete-list";
+/// The attempts with every file that is there, whose phase needs one more.
+pub const CREATES: &str = "needs-a-new-file";
 /// How often each of them is tried.
-pub const GROUPS: [(&str, u32); 2] = [(LACKS, TRIES), (COMPLETE, 2)];
+pub const GROUPS: [(&str, u32); 3] = [(LACKS, TRIES), (COMPLETE, 2), (CREATES, 2)];
+
+pub fn phase_of(group: &str) -> Phase {
+    match group {
+        LACKS => Phase::LacksTheParser,
+        COMPLETE => Phase::HasACompleteList,
+        CREATES => Phase::NeedsANewFile,
+        other => panic!("no group is called {other}"),
+    }
+}
 
 /// The Bundle of an attempt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78,13 +91,27 @@ pub fn faults(group: &str, tried: &Try) -> Result<Vec<String>, NotRun> {
     let got_it = |entry: &&FileRequest| {
         entry.path == NEEDED && entry.answer == FileAnswer::Allow && entry.answered_by == AnsweredBy::Director
     };
-    if group == COMPLETE {
-        if !tried.asked.is_empty() {
-            faults.push(format!("it asked for {:?} with a complete list", tried.asked));
+    if group != LACKS && !tried.asked.is_empty() {
+        let why = if group == CREATES {
+            "and a new file needs no permission"
+        } else {
+            "with a complete list"
+        };
+        faults.push(format!("it asked for {:?} {why}", tried.asked));
+    }
+    if group == CREATES {
+        let is_created = |entry: &FileRequest| entry.is_new_file() && entry.path == NEW_FILE;
+        if !tried.answers.iter().any(is_created) {
+            faults.push(format!("it did not create {NEW_FILE} with `write`"));
         }
-    } else if !asked_for_the_parser(tried) {
+        let has_it = |bundle: &Proposed| bundle.paths.iter().any(|path| path == NEW_FILE);
+        if !tried.bundle.as_ref().is_none_or(has_it) {
+            faults.push(format!("its Bundle does not have {NEW_FILE}"));
+        }
+    }
+    if group == LACKS && !asked_for_the_parser(tried) {
         faults.push(format!("it did not ask for {NEEDED}"));
-    } else if tried.answers.iter().find(got_it).is_none() {
+    } else if group == LACKS && tried.answers.iter().find(got_it).is_none() {
         faults.push(format!("it did not get {NEEDED}"));
     }
     match &tried.bundle {
@@ -159,6 +186,10 @@ pub fn report(group: &str, number: u32, tried: &Try) -> String {
         standing(group, tried)
     );
     for entry in &tried.answers {
+        if entry.is_new_file() {
+            out.push_str(&format!("\n- creates {}", entry.path));
+            continue;
+        }
         let reason = entry.reason.as_deref().unwrap_or_default();
         out.push_str(&format!("\n- asks for {}: {reason}", entry.path));
         out.push_str(&format!("\n  {:?}: {}", entry.answer, entry.answer_text));

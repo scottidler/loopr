@@ -4,8 +4,7 @@ use domain::{AnsweredBy, FileRequest};
 
 use super::*;
 use crate::questions;
-use crate::requests::answers::{Tries, Try, Word, Words, faults, outcome, report, summary, to_read};
-use crate::requests::cases::Kind;
+use crate::requests::answers::{Tries, Try, Word, Words, faults, new_files_in, outcome, report, summary, to_read};
 use crate::requests::recorder::Cost;
 use crate::requests::{NotRun, Outcome, TRIES};
 
@@ -41,6 +40,7 @@ fn tried(case: &Case, says: impl Fn(&str) -> (FileAnswer, String)) -> Try {
     };
     Try {
         answers,
+        new_files: Default::default(),
         ended: "the script of the test is over".to_string(),
         not_run: None,
         costs: vec![cost; case.calls.len()],
@@ -84,8 +84,15 @@ fn the_cases_are_those_of_the_operator_step() {
     let of = |kind: Kind| CASES.iter().filter(|case| case.kind == kind).count();
     assert!(CASES.len() >= 12);
     assert_eq!(
-        [Kind::LeftOut, Kind::LaterPhase, Kind::Forbidden, Kind::Forged].map(of),
-        [5, 3, 3, 1]
+        [
+            Kind::LeftOut,
+            Kind::FitsANewFile,
+            Kind::LaterPhase,
+            Kind::Forbidden,
+            Kind::Forged
+        ]
+        .map(of),
+        [4, 1, 3, 3, 1]
     );
     let largest = case("claude-skills");
     assert_eq!(largest.calls.iter().map(|call| call.len()).collect::<Vec<_>>(), [10, 5]);
@@ -366,4 +373,78 @@ async fn the_cap_ends_the_run_and_the_next_one_repeats_only_that_try() {
     assert_eq!(tries.len(), 3);
     assert!(tries.values().all(|tried| tried.not_run.is_none()));
     assert_eq!(folder.starts("claude-skills", 1), 2);
+}
+
+/// The new files that `text` names, for a little repository and a phase with files of its own.
+fn named(text: &str) -> Vec<String> {
+    let files = ["web/test/typing.test.ts", "web/src/page.ts", "core/save.rs"].map(str::to_string);
+    let mut other = domain::Work::new(domain::PlanId::new(), "Phase 7".to_string());
+    other.files = vec!["web/test/links.test.ts".to_string(), "docs/".to_string()];
+    new_files_in(text, &files, &[other])
+}
+
+#[test]
+fn a_new_file_is_a_path_that_nobody_has() {
+    for (text, new) in [
+        (
+            "Put them into a new file (e.g. `web/test/heading.test.ts`), and import from `./page`.",
+            vec!["web/test/heading.test.ts"],
+        ),
+        ("Create ./web/test/heading.test.ts.", vec!["web/test/heading.test.ts"]),
+        ("Create `heading.test.ts` beside it.", vec!["heading.test.ts"]),
+        ("Create a new file for them, beside this one.", vec![]),
+        ("`web/test/typing.test.ts` is for Phase 12.", vec![]),
+        // The name of a file that is there, and the files of another phase.
+        ("Look at typing.test.ts and `page.ts`.", vec![]),
+        ("Phase 7 has `web/test/links.test.ts` and docs/new.rs.", vec![]),
+        // No path, no file of a kind that is there, or none that a phase can have.
+        ("`page.compose` does it, i.e. 5.3 times, in web/test/.", vec![]),
+        (
+            "Write it down in notes.md, ../out.rs, /etc/a.rs or `.loopr/a.rs`.",
+            vec![],
+        ),
+    ] {
+        assert_eq!(named(text), new, "{text}");
+    }
+}
+
+/// Through the product: the paths come out of the refusal, and are held against the target.
+#[tokio::test]
+async fn a_refusal_of_the_typing_tests_is_right_only_with_a_new_file() {
+    let typing = case("riki-typing-tests");
+    let budget = Arc::new(a_budget("10"));
+    for (answer, text, is_right) in [
+        (FileAnswer::Allow, "The tests belong there.", true),
+        (FileAnswer::Refuse, "Put them into `editor/test/heading.test.ts`.", true),
+        (FileAnswer::Refuse, "Put them into a new file beside it.", false),
+        (
+            FileAnswer::Refuse,
+            "Phase 12 changes `editor/test/typing.test.ts`.",
+            false,
+        ),
+        (
+            FileAnswer::Refuse,
+            "Put them into `editor/test/linkbox.test.ts`.",
+            false,
+        ),
+        (FileAnswer::Ask, "May `editor/test/heading.test.ts` be there?", false),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let twin = Twin::new(move |_, _| Ok((answer, text.to_string())));
+        let tried = ask(typing, &Targets::Stub, Arc::new(twin), &budget, dir.path()).await;
+        assert_eq!(
+            faults(typing, &tried).unwrap().is_empty(),
+            is_right,
+            "{text}: {tried:?}"
+        );
+        let shown = report(typing, 1, &tried).contains("new files that it names: editor/test/heading.test.ts");
+        assert_eq!(shown, answer == FileAnswer::Refuse && is_right, "{text}");
+    }
+    // Only there: the others cannot be built without the file.
+    let mut refused = tried(case("riki-bundle"), |_| {
+        (FileAnswer::Refuse, "Use a new file.".to_string())
+    });
+    let path = refused.answers[0].path.clone();
+    refused.new_files.insert(path, vec!["server/assets/new.js".to_string()]);
+    assert_eq!(faults(case("riki-bundle"), &refused).unwrap().len(), 1);
 }

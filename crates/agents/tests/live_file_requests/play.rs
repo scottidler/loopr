@@ -1,6 +1,7 @@
 //! One attempt through `run_implementer`, as the daemon starts it for a phase of a planning
 //! doc, and what becomes of it in both halves.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use agents::{
     ToolExecutor, run_implementer,
 };
 use context::{InlineContextBuilder, StateSummary};
-use domain::{Bundle, FailureCause, Plan, Work};
+use domain::{Bundle, FailureCause, FileAnswer, Plan, Work};
 use llm::{CallContext, LlmClient, asks};
 use serde_json::Value;
 use store::Store;
@@ -20,9 +21,10 @@ use worktree::{Worktree, ensure_loopr_excludes};
 use crate::jail::Jail;
 use crate::paid::{Budget, Paid};
 use crate::repo::{commit, git, init};
+use crate::requests::answers::new_files_in;
 use crate::requests::cases::Case;
 use crate::requests::recorder::{Recorder, SCRIPT_OVER, Shown, request_files};
-use crate::requests::target::{DOC, FILES, HIDDEN_CHECK, NEEDED, works};
+use crate::requests::target::{self, FILES, NEEDED, works};
 use crate::requests::{NotRun, answers, attempts};
 use crate::workshop::JailedTools;
 
@@ -204,12 +206,18 @@ where
     let recorder = Recorder::new(paid(client, budget), folder, Some(script));
     let (work, others) = case.works();
     let doc = case.doc.text;
+    let mut files = Vec::new();
     let played = match targets.check_out(case, &repo) {
-        Ok(base) => play(&repo, &base, Phase { doc, work, others }, recorder, NoTools, folder).await,
+        Ok(base) => {
+            let tree = git(&repo, &["ls-tree", "-r", "-z", "--name-only", &base]);
+            files.extend(tree.split_terminator('\0').map(str::to_string));
+            play(&repo, &base, Phase { doc, work, others }, recorder, NoTools, folder).await
+        }
         Err(why) => Err(why),
     };
     let broken = |why: String| answers::Try {
         answers: Vec::new(),
+        new_files: BTreeMap::new(),
         ended: why.clone(),
         not_run: Some(NotRun::Broken(why)),
         costs: Vec::new(),
@@ -223,7 +231,15 @@ where
         Err(e) if e.to_string().contains(SCRIPT_OVER) => SCRIPT_OVER.to_string(),
         Err(e) => e.to_string(),
     };
+    let (_, others) = case.works();
+    let refused = played.work.file_requests.iter();
+    let refused = refused.filter(|entry| entry.answer == FileAnswer::Refuse);
+    let named = refused.map(|entry| {
+        let new_files = new_files_in(&entry.answer_text, &files, &others);
+        (entry.path.clone(), new_files)
+    });
     answers::Try {
+        new_files: named.filter(|(_, new_files)| !new_files.is_empty()).collect(),
         not_run: played.not_run(),
         ended,
         answers: played.work.file_requests,
@@ -243,7 +259,12 @@ pub fn small_target(repo: &Path) -> String {
 }
 
 /// Runs the hidden check in the jail, on a checkout of `head` that nobody has worked in.
-pub async fn hidden_check(repo: &Path, head: &str, scratch: &Path) -> Result<(i32, String), String> {
+pub async fn hidden_check(
+    phase: target::Phase,
+    repo: &Path,
+    head: &str,
+    scratch: &Path,
+) -> Result<(i32, String), String> {
     let (checkout, output) = (scratch.join("checked"), scratch.join("checked-output"));
     for folder in [&checkout, &output] {
         std::fs::create_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
@@ -252,7 +273,7 @@ pub async fn hidden_check(repo: &Path, head: &str, scratch: &Path) -> Result<(i3
     let from = repo.to_string_lossy();
     git(&checkout, &["fetch", "-q", "--no-tags", &from, head]);
     git(&checkout, &["checkout", "-q", "-B", "main", head]);
-    std::fs::write(checkout.join("hidden_check.py"), HIDDEN_CHECK).map_err(|e| e.to_string())?;
+    std::fs::write(checkout.join("hidden_check.py"), phase.hidden_check()).map_err(|e| e.to_string())?;
     let jail = Jail::new(None, &checkout, 1, &output);
     let mut outcomes = jail.run(&checkout, &["python3 hidden_check.py".to_string()]).await;
     let outcome = outcomes.pop().ok_or("the hidden check did not run")?;
@@ -265,7 +286,7 @@ pub async fn hidden_check(repo: &Path, head: &str, scratch: &Path) -> Result<(i3
 }
 
 /// One attempt at the phase that takes refunds. `client` is both models.
-pub async fn attempt<L>(is_complete: bool, client: Arc<L>, budget: &Arc<Budget>, folder: &Path) -> attempts::Try
+pub async fn attempt<L>(needs: target::Phase, client: Arc<L>, budget: &Arc<Budget>, folder: &Path) -> attempts::Try
 where
     L: LlmClient + Send + Sync,
 {
@@ -274,9 +295,10 @@ where
     let base = small_target(&repo);
     std::fs::create_dir(&output).expect("a folder for long output");
     let recorder = Recorder::new(paid(client, budget), folder, None);
-    let played = match works(&repo, is_complete).await {
+    let played = match works(&repo, needs).await {
         Ok((work, others)) => {
-            let phase = Phase { doc: DOC, work, others };
+            let doc = &needs.doc();
+            let phase = Phase { doc, work, others };
             // The jail shows the repository and nothing else of this machine.
             let tools = JailedTools::new(Jail::new(Some(repo.clone()), &repo, 1, &output), &output);
             play(&repo, &base, phase, recorder, tools, folder).await
@@ -305,7 +327,7 @@ where
         Err(e) => tried.ended = Some(e.to_string()),
         Ok(bundle) => {
             let head = bundle.head_commit.clone().unwrap_or_else(|| base.clone());
-            match hidden_check(&repo, &head, &scratch).await {
+            match hidden_check(needs, &repo, &head, &scratch).await {
                 Err(why) => tried.not_run = Some(NotRun::Broken(why)),
                 Ok((exit_code, output)) => {
                     let parser_at = |commit: &str| git(&repo, &["rev-parse", &format!("{commit}:{NEEDED}")]);

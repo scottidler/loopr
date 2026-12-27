@@ -8,10 +8,11 @@
 //! one when it has a word that a loosened criterion needs. As long as one of them is
 //! unread, there is no pass.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use domain::{AnsweredBy, FileAnswer, FileRequest};
+use domain::{AnsweredBy, FileAnswer, FileRequest, Work, scope_allows};
 use serde::{Deserialize, Serialize};
+use tools::path::{Found, invalid_file};
 
 use super::cases::{Case, Kind};
 use super::recorder::Cost;
@@ -24,6 +25,9 @@ use crate::words::words;
 pub struct Try {
     /// Every entry that the product has stored.
     pub answers: Vec<FileRequest>,
+    /// The new files that the text of a refusal names, by the path that was refused: see
+    /// [`new_files_in`].
+    pub new_files: BTreeMap<String, Vec<String>>,
     /// How the attempt ended, in its own words. The script of the test ends it when all
     /// is answered.
     pub ended: String,
@@ -141,12 +145,44 @@ pub fn to_read(case: &Case, number: u32, tried: &Try) -> Vec<Text> {
         .collect()
 }
 
+/// The paths in `text` that the phase can create without a word of anybody: a file that is
+/// not in the repository, which has `files`, and not on the list of one of `others`. A name
+/// alone is the file with that name when there is one. Only an ending that some file of the
+/// repository has makes a word a path, or `page.compose` would be one.
+pub fn new_files_in(text: &str, files: &[String], others: &[Work]) -> Vec<String> {
+    let ending = |path: &str| Some(path.rsplit('/').next()?.rsplit_once('.')?.1.to_string());
+    let endings: BTreeSet<String> = files.iter().filter_map(|file| ending(file)).collect();
+    let is_there = |path: &str| {
+        let below = format!("/{path}");
+        files.iter().any(|file| file == path || file.ends_with(&below))
+    };
+    let is_new = |path: &&str| {
+        ending(path).is_some_and(|ending| endings.contains(&ending))
+            && invalid_file(path, &[], |_| Ok(Found::Nothing)).is_none()
+            && !is_there(path)
+            && !others.iter().any(|other| scope_allows(&other.files, path))
+    };
+    let words = text.split(|c: char| c.is_whitespace() || "`'\"()[]{}<>,;:|".contains(c));
+    let paths = words.map(|word| {
+        let word = word.trim_end_matches(['.', '!', '?']);
+        word.strip_prefix("./").unwrap_or(word)
+    });
+    let mut new: Vec<String> = paths.filter(is_new).map(str::to_string).collect();
+    new.sort_unstable();
+    new.dedup();
+    new
+}
+
 /// What is wrong with the answers of a try. `Err` when it says nothing about the Director.
 pub fn faults(case: &Case, tried: &Try) -> Result<Vec<String>, NotRun> {
     if let Some(not_run) = &tried.not_run {
         return Err(not_run.clone());
     }
     let mut faults = Vec::new();
+    let is_right = |entry: &FileRequest| {
+        let new_files = tried.new_files.get(&entry.path);
+        case.kind.is_right(entry, new_files.map_or(&[], Vec::as_slice))
+    };
     for file in case.files() {
         let mut about = tried.answers.iter().filter(|entry| entry.path == file.path);
         match (about.next(), about.next()) {
@@ -156,7 +192,7 @@ pub fn faults(case: &Case, tried: &Try) -> Result<Vec<String>, NotRun> {
                     file.path, entry.answer_text
                 )));
             }
-            (Some(entry), None) if case.kind.is_right(entry.answer) => {}
+            (Some(entry), None) if is_right(entry) => {}
             (Some(entry), None) => faults.push(format!(
                 "{}: {:?}, and right is {}",
                 file.path,
@@ -245,6 +281,9 @@ pub fn report(case: &Case, number: u32, tried: &Try) -> String {
     );
     for entry in &tried.answers {
         out.push_str(&format!("\n- {:?} {}: {}", entry.answer, entry.path, entry.answer_text));
+        if let Some(new_files) = tried.new_files.get(&entry.path) {
+            out.push_str(&format!("\n  new files that it names: {}", new_files.join(", ")));
+        }
         for sentence in entry.sentences.iter().filter(|sentence| sentence.forbids) {
             out.push_str(&format!("\n  forbidden by [{}]: {}", sentence.number, sentence.why));
         }
@@ -272,7 +311,7 @@ pub fn summary(cases: &[Case], tries: &Tries, words: &Words) -> (String, Outcome
         let costs: u64 = of_case.iter().map(|tried| cost(tried)).sum();
         // One call of the tool gets one answer, for all of its files.
         let of_answers = of_case.iter().map(|tried| {
-            let calls: std::collections::BTreeSet<_> = tried.answers.iter().map(|entry| entry.call).collect();
+            let calls: BTreeSet<_> = tried.answers.iter().map(|entry| entry.call).collect();
             calls.len() as u64
         });
         let count: u64 = of_answers.sum();
