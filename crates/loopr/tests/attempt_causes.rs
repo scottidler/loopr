@@ -13,7 +13,8 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use agents::WorkSpawner;
+use agents::{WorkSpawner, build_director_state};
+use context::{ContextBuilder, InlineContextBuilder};
 use domain::{BundleStatus, ChangedFiles, FailedAttempt, FailureCause, Plan, Work, WorkStatus};
 use llm::{
     CallContext, FatalReason, LlmClient, LlmError, Message, StopReason, ToolCall, ToolSchema, Turn, Usage, asks,
@@ -198,6 +199,15 @@ impl Rig {
 
     fn spawner(&self) -> DaemonSpawner<Script> {
         DaemonSpawner(Arc::clone(&self.ctx))
+    }
+
+    /// The message with the state that the Director would get now.
+    async fn told_to_the_director(&self) -> String {
+        let state = build_director_state(&self.work.parent_id, &*self.ctx.store)
+            .await
+            .unwrap();
+        let context = InlineContextBuilder::new().build_for_director(&state, &[], 100_000);
+        context.unwrap().first_user_text().unwrap().to_string()
     }
 
     async fn saved(&self) -> Work {
@@ -488,6 +498,36 @@ async fn the_list_grows_by_one_with_every_attempt() {
     assert_eq!(work.failed_attempts[2].differs_from(&kept[1]).unwrap(), ["a.txt"]);
 }
 
+/// From the records that the real agents and the integrator wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_director_is_told_how_every_attempt_ended() {
+    let rig = Rig::new(|config| {
+        config.integrator.validation_commands = vec!["echo half of it is missing; exit 3".to_string()];
+    })
+    .await;
+    rig.attempt(1, proposes(), &[CHANGES]).await;
+    rig.attempt(2, proposes(), &[REJECT]).await;
+    rig.attempt(3, proposes(), &[ACCEPT]).await;
+    let told = rig.told_to_the_director().await;
+    let mut rest = told.as_str();
+    for text in [
+        "### Why these Works are Blocked",
+        "Allowed files: `a.txt`\n",
+        "\nAttempt 1: changes-requested\nChanged files:\n- `a.txt` +",
+        "nearly right",
+        "[error] a.txt: a line is missing",
+        "\nAttempt 2: rejected\n",
+        "wrong approach",
+        "\nAttempt 3: integration-failed\n",
+        "`echo half of it is missing; exit 3` ended with:\n    half of it is missing\n",
+    ] {
+        let at = rest
+            .find(text)
+            .unwrap_or_else(|| panic!("{text:?} is missing or too early: {told}"));
+        rest = &rest[at + text.len()..];
+    }
+}
+
 /// Neither an order of the operator nor a dependency says something about an
 /// attempt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -511,4 +551,10 @@ async fn a_dependency_that_gave_up_adds_no_entry() {
     assert_eq!(blocked.blocked_cause, Some(FailureCause::DependencyGaveUp));
     assert!(blocked.blocked_reason.unwrap().contains(rig.work.id.as_ref()));
     assert!(blocked.failed_attempts.is_empty());
+    let told = rig.told_to_the_director().await;
+    let shown = format!(
+        "dependency-gave-up\nHow it ended:\n    dep {} reached Abandoned",
+        rig.work.id
+    );
+    assert!(told.contains(&shown), "{told}");
 }

@@ -42,67 +42,20 @@ use std::sync::Arc;
 use std::sync::RwLock as StdRwLock;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::Notify;
 use tracing::{debug, info, instrument, warn};
 
-use context::{ContextBuilder, ContextError, DirectorState as CtxDirectorState};
-use domain::{
-    Bundle, BundleId, BundleStatus, CheckRun, NoteId, OperatorNote, Plan, PlanId, Review, Role, Work, WorkId,
-    WorkStatus, decide_accept, now_millis,
-};
+use context::{ContextBuilder, ContextError};
+use domain::{BundleId, BundleStatus, NoteId, PlanId, Role, WorkId, WorkStatus};
 use llm::{LlmClient, Message, StageRun};
 use store::StoreError;
 
 use crate::config::DirectorConfig;
 use crate::lifeguard::{Decision, ParseFailures};
-use crate::parse::{
-    DropReport, Parsed, bracket_start_positions, count_later_arrays, extract_array_substring_from,
-    strip_markdown_fences,
-};
 use crate::reply::{self, Reply, ask_again, cut_off};
 use crate::shutdown::Shutdown;
-
-/// LLM-emitted instruction. Serialized as `{"action": "<kind>", ...}`.
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(tag = "action", rename_all = "snake_case")]
-pub enum DirectorAction {
-    /// Accept a Reviewed Bundle; spawn Integrator.
-    AcceptBundle { bundle_id: String },
-    /// FSM override on a Work. Primary Phase 1 recovery path.
-    OverrideWork {
-        work_id: String,
-        target_status: String,
-        reason: String,
-    },
-    /// Explicit Work assignment. Edge case only: the dep-gate reactive path
-    /// (1.1) handles the common case. Director emits this when it observes
-    /// a Ready Work that the reactive path missed (e.g. a dep resolved
-    /// after a daemon restart before the promotion sweep ran).
-    /// `WorkSpawner::assign_work` validates dep-gate before spawning.
-    AssignWork { work_id: String },
-    /// No actions needed this iteration. NOT a FSM transition; Director
-    /// stays in Executing and resumes polling after `idle_interval_secs`.
-    Done { summary: String },
-    /// Unrecoverable state; exit immediately. NOT a FSM transition; this
-    /// exits the Director task with `DirectorError::NeedHelp` and no
-    /// restart.
-    NeedHelp { reason: String },
-}
-
-impl DirectorAction {
-    /// The wire tag, for naming dropped actions in logs.
-    fn kind(&self) -> &'static str {
-        match self {
-            DirectorAction::AcceptBundle { .. } => "accept_bundle",
-            DirectorAction::OverrideWork { .. } => "override_work",
-            DirectorAction::AssignWork { .. } => "assign_work",
-            DirectorAction::Done { .. } => "done",
-            DirectorAction::NeedHelp { .. } => "need_help",
-        }
-    }
-}
 
 /// Errors emitted by `run_director`.
 #[derive(Debug, Error)]
@@ -123,141 +76,6 @@ pub enum DirectorError {
     Id(String),
     #[error("fsm transition failed: {0}")]
     Fsm(String),
-}
-
-/// Narrow read+write store surface the Director needs. Five methods:
-/// the original two list helpers, plus `get_work` / `get_plan` /
-/// `update_plan` consumed by the retry-budget enforcement path
-/// (`max_work_attempts` -> Plan::Stalled). Kept narrow on purpose so
-/// test fakes stay small.
-#[trait_variant::make(Send)]
-pub trait DirectorStore: Send + Sync + 'static {
-    async fn list_works_for_plan(&self, plan_id: &PlanId) -> Result<Vec<Work>, StoreError>;
-    async fn list_bundles_for_plan(&self, plan_id: &PlanId) -> Result<Vec<Bundle>, StoreError>;
-    async fn get_work(&self, work_id: &WorkId) -> Result<Work, StoreError>;
-    async fn get_plan(&self, plan_id: &PlanId) -> Result<Plan, StoreError>;
-    /// Persist a Plan change under OCC. `expected_updated_at` is the
-    /// snapshot the caller took BEFORE transitioning (Plans have three
-    /// concurrent writers; a mismatch returns `StoreError::Stale`).
-    async fn update_plan(&self, plan: Plan, expected_updated_at: i64) -> Result<(), StoreError>;
-    /// Phase 9: list the unread operator notes for a Plan, oldest-first.
-    /// `run_director_inner` calls this at the top of every iteration;
-    /// non-empty returns synthesize a `PatternObservation::OperatorNoteArrived`
-    /// for the mode FSM and render into the user prompt's `## Operator Notes`
-    /// section.
-    async fn list_unread_notes_for_plan(&self, plan_id: &PlanId) -> Result<Vec<OperatorNote>, StoreError>;
-    /// Phase 9: mark a batch of notes read after a successful LLM round-trip.
-    /// Render-then-mark ordering is load-bearing: marking before render
-    /// means a daemon crash between mark and render loses the note;
-    /// marking after a successful LLM call ensures the note has been
-    /// observed before its `read_at` is stamped.
-    async fn mark_notes_read(&self, note_ids: &[NoteId]) -> Result<(), StoreError>;
-    /// Phase 11: the persisted Review rounds for a Bundle. Used by
-    /// `build_director_state` to render the accept-gate evidence per Reviewed
-    /// bundle (last verdict kind + red-check count), reading the SAME records
-    /// the accept-site code gate reads.
-    async fn list_reviews_for_bundle(&self, bundle_id: &BundleId) -> Result<Vec<Review>, StoreError>;
-    /// Phase 11: the persisted CheckRuns for a Bundle. Paired with
-    /// `list_reviews_for_bundle` so `decide_accept` can count red referenced
-    /// checks for the Director summary.
-    async fn list_check_runs_for_bundle(&self, bundle_id: &BundleId) -> Result<Vec<CheckRun>, StoreError>;
-}
-
-/// `DirectorStore` impl on `store::Store`. `list_bundles_for_plan` walks
-/// the Plan's Works and unions their `list_by_work_id` queries — per the
-/// design doc, the in-memory join is acceptable for first-gate Plan sizes
-/// (single-digit Works per Plan, low-double-digit Bundles per Work).
-impl DirectorStore for store::Store {
-    async fn list_works_for_plan(&self, plan_id: &PlanId) -> Result<Vec<Work>, StoreError> {
-        self.works().list_by_parent_id(plan_id).await
-    }
-
-    async fn list_bundles_for_plan(&self, plan_id: &PlanId) -> Result<Vec<Bundle>, StoreError> {
-        let works = self.works().list_by_parent_id(plan_id).await?;
-        let mut bundles = Vec::new();
-        for work in &works {
-            let chunk = self.bundles().list_by_work_id(&work.id).await?;
-            bundles.extend(chunk);
-        }
-        Ok(bundles)
-    }
-
-    async fn get_work(&self, work_id: &WorkId) -> Result<Work, StoreError> {
-        self.works().get(work_id).await
-    }
-
-    async fn get_plan(&self, plan_id: &PlanId) -> Result<Plan, StoreError> {
-        self.plans().get(plan_id).await
-    }
-
-    async fn update_plan(&self, plan: Plan, expected_updated_at: i64) -> Result<(), StoreError> {
-        // Phase 9: `DirectorStore::update_plan` is the Director's plan-write
-        // seam; its sole caller transitions the Plan via the FSM
-        // (`Active -> Stalled`, Director role, normal edge) before calling
-        // here, so the store chokepoint re-validates that same normal edge.
-        self.plans()
-            .update(plan, expected_updated_at, Role::Director, domain::TargetKind::Normal)
-            .await
-            .map(|_| ())
-    }
-
-    async fn list_unread_notes_for_plan(&self, plan_id: &PlanId) -> Result<Vec<OperatorNote>, StoreError> {
-        self.notes().list_unread_for_plan(plan_id).await
-    }
-
-    async fn mark_notes_read(&self, note_ids: &[NoteId]) -> Result<(), StoreError> {
-        self.notes().mark_read(note_ids, now_millis()).await
-    }
-
-    async fn list_reviews_for_bundle(&self, bundle_id: &BundleId) -> Result<Vec<Review>, StoreError> {
-        self.reviews().list_by_bundle(bundle_id).await
-    }
-
-    async fn list_check_runs_for_bundle(&self, bundle_id: &BundleId) -> Result<Vec<CheckRun>, StoreError> {
-        self.check_runs().list_by_bundle(bundle_id).await
-    }
-}
-
-/// Forwarding `DirectorStore` impl for `Arc<S>`. Mirrors the pattern used
-/// by `BundleSink` in this crate. (No `&S` forwarding impl: `DirectorStore`
-/// requires `'static` ownership for `tokio::spawn` of the per-Plan task,
-/// and a borrowed reference cannot satisfy that bound.)
-impl<S: DirectorStore + ?Sized> DirectorStore for Arc<S> {
-    async fn list_works_for_plan(&self, plan_id: &PlanId) -> Result<Vec<Work>, StoreError> {
-        (**self).list_works_for_plan(plan_id).await
-    }
-
-    async fn list_bundles_for_plan(&self, plan_id: &PlanId) -> Result<Vec<Bundle>, StoreError> {
-        (**self).list_bundles_for_plan(plan_id).await
-    }
-
-    async fn get_work(&self, work_id: &WorkId) -> Result<Work, StoreError> {
-        (**self).get_work(work_id).await
-    }
-
-    async fn get_plan(&self, plan_id: &PlanId) -> Result<Plan, StoreError> {
-        (**self).get_plan(plan_id).await
-    }
-
-    async fn update_plan(&self, plan: Plan, expected_updated_at: i64) -> Result<(), StoreError> {
-        (**self).update_plan(plan, expected_updated_at).await
-    }
-
-    async fn list_unread_notes_for_plan(&self, plan_id: &PlanId) -> Result<Vec<OperatorNote>, StoreError> {
-        (**self).list_unread_notes_for_plan(plan_id).await
-    }
-
-    async fn mark_notes_read(&self, note_ids: &[NoteId]) -> Result<(), StoreError> {
-        (**self).mark_notes_read(note_ids).await
-    }
-
-    async fn list_reviews_for_bundle(&self, bundle_id: &BundleId) -> Result<Vec<Review>, StoreError> {
-        (**self).list_reviews_for_bundle(bundle_id).await
-    }
-
-    async fn list_check_runs_for_bundle(&self, bundle_id: &BundleId) -> Result<Vec<CheckRun>, StoreError> {
-        (**self).list_check_runs_for_bundle(bundle_id).await
-    }
 }
 
 /// Snapshot of a live Director task's mode FSM and pattern tracker
@@ -346,183 +164,6 @@ where
     /// iteration after the pattern tracker block; the IPC handler for
     /// `director.status` reads it.
     pub director_statuses: DirectorStatusMap,
-}
-
-/// Parse the LLM response into its first array of `DirectorAction`.
-///
-/// Uses the helpers of `crate::parse`: strip markdown
-/// code fences, try direct deserialization (array shape, then single-
-/// object shape), then fall back to balanced-bracket scanning to
-/// locate a JSON array embedded in prose the model added around the
-/// response. Later arrays are counted, not returned.
-#[instrument(level = "debug", skip_all, fields(response_len = response.len()), err)]
-pub fn parse_director_actions(response: &str) -> Result<Parsed<DirectorAction>, DirectorError> {
-    let stripped = strip_markdown_fences(response);
-    if stripped.is_empty() {
-        return Err(DirectorError::Parse("empty response".to_string()));
-    }
-    // Capture the FIRST (array-shape) parse error instead of re-parsing a
-    // third time to recover it (bullet 16): the array shape is the
-    // canonical contract, so its error is the most informative to feed
-    // back to the LLM. The single-object fallback is a tolerance, not the
-    // primary shape.
-    let array_err = match serde_json::from_str::<Vec<DirectorAction>>(stripped) {
-        Ok(actions) => {
-            return Ok(Parsed {
-                actions,
-                dropped: DropReport::default(),
-            });
-        }
-        Err(e) => e,
-    };
-    if let Ok(action) = serde_json::from_str::<DirectorAction>(stripped) {
-        return Ok(Parsed {
-            actions: vec![action],
-            dropped: DropReport::default(),
-        });
-    }
-
-    // Scan every `[` position in order; first that yields a balanced
-    // substring parsing cleanly as `Vec<DirectorAction>` wins.
-    // `rfind(']')` would greedily capture
-    // any trailing `]` in surrounding prose.
-    let decode = |block: &str| serde_json::from_str::<Vec<DirectorAction>>(block).ok();
-    for start in bracket_start_positions(stripped) {
-        if let Some(candidate) = extract_array_substring_from(stripped, start)
-            && let Some(actions) = decode(candidate)
-        {
-            let dropped = count_later_arrays(stripped, start + candidate.len(), decode, DirectorAction::kind);
-            return Ok(Parsed { actions, dropped });
-        }
-    }
-
-    Err(DirectorError::Parse(array_err.to_string()))
-}
-
-/// PascalCase string for a `WorkStatus`. Mirrors the explicit-match style
-/// `summary/work.rs` and `summary/plan.rs` already use; Display is
-/// lowercase per strum, and Debug format is not a stable API surface.
-fn work_status_str(status: WorkStatus) -> &'static str {
-    use WorkStatus::*;
-    match status {
-        Draft => "Draft",
-        Pending => "Pending",
-        Ready => "Ready",
-        InProgress => "InProgress",
-        Blocked => "Blocked",
-        InReview => "InReview",
-        Integrated => "Integrated",
-        Done => "Done",
-        Superseded => "Superseded",
-        Abandoned => "Abandoned",
-    }
-}
-
-/// PascalCase string for a `BundleStatus`. Symmetric with `work_status_str`.
-fn bundle_status_str(status: BundleStatus) -> &'static str {
-    use BundleStatus::*;
-    match status {
-        Proposed => "Proposed",
-        Triaged => "Triaged",
-        Reviewed => "Reviewed",
-        Accepted => "Accepted",
-        Integrating => "Integrating",
-        Merged => "Merged",
-        Rejected => "Rejected",
-        IntegrationFailed => "IntegrationFailed",
-        Superseded => "Superseded",
-    }
-}
-
-/// Parse a `DirectorAction::OverrideWork.target_status` string back into a
-/// typed `WorkStatus`. Round-trips with `work_status_str`.
-fn parse_work_status(s: &str) -> Result<WorkStatus, DirectorError> {
-    use WorkStatus::*;
-    match s {
-        "Draft" => Ok(Draft),
-        "Pending" => Ok(Pending),
-        "Ready" => Ok(Ready),
-        "InProgress" => Ok(InProgress),
-        "Blocked" => Ok(Blocked),
-        "InReview" => Ok(InReview),
-        "Integrated" => Ok(Integrated),
-        "Done" => Ok(Done),
-        "Superseded" => Ok(Superseded),
-        "Abandoned" => Ok(Abandoned),
-        other => Err(DirectorError::Parse(format!("unknown WorkStatus: {other}"))),
-    }
-}
-
-/// Build the display-oriented `context::DirectorState` from store snapshots.
-/// All `WorkStatus` and `BundleStatus` values are stringified at this seam
-/// so `context` does not import `domain` FSM enums.
-#[instrument(
-    level = "debug",
-    skip_all,
-    fields(plan_id = %plan_id, work_count = tracing::field::Empty, bundle_count = tracing::field::Empty),
-    err,
-)]
-pub async fn build_director_state<S: DirectorStore>(
-    plan_id: &PlanId,
-    store: &S,
-) -> Result<CtxDirectorState, DirectorError> {
-    let works = store.list_works_for_plan(plan_id).await?;
-    let bundles = store.list_bundles_for_plan(plan_id).await?;
-    let span = tracing::Span::current();
-    span.record("work_count", works.len());
-    span.record("bundle_count", bundles.len());
-
-    let work_lines = works
-        .iter()
-        .map(|w| context::WorkLine {
-            id: w.id.to_string(),
-            title: w.title.clone(),
-            status: work_status_str(w.status).to_string(),
-            attempt_count: w.attempt_count,
-        })
-        .collect();
-    // Phase 11: enrich each `Reviewed` bundle with accept-gate evidence (last
-    // verdict kind + red-check count, or an evidence-broken flag). The Director
-    // reads the SAME `decide_accept` verdict the accept-site code gate enforces,
-    // so what it sees is exactly what the gate will do. Non-Reviewed bundles
-    // carry no evidence (empty string; nothing to render).
-    let mut bundle_lines = Vec::with_capacity(bundles.len());
-    for b in &bundles {
-        let evidence = if b.status == BundleStatus::Reviewed {
-            let reviews = store.list_reviews_for_bundle(&b.id).await?;
-            let check_runs = store.list_check_runs_for_bundle(&b.id).await?;
-            decide_accept(&reviews, &check_runs).evidence_label()
-        } else {
-            String::new()
-        };
-        bundle_lines.push(context::BundleLine {
-            id: b.id.to_string(),
-            work_id: b.work_id.to_string(),
-            status: bundle_status_str(b.status).to_string(),
-            evidence,
-        });
-    }
-
-    Ok(CtxDirectorState {
-        plan_id: plan_id.to_string(),
-        // Phase 6: `run_director_inner` overrides `mode` after this
-        // call with the current tracker mode. Empty here means the
-        // builder renders "Normal" — the default for fresh state
-        // (build_director_state used outside the run loop is a
-        // test-only path that doesn't exercise modes).
-        mode: String::new(),
-        works: work_lines,
-        bundles: bundle_lines,
-        blocked_reason: None,
-        // Phase 9: `run_director_inner` overrides `operator_notes`
-        // before calling the context builder. Empty here is the
-        // test-only path's no-notes baseline.
-        operator_notes: Vec::new(),
-        // `run_once` overrides this from `deps.config.max_work_attempts`
-        // before the context builder runs (mirrors `mode`). The 3 here is
-        // the test-only baseline matching the config default.
-        max_work_attempts: 3,
-    })
 }
 
 // Reconcile sweep (`reconcile_director`) lives in its own submodule
@@ -849,6 +490,7 @@ impl DirectorSession {
         // (bullet 16) so the LLM's retry guidance tracks config instead of
         // a hardcoded "3" in the cache-stable system prompt.
         state.max_work_attempts = deps.config.max_work_attempts;
+        state.max_failure_chars = deps.config.max_failure_chars;
 
         // 2a. Phase 9: surface any unread operator notes. Notes are
         //     rendered into the `## Operator Notes` section of the user
@@ -977,9 +619,12 @@ impl DirectorSession {
                     self.call_skip.answered(&assembled, &parsed);
                     // Append the successful turn (state user msg + assistant)
                     // to cross-iteration history before breaking.
-                    if let Some(last) = assembled.messages.last() {
-                        self.history.push(last.clone());
-                    }
+                    self.history.extend(state_to_keep(
+                        state,
+                        &assembled,
+                        &deps.context,
+                        deps.config.token_budget,
+                    )?);
                     self.history.push(Message::assistant(raw.as_str()));
                     // Bound in-memory history (bullet 16): build_for_director
                     // trims by token budget for the PROMPT, but self.history
@@ -1354,47 +999,6 @@ where
     }
 }
 
-/// Stable `&'static str` for a `DirectorAction` variant. Mirrors the
-/// fingerprint `kind` field; used by `DirectorStatusSnapshot` so the
-/// `loopr director status` verb labels actions by the same vocabulary
-/// log readers see.
-fn action_kind_str(action: &DirectorAction) -> &'static str {
-    match action {
-        DirectorAction::AcceptBundle { .. } => "accept_bundle",
-        DirectorAction::OverrideWork { .. } => "override_work",
-        DirectorAction::AssignWork { .. } => "assign_work",
-        DirectorAction::Done { .. } => "done",
-        DirectorAction::NeedHelp { .. } => "need_help",
-    }
-}
-
-/// Target Bundle/Work id for the mutating actions; `None` for
-/// `Done` / `NeedHelp` which carry no target.
-fn action_target_id(action: &DirectorAction) -> Option<String> {
-    match action {
-        DirectorAction::AcceptBundle { bundle_id } => Some(bundle_id.clone()),
-        DirectorAction::OverrideWork { work_id, .. } => Some(work_id.clone()),
-        DirectorAction::AssignWork { work_id } => Some(work_id.clone()),
-        DirectorAction::Done { .. } | DirectorAction::NeedHelp { .. } => None,
-    }
-}
-
-/// Map a parsed `DirectorAction` into the pattern tracker's
-/// `ActionFingerprint`. The tracker watches for repeated mutating
-/// actions and changing FSM state; this seam is where the LLM's
-/// emitted action becomes a tracker-observable.
-fn fingerprint_for_action(action: &DirectorAction) -> ActionFingerprint {
-    match action {
-        DirectorAction::AcceptBundle { bundle_id } => ActionFingerprint::accept_bundle(bundle_id),
-        DirectorAction::OverrideWork {
-            work_id, target_status, ..
-        } => ActionFingerprint::override_work(work_id, target_status),
-        DirectorAction::AssignWork { work_id } => ActionFingerprint::assign_work(work_id),
-        DirectorAction::Done { .. } => ActionFingerprint::done(),
-        DirectorAction::NeedHelp { .. } => ActionFingerprint::need_help(),
-    }
-}
-
 /// Stable `&'static str` trigger string for the `director.mode_change`
 /// event so log readers can grep `trigger="no_progress"` without
 /// parsing the full observation payload.
@@ -1408,19 +1012,27 @@ fn pattern_observation_trigger(obs: &PatternObservation) -> &'static str {
     }
 }
 
+mod action;
 mod active;
 pub mod mode;
 pub mod pattern;
 pub mod reconcile;
+mod records;
 mod skip;
 mod spawner;
 mod stage;
+mod state;
+pub use action::{DirectorAction, parse_director_actions};
+use action::{action_kind_str, action_target_id, fingerprint_for_action, parse_work_status};
 use active::plan_is_active;
 pub use mode::{DirectorMode, next_mode};
 pub use pattern::{ActionFingerprint, DirectorPatternTracker, PatternConfig, PatternObservation, compute_state_hash};
 pub use reconcile::reconcile_director;
+pub use records::DirectorStore;
 use skip::CallSkip;
 pub use spawner::WorkSpawner;
+pub use state::build_director_state;
+use state::{bundle_status_str, state_to_keep, work_status_str};
 
 #[cfg(test)]
 mod tests;

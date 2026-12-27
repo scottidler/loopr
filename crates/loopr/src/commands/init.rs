@@ -213,6 +213,13 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #       breaks-max: 40
 #       breaks-timeout-secs: 1800
 #
+#   `max-failure-chars`: how much the Director sees of one Blocked Work, in
+#   characters: its files, criteria and Brief, and why each attempt failed.
+#   The newest attempt is cut last. It may not be below 4000.
+#
+#     director:
+#       max-failure-chars: 16000
+#
 # budgets:
 #   `max-concurrent-implementers` (Phase 15) bounds how many Works may run
 #   their Implementer loop at once across every live Plan -- the brake on

@@ -79,6 +79,7 @@ struct Agents {
     decomposer: Arc<Mutex<Vec<Call>>>,
     implementer: Arc<Mutex<Vec<Call>>>,
     reviewer: Arc<Mutex<Vec<Call>>>,
+    director: Arc<Mutex<Vec<Call>>>,
 }
 
 impl Agents {
@@ -134,6 +135,7 @@ impl LlmClient for Agents {
         model: Option<&str>,
     ) -> Result<(String, Usage), LlmError> {
         let reply = if model == Some(DIRECTOR_MODEL) {
+            self.director.lock().unwrap().push(call(system, messages));
             match self.reviewer.lock().unwrap().len() {
                 2 => json!([{"action": "need_help", "reason": "the test has what it needs"}]),
                 _ => json!([{"action": "done", "summary": "nothing to do"}]),
@@ -176,9 +178,11 @@ fn rule_of(system: &str) -> &str {
 async fn plan_text_reaches_both_agents_word_for_word() {
     let target = TempDir::new().unwrap();
     init_git_repo(target.path());
-    // What `loopr init` of v0.7.24 left there, except for the Director and the
-    // researcher, whose prompts have neither a brief nor items.
+    // What `loopr init` of v0.7.24 left there, except for the researcher, whose
+    // prompts have neither a brief nor items.
     for name in [
+        "agents/director/system.pmt",
+        "agents/director/user.pmt",
         "agents/implementer/system.pmt",
         "agents/implementer/user.pmt",
         "agents/reviewer/system.pmt",
@@ -209,10 +213,16 @@ async fn plan_text_reaches_both_agents_word_for_word() {
     }
     daemon.shutdown().await.unwrap();
 
-    let old_prompt = [&agents.decomposer, &agents.implementer, &agents.reviewer]
-        .into_iter()
-        .flat_map(|calls| calls.lock().unwrap().clone())
-        .find(|call| call.system.contains(OLD_PROMPT) || call.user.contains(OLD_PROMPT));
+    assert!(!agents.director.lock().unwrap().is_empty());
+    let old_prompt = [
+        &agents.decomposer,
+        &agents.implementer,
+        &agents.reviewer,
+        &agents.director,
+    ]
+    .into_iter()
+    .flat_map(|calls| calls.lock().unwrap().clone())
+    .find(|call| call.system.contains(OLD_PROMPT) || call.user.contains(OLD_PROMPT));
     assert!(
         old_prompt.is_none(),
         "an old copy was read: {}",

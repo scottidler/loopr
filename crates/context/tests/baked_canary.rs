@@ -74,6 +74,18 @@ const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
             "only_rules": false,
         })
     }),
+    ("agents/director/orders.pmt", || json!({})),
+    ("agents/director/state.pmt", || {
+        json!({
+            "plan_id": "pl-test",
+            "mode": "Normal",
+            "max_work_attempts": 3,
+            "works": [],
+            "bundles": [],
+            "blocked": [],
+            "operator_notes": [],
+        })
+    }),
     ("decompose/work/rules.pmt", || json!({"tree": "(empty)"})),
     (
         "decompose/work/plan.pmt",

@@ -22,10 +22,12 @@
 (no bundles)
 {{/unless}}
 
-{{#if blocked_reason}}
-### Blocked
+{{#if blocked}}
+### Why these Works are Blocked
 
-{{blocked_reason}}
+{{#each blocked}}
+{{this}}
+{{/each}}
 {{/if}}
 
 {{#if operator_notes}}

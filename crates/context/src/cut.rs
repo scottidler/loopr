@@ -17,9 +17,17 @@ pub fn how_to_read(lines: usize) -> &'static str {
 /// between them when anything is missing. `how` says how to see that part and
 /// may be empty.
 pub fn cut(text: &str, keep: usize, how: &str) -> String {
+    let Some((head, marker, tail)) = parts(text, keep, how) else {
+        return text.to_string();
+    };
+    format!("{head}\n{marker}\n{tail}")
+}
+
+/// The start, the marker and the end of a `text` that is longer than `keep`.
+pub(crate) fn parts<'a>(text: &'a str, keep: usize, how: &str) -> Option<(&'a str, String, &'a str)> {
     let chars = text.chars().count();
     if chars <= keep {
-        return text.to_string();
+        return None;
     }
     let head = keep / 2;
     let tail = keep - head;
@@ -27,7 +35,8 @@ pub fn cut(text: &str, keep: usize, how: &str) -> String {
     let (head, tail) = (&text[..at(head)], &text[at(chars - tail)..]);
     let missing = chars - keep;
     let how = if how.is_empty() { String::new() } else { format!(". {how}") };
-    format!("{head}\n[... {missing} of {chars} characters are missing here{how} ...]\n{tail}")
+    let marker = format!("[... {missing} of {chars} characters are missing here{how} ...]");
+    Some((head, marker, tail))
 }
 
 /// Split `limit` over `sizes`. One that is smaller than an equal share keeps

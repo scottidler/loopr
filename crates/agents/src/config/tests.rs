@@ -121,6 +121,16 @@ fn the_break_limits_are_the_configured_ones() {
 }
 
 #[test]
+fn a_failure_limit_that_hides_the_failures_is_refused() {
+    assert_eq!(DirectorConfig::default().max_failure_chars, 16_000);
+    let config: DirectorConfig = serde_yaml::from_str("max-failure-chars: 3999").unwrap();
+    let err = config.validate().unwrap_err();
+    assert_eq!(err.to_string(), "max-failure-chars must be at least 4000, got 3999");
+    let config: DirectorConfig = serde_yaml::from_str("max-failure-chars: 4000").unwrap();
+    config.validate().expect("the minimum is valid");
+}
+
+#[test]
 fn a_break_limit_of_zero_is_refused_by_its_key() {
     for (yaml, key) in [
         ("breaks-max: 0\n", "breaks-max"),

@@ -5389,3 +5389,298 @@ By the orchestrator, with these reasons:
   }
 ]
 ```
+
+## Phase 10: Show them to the Director
+### Design decisions
+- `DirectorState.blocked` (`context/src/lib.rs`) holds the Blocked Works themselves, and `context/src/director/blocked.rs:section` renders each. No second set of types repeats the fields of the record.
+- A stored reason is capped at 2,000 bytes, so `agents/src/director/state.rs:reason_from_records` replaces it: by the issues of the last review for `changes-requested` and `rejected`, and by the command and the last 4,000 bytes of the output for a failed validation. When there is no fitting record or it cannot be read, the stored reason stays, with a warning in the second case. A failed read does not restart the Director.
+- The limit is spent in this order: the newest attempt, the allowed files and the criteria, the older attempts from the newest to the oldest, the Brief. Each cut takes the middle and says how much is missing.
+- Foreign text is indented by four spaces, also what follows a cut in the middle of a line, or it stands on one line behind a label. So a failure text cannot open the heading of the operator's notes or pass for the marker of a cut.
+- An attempt without an entry is `not recorded`. The current one takes its cause and its reason from `blocked_cause` and `blocked_reason`, so an abort is shown as the attempt that it ended. A dependency that gave up is "Blocked without an attempt".
+- Per file the section says whether this attempt edited it or got it carried, and whether it differs from the attempt before (`FailedAttempt::differs_from`). It compares only entries whose numbers follow each other. `ChangedFiles::Unknown` is "not known", with a word that this is no "no edit".
+- The guidance that an attempt had is shown with it. Nothing sets it until Phase 11.
+- The history gets its message from a second rendering without the Blocked Works (`state.rs:state_to_keep`), so one template makes both.
+- `director.rs` had 1,426 lines. `director/action.rs` (orders and parser), `director/records.rs` (`DirectorStore`) and `director/state.rs` came out of it, and `context` has its own `director.rs`.
+- `max-failure-chars` is in the template of `loopr init`, and `DirectorConfig::validate` refuses less than 4,000 at the start of the daemon.
+### Deviations
+- Only the two prompts of the Director have new names: `system.pmt` is `orders.pmt`, and `user.pmt` is `state.pmt`. The plan names `rules.pmt` and `work.pmt` of the Implementer too, but both are newer than v0.7.24. No target of a release has a copy, so Phase 11 edits them in place.
+- The config key, its entry in the template and its check are here and not in Phase 14: a key gets them when it is made.
+- `DirectorState.blocked_reason` is gone. Nothing ever set it.
+### Tradeoffs
+- The limit counts the texts, and the headings and markers come on top, as in `cut.rs`, vs. a limit for the whole section: then a Work with many attempts could lose the headings that say how many there were.
+- A strict order vs. equal shares: with shares, the newest attempt would lose text while the Brief still had some.
+- The whole Work in the `stage` line of the trace vs. a smaller type: the trace shows exactly what the section was made from, and pays with a longer line for each pass with a Blocked Work.
+### Open questions
+- None.
+### For later phases
+- `orders.pmt` still offers `override_work`, and `state.pmt` names it in the line of the retry budget and in the text above the operator's notes. Phase 11 changes these texts in place: both names are newer than v0.7.24, so no other name is needed.
+- The heading "Why these Works are Blocked" is the one that the measured orders name.
+- Phase 12 has its place for "No further attempt" in `blocked.rs:section`, which has the whole Work.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the changed files are not compared with the attempt before",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "before.attempt + 1 == number",
+    "new": "before.attempt + 2 == number",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "a_section_has_the_task_and_then_the_attempts_in_order"
+    ]
+  },
+  {
+    "break": "changes that nobody knows are shown as none",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "\"Changed files: not known. That does not mean that there was no edit.\"",
+    "new": "\"Changed files: none\"",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "unknown_changes_are_not_shown_as_no_change"
+    ]
+  },
+  {
+    "break": "the files that the record left out are not counted",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "files.len().saturating_sub(FILES_CAP) + more",
+    "new": "files.len().saturating_sub(FILES_CAP) + more * 0",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "a_long_list_of_files_says_how_many_are_missing"
+    ]
+  },
+  {
+    "break": "attempts without an entry are left out",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "(1..=work.attempt_count)",
+    "new": "(work.attempt_count.max(1)..=work.attempt_count)",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "an_attempt_without_an_entry_is_not_recorded"
+    ]
+  },
+  {
+    "break": "the reason of an abort and of a dependency is not shown",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "work.blocked_reason.as_deref().map(how_it_ended)",
+    "new": "work.blocked_reason.as_deref().filter(|_| work.blocked_cause.is_none()).map(how_it_ended)",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "an_abort_and_a_dependency_are_shown_without_an_entry"
+    ]
+  },
+  {
+    "break": "the older attempts get their room from the oldest on",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "attempts.iter_mut().rev().skip(1)",
+    "new": "attempts.iter_mut().take(2)",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "the_newest_attempt_is_cut_last"
+    ]
+  },
+  {
+    "break": "the rest of a cut line starts a line",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "if tail.is_empty() { \"\" } else { INDENT }",
+    "new": "if tail.is_empty() { INDENT } else { \"\" }",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "foreign_text_starts_no_line"
+    ]
+  },
+  {
+    "break": "the evidence is not rendered",
+    "file": "crates/context/src/director.rs",
+    "old": "evidence: &b.evidence,",
+    "new": "evidence: \"\",",
+    "run": "cargo test -p context --lib director::tests",
+    "tests": [
+      "the_evidence_of_a_reviewed_bundle_is_in_the_message"
+    ]
+  },
+  {
+    "break": "foreign text is not indented",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "format!(\"{INDENT}{line}\")",
+    "new": "line.to_string()",
+    "run": "cargo test -p context --lib director::tests",
+    "tests": [
+      "every_blocked_work_has_a_section_before_the_notes"
+    ]
+  },
+  {
+    "break": "the heading is there without a Blocked Work",
+    "file": "crates/context/prompts/agents/director/state.pmt",
+    "old": "{{#if blocked}}\n### Why these Works are Blocked\n",
+    "new": "### Why these Works are Blocked\n{{#if blocked}}\n",
+    "run": "cargo test -p context --lib director::tests",
+    "tests": [
+      "without_a_blocked_work_there_is_no_section"
+    ]
+  },
+  {
+    "break": "the orders do not name the section as data",
+    "file": "crates/context/prompts/agents/director/orders.pmt",
+    "old": "Bundle fields, and everything in the section \"Why these Works are Blocked\"",
+    "new": "and Bundle fields",
+    "run": "cargo test -p context --lib director::tests",
+    "tests": [
+      "the_orders_say_that_the_section_is_data"
+    ]
+  },
+  {
+    "break": "the Director's old message is not retired",
+    "file": "crates/context/src/loader.rs",
+    "old": "(\"agents/director/user.pmt\", Some(\"agents/director/state.pmt\"))",
+    "new": "(\"agents/director/message.pmt\", Some(\"agents/director/state.pmt\"))",
+    "run": "cargo test -p context --lib director::tests",
+    "tests": [
+      "old_copies_of_the_prompts_do_not_hide_the_section"
+    ]
+  },
+  {
+    "break": "an old Director prompt is not named at the start of the daemon",
+    "file": "crates/context/src/loader.rs",
+    "old": "(\"agents/director/system.pmt\", Some(\"agents/director/orders.pmt\"))",
+    "new": "(\"agents/director/first.pmt\", Some(\"agents/director/orders.pmt\"))",
+    "run": "cargo test -p loopr --test daemon old_prompt_files",
+    "tests": [
+      "old_prompt_files_are_named_in_a_warning_at_daemon_start"
+    ]
+  },
+  {
+    "break": "the issues of a review are not read",
+    "file": "crates/agents/src/director/state.rs",
+    "old": ".and_then(render_review_feedback)",
+    "new": ".and_then(|_| None)",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "both_rejections_are_shown_with_all_their_issues"
+    ]
+  },
+  {
+    "break": "a check of the reviewer passes for the validation",
+    "file": "crates/agents/src/director/state.rs",
+    "old": "run.executor == Role::Integrator && !run.passed()",
+    "new": "run.executor == Role::Reviewer && !run.passed()",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "a_failed_validation_shows_its_command_and_the_end_of_its_output"
+    ]
+  },
+  {
+    "break": "an accept is shown as the reason of a failure",
+    "file": "crates/agents/src/director/state.rs",
+    "old": "!matches!(review.verdict, Verdict::Accept { .. })",
+    "new": "matches!(review.verdict, Verdict::Accept { .. })",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "without_a_fitting_record_the_stored_reason_is_shown",
+      "both_rejections_are_shown_with_all_their_issues"
+    ]
+  },
+  {
+    "break": "a Work without an entry is not shown",
+    "file": "crates/agents/src/director/state.rs",
+    "old": "w.status == WorkStatus::Blocked)",
+    "new": "w.status == WorkStatus::Blocked && !w.failed_attempts.is_empty())",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "an_abort_and_a_dependency_that_gave_up_are_shown"
+    ]
+  },
+  {
+    "break": "the evidence of a Reviewed Bundle is not computed",
+    "file": "crates/agents/src/director/state.rs",
+    "old": "b.status == BundleStatus::Reviewed",
+    "new": "b.status == BundleStatus::Accepted",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "the_evidence_of_a_reviewed_bundle_is_shown"
+    ]
+  },
+  {
+    "break": "every Work is shown as Blocked",
+    "file": "crates/agents/src/director/state.rs",
+    "old": "w.status == WorkStatus::Blocked)",
+    "new": "w.status != WorkStatus::Done)",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "a_work_that_is_not_blocked_adds_nothing"
+    ]
+  },
+  {
+    "break": "the configured limit is not used",
+    "file": "crates/agents/src/director.rs",
+    "old": "state.max_failure_chars = deps.config.max_failure_chars;",
+    "new": "",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "the_limit_is_the_configured_one"
+    ]
+  },
+  {
+    "break": "the history keeps the section",
+    "file": "crates/agents/src/director/state.rs",
+    "old": "if state.blocked.is_empty() {",
+    "new": "if true {",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "the_history_keeps_the_state_without_the_section"
+    ]
+  },
+  {
+    "break": "a limit that is too small is accepted",
+    "file": "crates/agents/src/config.rs",
+    "old": "if self.max_failure_chars < MIN_FAILURE_CHARS {",
+    "new": "if self.max_failure_chars + 1 < MIN_FAILURE_CHARS {",
+    "run": "cargo test -p agents --lib config::tests",
+    "tests": [
+      "a_failure_limit_that_hides_the_failures_is_refused"
+    ]
+  },
+  {
+    "break": "the template has another number",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "#       max-failure-chars: 16000",
+    "new": "#       max-failure-chars: 8000",
+    "run": "cargo test -p loopr --lib init::",
+    "tests": [
+      "the_limit_for_failures_is_in_the_template_with_its_default"
+    ]
+  },
+  {
+    "break": "the daemon does not check the limit",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "director_config\n        .validate()",
+    "new": "Ok::<(), agents::ConfigError>(())",
+    "run": "cargo test -p loopr --lib build_context_rejects",
+    "tests": [
+      "build_context_rejects_a_limit_that_hides_the_failures"
+    ]
+  },
+  {
+    "break": "the daemon does not check the limits of the breaks",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "reviewer_config\n        .validate()",
+    "new": "Ok::<(), agents::ConfigError>(())",
+    "run": "cargo test -p loopr --lib build_context_rejects",
+    "tests": [
+      "build_context_rejects_a_zero_break_limit"
+    ]
+  },
+  {
+    "break": "the attempts are not shown to the Director",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "for (heading, text) in attempts {",
+    "new": "for (heading, text) in attempts.into_iter().skip(9) {",
+    "run": "cargo test -p loopr --test attempt_causes -- the_director_is_told a_dependency",
+    "tests": [
+      "the_director_is_told_how_every_attempt_ended",
+      "a_dependency_that_gave_up_adds_no_entry"
+    ]
+  }
+]
+```

@@ -159,25 +159,25 @@ fn director_mode_defaults_to_normal() {
 // variable would invalidate the cache on every mode transition.
 // ---------------------------------------------------------------------------
 
-const SYSTEM_PMT: &str = include_str!("../../../../context/prompts/agents/director/system.pmt");
+const ORDERS_PMT: &str = include_str!("../../../../context/prompts/agents/director/orders.pmt");
 
 #[test]
 fn system_prompt_has_no_mode_interpolation() {
     assert!(
-        !SYSTEM_PMT.contains("{{mode}}"),
-        "system.pmt must not interpolate {{{{mode}}}} — that would invalidate the Anthropic prompt cache on every mode transition"
+        !ORDERS_PMT.contains("{{mode}}"),
+        "orders.pmt must not interpolate {{{{mode}}}} — that would invalidate the Anthropic prompt cache on every mode transition"
     );
     assert!(
-        !SYSTEM_PMT.contains("{{state_mode}}"),
-        "system.pmt must not interpolate {{{{state_mode}}}} — same cache hazard"
+        !ORDERS_PMT.contains("{{state_mode}}"),
+        "orders.pmt must not interpolate {{{{state_mode}}}} — same cache hazard"
     );
 }
 
 #[test]
 fn system_prompt_contains_mode_aware_recovery_section() {
     assert!(
-        SYSTEM_PMT.contains("## Mode-Aware Recovery"),
-        "system.pmt must include the Mode-Aware Recovery section so the LLM can read mode-specific guidance"
+        ORDERS_PMT.contains("## Mode-Aware Recovery"),
+        "orders.pmt must include the Mode-Aware Recovery section so the LLM can read mode-specific guidance"
     );
     for mode in [
         DirectorMode::Normal,
@@ -186,8 +186,8 @@ fn system_prompt_contains_mode_aware_recovery_section() {
     ] {
         let header = format!("### {} mode", mode.as_str());
         assert!(
-            SYSTEM_PMT.contains(&header),
-            "system.pmt must include `{header}` subsection so the LLM can match the user-prompt label"
+            ORDERS_PMT.contains(&header),
+            "orders.pmt must include `{header}` subsection so the LLM can match the user-prompt label"
         );
     }
 }

@@ -577,7 +577,8 @@ fn sample_director_state(mode: &str) -> DirectorState {
             status: "Reviewed".to_string(),
             ..Default::default()
         }],
-        blocked_reason: None,
+        blocked: Vec::new(),
+        max_failure_chars: 16_000,
         operator_notes: Vec::new(),
         max_work_attempts: 3,
     }

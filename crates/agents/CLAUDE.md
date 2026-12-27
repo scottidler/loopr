@@ -223,6 +223,14 @@ Per-area contract tests in `tests/agents_visibility.rs`, `tests/reviewer_ac_visi
 - The Director reads the Plan's status before each pass (`director/active.rs`), and again when a reply came. On a Plan that is not active it carries out nothing and `run_director` returns `Ok`. The notes of the operator stay unread then. A status that cannot be read is an error, never "active".
 - `Shutdown` (`shutdown.rs`) is the flag and the wake-up of the daemon in one. `notify_waiters` wakes only who waits at that moment, so `requested()` is read before each model call, and `wait()` reads the flag before it sleeps. The Director calls the model through `reply::call_until`, so a failed call is not tried again either. The Implementer and the Reviewer use `reply::call` and finish within their drain. Never wait on the bare `Notify`. A test ends a run with `Shutdown::request`, as the daemon does.
 
+## What the Director sees
+
+- `director/state.rs` builds the state from the store, `context` renders it. A Reviewed Bundle has the evidence of its review.
+- `DirectorState.blocked` has the Blocked Works and no others. The reason of a failed attempt in the store is capped, so `reason_from_records` replaces it by the issues of the review or by the failed validation command and the end of its output. When there is no such record or it cannot be read, the stored reason stays.
+- The history of later passes keeps each state without that section (`state_to_keep`). Otherwise every pass would pay for each Brief again.
+- `compute_state_hash` does not know the failures: a loop of them would look like progress.
+- The limit is `director.max-failure-chars`. `DirectorConfig::validate` refuses less than 4,000, and the daemon calls it at its start.
+
 ## Passes of the Director without a call
 
 `director/skip.rs` decides it, in `iterate`, after the state is rendered. The module's `decide` holds the conditions. What to keep when changing it:

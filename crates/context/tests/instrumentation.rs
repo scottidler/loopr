@@ -153,7 +153,8 @@ fn context_smoke_spans_director_and_researcher() {
         mode: String::new(),
         works: vec![],
         bundles: vec![],
-        blocked_reason: None,
+        blocked: Vec::new(),
+        max_failure_chars: 16_000,
         operator_notes: Vec::new(),
         max_work_attempts: 3,
     };

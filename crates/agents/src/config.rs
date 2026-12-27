@@ -17,6 +17,9 @@ use crate::reviewer::breaks::Limits;
 /// Below this a result shows too little of an ordinary source file to work with.
 const MIN_RESULT_CHARS: usize = 4_000;
 
+/// Below this a failed attempt loses the reason that it is shown for.
+const MIN_FAILURE_CHARS: usize = 4_000;
+
 /// Typed rejection for an invalid agent config value. Returned by the
 /// `validate` methods so the caller (the daemon's config-load path) can fail
 /// closed with a named cause instead of silently accepting a value that would
@@ -31,6 +34,9 @@ pub enum ConfigError {
     /// A limit for tool results that hides from the agent what it just read.
     #[error("{key} must be at least {MIN_RESULT_CHARS}, got {got}")]
     ResultCharsTooSmall { key: &'static str, got: usize },
+    /// A limit that hides from the Director why a Work is Blocked.
+    #[error("max-failure-chars must be at least {MIN_FAILURE_CHARS}, got {0}")]
+    FailureCharsTooSmall(usize),
     /// A limit that would ask the reviewer for breaks and then run none.
     #[error("{key} must be at least 1; to run no break, leave check-commands empty")]
     ZeroBreakLimit { key: &'static str },
@@ -261,6 +267,10 @@ pub struct DirectorConfig {
     /// `NeedHelp` instead of dispatching another retry. Default 3 to
     /// match the system prompt's "3 attempts" framing.
     pub max_work_attempts: u32,
+    /// Characters that the Director sees of one Blocked Work: its files,
+    /// criteria and Brief, and its failed attempts. The newest attempt is cut
+    /// last. At least `MIN_FAILURE_CHARS`.
+    pub max_failure_chars: usize,
     /// Grace window (seconds) gating reconcile-sweep stuck-state recovery
     /// against a record's `updated_at`. Bundles / Works whose current
     /// status is fresher than this window skip recovery; the window
@@ -299,6 +309,15 @@ pub struct DirectorConfig {
     pub max_wall_clock_secs: u64,
 }
 
+impl DirectorConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.max_failure_chars < MIN_FAILURE_CHARS {
+            return Err(ConfigError::FailureCharsTooSmall(self.max_failure_chars));
+        }
+        Ok(())
+    }
+}
+
 impl Default for DirectorConfig {
     fn default() -> Self {
         Self {
@@ -310,6 +329,7 @@ impl Default for DirectorConfig {
             model: "claude-opus-4-7".to_string(),
             token_budget: 100_000,
             max_work_attempts: 3,
+            max_failure_chars: 16_000,
             reconcile_grace_secs: 30,
             patterns: PatternConfig::default(),
             needs_operator_grace_iters: 5,

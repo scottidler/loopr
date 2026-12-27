@@ -424,6 +424,7 @@ struct FakeStore {
     notes: Mutex<Vec<OperatorNote>>,
     reviews: Mutex<Vec<Review>>,
     check_runs: Mutex<Vec<CheckRun>>,
+    reviews_unreadable: Mutex<bool>,
 }
 
 impl FakeStore {
@@ -516,6 +517,12 @@ impl DirectorStore for FakeStore {
     }
 
     async fn list_reviews_for_bundle(&self, bundle_id: &BundleId) -> Result<Vec<Review>, StoreError> {
+        if *self.reviews_unreadable.lock().unwrap() {
+            return Err(StoreError::RecordNotFound {
+                collection: "reviews",
+                id: bundle_id.to_string(),
+            });
+        }
         Ok(self
             .reviews
             .lock()
@@ -635,7 +642,7 @@ impl ContextBuilder for StubContextBuilder {
     ) -> Result<AssembledContext, ContextError> {
         // Phase 6: surface the mode label so tests can assert the
         // pattern tracker / mode FSM transitioned without poking
-        // run_director_inner internals. The production user.pmt
+        // run_director_inner internals. The production state.pmt
         // renders `**Director mode:** {{mode}}`; this stub matches
         // the label literal so a contains() check works on either.
         let mut user = format!(
@@ -645,7 +652,7 @@ impl ContextBuilder for StubContextBuilder {
             state.works.len(),
             state.bundles.len()
         );
-        // Phase 9: mirror the production user.pmt's `### Operator
+        // Phase 9: mirror the production state.pmt's `### Operator
         // Notes` section so tests asserting on the rendered notes work
         // against the same shape they would see in production.
         if !state.operator_notes.is_empty() {
@@ -1304,6 +1311,7 @@ mod operator;
 // same reason (keeps this file under the bloat-task cap).
 mod active;
 mod cutoff;
+mod failures;
 mod restart;
 mod skip;
 

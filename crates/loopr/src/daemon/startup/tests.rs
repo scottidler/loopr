@@ -467,8 +467,8 @@ async fn sweep_bundles_redrives_stranded_and_counts_terminal_on_cold_boot() {
     ctx.integrator_tasks.lock().await.shutdown().await;
 }
 
-#[tokio::test]
-async fn build_context_rejects_a_zero_break_limit() {
+/// The error of a daemon that starts with this config.
+async fn refusal(customize: impl FnOnce(&mut crate::config::Config)) -> String {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
@@ -476,7 +476,7 @@ async fn build_context_rejects_a_zero_break_limit() {
     let mut config = crate::config::Config::default();
     config.tools.sandbox = SandboxMode::Off;
     config.integrator.require_validation = false;
-    config.agents.reviewer.breaks_max = 0;
+    customize(&mut config);
     let trace = crate::daemon::context::calls::trace_for_test(&repo);
     let result = crate::daemon::build_context(
         repo,
@@ -491,6 +491,17 @@ async fn build_context_rejects_a_zero_break_limit() {
         trace,
     )
     .await;
-    let err = result.err().expect("a limit of 0 fails daemon startup").to_string();
+    result.err().expect("the config fails daemon startup").to_string()
+}
+
+#[tokio::test]
+async fn build_context_rejects_a_zero_break_limit() {
+    let err = refusal(|config| config.agents.reviewer.breaks_max = 0).await;
     assert!(err.contains("agents.reviewer config: breaks-max"), "{err}");
+}
+
+#[tokio::test]
+async fn build_context_rejects_a_limit_that_hides_the_failures() {
+    let err = refusal(|config| config.agents.director.max_failure_chars = 0).await;
+    assert!(err.contains("agents.director config: max-failure-chars"), "{err}");
 }

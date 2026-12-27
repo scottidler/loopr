@@ -647,6 +647,8 @@ fn old_prompt_files_are_named_in_a_warning_at_daemon_start() {
         ("agents/implementer/rules.pmt", None),
         ("agents/reviewer/system.pmt", Some("agents/reviewer/rules.pmt")),
         ("agents/reviewer/user.pmt", Some("agents/reviewer/bundle.pmt")),
+        ("agents/director/system.pmt", Some("agents/director/orders.pmt")),
+        ("agents/director/user.pmt", Some("agents/director/state.pmt")),
         ("decompose/work/system.pmt", Some("decompose/work/rules.pmt")),
         ("decompose/work/user.pmt", Some("decompose/work/plan.pmt")),
     ] {

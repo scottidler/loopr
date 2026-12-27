@@ -240,6 +240,13 @@ fn implementer_numbers_are_in_the_template_with_their_defaults() {
 }
 
 #[test]
+fn the_limit_for_failures_is_in_the_template_with_its_default() {
+    let default = agents::AgentsConfig::default().director.max_failure_chars;
+    let line = format!("#     director:\n#       max-failure-chars: {default}\n");
+    assert!(super::CONFIG_TEMPLATE.contains(&line), "missing: {line}");
+}
+
+#[test]
 fn reviewer_break_limits_are_in_the_template_with_their_defaults() {
     let defaults = agents::AgentsConfig::default().reviewer;
     for line in [

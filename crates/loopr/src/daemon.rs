@@ -813,6 +813,9 @@ where
         .validate()
         .map_err(|e| LooprError::DaemonStartup(format!("agents.reviewer config: {e}")))?;
     let director_config = config.agents.director.clone();
+    director_config
+        .validate()
+        .map_err(|e| LooprError::DaemonStartup(format!("agents.director config: {e}")))?;
     let decomposer_config = config.decomposer.clone();
     let server_timeouts = crate::transport::ServerTimeouts::from(&config.transport);
     let integrator_config = config.integrator.into_integrator_config();

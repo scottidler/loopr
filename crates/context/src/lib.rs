@@ -11,6 +11,7 @@
 
 mod breaks;
 pub mod cut;
+mod director;
 mod history;
 mod implementer;
 mod loader;
@@ -166,7 +167,7 @@ pub enum ContextError {
     Prompt(#[from] PromptError),
 }
 
-/// State snapshot passed to `build_for_director`. All fields are
+/// State snapshot passed to `build_for_director`. The statuses are
 /// plain strings so `context` does not need to import domain FSM
 /// types. The caller (`agents::run_director`) converts domain records
 /// to this display-oriented shape before calling in.
@@ -175,7 +176,11 @@ pub struct DirectorState {
     pub plan_id: String,
     pub works: Vec<WorkLine>,
     pub bundles: Vec<BundleLine>,
-    pub blocked_reason: Option<String>,
+    /// The Blocked Works, for the section that says why. The reason of a failed
+    /// attempt can be longer here than in the store.
+    pub blocked: Vec<Work>,
+    /// Characters of that section per Work.
+    pub max_failure_chars: usize,
     /// Escalation mode label (`Normal` / `Conservative` / `NeedsOperator`).
     /// Rendered as `**Director mode:**` near the top of the user prompt;
     /// the LLM matches this against the system-prompt's
