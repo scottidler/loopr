@@ -82,6 +82,13 @@ pub enum StoreError {
         to: String,
         role: Role,
     },
+
+    /// `WorksStore::update` refuses to move a Work to `Blocked` without a
+    /// `blocked_cause`. What comes next is decided by it, and nobody could add it
+    /// later. A row that was saved `Blocked` without one still loads, and can be
+    /// written again.
+    #[error("work {id} cannot become Blocked without a cause")]
+    BlockedWithoutCause { id: String },
 }
 
 // `taskstore_async::Error` is a re-export of `taskstore::Error` (the

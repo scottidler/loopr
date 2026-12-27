@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use tempfile::TempDir;
 
-use domain::{AcceptanceCriteria, Plan, Role, TargetKind, Work, WorkId, WorkStatus};
+use domain::{AcceptanceCriteria, FailureCause, Plan, Role, TargetKind, Work, WorkId, WorkStatus};
 use store::{Store, StoreError, WorksStore};
 
 fn assert_send_sync<T: Send + Sync>() {}
@@ -180,6 +180,7 @@ async fn update_round_trips_status_change() {
     // still validates the resulting `Pending -> Blocked` edge as a legal
     // Reactor transition.
     work.status = WorkStatus::Blocked;
+    work.blocked_cause = Some(FailureCause::OperatorAbort);
     store
         .works()
         .update(work, expected_updated_at, Role::Reactor, TargetKind::Normal)
@@ -188,6 +189,42 @@ async fn update_round_trips_status_change() {
 
     let got = store.works().get(&id).await.expect("get after update");
     assert_eq!(got.status, WorkStatus::Blocked);
+}
+
+/// A row from before the causes loads, and a write that keeps its status is no new
+/// block.
+#[tokio::test]
+async fn a_work_is_not_blocked_without_a_cause() {
+    let (_dir, store, plan) = fresh_store_with_plan().await;
+    let mut work = sample_work(&plan, "no cause");
+    store.works().create(work.clone()).await.expect("create");
+    let version = work.updated_at;
+    work.status = WorkStatus::Blocked;
+    work.blocked_reason = Some("a text is no cause".to_string());
+    for kind in [TargetKind::Normal, TargetKind::Override] {
+        let refused = store.works().update(work.clone(), version, Role::Reactor, kind).await;
+        let refused = refused.expect_err("no cause");
+        assert!(
+            matches!(&refused, StoreError::BlockedWithoutCause { id } if *id == work.id.to_string()),
+            "{refused:?}"
+        );
+    }
+    let saved = store.works().get(&work.id).await.expect("get");
+    assert_eq!((saved.status, saved.updated_at), (WorkStatus::Pending, version));
+
+    let mut old = sample_work(&plan, "blocked before the causes");
+    old.status = WorkStatus::Blocked;
+    store.works().create(old.clone()).await.expect("create");
+    let mut loaded = store.works().get(&old.id).await.expect("get");
+    assert_eq!(
+        (loaded.status, loaded.blocked_cause.clone()),
+        (WorkStatus::Blocked, None)
+    );
+    loaded.blocked_reason = Some("stamped".to_string());
+    let version = loaded.updated_at;
+    let works = store.works();
+    let kept = works.update(loaded, version, Role::Reactor, TargetKind::Override);
+    kept.await.expect("a field-only update");
 }
 
 /// Phase 9 (verified-swarm) success criterion: the store is the FSM
@@ -259,6 +296,7 @@ async fn update_floors_updated_at_strictly_above_prior() {
     store.works().create(work.clone()).await.expect("create");
 
     work.status = WorkStatus::Blocked;
+    work.blocked_cause = Some(FailureCause::OperatorAbort);
     store
         .works()
         .update(work, future, Role::Reactor, TargetKind::Normal)

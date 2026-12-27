@@ -211,6 +211,7 @@ async fn blocked_work_emits_daemon_event_but_non_terminal_does_not() {
     // A Blocked transition emits `work.blocked` carrying the ids.
     work.status = WorkStatus::Blocked;
     work.blocked_reason = Some("dep failed".to_string());
+    work.blocked_cause = Some(domain::FailureCause::DependencyGaveUp);
     WorkUpdateSink::update(
         &fanout,
         work.clone(),

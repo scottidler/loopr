@@ -288,6 +288,11 @@ impl<'a> WorksStore<'a> {
                     role,
                 });
             }
+            if work.status == WorkStatus::Blocked && work.blocked_cause.is_none() {
+                return Err(StoreError::BlockedWithoutCause {
+                    id: work.id.to_string(),
+                });
+            }
         }
         // Monotonic `updated_at` floor. `Work::transition` stamps
         // `now_millis()`, but two writes in the same millisecond (this

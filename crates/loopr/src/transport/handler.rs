@@ -1376,6 +1376,7 @@ fn map_store_error(err: StoreError) -> RpcError {
         } => RpcError::InvalidRequest(format!(
             "illegal FSM transition on {record_kind}: {from} -> {to} (role: {role})"
         )),
+        refused @ StoreError::BlockedWithoutCause { .. } => RpcError::InvalidRequest(refused.to_string()),
     }
 }
 

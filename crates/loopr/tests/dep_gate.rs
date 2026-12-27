@@ -159,6 +159,7 @@ async fn blocked_reason_persists_through_store_round_trip() {
 
     let expected_updated_at = work.updated_at;
     work.blocked_reason = Some("dep x reached Abandoned".to_string());
+    work.blocked_cause = Some(domain::FailureCause::DependencyGaveUp);
     work.status = WorkStatus::Blocked;
     // Manually bump updated_at to simulate FSM transition
     work.updated_at += 1;
