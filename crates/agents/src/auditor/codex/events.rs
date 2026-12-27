@@ -4,6 +4,8 @@
 use domain::TokenCount;
 use serde_json::Value;
 
+use super::login::Login;
+
 /// How much of a line is kept for a reason or for the log.
 const SHOWN_CHARS: usize = 500;
 
@@ -30,13 +32,14 @@ pub(super) enum Event {
     Noise(String),
 }
 
-pub(super) fn read(line: &str) -> Event {
+/// Nothing in the event has a part of `login`.
+pub(super) fn read(line: &str, login: &Login) -> Event {
     if line.trim().is_empty() {
         return Event::Other;
     }
-    let event: Value = match serde_json::from_str(line) {
-        Ok(event @ Value::Object(_)) => event,
-        _ => return Event::Noise(short(line)),
+    let event = match login.decode(line) {
+        Some(event @ Value::Object(_)) => event,
+        _ => return Event::Noise(short(&login.hide(line))),
     };
     let text = |value: &Value| value.as_str().map(str::to_string);
     let read = match event["type"].as_str() {

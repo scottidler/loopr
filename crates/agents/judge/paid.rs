@@ -10,10 +10,10 @@ use tokio::sync::Notify;
 
 use crate::price::price;
 
-use self::ledger::Ledger;
+use self::ledger::{Kept, Ledger};
 
 #[path = "ledger.rs"]
-mod ledger;
+pub mod ledger;
 
 /// What one paid test may use.
 pub struct Limits {
@@ -32,6 +32,8 @@ const BYTES_PER_TOKEN: usize = 2;
 /// In millionths of a dollar.
 pub struct Budget {
     cap: u64,
+    /// The caller has named the cap.
+    is_named: bool,
     limits: Limits,
     state: Mutex<State>,
     /// `None` when the cap is for this process alone.
@@ -50,6 +52,10 @@ struct State {
     refused: bool,
 }
 
+fn micros(dollars: f64) -> u64 {
+    (dollars * 1e6) as u64
+}
+
 impl Budget {
     /// `dollars` as the caller wrote it, or the default.
     pub fn new(dollars: Option<&str>, limits: Limits) -> Result<Self, String> {
@@ -64,7 +70,8 @@ impl Budget {
             ));
         }
         Ok(Self {
-            cap: (cap * 1e6) as u64,
+            cap: micros(cap),
+            is_named: dollars.is_some(),
             limits,
             state: Mutex::default(),
             ledger: None,
@@ -72,11 +79,18 @@ impl Budget {
         })
     }
 
-    /// The cap is for every run with the same `file`. What a killed run had on the way
-    /// counts at its highest price, because nobody knows what became of it.
+    /// The cap is for every process with the same `file`, and stays as it was when nobody
+    /// names another one. What a killed process had on the way counts at its highest
+    /// price, because nobody knows what became of it.
     #[allow(dead_code)] // not every test that includes this file has a ledger
     pub fn kept_in(mut self, file: &Path) -> Result<Self, String> {
-        let (ledger, spent) = Ledger::open(file).map_err(|e| format!("the ledger {}: {e}", file.display()))?;
+        let failed = |e: std::io::Error| format!("the ledger {}: {e}", file.display());
+        let (ledger, Kept { spent, cap }) = Ledger::open(file).map_err(failed)?;
+        match cap {
+            Some(cap) if !self.is_named => self.cap = cap.min(micros(self.limits.most_dollars)),
+            Some(cap) if cap == self.cap => {}
+            _ => ledger.set_cap(self.cap).map_err(failed)?,
+        }
         self.ledger = Some(ledger);
         self.state.lock().unwrap().spent = spent;
         Ok(self)

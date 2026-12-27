@@ -80,7 +80,31 @@ impl Login {
         })
     }
 
-    /// `text` without the login. For everything that comes out of the jail.
+    /// The JSON in `text` without the login, for everything that comes out of the jail as
+    /// JSON. A text in JSON can write each character in another way, so the login is
+    /// taken out of what was decoded. `None` when `text` is no JSON.
+    pub(super) fn decode(&self, text: &str) -> Option<Value> {
+        let mut value = serde_json::from_str(text).ok()?;
+        self.hide_in(&mut value);
+        Some(value)
+    }
+
+    fn hide_in(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => *text = self.hide(text),
+            Value::Array(values) => values.iter_mut().for_each(|value| self.hide_in(value)),
+            Value::Object(fields) => {
+                // An error about a report can quote the name of a field.
+                for (name, mut value) in std::mem::take(fields) {
+                    self.hide_in(&mut value);
+                    fields.insert(self.hide(&name), value);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+
+    /// `text` without the login, for what is no JSON.
     pub(super) fn hide(&self, text: &str) -> String {
         let hide = |text: String, secret: &String| text.replace(secret.as_str(), "[login]");
         self.hidden.iter().fold(text.to_string(), hide)

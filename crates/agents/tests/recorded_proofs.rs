@@ -41,8 +41,7 @@ fn verdicts(proof: &Proof) -> (ProofVerdict, ProofVerdict) {
 
 #[tokio::test]
 async fn the_symlink_write_holds_on_the_old_code_and_is_broken_on_the_new() {
-    if !tools::detect_bwrap_functional() {
-        eprintln!("skipped: bwrap is not functional on this host");
+    if !tools::jail::required_by_a_test() {
         return;
     }
     let target = TempDir::new().unwrap();

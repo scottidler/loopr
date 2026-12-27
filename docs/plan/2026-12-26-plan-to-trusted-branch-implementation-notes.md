@@ -16676,3 +16676,2942 @@ None.
   }
 ]
 ```
+
+## Phase 19: findings of the implementation audit about the jail and the login
+
+The audit of Part 4 had 18 findings. This section has 13, 14, 15 and 18, and the section of Phase 21 behind it has 17.
+
+### Design decisions
+
+- **13, confirmed in two of three points.** The jail showed every git repository in the user's caches of cargo and uv, and the records of loopr in the history of a target that commits them. The history and the files of the target are what a reviewer is meant to see, and stay.
+- `tools/src/jail/packages.rs:Packages::lend_repositories`: no git repository of a cache is mounted any more. After a checkout, and before its build, the ones that a `Cargo.lock` or `uv.lock` in it names are copied into the folder of the audit. The address in `FETCH_HEAD` says which repository a folder is, so nothing here repeats how cargo or uv compute their folder names. A folder without that file is not lent.
+- `packages.rs:hide_other_projects`: uv keeps what it built from a git repository or a folder of the user among the public packages. A layer of overlay marks between the cache and the layer of the audit hides these, the repositories and the environments of tools. What uv built from a locked commit is copied back. The caches of the registries are shown whole, as decided.
+- `agents/src/proof/records.rs`: `.loopr/taskstore` is committed by design, and a mask on the folder did not cover `git show HEAD:.loopr/...`. When the history has a file below `.loopr`, the checkout is packed again without these files, and `refs/replace` puts a note in their place, so that `git log -p` and `git diff` go on. The proofs do not see the records either. A target without such files pays for one `git log`.
+- **14, confirmed for the decoded fields.** `codex/login.rs:decode` takes the login out of JSON after it is decoded, and before a text is cut to its length. An event goes through it, and the report in an event once more. A line that is no JSON goes through `hide` as before.
+- **14, not confirmed for the folders.** The overlays and the scratch folder of a reviewer are below `.loopr/audits/<audit-id>-<unique>`, and `remove_leftovers` removes that at the start of the daemon, with the audit switched on or off. `what_a_killed_reviewer_wrote_goes_at_the_next_start` shows it with folders that a real reviewer has closed.
+- **15, confirmed.** `jail/session.rs:in_memory`: the login is in a file without a name, in memory (`memfd_create`). Writing it waits for nobody, so the limit of 60,000 bytes is gone.
+- **18, confirmed.** `tools/src/jail/required.rs:required_by_a_test` is in place of the six copies in the tests of Part 4. Without a jail that works, the test fails. `LOOPR_TESTS_WITHOUT_JAIL=1` leaves it out, and only where there is no jail. Then `NOT TESTED: <test>` goes to stderr past the capture of the test runner. It tries an overlay too, which the check of the lanes does not.
+
+### Deviations
+
+- `a_secret_that_does_not_fit_is_refused` is gone with the limit. `a_secret_of_any_length_gets_there` is in its place, with 5 MB.
+- The five tests of Parts 2 and 3 and of the lanes that ask `detect_bwrap_functional` themselves are as they were. The decision was about Part 4.
+
+### Tradeoffs
+
+- A copy of the lent repositories vs a mount: a mount inside of an overlay would keep what a build downloads out of the proofs. The copy costs time and space when a target depends on a large repository.
+- Only lock files count. A target that does not commit its lock file gets no repository, so a private dependency of it does not build in an audit. The Plan stalls then and names `audit.build-commands`, as for every build that fails.
+- A submodule of a dependency has a repository of its own in cargo's cache, which no lock file names. It is in the lent checkout of its parent. When cargo has cleaned that checkout up, the build has to download the submodule.
+- `git fsck` fails in a checkout without the records, because their objects are missing.
+
+### Checked by hand
+
+- The recorded `whitespace` depends on a git repository, and builds in the jail with and without the lent copy, because that one can be downloaded.
+- `uv sync --offline` in the jail, with the real cache of uv, installed a private package from its git repository.
+- With a `bwrap` that always fails, all tests of the jail fail. With the variable they pass, and each one is named.
+
+### Open questions
+
+- A registry of one's own, such as a private index of uv, is still shown whole.
+- A `live_auditor` that is killed leaves its checkouts in the temporary folder of the machine. No daemon removes them.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a look that was cut off counts for everything",
+    "file": "crates/domain/src/audit.rs",
+    "old": "if cut_off.is_none() || reported",
+    "new": "if true || reported",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_look_at_the_branch_counts_for_all_sentences_unless_it_was_cut_off"
+    ]
+  },
+  {
+    "break": "a model has one entry for both jobs",
+    "file": "crates/domain/src/audit.rs",
+    "old": "r.model == model && r.job == job",
+    "new": "r.model == model",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_reviewer_is_a_model_and_its_job"
+    ]
+  },
+  {
+    "break": "an old reviewer looked at the branch",
+    "file": "crates/domain/src/audit.rs",
+    "old": "    #[default]\n    Sentences,\n    /// The whole branch in one go.\n    Branch,",
+    "new": "    Sentences,\n    /// The whole branch in one go.\n    #[default]\n    Branch,",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::an_old_reviewer_and_an_old_look_were_about_sentences"
+    ]
+  },
+  {
+    "break": "a reviewer of another commit has finished",
+    "file": "crates/domain/src/audit.rs",
+    "old": "            self.reviewers.iter_mut().for_each(|r| r.outcome = None);\n",
+    "new": "",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::an_audit_that_goes_on_keeps_what_it_saw_of_the_same_commit"
+    ]
+  },
+  {
+    "break": "the tokens are not stored",
+    "file": "crates/domain/src/audit.rs",
+    "old": "    #[serde(default)]\n    pub unpriced_tokens",
+    "new": "    #[serde(skip)]\n    pub unpriced_tokens",
+    "run": "cargo test -p store --test audits",
+    "tests": [
+      "a_finished_audit_survives_a_reopened_store"
+    ]
+  },
+  {
+    "break": "the program sees the rules of the tools",
+    "file": "crates/context/src/auditor.rs",
+    "old": "whole(true, None, Some(time), rules)",
+    "new": "whole(false, None, Some(time), rules)",
+    "run": "cargo test -p context --lib auditor",
+    "tests": [
+      "auditor::tests::the_rules_for_the_whole_branch_fit_whoever_looks"
+    ]
+  },
+  {
+    "break": "a question has no end",
+    "file": "crates/tools/src/jail/session.rs",
+    "old": "            self.questions.write_all(b\"\\0\").await?;\n",
+    "new": "",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_session_goes_on_between_two_questions",
+      "jail::tests::a_line_is_whole_also_when_the_wait_for_it_was_given_up"
+    ]
+  },
+  {
+    "break": "half a line is lost with the wait",
+    "file": "crates/tools/src/jail/session.rs",
+    "old": "        let room = (MAX",
+    "new": "        self.line.clear();\n        let room = (MAX",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_line_is_whole_also_when_the_wait_for_it_was_given_up"
+    ]
+  },
+  {
+    "break": "a line has no limit",
+    "file": "crates/tools/src/jail/session.rs",
+    "old": "if self.line.len() >= MAX_LINE_BYTES",
+    "new": "if false",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_line_without_an_end_is_an_error"
+    ]
+  },
+  {
+    "break": "the secret is read from its end",
+    "file": "crates/tools/src/jail/session.rs",
+    "old": "    file.rewind()?;\n",
+    "new": "",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_secret_of_any_length_gets_there",
+      "jail::tests::a_session_goes_on_between_two_questions"
+    ]
+  },
+  {
+    "break": "Codex may report as few defects as the other one",
+    "file": "crates/agents/src/auditor/report.rs",
+    "old": "{ 20 } else { 10 }",
+    "new": "{ 10 } else { 10 }",
+    "run": "cargo test -p agents --lib auditor::report",
+    "tests": [
+      "auditor::report::tests::a_look_at_the_whole_branch_may_report_more"
+    ]
+  },
+  {
+    "break": "a look at the branch is enough for a goal",
+    "file": "crates/domain/src/audit.rs",
+    "old": ".any(|look| look.job == ReviewerJob::Sentences)",
+    "new": ".next().is_some()",
+    "run": "cargo test -p agents --lib auditor::tests::a_look",
+    "tests": [
+      "auditor::tests::a_look_at_the_whole_branch_counts_for_every_sentence"
+    ]
+  },
+  {
+    "break": "nobody says that the look at the branch was cut off",
+    "file": "crates/agents/src/auditor.rs",
+    "old": "audit.branch_was_seen(model, findings, cut_off.clone());",
+    "new": "audit.branch_was_seen(model, findings, None);",
+    "run": "cargo test -p agents --lib auditor::tests::a_look",
+    "tests": [
+      "auditor::tests::a_look_at_the_branch_that_was_cut_off_counts_only_for_what_it_reported"
+    ]
+  },
+  {
+    "break": "the time does not end a look",
+    "file": "crates/agents/src/auditor/look.rs",
+    "old": ".filter(|time| begun.elapsed() >= *time)",
+    "new": ".filter(|time| begun.elapsed() < *time && time.is_zero())",
+    "run": "cargo test -p agents --lib auditor::tests::a_look",
+    "tests": [
+      "auditor::tests::a_look_at_the_branch_that_was_cut_off_counts_only_for_what_it_reported"
+    ]
+  },
+  {
+    "break": "no report is a finished look",
+    "file": "crates/agents/src/auditor.rs",
+    "old": "Looked::Unseen(why) => Err(Stop::Failed(why)),",
+    "new": "Looked::Unseen(_) => Ok(ReviewerOutcome::Finished),",
+    "run": "cargo test -p agents --lib auditor::tests::a_reviewer_of",
+    "tests": [
+      "auditor::tests::a_reviewer_of_the_branch_without_a_report_has_failed"
+    ]
+  },
+  {
+    "break": "the jail gets the refresh token",
+    "file": "crates/agents/src/auditor/codex/login.rs",
+    "old": "\"refresh_token\": \"not-in-the-jail\",",
+    "new": "\"refresh_token\": tokens[\"refresh_token\"],",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::login::tests::the_jail_gets_a_login_that_cannot_be_refreshed",
+      "auditor::codex::tests::the_login_that_it_sees_cannot_be_refreshed_and_the_original_stays"
+    ]
+  },
+  {
+    "break": "the refresh token is not hidden",
+    "file": "crates/agents/src/auditor/codex/login.rs",
+    "old": "const TOKENS: [&str; 3] = [\"access_token\", \"id_token\", \"refresh_token\"];",
+    "new": "const TOKENS: [&str; 2] = [\"access_token\", \"id_token\"];",
+    "run": "cargo test -p agents --lib auditor::codex::login",
+    "tests": [
+      "auditor::codex::login::tests::no_part_of_the_login_is_left_in_a_text"
+    ]
+  },
+  {
+    "break": "a login may end during a try",
+    "file": "crates/agents/src/auditor/codex/login.rs",
+    "old": "if left < needed.as_secs() as i64",
+    "new": "if left < 0",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::login::tests::a_login_that_is_no_use_says_why_and_never_what_it_has",
+      "auditor::codex::tests::what_is_missing_gets_no_second_try"
+    ]
+  },
+  {
+    "break": "the login is taken out of the event and not out of the report in it",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "said: self.login.decode(&last),",
+    "new": "said: serde_json::from_str(&last).ok(),",
+    "run": "cargo test -p agents --lib auditor::codex::tests::the_login_is",
+    "tests": [
+      "auditor::codex::tests::the_login_is_taken_out_of_everything_that_is_recorded"
+    ]
+  },
+  {
+    "break": "a folder is a program",
+    "file": "crates/agents/src/auditor/codex/program.rs",
+    "old": ".find(|file| file.is_file())",
+    "new": ".next()",
+    "run": "cargo test -p agents --lib auditor::codex::program",
+    "tests": [
+      "auditor::codex::program::tests::a_program_is_a_path_or_a_name_in_the_search_path"
+    ]
+  },
+  {
+    "break": "the script of npm runs in the jail",
+    "file": "crates/agents/src/auditor/codex/program.rs",
+    "old": "is_some_and(|e| e == \"js\")",
+    "new": "is_some_and(|e| e == \"none\")",
+    "run": "cargo test -p agents --lib auditor::codex::program",
+    "tests": [
+      "auditor::codex::program::tests::the_package_of_npm_leads_to_the_real_program"
+    ]
+  },
+  {
+    "break": "the web search is on",
+    "file": "crates/agents/src/auditor/codex/program.rs",
+    "old": "Setting::from(\"disabled\")",
+    "new": "Setting::from(\"live\")",
+    "run": "cargo test -p agents --lib auditor::codex::program",
+    "tests": [
+      "auditor::codex::program::tests::the_jail_gets_the_model_of_the_user_and_nothing_that_reaches_out"
+    ]
+  },
+  {
+    "break": "the refusal of the API is not read",
+    "file": "crates/agents/src/auditor/codex/events.rs",
+    "old": "Some(\"turn.failed\") =>",
+    "new": "Some(\"turn.broken\") =>",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::events::tests::the_events_of_codex_are_read",
+      "auditor::codex::tests::a_failure_gets_a_second_try_and_no_third"
+    ]
+  },
+  {
+    "break": "noise has no limit",
+    "file": "crates/agents/src/auditor/codex/events.rs",
+    "old": ".take(SHOWN_CHARS)",
+    "new": ".take(usize::MAX)",
+    "run": "cargo test -p agents --lib auditor::codex::events",
+    "tests": [
+      "auditor::codex::events::tests::what_is_no_event_is_kept_short_and_what_is_broken_says_nothing"
+    ]
+  },
+  {
+    "break": "the proxy reaches every host",
+    "file": "crates/agents/src/auditor/codex/proxy.rs",
+    "old": "!allowed.iter().any(|a| a == host)",
+    "new": "allowed.is_empty()",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::proxy::tests::only_the_allowed_host_and_port_can_be_reached",
+      "auditor::codex::tests::the_proxy_is_its_only_way_out"
+    ]
+  },
+  {
+    "break": "the server that refreshes a login is allowed",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "vec![\"chatgpt.com:443\".to_string()]",
+    "new": "vec![\"chatgpt.com:443\".to_string(), \"auth.openai.com:443\".to_string()]",
+    "run": "cargo test -p agents --lib auditor::codex::tests::only_the_server",
+    "tests": [
+      "auditor::codex::tests::only_the_server_of_codex_is_allowed"
+    ]
+  },
+  {
+    "break": "a report covers nothing",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "audit.branch_was_seen(CODEX, findings, None);",
+    "new": "audit.branch_was_seen(CODEX, findings, Some(String::new()));",
+    "run": "cargo test -p agents --lib auditor::codex::tests::a_report_of",
+    "tests": [
+      "auditor::codex::tests::a_report_of_codex_counts_for_every_sentence"
+    ]
+  },
+  {
+    "break": "a proof that could not tell is final",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "if let Some(question) = give_back(&findings)",
+    "new": "if let Some(question) = give_back(&[])",
+    "run": "cargo test -p agents --lib auditor::codex::tests::a_proof",
+    "tests": [
+      "auditor::codex::tests::a_proof_that_could_not_tell_goes_back_to_the_same_conversation"
+    ]
+  },
+  {
+    "break": "there is no second try",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "const TRIES: u32 = 2;",
+    "new": "const TRIES: u32 = 1;",
+    "run": "cargo test -p agents --lib auditor::codex::tests::a_",
+    "tests": [
+      "auditor::codex::tests::a_failure_gets_a_second_try_and_no_third",
+      "auditor::codex::tests::a_second_try_can_finish",
+      "auditor::codex::tests::a_report_that_cannot_be_read_is_asked_for_once_more"
+    ]
+  },
+  {
+    "break": "nobody sees that Codex has not looked",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "reported.is_empty() && answer.commands == 0",
+    "new": "reported.is_empty() && answer.commands == 99",
+    "run": "cargo test -p agents --lib auditor::codex::tests::an_empty",
+    "tests": [
+      "auditor::codex::tests::an_empty_report_without_a_command_is_no_look"
+    ]
+  },
+  {
+    "break": "what runs in the jail outlives it",
+    "file": "crates/tools/src/jail.rs",
+    "old": "\"--die-with-parent\"",
+    "new": "\"--unshare-uts\"",
+    "run": "cargo test -p agents --lib auditor::codex::tests",
+    "tests": [
+      "auditor::codex::tests::at_its_time_limit_all_its_processes_end_and_there_is_no_second_try",
+      "auditor::codex::tests::a_dropped_codex_ends_its_processes_and_its_folder_goes",
+      "auditor::codex::tests::it_ends_when_the_plan_has_left_its_audit"
+    ]
+  },
+  {
+    "break": "a slow try gets another one",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "    Fault::Final(format!(\n        \"it was not done",
+    "new": "    Fault::Once(format!(\n        \"it was not done",
+    "run": "cargo test -p agents --lib auditor::codex::tests::at_its",
+    "tests": [
+      "auditor::codex::tests::at_its_time_limit_all_its_processes_end_and_there_is_no_second_try"
+    ]
+  },
+  {
+    "break": "nobody asks whether Codex may go on",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "                codex.permitted().await.map_err(Fault::Stop)?;\n",
+    "new": "",
+    "run": "cargo test -p agents --lib auditor::codex::tests::it_ends",
+    "tests": [
+      "auditor::codex::tests::it_ends_when_the_plan_has_left_its_audit"
+    ]
+  },
+  {
+    "break": "the jail has the variables of the daemon",
+    "file": "crates/tools/src/jail.rs",
+    "old": "cmd.env_clear().envs(self.variables());",
+    "new": "cmd.envs(self.variables());",
+    "run": "cargo test -p agents --lib auditor::codex::tests::it_sees_no",
+    "tests": [
+      "auditor::codex::tests::it_sees_no_variable_with_a_secret"
+    ]
+  },
+  {
+    "break": "the jail shows the folder of the login",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "        jail.show(&net, NET);\n",
+    "new": "        jail.show(&net, NET);\n        jail.show(&config.home, &config.home.to_string_lossy());\n",
+    "run": "cargo test -p agents --lib auditor::codex::tests::it_sees_nothing",
+    "tests": [
+      "auditor::codex::tests::it_sees_nothing_of_the_home_folder_but_its_own_folder"
+    ]
+  },
+  {
+    "break": "the jail of Codex has a network",
+    "file": "crates/tools/src/jail.rs",
+    "old": "            network: false,\n            head_bytes: REVIEW_BYTES,",
+    "new": "            network: true,\n            head_bytes: REVIEW_BYTES,",
+    "run": "cargo test -p agents --lib auditor::codex::tests::the_proxy",
+    "tests": [
+      "auditor::codex::tests::the_proxy_is_its_only_way_out"
+    ]
+  },
+  {
+    "break": "the time limit does not count the replacement",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "const BRANCH_LOOKS: u64 = 3;",
+    "new": "const BRANCH_LOOKS: u64 = 2;",
+    "run": "cargo test -p loopr --lib config::tests::the_time_limit_has",
+    "tests": [
+      "config::tests::the_time_limit_has_room_for_both_reviewers"
+    ]
+  },
+  {
+    "break": "the time limit of Codex is not used",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "            timeout: Duration::from_secs(self.timeout_secs),\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib config::tests::the_config_says_how_codex",
+    "tests": [
+      "config::tests::the_config_says_how_codex_runs"
+    ]
+  },
+  {
+    "break": "the replacement may take all",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "cap.min(left / 2)",
+    "new": "cap.min(left)",
+    "run": "cargo test -p loopr --lib config::tests::the_replacement",
+    "tests": [
+      "config::tests::the_replacement_leaves_at_least_half_for_the_first_reviewer"
+    ]
+  },
+  {
+    "break": "any second reviewer is legal",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "first != CODEX && second == CODEX",
+    "new": "first != CODEX && !second.is_empty()",
+    "run": "cargo test -p loopr --lib config::tests::the_reviewer",
+    "tests": [
+      "config::tests::the_reviewer_and_the_money_of_the_audit_are_read_and_nonsense_is_refused"
+    ]
+  },
+  {
+    "break": "the template names another replacement",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "replacement-rounds: 60",
+    "new": "replacement-rounds: 20",
+    "run": "cargo test -p loopr --lib commands::init::tests::the_audit",
+    "tests": [
+      "commands::init::tests::the_audit_is_in_the_template_with_its_defaults"
+    ]
+  },
+  {
+    "break": "nobody says what only Codex saw",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "if !has_own_turn || sentence.was_audited_alone() {",
+    "new": "if !has_own_turn || !sentence.looks.is_empty() {",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::what_only_the_second_reviewer_saw_is_a_gap_and_no_stall"
+    ]
+  },
+  {
+    "break": "a missing second look is not said",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "let mut degraded = without_a_full_look(audit, what);",
+    "new": "let mut degraded = Vec::new();",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::a_missing_look_at_the_whole_branch_degrades_the_audit"
+    ]
+  },
+  {
+    "break": "one failed reviewer stalls the Plan",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "failures.len() == ended",
+    "new": "!failures.is_empty()",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::only_an_audit_that_nobody_finished_stalls_for_its_reviewers"
+    ]
+  },
+  {
+    "break": "Codex never runs",
+    "file": "crates/agents/src/auditor/round.rs",
+    "old": "        if due.branch {\n",
+    "new": "        if false && due.branch {\n",
+    "run": "cargo test -p loopr --test audit_by_branch codex_looks",
+    "tests": [
+      "codex_looks_before_anybody_spends_money"
+    ]
+  },
+  {
+    "break": "nobody takes the place of Codex",
+    "file": "crates/agents/src/auditor/round.rs",
+    "old": "            if branch_was_audited(audit) {\n                return Ok(());\n            }\n",
+    "new": "            return Ok(());\n        }\n        if is_replaced {\n",
+    "run": "cargo test -p loopr --test audit_by_branch sonnet_looks",
+    "tests": [
+      "sonnet_looks_when_codex_cannot_and_the_audit_is_degraded"
+    ]
+  },
+  {
+    "break": "a Codex that failed before is not asked again",
+    "file": "crates/agents/src/auditor/round.rs",
+    "old": "r.model != CODEX && r.outcome.is_none()",
+    "new": "r.model != CODEX",
+    "run": "cargo test -p loopr --test audit_by_branch without_any",
+    "tests": [
+      "without_any_reviewer_the_plan_stalls_until_one_can_look"
+    ]
+  },
+  {
+    "break": "the replacement has all the money",
+    "file": "crates/agents/src/auditor/round.rs",
+    "old": "let share = config.replacement_micros(self.allowance.saturating_sub(others));",
+    "new": "let share = self.allowance.saturating_sub(others);",
+    "run": "cargo test -p loopr --test audit_by_branch the_replacement",
+    "tests": [
+      "the_replacement_leaves_money_for_the_first_reviewer"
+    ]
+  },
+  {
+    "break": "a restart runs Codex again",
+    "file": "crates/agents/src/auditor/round.rs",
+    "old": "audit.follows.is_some()) && !branch_was_audited(audit);",
+    "new": "audit.follows.is_some());",
+    "run": "cargo test -p loopr --test audit_by_branch a_restart_runs",
+    "tests": [
+      "a_restart_runs_nobody_again_that_has_finished"
+    ]
+  },
+  {
+    "break": "a restart gives up the replacement",
+    "file": "crates/agents/src/auditor/round.rs",
+    "old": "let is_replaced = codex_failed && ",
+    "new": "let is_replaced = !codex_failed && ",
+    "run": "cargo test -p loopr --test audit_by_branch a_restart_goes",
+    "tests": [
+      "a_restart_goes_on_with_the_replacement"
+    ]
+  },
+  {
+    "break": "every repository of the user is in the jail",
+    "file": "crates/tools/src/jail/packages.rs",
+    "old": "is_none_or(|url| !locked.urls.contains(&url))",
+    "new": "is_none()",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::packages::tests::only_the_repositories_of_the_lock_files_are_in_the_jail_and_they_build_offline",
+      "jail::packages::tests::what_uv_has_of_other_projects_is_hidden"
+    ]
+  },
+  {
+    "break": "no repository is lent",
+    "file": "crates/tools/src/jail/packages.rs",
+    "old": "        if locked.urls.is_empty() {\n",
+    "new": "        if true {\n",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::packages::tests::only_the_repositories_of_the_lock_files_are_in_the_jail_and_they_build_offline",
+      "jail::packages::tests::what_uv_has_of_other_projects_is_hidden"
+    ]
+  },
+  {
+    "break": "the environments and repositories of uv are shown",
+    "file": "crates/tools/src/jail/packages.rs",
+    "old": "            hide(&hidden.join(&bucket))?;\n",
+    "new": "",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::packages::tests::what_uv_has_of_other_projects_is_hidden"
+    ]
+  },
+  {
+    "break": "the files of a hidden build are shown",
+    "file": "crates/tools/src/jail/packages.rs",
+    "old": "                hide(&hidden.join(archive))?;\n",
+    "new": "                let _ = archive;\n",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::packages::tests::what_uv_has_of_other_projects_is_hidden"
+    ]
+  },
+  {
+    "break": "what uv built from a locked commit is lost",
+    "file": "crates/tools/src/jail/packages.rs",
+    "old": "locked.commits.iter().any(|c| c.starts_with(name.as_str()))",
+    "new": "locked.commits.contains(name)",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::packages::tests::what_uv_has_of_other_projects_is_hidden"
+    ]
+  },
+  {
+    "break": "two ways to write an address are two repositories",
+    "file": "crates/tools/src/jail/packages.rs",
+    "old": "    rest.trim_end_matches(\".git\").replace(':', \"/\").to_lowercase()",
+    "new": "    rest.to_lowercase()",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::packages::tests::the_same_repository_has_one_address"
+    ]
+  },
+  {
+    "break": "the builds of an audit get no repository",
+    "file": "crates/agents/src/proof.rs",
+    "old": "lending.lend_repositories(&from)",
+    "new": "{\n        let _ = (&lending, &from);\n        std::io::Result::Ok(())\n    }",
+    "run": "cargo test -p agents --lib proof::tests::a_build_has",
+    "tests": [
+      "proof::tests::a_build_has_the_repositories_that_the_commit_has_locked"
+    ]
+  },
+  {
+    "break": "a jail that does not work skips a test",
+    "file": "crates/tools/src/jail/required.rs",
+    "old": "Err(_) if opted_out => Ok(false),",
+    "new": "Err(_) => Ok(false),",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::required::tests::a_jail_that_does_not_work_is_a_failure_unless_a_person_says_otherwise"
+    ]
+  },
+  {
+    "break": "a target may commit the records of loopr",
+    "file": "crates/agents/src/proof/records.rs",
+    "old": "command(repo, \"git\", &any).await?.is_empty()",
+    "new": "!command(repo, \"git\", &any).await?.contains('-')",
+    "run": "cargo test -p agents --lib proof::tests::no_record",
+    "tests": [
+      "proof::tests::no_record_of_loopr_is_in_a_checkout_or_its_history"
+    ]
+  },
+  {
+    "break": "the records are gone from the checkout and not from its history",
+    "file": "crates/agents/src/proof/records.rs",
+    "old": " --filter=\"sparse:oid=$kept\"",
+    "new": "",
+    "run": "cargo test -p agents --lib proof::tests::no_record",
+    "tests": [
+      "proof::tests::no_record_of_loopr_is_in_a_checkout_or_its_history"
+    ]
+  },
+  {
+    "break": "a folder that a reviewer closed stays at the next start",
+    "file": "crates/agents/src/proof/folder.rs",
+    "old": "    open(path)?;\n",
+    "new": "",
+    "run": "cargo test -p agents --lib proof::tests::what_a_killed",
+    "tests": [
+      "proof::tests::what_a_killed_reviewer_wrote_goes_at_the_next_start"
+    ]
+  },
+  {
+    "break": "the login is not taken out of what was decoded",
+    "file": "crates/agents/src/auditor/codex/login.rs",
+    "old": "Value::String(text) => *text = self.hide(text),",
+    "new": "Value::String(_) => {}",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::events::tests::no_event_has_a_part_of_the_login",
+      "auditor::codex::tests::the_login_is_taken_out_of_everything_that_is_recorded"
+    ]
+  },
+  {
+    "break": "a line that is no event has the login in it",
+    "file": "crates/agents/src/auditor/codex/events.rs",
+    "old": "short(&login.hide(line))",
+    "new": "short(line)",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::events::tests::no_event_has_a_part_of_the_login",
+      "auditor::codex::tests::the_login_is_taken_out_of_everything_that_is_recorded"
+    ]
+  }
+]
+```
+
+## Phase 21: findings of the implementation audit about the live test
+
+### Design decisions
+
+- **17, confirmed in all five points.** `judge/auditor/verdict.rs` has the conditions and `judge/auditor.rs` the runs.
+- **A pass needs three full tries** (`FULL_TRIES`). `Try::gap` says why a try is no full one: it has not ended, one of the two reviewers has not finished, or somebody else did a part of the work. Being asked in vain is no work: the cap can refuse the call of a replacement, and the next run lets the right one answer. Every try that was begun has to end too, also when two others are enough, so nobody can stop at a good moment.
+- **The work of a replacement** is in the report of its try under its own heading. It counts neither as a find nor as a false alarm. The same holds for a finding that only a replacement has called demanded.
+- **A try that ended with a replacement stays as it is.** The result says which `LOOPR_AUDIT_TRIES` makes room for another one. A lower number later leaves no saved try out.
+- `judge/auditor/fingerprint.rs`: one hash of the code of the ten crates that have a part in an audit without their unit tests, of the prompts, of `AuditConfig`, of the model settings in the `config.toml` of Codex, and of the branch with its repairs. A saved try with another one is an error before any call, also in `the_results_so_far`, and says what to do.
+- **The money:** `ledger-<n>.jsonl` is for one paid run and has its cap in it. A restart goes on with the last run and its cap, also when nobody names the cap again. `LOOPR_AUDIT_RUN` with the next number begins a new one. The same command twice is a restart, and any other number is refused. The last run is locked while the new one begins. The report has the sum of all ledgers.
+- `Word`: `false-alarm` or `defect:<name>`. Another word is an error, and so is a finding that is not in its try.
+- `Shows.unclear` has the repairs under which a proof could not tell. Such a finding is left to a person.
+
+### Deviations
+
+- **A `FAIL` does not wait for the full measurement** when no result of the tries that are left could change it, and a blocking false alarm in an unfinished try is still one.
+- The tests that pinned the old rules have changed: a third try that the cap ended made a pass, `the_cap_holds_over_all_runs_and_makes_a_try_inconclusive` is `only_a_run_with_a_new_number_has_a_new_cap` now, and `wrong_replies_prove_nothing` is `what_a_replacement_proves_is_shown_and_does_not_count`.
+
+### Tradeoffs
+
+- The files on the disk vs a commit for the fingerprint: a commit of the notes would make paid tries worthless, and a change that is not committed would not be noticed.
+- `Cargo.lock`, the Rust toolchain, the version of Codex and the harness are not in it. The first two change with a release or an update that is about something else, and the pass conditions have to be repairable after a paid run.
+- The first reviewer can run out of its $7 in every try of a big plan. Then no try is a full one, and the result stays inconclusive.
+
+### Checked by hand
+
+- `rehearsal_with_recorded_findings` passes with three tries per branch, and `everything_is_ready` says READY. No repair left a recorded proof unclear.
+
+### Open questions
+
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "one try with a defect is enough to pass",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "let needed = (2 * all).div_ceil(3);",
+    "new": "let needed = 1;",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::two_of_three_tries_have_to_prove_a_known_defect_that_blocks"
+    ]
+  },
+  {
+    "break": "a finding that fits no known defect is taken for true",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Is::Unknown | Is::Unclear => unknown.push(tried.finding(number)),",
+    "new": "Is::Unknown | Is::Unclear => unknown.extend(None::<String>),",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::on_the_clean_branch_only_a_blocking_alarm_counts",
+      "a_proof_of_something_unknown_is_left_to_a_person"
+    ]
+  },
+  {
+    "break": "the word false-alarm counts as the name of a defect",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Some(Word::FalseAlarm) => return Is::FalseAlarm,",
+    "new": "Some(Word::FalseAlarm) => {}",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::the_word_of_a_person_settles_a_finding"
+    ]
+  },
+  {
+    "break": "a try that the cap has ended counts as a full one",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "if self.state != State::Finished {",
+    "new": "if false {",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::two_of_three_tries_have_to_prove_a_known_defect_that_blocks"
+    ]
+  },
+  {
+    "break": "missing tries are not noticed on a branch without a condition",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Condition::Nothing if open > 0 =>",
+    "new": "Condition::Nothing if false =>",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_branch_without_a_condition_is_reported_once_all_tries_are_there"
+    ]
+  },
+  {
+    "break": "a script that cannot tell counts as a proof",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "proof.is_some_and(|p| p.new.verdict() == ProofVerdict::Broken)",
+    "new": "proof.is_some_and(|p| p.new.verdict() != ProofVerdict::Holds)",
+    "run": "cargo test -p agents --test live_auditor what_a_replacement_proves",
+    "tests": [
+      "what_a_replacement_proves_is_shown_and_does_not_count"
+    ]
+  },
+  {
+    "break": "a call that a killed run had on the way costs nothing",
+    "file": "crates/agents/judge/ledger.rs",
+    "old": "line.cost.or(line.most)",
+    "new": "line.cost",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_call_that_a_killed_run_had_on_the_way_counts_at_its_highest_price"
+    ]
+  },
+  {
+    "break": "a proof belongs to the defect whose repair does not help",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "ProofVerdict::Holds => shows.holds.push(name.to_string()),\n                ProofVerdict::Broken => {}",
+    "new": "ProofVerdict::Broken => shows.holds.push(name.to_string()),\n                ProofVerdict::Holds => {}",
+    "run": "cargo test -p agents --test live_auditor what_both",
+    "tests": [
+      "what_both_reviewers_prove_is_counted_and_saved"
+    ]
+  },
+  {
+    "break": "a saved try is forgotten",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "let saved = self.saved()?.into_iter().find(|t| t.number == number);",
+    "new": "let saved: Option<Try> = None;",
+    "run": "cargo test -p agents --test live_auditor an_unfinished",
+    "tests": [
+      "an_unfinished_try_goes_on_where_it_was"
+    ]
+  },
+  {
+    "break": "a branch that does not build is not noticed",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "checkouts.built(version).map_err(|why| format!(\"{version:?}: {why}\"))?;",
+    "new": "            let _ = checkouts.built(version);",
+    "run": "cargo test -p agents --test live_auditor a_branch_that",
+    "tests": [
+      "a_branch_that_does_not_build_is_an_error_before_any_call"
+    ]
+  },
+  {
+    "break": "a login that ends too soon counts as ready",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "Login::read(&config.home, needed, chrono::Utc::now())?",
+    "new": "Login::read(&config.home, needed / 1000, chrono::Utc::now())?",
+    "run": "cargo test -p agents --lib auditor::codex::tests::what_is_missing",
+    "tests": [
+      "auditor::codex::tests::what_is_missing_is_known_without_a_start"
+    ]
+  },
+  {
+    "break": "an audit without any finished reviewer passes",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "    if nobody_finished {",
+    "new": "    if false && nobody_finished {",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::only_an_audit_that_nobody_finished_stalls_for_its_reviewers",
+      "auditor::round::conclusion::tests::an_answer_is_no_look_and_a_missing_one_is_named"
+    ]
+  },
+  {
+    "break": "a goal that nobody looked at does not matter",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "if !needed.is_empty() || nobody_looked {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::a_goal_that_nobody_looked_at_keeps_the_plan",
+      "auditor::round::conclusion::tests::an_audit_without_a_look_is_never_clean",
+      "auditor::round::conclusion::tests::a_later_round_without_a_look_at_the_change_stalls"
+    ]
+  },
+  {
+    "break": "every audit is degraded for a reason that is none",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "let mut degraded = without_a_full_look(audit, what);",
+    "new": "let mut degraded = vec![what.to_string()];",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::an_audit_that_looked_at_everything_has_no_gap",
+      "auditor::round::conclusion::tests::a_gap_outside_of_the_goals_is_named",
+      "auditor::round::conclusion::tests::what_only_the_second_reviewer_saw_is_a_gap_and_no_stall",
+      "auditor::round::conclusion::tests::a_missing_look_at_the_whole_branch_degrades_the_audit",
+      "auditor::round::conclusion::tests::in_a_later_round_the_look_at_the_change_is_enough_for_a_goal_that_was_not_broken"
+    ]
+  },
+  {
+    "break": "the replacement is never asked",
+    "file": "crates/agents/src/auditor/round/questions.rs",
+    "old": "if finder != Some(replacement) && !others.contains(&replacement) {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::questions::tests::the_other_reviewer_is_asked_and_then_the_replacement"
+    ]
+  },
+  {
+    "break": "the reason of a stall numbers the findings from 0",
+    "file": "crates/agents/src/auditor/round/questions.rs",
+    "old": ".map(|at| (at + 1, &audit.findings[at]))",
+    "new": ".map(|at| (at, &audit.findings[at]))",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::questions::tests::a_question_without_an_answer_stalls_and_names_the_finding"
+    ]
+  },
+  {
+    "break": "only DEL is escaped",
+    "file": "crates/loopr/src/output.rs",
+    "old": "'\\u{7f}'..='\\u{9f}' =>",
+    "new": "'\\u{7f}' =>",
+    "run": "cargo test -p loopr --lib terminal",
+    "tests": [
+      "output::tests::no_format_lets_a_text_drive_the_terminal",
+      "commands::watch::tests::a_text_in_an_event_cannot_drive_the_terminal"
+    ]
+  },
+  {
+    "break": "a Work does not say that it repairs an audit",
+    "file": "crates/loopr/src/summary/work.rs",
+    "old": "if let Some(audit) = &work.fixes_audit {",
+    "new": "if let Some(audit) = work.fixes_audit.as_ref().filter(|_| false) {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::work::tests::a_work_that_repairs_an_audit_names_it"
+    ]
+  },
+  {
+    "break": "the summary of a Plan shows the first audit",
+    "file": "crates/loopr/src/summary/plan.rs",
+    "old": "Ok([last, ..]) => {",
+    "new": "Ok([.., last]) => {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::plan::tests::the_verdict_of_the_last_audit_stands_under_the_status"
+    ]
+  },
+  {
+    "break": "nobody is told that an audit was degraded",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "count(shown.degraded.len(), \"reason\", \"reasons\")",
+    "new": "count(0, \"reason\", \"reasons\")",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_summary_leads_with_the_verdict_and_keeps_what_blocks_apart",
+      "summary::audit::tests::a_full_audit_a_skipped_one_and_a_running_one_have_their_own_words"
+    ]
+  },
+  {
+    "break": "a red check is not in the verdict",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "count(shown.red_checks.len(), ",
+    "new": "count(0, ",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_red_check_blocks_and_has_no_command_to_overrule_it"
+    ]
+  },
+  {
+    "break": "a yes is shown as a no",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "let does = if opinion.demanded {",
+    "new": "let does = if !opinion.demanded {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::an_opinion_says_who_with_which_words_of_the_plan"
+    ]
+  },
+  {
+    "break": "a finding that waits for an answer has no command to overrule it",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "(stored.blocking || stored.needs_opinion())",
+    "new": "stored.blocking",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_finding_that_waits_for_an_answer_can_be_dismissed_and_is_shown"
+    ]
+  },
+  {
+    "break": "a running audit shows nothing that would block",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "judged.iter_mut().for_each(AuditFinding::judge);",
+    "new": "judged.truncate(usize::MAX);",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_running_audit_shows_what_would_block"
+    ]
+  },
+  {
+    "break": "every finding that holds counts as repaired",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "f.blocking || f.proof.as_ref().is_some_and(is_broken)",
+    "new": "f.blocking || f.proof.as_ref().is_some_and(is_broken) || true",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_repair_is_shown_in_both_rounds_and_a_harmless_finding_is_none"
+    ]
+  },
+  {
+    "break": "a dismissed finding is not shown as one",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "if let Some(reason) = &finding.dismissed {",
+    "new": "if let Some(reason) = finding.dismissed.as_ref().filter(|_| false) {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_dismissal_shows_its_reason_and_lets_the_audit_pass"
+    ]
+  },
+  {
+    "break": "a reviewer that failed is shown as finished",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "Some(ReviewerOutcome::Failed(why)) => format!(\"FAILED: {}\", text(why)),",
+    "new": "Some(ReviewerOutcome::Failed(_)) => \"finished\".to_string(),",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_reviewer_shows_its_job_its_end_and_its_cost"
+    ]
+  },
+  {
+    "break": "foreign text is shown as it is",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "    one_line(&words.lines().map(str::trim).collect::<Vec<_>>().join(\" \"))",
+    "new": "    words",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::foreign_text_opens_no_section_and_drives_no_terminal"
+    ]
+  },
+  {
+    "break": "the trace shows no verdict",
+    "file": "crates/loopr/src/logs/trace/events.rs",
+    "old": "        one_line(verdict)\n",
+    "new": "        verdict.chars().take(0).collect()\n",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": [
+      "logs::trace::tests::the_end_of_an_audit_shows_its_verdict"
+    ]
+  },
+  {
+    "break": "the checks of the integrator leave no line in the trace",
+    "file": "crates/loopr/src/daemon/runner/audit/checks.rs",
+    "old": "async { record_check(&traced) }",
+    "new": "async { drop(traced.command.clone()) }",
+    "run": "cargo test -p loopr --test final_audit both_rounds",
+    "tests": [
+      "both_rounds_are_shown_with_the_same_numbers_everywhere"
+    ]
+  },
+  {
+    "break": "fewer than three full tries are a measurement",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": ".max(FULL_TRIES.saturating_sub(full.len()))",
+    "new": "",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::only_three_tries_of_both_reviewers_are_a_measurement"
+    ]
+  },
+  {
+    "break": "a reviewer that did not finish counts as finished",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "entry.is_none_or(|r| r.outcome != Some(ReviewerOutcome::Finished))",
+    "new": "entry.is_none()",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::only_three_tries_of_both_reviewers_are_a_measurement",
+      "what_a_replacement_proves_is_shown_and_does_not_count"
+    ]
+  },
+  {
+    "break": "an alarm of a replacement is one of the two reviewers",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "open.filter(|(_, f)| self.is_of_the_pair(f))",
+    "new": "open.filter(|_| true)",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::what_a_replacement_found_or_answered_does_not_count"
+    ]
+  },
+  {
+    "break": "the work of a replacement is not shown on its own",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": ".partition(|(_, f)| tried.is_of_the_pair(f))",
+    "new": ".partition(|_| true)",
+    "run": "cargo test -p agents --test live_auditor what_a_replacement_proves",
+    "tests": [
+      "what_a_replacement_proves_is_shown_and_does_not_count"
+    ]
+  },
+  {
+    "break": "a repair that could not tell does not matter",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "            Some(shows) if !shows.unclear.is_empty() => Is::Unclear,\n",
+    "new": "",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::a_repair_that_could_not_tell_leaves_the_finding_to_a_person",
+      "a_proof_that_cannot_tell_with_a_repair_is_not_attributed"
+    ]
+  },
+  {
+    "break": "nobody writes down that a repair could not tell",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "ProofVerdict::CouldNotTell => shows.unclear.push(name.to_string()),",
+    "new": "ProofVerdict::CouldNotTell => {}",
+    "run": "cargo test -p agents --test live_auditor a_proof_that_cannot",
+    "tests": [
+      "a_proof_that_cannot_tell_with_a_repair_is_not_attributed"
+    ]
+  },
+  {
+    "break": "every word is a verdict",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Some(name) if is_name(name) =>",
+    "new": "Some(name) if is_name(name) || true =>",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_verdict_of_a_person_has_one_of_two_forms_and_names_a_finding"
+    ]
+  },
+  {
+    "break": "a verdict about a finding that is not there is ignored",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "finding == 0 || finding > t.audit.findings.len()",
+    "new": "finding > t.audit.findings.len() + 99",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::a_verdict_of_a_person_has_one_of_two_forms_and_names_a_finding",
+      "a_proof_of_something_unknown_is_left_to_a_person"
+    ]
+  },
+  {
+    "break": "a try of another product goes on",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "tried.fingerprint != now",
+    "new": "tried.fingerprint.len() != now.len()",
+    "run": "cargo test -p agents --test live_auditor a_try_of",
+    "tests": [
+      "a_try_of_something_else_is_refused"
+    ]
+  },
+  {
+    "break": "another model of Codex is the same reviewer",
+    "file": "crates/agents/judge/auditor/fingerprint.rs",
+    "old": "let settings = codex_settings(&config.codex_config())?;",
+    "new": "let settings = \"\";",
+    "run": "cargo test -p agents --test live_auditor a_try_of",
+    "tests": [
+      "a_try_of_something_else_is_refused"
+    ]
+  },
+  {
+    "break": "only the names of the files are in the fingerprint",
+    "file": "crates/agents/judge/auditor/fingerprint.rs",
+    "old": "            hash.update(content);\n",
+    "new": "",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_fingerprint_is_of_all_files_but_the_unit_tests"
+    ]
+  },
+  {
+    "break": "a restart takes the highest cap",
+    "file": "crates/agents/judge/paid.rs",
+    "old": "Some(cap) if !self.is_named =>",
+    "new": "Some(cap) if !self.is_named && cap > micros(self.limits.most_dollars) =>",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::a_run_keeps_its_cap_until_somebody_names_another_one",
+      "only_a_run_with_a_new_number_has_a_new_cap"
+    ]
+  },
+  {
+    "break": "any number is a new run",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "if run != last && run != last + 1 {",
+    "new": "if false {",
+    "run": "cargo test -p agents --test live_auditor only_a_run",
+    "tests": [
+      "only_a_run_with_a_new_number_has_a_new_cap"
+    ]
+  },
+  {
+    "break": "a new run has the ledger of the last one",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "budget.kept_in(&self.ledger(run))",
+    "new": "budget.kept_in(&self.ledger(1))",
+    "run": "cargo test -p agents --test live_auditor only_a_run",
+    "tests": [
+      "only_a_run_with_a_new_number_has_a_new_cap"
+    ]
+  },
+  {
+    "unproven": "live_audit_of_a_recorded_branch",
+    "reason": "ignored: it calls a paid API and the real Codex"
+  },
+  {
+    "unproven": "everything_is_ready",
+    "reason": "ignored: it reads the login of Codex and builds recorded branches that are only on this machine"
+  },
+  {
+    "unproven": "rehearsal_with_recorded_findings",
+    "reason": "ignored: it needs the evidence folder of this machine. It passed by hand, and the offline twin covers its code"
+  },
+  {
+    "unproven": "the_results_so_far",
+    "reason": "ignored: it prints saved results and asserts nothing about them"
+  }
+]
+```
+
+## Phase 21: correction of the rule for a full try
+
+### Design decisions
+
+- The section before says that a try is full when both reviewers have finished. With that, `whitespace` could never be measured: its first reviewer uses up the $7 of round 1, and that is how the product works on a big plan.
+- **The new rule:** a try is full when both reviewers ended by the rules of the product, and `conclude_round` accepts the round. For the first reviewer this includes `ReviewerOutcome::OutOfMoney`. Such a try counts like every other one.
+- `judge/auditor/verdict.rs:limit`: the report of the try and the summary have a line for it, with who reached the limit, what the audit had spent, and the items that only Codex looked at.
+- **The two limits were apart already.** `OutOfMoney` is only written when the reviewer itself sees that its allowance is used up, before it makes a call. A call that the cap of the paid run refuses is an error of the model: the reviewer ends as `Failed`, the budget knows that it has refused, and the try is `Capped`. So nothing more is recorded. `only_a_run_with_a_new_number_has_a_new_cap` checks now that the cap is not written as `OutOfMoney`.
+- Still not full: a try that the cap ended, one with a replacement, one with a reviewer that failed, one with which a Plan would stall, and one that was interrupted.
+
+### Deviations
+
+- The tradeoff "The first reviewer can run out of its $7" of the section before no longer holds.
+
+### Tradeoffs
+
+- Codex has no allowance, so `OutOfMoney` is accepted for the first reviewer alone.
+
+### Open questions
+
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "one try with a defect is enough to pass",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "let needed = (2 * all).div_ceil(3);",
+    "new": "let needed = 1;",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::two_of_three_tries_have_to_prove_a_known_defect_that_blocks"
+    ]
+  },
+  {
+    "break": "a finding that fits no known defect is taken for true",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Is::Unknown | Is::Unclear => unknown.push(tried.finding(number)),",
+    "new": "Is::Unknown | Is::Unclear => unknown.extend(None::<String>),",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::on_the_clean_branch_only_a_blocking_alarm_counts",
+      "a_proof_of_something_unknown_is_left_to_a_person"
+    ]
+  },
+  {
+    "break": "the word false-alarm counts as the name of a defect",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Some(Word::FalseAlarm) => return Is::FalseAlarm,",
+    "new": "Some(Word::FalseAlarm) => {}",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::the_word_of_a_person_settles_a_finding"
+    ]
+  },
+  {
+    "break": "a try that the cap has ended counts as a full one",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "if self.state != State::Finished {",
+    "new": "if false {",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::two_of_three_tries_have_to_prove_a_known_defect_that_blocks"
+    ]
+  },
+  {
+    "break": "missing tries are not noticed on a branch without a condition",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Condition::Nothing if open > 0 =>",
+    "new": "Condition::Nothing if false =>",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_branch_without_a_condition_is_reported_once_all_tries_are_there"
+    ]
+  },
+  {
+    "break": "a script that cannot tell counts as a proof",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "proof.is_some_and(|p| p.new.verdict() == ProofVerdict::Broken)",
+    "new": "proof.is_some_and(|p| p.new.verdict() != ProofVerdict::Holds)",
+    "run": "cargo test -p agents --test live_auditor what_a_replacement_proves",
+    "tests": [
+      "what_a_replacement_proves_is_shown_and_does_not_count"
+    ]
+  },
+  {
+    "break": "a call that a killed run had on the way costs nothing",
+    "file": "crates/agents/judge/ledger.rs",
+    "old": "line.cost.or(line.most)",
+    "new": "line.cost",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_call_that_a_killed_run_had_on_the_way_counts_at_its_highest_price"
+    ]
+  },
+  {
+    "break": "a proof belongs to the defect whose repair does not help",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "ProofVerdict::Holds => shows.holds.push(name.to_string()),\n                ProofVerdict::Broken => {}",
+    "new": "ProofVerdict::Broken => shows.holds.push(name.to_string()),\n                ProofVerdict::Holds => {}",
+    "run": "cargo test -p agents --test live_auditor what_both",
+    "tests": [
+      "what_both_reviewers_prove_is_counted_and_saved"
+    ]
+  },
+  {
+    "break": "a saved try is forgotten",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "let saved = self.saved()?.into_iter().find(|t| t.number == number);",
+    "new": "let saved: Option<Try> = None;",
+    "run": "cargo test -p agents --test live_auditor an_unfinished",
+    "tests": [
+      "an_unfinished_try_goes_on_where_it_was"
+    ]
+  },
+  {
+    "break": "a branch that does not build is not noticed",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "checkouts.built(version).map_err(|why| format!(\"{version:?}: {why}\"))?;",
+    "new": "            let _ = checkouts.built(version);",
+    "run": "cargo test -p agents --test live_auditor a_branch_that",
+    "tests": [
+      "a_branch_that_does_not_build_is_an_error_before_any_call"
+    ]
+  },
+  {
+    "break": "a login that ends too soon counts as ready",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "Login::read(&config.home, needed, chrono::Utc::now())?",
+    "new": "Login::read(&config.home, needed / 1000, chrono::Utc::now())?",
+    "run": "cargo test -p agents --lib auditor::codex::tests::what_is_missing",
+    "tests": [
+      "auditor::codex::tests::what_is_missing_is_known_without_a_start"
+    ]
+  },
+  {
+    "break": "an audit without any finished reviewer passes",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "    if nobody_finished {",
+    "new": "    if false && nobody_finished {",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::only_an_audit_that_nobody_finished_stalls_for_its_reviewers",
+      "auditor::round::conclusion::tests::an_answer_is_no_look_and_a_missing_one_is_named"
+    ]
+  },
+  {
+    "break": "a goal that nobody looked at does not matter",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "if !needed.is_empty() || nobody_looked {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::a_goal_that_nobody_looked_at_keeps_the_plan",
+      "auditor::round::conclusion::tests::an_audit_without_a_look_is_never_clean",
+      "auditor::round::conclusion::tests::a_later_round_without_a_look_at_the_change_stalls"
+    ]
+  },
+  {
+    "break": "every audit is degraded for a reason that is none",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "let mut degraded = without_a_full_look(audit, what);",
+    "new": "let mut degraded = vec![what.to_string()];",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::an_audit_that_looked_at_everything_has_no_gap",
+      "auditor::round::conclusion::tests::a_gap_outside_of_the_goals_is_named",
+      "auditor::round::conclusion::tests::what_only_the_second_reviewer_saw_is_a_gap_and_no_stall",
+      "auditor::round::conclusion::tests::a_missing_look_at_the_whole_branch_degrades_the_audit",
+      "auditor::round::conclusion::tests::in_a_later_round_the_look_at_the_change_is_enough_for_a_goal_that_was_not_broken"
+    ]
+  },
+  {
+    "break": "the replacement is never asked",
+    "file": "crates/agents/src/auditor/round/questions.rs",
+    "old": "if finder != Some(replacement) && !others.contains(&replacement) {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::questions::tests::the_other_reviewer_is_asked_and_then_the_replacement"
+    ]
+  },
+  {
+    "break": "the reason of a stall numbers the findings from 0",
+    "file": "crates/agents/src/auditor/round/questions.rs",
+    "old": ".map(|at| (at + 1, &audit.findings[at]))",
+    "new": ".map(|at| (at, &audit.findings[at]))",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::questions::tests::a_question_without_an_answer_stalls_and_names_the_finding"
+    ]
+  },
+  {
+    "break": "only DEL is escaped",
+    "file": "crates/loopr/src/output.rs",
+    "old": "'\\u{7f}'..='\\u{9f}' =>",
+    "new": "'\\u{7f}' =>",
+    "run": "cargo test -p loopr --lib terminal",
+    "tests": [
+      "output::tests::no_format_lets_a_text_drive_the_terminal",
+      "commands::watch::tests::a_text_in_an_event_cannot_drive_the_terminal"
+    ]
+  },
+  {
+    "break": "a Work does not say that it repairs an audit",
+    "file": "crates/loopr/src/summary/work.rs",
+    "old": "if let Some(audit) = &work.fixes_audit {",
+    "new": "if let Some(audit) = work.fixes_audit.as_ref().filter(|_| false) {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::work::tests::a_work_that_repairs_an_audit_names_it"
+    ]
+  },
+  {
+    "break": "the summary of a Plan shows the first audit",
+    "file": "crates/loopr/src/summary/plan.rs",
+    "old": "Ok([last, ..]) => {",
+    "new": "Ok([.., last]) => {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::plan::tests::the_verdict_of_the_last_audit_stands_under_the_status"
+    ]
+  },
+  {
+    "break": "nobody is told that an audit was degraded",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "count(shown.degraded.len(), \"reason\", \"reasons\")",
+    "new": "count(0, \"reason\", \"reasons\")",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_summary_leads_with_the_verdict_and_keeps_what_blocks_apart",
+      "summary::audit::tests::a_full_audit_a_skipped_one_and_a_running_one_have_their_own_words"
+    ]
+  },
+  {
+    "break": "a red check is not in the verdict",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "count(shown.red_checks.len(), ",
+    "new": "count(0, ",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_red_check_blocks_and_has_no_command_to_overrule_it"
+    ]
+  },
+  {
+    "break": "a yes is shown as a no",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "let does = if opinion.demanded {",
+    "new": "let does = if !opinion.demanded {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::an_opinion_says_who_with_which_words_of_the_plan"
+    ]
+  },
+  {
+    "break": "a finding that waits for an answer has no command to overrule it",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "(stored.blocking || stored.needs_opinion())",
+    "new": "stored.blocking",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_finding_that_waits_for_an_answer_can_be_dismissed_and_is_shown"
+    ]
+  },
+  {
+    "break": "a running audit shows nothing that would block",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "judged.iter_mut().for_each(AuditFinding::judge);",
+    "new": "judged.truncate(usize::MAX);",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_running_audit_shows_what_would_block"
+    ]
+  },
+  {
+    "break": "every finding that holds counts as repaired",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "f.blocking || f.proof.as_ref().is_some_and(is_broken)",
+    "new": "f.blocking || f.proof.as_ref().is_some_and(is_broken) || true",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_repair_is_shown_in_both_rounds_and_a_harmless_finding_is_none"
+    ]
+  },
+  {
+    "break": "a dismissed finding is not shown as one",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "if let Some(reason) = &finding.dismissed {",
+    "new": "if let Some(reason) = finding.dismissed.as_ref().filter(|_| false) {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_dismissal_shows_its_reason_and_lets_the_audit_pass"
+    ]
+  },
+  {
+    "break": "a reviewer that failed is shown as finished",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "Some(ReviewerOutcome::Failed(why)) => format!(\"FAILED: {}\", text(why)),",
+    "new": "Some(ReviewerOutcome::Failed(_)) => \"finished\".to_string(),",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_reviewer_shows_its_job_its_end_and_its_cost"
+    ]
+  },
+  {
+    "break": "foreign text is shown as it is",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "    one_line(&words.lines().map(str::trim).collect::<Vec<_>>().join(\" \"))",
+    "new": "    words",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::foreign_text_opens_no_section_and_drives_no_terminal"
+    ]
+  },
+  {
+    "break": "the trace shows no verdict",
+    "file": "crates/loopr/src/logs/trace/events.rs",
+    "old": "        one_line(verdict)\n",
+    "new": "        verdict.chars().take(0).collect()\n",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": [
+      "logs::trace::tests::the_end_of_an_audit_shows_its_verdict"
+    ]
+  },
+  {
+    "break": "the checks of the integrator leave no line in the trace",
+    "file": "crates/loopr/src/daemon/runner/audit/checks.rs",
+    "old": "async { record_check(&traced) }",
+    "new": "async { drop(traced.command.clone()) }",
+    "run": "cargo test -p loopr --test final_audit both_rounds",
+    "tests": [
+      "both_rounds_are_shown_with_the_same_numbers_everywhere"
+    ]
+  },
+  {
+    "break": "fewer than three full tries are a measurement",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": ".max(FULL_TRIES.saturating_sub(full.len()))",
+    "new": "",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::only_three_tries_of_both_reviewers_are_a_measurement"
+    ]
+  },
+  {
+    "break": "a reviewer that did not finish counts as finished",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "if !has_ended {",
+    "new": "if false {",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::only_three_tries_of_both_reviewers_are_a_measurement",
+      "what_a_replacement_proves_is_shown_and_does_not_count"
+    ]
+  },
+  {
+    "break": "an alarm of a replacement is one of the two reviewers",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "open.filter(|(_, f)| self.is_of_the_pair(f))",
+    "new": "open.filter(|_| true)",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::what_a_replacement_found_or_answered_does_not_count"
+    ]
+  },
+  {
+    "break": "the work of a replacement is not shown on its own",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": ".partition(|(_, f)| tried.is_of_the_pair(f))",
+    "new": ".partition(|_| true)",
+    "run": "cargo test -p agents --test live_auditor what_a_replacement_proves",
+    "tests": [
+      "what_a_replacement_proves_is_shown_and_does_not_count"
+    ]
+  },
+  {
+    "break": "a repair that could not tell does not matter",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "            Some(shows) if !shows.unclear.is_empty() => Is::Unclear,\n",
+    "new": "",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::a_repair_that_could_not_tell_leaves_the_finding_to_a_person",
+      "a_proof_that_cannot_tell_with_a_repair_is_not_attributed"
+    ]
+  },
+  {
+    "break": "nobody writes down that a repair could not tell",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "ProofVerdict::CouldNotTell => shows.unclear.push(name.to_string()),",
+    "new": "ProofVerdict::CouldNotTell => {}",
+    "run": "cargo test -p agents --test live_auditor a_proof_that_cannot",
+    "tests": [
+      "a_proof_that_cannot_tell_with_a_repair_is_not_attributed"
+    ]
+  },
+  {
+    "break": "every word is a verdict",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Some(name) if is_name(name) =>",
+    "new": "Some(name) if is_name(name) || true =>",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_verdict_of_a_person_has_one_of_two_forms_and_names_a_finding"
+    ]
+  },
+  {
+    "break": "a verdict about a finding that is not there is ignored",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "finding == 0 || finding > t.audit.findings.len()",
+    "new": "finding > t.audit.findings.len() + 99",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::a_verdict_of_a_person_has_one_of_two_forms_and_names_a_finding",
+      "a_proof_of_something_unknown_is_left_to_a_person"
+    ]
+  },
+  {
+    "break": "a try of another product goes on",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "tried.fingerprint != now",
+    "new": "tried.fingerprint.len() != now.len()",
+    "run": "cargo test -p agents --test live_auditor a_try_of",
+    "tests": [
+      "a_try_of_something_else_is_refused"
+    ]
+  },
+  {
+    "break": "another model of Codex is the same reviewer",
+    "file": "crates/agents/judge/auditor/fingerprint.rs",
+    "old": "let settings = codex_settings(&config.codex_config())?;",
+    "new": "let settings = \"\";",
+    "run": "cargo test -p agents --test live_auditor a_try_of",
+    "tests": [
+      "a_try_of_something_else_is_refused"
+    ]
+  },
+  {
+    "break": "only the names of the files are in the fingerprint",
+    "file": "crates/agents/judge/auditor/fingerprint.rs",
+    "old": "            hash.update(content);\n",
+    "new": "",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_fingerprint_is_of_all_files_but_the_unit_tests"
+    ]
+  },
+  {
+    "break": "a restart takes the highest cap",
+    "file": "crates/agents/judge/paid.rs",
+    "old": "Some(cap) if !self.is_named =>",
+    "new": "Some(cap) if !self.is_named && cap > micros(self.limits.most_dollars) =>",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::a_run_keeps_its_cap_until_somebody_names_another_one",
+      "only_a_run_with_a_new_number_has_a_new_cap"
+    ]
+  },
+  {
+    "break": "any number is a new run",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "if run != last && run != last + 1 {",
+    "new": "if false {",
+    "run": "cargo test -p agents --test live_auditor only_a_run",
+    "tests": [
+      "only_a_run_with_a_new_number_has_a_new_cap"
+    ]
+  },
+  {
+    "break": "a new run has the ledger of the last one",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "budget.kept_in(&self.ledger(run))",
+    "new": "budget.kept_in(&self.ledger(1))",
+    "run": "cargo test -p agents --test live_auditor only_a_run",
+    "tests": [
+      "only_a_run_with_a_new_number_has_a_new_cap"
+    ]
+  },
+  {
+    "break": "a try that used up its allowance is no full one",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Some(ReviewerOutcome::OutOfMoney) => job == ReviewerJob::Sentences,",
+    "new": "Some(ReviewerOutcome::OutOfMoney) => false,",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "a_try_that_used_up_the_allowance_of_the_product_counts",
+      "counted::a_try_that_used_up_its_allowance_is_a_full_one_and_one_that_the_cap_ended_is_not"
+    ]
+  },
+  {
+    "break": "a try that the cap or a stall has ended is full when its reviewers are done",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "tries.iter().filter(|t| t.state == State::Finished).count();",
+    "new": "tries.len();\n    let tries: Vec<Try> = tries.iter().cloned().map(|t| Try { state: State::Finished, ..t }).collect();\n    let (tries, full): (&[Try], Vec<&Try>) = (&tries, tries.iter().collect());",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_try_that_used_up_its_allowance_is_a_full_one_and_one_that_the_cap_ended_is_not"
+    ]
+  },
+  {
+    "break": "the cap of the paid run is taken for the allowance of the product",
+    "file": "crates/agents/src/auditor/look.rs",
+    "old": "sent.map_err(|e| Stop::Failed(format!(\"the model did not answer: {e}\")))",
+    "new": "sent.map_err(|e| {\n            audit.reviewer(model, self.job).outcome = Some(domain::ReviewerOutcome::OutOfMoney);\n            Stop::Refused(e.to_string())\n        })",
+    "run": "cargo test -p agents --test live_auditor only_a_run",
+    "tests": [
+      "only_a_run_with_a_new_number_has_a_new_cap"
+    ]
+  },
+  {
+    "break": "the items that only Codex saw are not named",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "filter(|s| !s.was_audited_alone())",
+    "new": "filter(|s| s.looks.is_empty())",
+    "run": "cargo test -p agents --test live_auditor a_try_that",
+    "tests": [
+      "a_try_that_used_up_the_allowance_of_the_product_counts"
+    ]
+  },
+  {
+    "unproven": "live_audit_of_a_recorded_branch",
+    "reason": "ignored: it calls a paid API and the real Codex"
+  },
+  {
+    "unproven": "everything_is_ready",
+    "reason": "ignored: it reads the login of Codex and builds recorded branches that are only on this machine"
+  },
+  {
+    "unproven": "rehearsal_with_recorded_findings",
+    "reason": "ignored: it needs the evidence folder of this machine. It passed by hand, and the offline twin covers its code"
+  },
+  {
+    "unproven": "the_results_so_far",
+    "reason": "ignored: it prints saved results and asserts nothing about them"
+  }
+]
+```
+
+## Phase 19: Reviewer 2, and the replacement
+
+Merge of the two branches with audit fixes. Both had rewritten the breaks of this phase, so this block joins them. Where both changed the same break, the one that fits the merged code stays.
+
+### Design decisions
+- None.
+
+### Deviations
+- None.
+
+### Tradeoffs
+- None.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a look that was cut off counts for everything",
+    "file": "crates/domain/src/audit.rs",
+    "old": "if cut_off.is_none() || reported",
+    "new": "if true || reported",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_look_at_the_branch_counts_for_all_sentences_unless_it_was_cut_off"
+    ]
+  },
+  {
+    "break": "a model has one entry for both jobs",
+    "file": "crates/domain/src/audit.rs",
+    "old": "r.model == model && r.job == job",
+    "new": "r.model == model",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_reviewer_is_a_model_and_its_job"
+    ]
+  },
+  {
+    "break": "an old reviewer looked at the branch",
+    "file": "crates/domain/src/audit.rs",
+    "old": "    #[default]\n    Sentences,\n    /// The whole branch in one go.\n    Branch,",
+    "new": "    Sentences,\n    /// The whole branch in one go.\n    #[default]\n    Branch,",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::an_old_reviewer_and_an_old_look_were_about_sentences"
+    ]
+  },
+  {
+    "break": "a reviewer of another commit has finished",
+    "file": "crates/domain/src/audit.rs",
+    "old": "            self.reviewers.iter_mut().for_each(|r| r.outcome = None);\n",
+    "new": "",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::an_audit_that_goes_on_keeps_what_it_saw_of_the_same_commit"
+    ]
+  },
+  {
+    "break": "the tokens are not stored",
+    "file": "crates/domain/src/audit.rs",
+    "old": "    #[serde(default)]\n    pub unpriced_tokens",
+    "new": "    #[serde(skip)]\n    pub unpriced_tokens",
+    "run": "cargo test -p store --test audits",
+    "tests": [
+      "a_finished_audit_survives_a_reopened_store"
+    ]
+  },
+  {
+    "break": "the program sees the rules of the tools",
+    "file": "crates/context/src/auditor.rs",
+    "old": "whole(true, None, Some(time), rules)",
+    "new": "whole(false, None, Some(time), rules)",
+    "run": "cargo test -p context --lib auditor",
+    "tests": [
+      "auditor::tests::the_rules_for_the_whole_branch_fit_whoever_looks"
+    ]
+  },
+  {
+    "break": "a question has no end",
+    "file": "crates/tools/src/jail/session.rs",
+    "old": "            self.questions.write_all(b\"\\0\").await?;\n",
+    "new": "",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_session_goes_on_between_two_questions",
+      "jail::tests::a_line_is_whole_also_when_the_wait_for_it_was_given_up"
+    ]
+  },
+  {
+    "break": "half a line is lost with the wait",
+    "file": "crates/tools/src/jail/session.rs",
+    "old": "        let room = (MAX",
+    "new": "        self.line.clear();\n        let room = (MAX",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_line_is_whole_also_when_the_wait_for_it_was_given_up"
+    ]
+  },
+  {
+    "break": "a line has no limit",
+    "file": "crates/tools/src/jail/session.rs",
+    "old": "if self.line.len() >= MAX_LINE_BYTES",
+    "new": "if false",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_line_without_an_end_is_an_error"
+    ]
+  },
+  {
+    "break": "the secret is read from its end",
+    "file": "crates/tools/src/jail/session.rs",
+    "old": "    file.rewind()?;\n",
+    "new": "",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_secret_of_any_length_gets_there",
+      "jail::tests::a_session_goes_on_between_two_questions"
+    ]
+  },
+  {
+    "break": "Codex may report as few defects as the other one",
+    "file": "crates/agents/src/auditor/report.rs",
+    "old": "if job.is_at_once() { 20 } else { 10 }",
+    "new": "if job.is_at_once() { 10 } else { 10 }",
+    "run": "cargo test -p agents --lib auditor::report",
+    "tests": [
+      "auditor::report::tests::a_look_at_the_whole_branch_may_report_more"
+    ]
+  },
+  {
+    "break": "a look at the branch is enough for a goal",
+    "file": "crates/domain/src/audit.rs",
+    "old": "self.looks.iter().any(|look| look.job == ReviewerJob::Sentences)",
+    "new": "!self.looks.is_empty()",
+    "run": "cargo test -p agents --lib auditor::tests::a_look",
+    "tests": [
+      "auditor::tests::a_look_at_the_whole_branch_counts_for_every_sentence"
+    ]
+  },
+  {
+    "break": "nobody says that the look at the branch was cut off",
+    "file": "crates/agents/src/auditor.rs",
+    "old": "audit.branch_was_seen(model, findings, cut_off.clone());",
+    "new": "audit.branch_was_seen(model, findings, None);",
+    "run": "cargo test -p agents --lib auditor::tests::a_look",
+    "tests": [
+      "auditor::tests::a_look_at_the_branch_that_was_cut_off_counts_only_for_what_it_reported"
+    ]
+  },
+  {
+    "break": "the time does not end a look",
+    "file": "crates/agents/src/auditor/look.rs",
+    "old": ".filter(|time| begun.elapsed() >= *time)",
+    "new": ".filter(|time| begun.elapsed() < *time && time.is_zero())",
+    "run": "cargo test -p agents --lib auditor::tests::a_look",
+    "tests": [
+      "auditor::tests::a_look_at_the_branch_that_was_cut_off_counts_only_for_what_it_reported"
+    ]
+  },
+  {
+    "break": "no report is a finished look",
+    "file": "crates/agents/src/auditor.rs",
+    "old": "Looked::Unseen(why) => Err(Stop::Failed(why)),",
+    "new": "Looked::Unseen(_) => Ok(ReviewerOutcome::Finished),",
+    "run": "cargo test -p agents --lib auditor::tests::a_reviewer_of",
+    "tests": [
+      "auditor::tests::a_reviewer_of_the_branch_without_a_report_has_failed"
+    ]
+  },
+  {
+    "break": "the jail gets the refresh token",
+    "file": "crates/agents/src/auditor/codex/login.rs",
+    "old": "\"refresh_token\": \"not-in-the-jail\",",
+    "new": "\"refresh_token\": tokens[\"refresh_token\"],",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::login::tests::the_jail_gets_a_login_that_cannot_be_refreshed",
+      "auditor::codex::tests::the_login_that_it_sees_cannot_be_refreshed_and_the_original_stays"
+    ]
+  },
+  {
+    "break": "the refresh token is not hidden",
+    "file": "crates/agents/src/auditor/codex/login.rs",
+    "old": "const TOKENS: [&str; 3] = [\"access_token\", \"id_token\", \"refresh_token\"];",
+    "new": "const TOKENS: [&str; 2] = [\"access_token\", \"id_token\"];",
+    "run": "cargo test -p agents --lib auditor::codex::login",
+    "tests": [
+      "auditor::codex::login::tests::no_part_of_the_login_is_left_in_a_text"
+    ]
+  },
+  {
+    "break": "a login may end during a try",
+    "file": "crates/agents/src/auditor/codex/login.rs",
+    "old": "if left < needed.as_secs() as i64",
+    "new": "if left < 0",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::login::tests::a_login_that_is_no_use_says_why_and_never_what_it_has",
+      "auditor::codex::tests::what_is_missing_gets_no_second_try"
+    ]
+  },
+  {
+    "break": "the login is taken out of the event and not out of the report in it",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "said: self.login.decode(&last),",
+    "new": "said: serde_json::from_str(&last).ok(),",
+    "run": "cargo test -p agents --lib auditor::codex::tests::the_login_is",
+    "tests": [
+      "auditor::codex::tests::the_login_is_taken_out_of_everything_that_is_recorded"
+    ]
+  },
+  {
+    "break": "a folder is a program",
+    "file": "crates/agents/src/auditor/codex/program.rs",
+    "old": ".find(|file| file.is_file())",
+    "new": ".next()",
+    "run": "cargo test -p agents --lib auditor::codex::program",
+    "tests": [
+      "auditor::codex::program::tests::a_program_is_a_path_or_a_name_in_the_search_path"
+    ]
+  },
+  {
+    "break": "the script of npm runs in the jail",
+    "file": "crates/agents/src/auditor/codex/program.rs",
+    "old": "is_some_and(|e| e == \"js\")",
+    "new": "is_some_and(|e| e == \"none\")",
+    "run": "cargo test -p agents --lib auditor::codex::program",
+    "tests": [
+      "auditor::codex::program::tests::the_package_of_npm_leads_to_the_real_program"
+    ]
+  },
+  {
+    "break": "the web search is on",
+    "file": "crates/agents/src/auditor/codex/program.rs",
+    "old": "Setting::from(\"disabled\")",
+    "new": "Setting::from(\"live\")",
+    "run": "cargo test -p agents --lib auditor::codex::program",
+    "tests": [
+      "auditor::codex::program::tests::the_jail_gets_the_model_of_the_user_and_nothing_that_reaches_out"
+    ]
+  },
+  {
+    "break": "the refusal of the API is not read",
+    "file": "crates/agents/src/auditor/codex/events.rs",
+    "old": "Some(\"turn.failed\") =>",
+    "new": "Some(\"turn.broken\") =>",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::events::tests::the_events_of_codex_are_read",
+      "auditor::codex::tests::a_failure_gets_a_second_try_and_no_third"
+    ]
+  },
+  {
+    "break": "noise has no limit",
+    "file": "crates/agents/src/auditor/codex/events.rs",
+    "old": ".take(SHOWN_CHARS)",
+    "new": ".take(usize::MAX)",
+    "run": "cargo test -p agents --lib auditor::codex::events",
+    "tests": [
+      "auditor::codex::events::tests::what_is_no_event_is_kept_short_and_what_is_broken_says_nothing"
+    ]
+  },
+  {
+    "break": "the proxy reaches every host",
+    "file": "crates/agents/src/auditor/codex/proxy.rs",
+    "old": "!allowed.iter().any(|a| a == host)",
+    "new": "allowed.is_empty()",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::proxy::tests::only_the_allowed_host_and_port_can_be_reached",
+      "auditor::codex::tests::the_proxy_is_its_only_way_out"
+    ]
+  },
+  {
+    "break": "the server that refreshes a login is allowed",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "vec![\"chatgpt.com:443\".to_string()]",
+    "new": "vec![\"chatgpt.com:443\".to_string(), \"auth.openai.com:443\".to_string()]",
+    "run": "cargo test -p agents --lib auditor::codex::tests::only_the_server",
+    "tests": [
+      "auditor::codex::tests::only_the_server_of_codex_is_allowed"
+    ]
+  },
+  {
+    "break": "a report covers nothing",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "audit.branch_was_seen(CODEX, findings, None);",
+    "new": "audit.branch_was_seen(CODEX, findings, Some(String::new()));",
+    "run": "cargo test -p agents --lib auditor::codex::tests::a_report_of",
+    "tests": [
+      "auditor::codex::tests::a_report_of_codex_counts_for_every_sentence"
+    ]
+  },
+  {
+    "break": "there is no second try",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "const TRIES: u32 = 2;",
+    "new": "const TRIES: u32 = 1;",
+    "run": "cargo test -p agents --lib auditor::codex::tests::a_",
+    "tests": [
+      "auditor::codex::tests::a_failure_gets_a_second_try_and_no_third",
+      "auditor::codex::tests::a_second_try_can_finish",
+      "auditor::codex::tests::a_report_that_cannot_be_read_is_asked_for_once_more"
+    ]
+  },
+  {
+    "break": "what runs in the jail outlives it",
+    "file": "crates/tools/src/jail.rs",
+    "old": "\"--die-with-parent\"",
+    "new": "\"--unshare-uts\"",
+    "run": "cargo test -p agents --lib auditor::codex::tests",
+    "tests": [
+      "auditor::codex::tests::at_its_time_limit_all_its_processes_end_and_there_is_no_second_try",
+      "auditor::codex::tests::a_dropped_codex_ends_its_processes_and_its_folder_goes",
+      "auditor::codex::tests::it_ends_when_the_plan_has_left_its_audit"
+    ]
+  },
+  {
+    "break": "a slow try gets another one",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "    Fault::Final(format!(\n        \"it was not done",
+    "new": "    Fault::Once(format!(\n        \"it was not done",
+    "run": "cargo test -p agents --lib auditor::codex::tests::at_its",
+    "tests": [
+      "auditor::codex::tests::at_its_time_limit_all_its_processes_end_and_there_is_no_second_try"
+    ]
+  },
+  {
+    "break": "nobody asks whether Codex may go on",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "                codex.permitted().await.map_err(Fault::Stop)?;\n",
+    "new": "",
+    "run": "cargo test -p agents --lib auditor::codex::tests::it_ends",
+    "tests": [
+      "auditor::codex::tests::it_ends_when_the_plan_has_left_its_audit"
+    ]
+  },
+  {
+    "break": "the jail has the variables of the daemon",
+    "file": "crates/tools/src/jail.rs",
+    "old": "cmd.env_clear().envs(self.variables());",
+    "new": "cmd.envs(self.variables());",
+    "run": "cargo test -p agents --lib auditor::codex::tests::it_sees_no",
+    "tests": [
+      "auditor::codex::tests::it_sees_no_variable_with_a_secret"
+    ]
+  },
+  {
+    "break": "the jail shows the folder of the login",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "        jail.show(&net, NET);\n",
+    "new": "        jail.show(&net, NET);\n        jail.show(&config.home, &config.home.to_string_lossy());\n",
+    "run": "cargo test -p agents --lib auditor::codex::tests::it_sees_nothing",
+    "tests": [
+      "auditor::codex::tests::it_sees_nothing_of_the_home_folder_but_its_own_folder"
+    ]
+  },
+  {
+    "break": "the jail of Codex has a network",
+    "file": "crates/tools/src/jail.rs",
+    "old": "            network: false,\n            head_bytes: REVIEW_BYTES,",
+    "new": "            network: true,\n            head_bytes: REVIEW_BYTES,",
+    "run": "cargo test -p agents --lib auditor::codex::tests::the_proxy",
+    "tests": [
+      "auditor::codex::tests::the_proxy_is_its_only_way_out"
+    ]
+  },
+  {
+    "break": "the time limit does not count the replacement",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "const BRANCH_LOOKS: u64 = 3;",
+    "new": "const BRANCH_LOOKS: u64 = 2;",
+    "run": "cargo test -p loopr --lib config::tests::the_time_limit_has",
+    "tests": [
+      "config::tests::the_time_limit_has_room_for_both_reviewers"
+    ]
+  },
+  {
+    "break": "the time limit of Codex is not used",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "            timeout: Duration::from_secs(self.timeout_secs),\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib config::tests::the_config_says_how_codex",
+    "tests": [
+      "config::tests::the_config_says_how_codex_runs"
+    ]
+  },
+  {
+    "break": "any second reviewer is legal",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "first != CODEX && second == CODEX",
+    "new": "first != CODEX && !second.is_empty()",
+    "run": "cargo test -p loopr --lib config::tests::the_reviewer",
+    "tests": [
+      "config::tests::the_reviewer_and_the_money_of_the_audit_are_read_and_nonsense_is_refused"
+    ]
+  },
+  {
+    "break": "the template names another replacement",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "replacement-rounds: 60",
+    "new": "replacement-rounds: 20",
+    "run": "cargo test -p loopr --lib commands::init::tests::the_audit",
+    "tests": [
+      "commands::init::tests::the_audit_is_in_the_template_with_its_defaults"
+    ]
+  },
+  {
+    "break": "nobody says what only Codex saw",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "if !has_own_turn || sentence.was_audited_alone() {",
+    "new": "if !has_own_turn || !sentence.looks.is_empty() {",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::what_only_the_second_reviewer_saw_is_a_gap_and_no_stall"
+    ]
+  },
+  {
+    "break": "a missing second look is not said",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "let mut degraded = without_a_full_look(audit, what);",
+    "new": "let mut degraded: Vec<String> = vec![what.to_string()].split_off(1);",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::a_missing_look_at_the_whole_branch_degrades_the_audit"
+    ]
+  },
+  {
+    "break": "one failed reviewer stalls the Plan",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "failures.len() == ended",
+    "new": "!failures.is_empty()",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::only_an_audit_that_nobody_finished_stalls_for_its_reviewers"
+    ]
+  },
+  {
+    "break": "Codex never runs",
+    "file": "crates/agents/src/auditor/round.rs",
+    "old": "let branch = (config.has_codex() || audit.follows.is_some()) && !branch_was_audited(audit);",
+    "new": "let branch = config.has_codex() && branch_was_audited(audit);",
+    "run": "cargo test -p loopr --test audit_by_branch codex_looks",
+    "tests": [
+      "codex_looks_before_anybody_spends_money"
+    ]
+  },
+  {
+    "break": "nobody takes the place of Codex",
+    "file": "crates/agents/src/auditor/round.rs",
+    "old": "            if branch_was_audited(audit) {\n                return Ok(());\n            }\n",
+    "new": "            return Ok(());\n        }\n        if is_replaced {\n",
+    "run": "cargo test -p loopr --test audit_by_branch sonnet_looks",
+    "tests": [
+      "sonnet_looks_when_codex_cannot_and_the_audit_is_degraded"
+    ]
+  },
+  {
+    "break": "a Codex that failed before is not asked again",
+    "file": "crates/agents/src/auditor/round.rs",
+    "old": "r.model != CODEX && r.outcome.is_none()",
+    "new": "r.model != CODEX",
+    "run": "cargo test -p loopr --test audit_by_branch without_any",
+    "tests": [
+      "without_any_reviewer_the_plan_stalls_until_one_can_look"
+    ]
+  },
+  {
+    "break": "the replacement has all the money",
+    "file": "crates/agents/src/auditor/round.rs",
+    "old": "let share = config.replacement_micros(self.allowance.saturating_sub(others));",
+    "new": "let share = self.allowance.saturating_sub(others);",
+    "run": "cargo test -p loopr --test audit_by_branch the_replacement",
+    "tests": [
+      "the_replacement_leaves_money_for_the_first_reviewer"
+    ]
+  },
+  {
+    "break": "a restart runs Codex again",
+    "file": "crates/agents/src/auditor/round.rs",
+    "old": "audit.follows.is_some()) && !branch_was_audited(audit);",
+    "new": "audit.follows.is_some());",
+    "run": "cargo test -p loopr --test audit_by_branch a_restart_runs",
+    "tests": [
+      "a_restart_runs_nobody_again_that_has_finished"
+    ]
+  },
+  {
+    "break": "a restart gives up the replacement",
+    "file": "crates/agents/src/auditor/round.rs",
+    "old": "let is_replaced = codex_failed && ",
+    "new": "let is_replaced = !codex_failed && ",
+    "run": "cargo test -p loopr --test audit_by_branch a_restart_goes",
+    "tests": [
+      "a_restart_goes_on_with_the_replacement"
+    ]
+  },
+  {
+    "break": "every repository of the user is in the jail",
+    "file": "crates/tools/src/jail/packages.rs",
+    "old": "is_none_or(|url| !locked.urls.contains(&url))",
+    "new": "is_none()",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::packages::tests::only_the_repositories_of_the_lock_files_are_in_the_jail_and_they_build_offline",
+      "jail::packages::tests::what_uv_has_of_other_projects_is_hidden"
+    ]
+  },
+  {
+    "break": "no repository is lent",
+    "file": "crates/tools/src/jail/packages.rs",
+    "old": "        if locked.urls.is_empty() {\n",
+    "new": "        if true {\n",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::packages::tests::only_the_repositories_of_the_lock_files_are_in_the_jail_and_they_build_offline",
+      "jail::packages::tests::what_uv_has_of_other_projects_is_hidden"
+    ]
+  },
+  {
+    "break": "the environments and repositories of uv are shown",
+    "file": "crates/tools/src/jail/packages.rs",
+    "old": "            hide(&hidden.join(&bucket))?;\n",
+    "new": "",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::packages::tests::what_uv_has_of_other_projects_is_hidden"
+    ]
+  },
+  {
+    "break": "the files of a hidden build are shown",
+    "file": "crates/tools/src/jail/packages.rs",
+    "old": "                hide(&hidden.join(archive))?;\n",
+    "new": "                let _ = archive;\n",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::packages::tests::what_uv_has_of_other_projects_is_hidden"
+    ]
+  },
+  {
+    "break": "what uv built from a locked commit is lost",
+    "file": "crates/tools/src/jail/packages.rs",
+    "old": "locked.commits.iter().any(|c| c.starts_with(name.as_str()))",
+    "new": "locked.commits.contains(name)",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::packages::tests::what_uv_has_of_other_projects_is_hidden"
+    ]
+  },
+  {
+    "break": "two ways to write an address are two repositories",
+    "file": "crates/tools/src/jail/packages.rs",
+    "old": "    rest.trim_end_matches(\".git\").replace(':', \"/\").to_lowercase()",
+    "new": "    rest.to_lowercase()",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::packages::tests::the_same_repository_has_one_address"
+    ]
+  },
+  {
+    "break": "the builds of an audit get no repository",
+    "file": "crates/agents/src/proof.rs",
+    "old": "lending.lend_repositories(&from)",
+    "new": "{\n        let _ = (&lending, &from);\n        std::io::Result::Ok(())\n    }",
+    "run": "cargo test -p agents --lib proof::tests::a_build_has",
+    "tests": [
+      "proof::tests::a_build_has_the_repositories_that_the_commit_has_locked"
+    ]
+  },
+  {
+    "break": "a jail that does not work skips a test",
+    "file": "crates/tools/src/jail/required.rs",
+    "old": "Err(_) if opted_out => Ok(false),",
+    "new": "Err(_) => Ok(false),",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::required::tests::a_jail_that_does_not_work_is_a_failure_unless_a_person_says_otherwise"
+    ]
+  },
+  {
+    "break": "a target may commit the records of loopr",
+    "file": "crates/agents/src/proof/records.rs",
+    "old": "command(repo, \"git\", &any).await?.is_empty()",
+    "new": "!command(repo, \"git\", &any).await?.contains('-')",
+    "run": "cargo test -p agents --lib proof::tests::no_record",
+    "tests": [
+      "proof::tests::no_record_of_loopr_is_in_a_checkout_or_its_history"
+    ]
+  },
+  {
+    "break": "the records are gone from the checkout and not from its history",
+    "file": "crates/agents/src/proof/records.rs",
+    "old": " --filter=\"sparse:oid=$kept\"",
+    "new": "",
+    "run": "cargo test -p agents --lib proof::tests::no_record",
+    "tests": [
+      "proof::tests::no_record_of_loopr_is_in_a_checkout_or_its_history"
+    ]
+  },
+  {
+    "break": "a folder that a reviewer closed stays at the next start",
+    "file": "crates/agents/src/proof/folder.rs",
+    "old": "    open(path)?;\n",
+    "new": "",
+    "run": "cargo test -p agents --lib proof::tests::what_a_killed",
+    "tests": [
+      "proof::tests::what_a_killed_reviewer_wrote_goes_at_the_next_start"
+    ]
+  },
+  {
+    "break": "the login is not taken out of what was decoded",
+    "file": "crates/agents/src/auditor/codex/login.rs",
+    "old": "Value::String(text) => *text = self.hide(text),",
+    "new": "Value::String(_) => {}",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::events::tests::no_event_has_a_part_of_the_login",
+      "auditor::codex::tests::the_login_is_taken_out_of_everything_that_is_recorded"
+    ]
+  },
+  {
+    "break": "a line that is no event has the login in it",
+    "file": "crates/agents/src/auditor/codex/events.rs",
+    "old": "short(&login.hide(line))",
+    "new": "short(line)",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::events::tests::no_event_has_a_part_of_the_login",
+      "auditor::codex::tests::the_login_is_taken_out_of_everything_that_is_recorded"
+    ]
+  },
+  {
+    "break": "a proof that could not tell is final",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "if let Some(question) = back\n",
+    "new": "if let Some(question) = back.filter(String::is_empty)\n",
+    "run": "cargo test -p agents --lib auditor::codex::tests::a_proof",
+    "tests": [
+      "auditor::codex::tests::a_proof_that_could_not_tell_goes_back_to_the_same_conversation"
+    ]
+  },
+  {
+    "break": "nobody sees that Codex has not looked",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "report.is_empty() && answer.commands == 0",
+    "new": "report.is_empty() && answer.commands == 99",
+    "run": "cargo test -p agents --lib auditor::codex::tests::an_empty",
+    "tests": [
+      "auditor::codex::tests::an_empty_report_without_a_command_is_no_look"
+    ]
+  },
+  {
+    "break": "the replacement may take all",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "self.replacement_cap_micros().min(left / 2)",
+    "new": "self.replacement_cap_micros().min(left)",
+    "run": "cargo test -p loopr --lib config::tests::the_replacement",
+    "tests": [
+      "config::tests::the_replacement_leaves_at_least_half_for_the_first_reviewer"
+    ]
+  }
+]
+```
+
+## Phase 21: Show the audit, and its live test
+
+Merge of the two branches with audit fixes. Both had rewritten the breaks of this phase, so this block joins them. Where both changed the same break, the one that fits the merged code stays.
+
+### Design decisions
+- None.
+
+### Deviations
+- None.
+
+### Tradeoffs
+- None.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "one try with a defect is enough to pass",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "let needed = (2 * all).div_ceil(3);",
+    "new": "let needed = 1;",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::two_of_three_tries_have_to_prove_a_known_defect_that_blocks"
+    ]
+  },
+  {
+    "break": "a finding that fits no known defect is taken for true",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Is::Unknown | Is::Unclear => unknown.push(tried.finding(number)),",
+    "new": "Is::Unknown | Is::Unclear => unknown.extend(None::<String>),",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::on_the_clean_branch_only_a_blocking_alarm_counts",
+      "a_proof_of_something_unknown_is_left_to_a_person"
+    ]
+  },
+  {
+    "break": "the word false-alarm counts as the name of a defect",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Some(Word::FalseAlarm) => return Is::FalseAlarm,",
+    "new": "Some(Word::FalseAlarm) => {}",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::the_word_of_a_person_settles_a_finding"
+    ]
+  },
+  {
+    "break": "a try that the cap has ended counts as a full one",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "if self.state != State::Finished {",
+    "new": "if false {",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::two_of_three_tries_have_to_prove_a_known_defect_that_blocks"
+    ]
+  },
+  {
+    "break": "missing tries are not noticed on a branch without a condition",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Condition::Nothing if open > 0 =>",
+    "new": "Condition::Nothing if false =>",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_branch_without_a_condition_is_reported_once_all_tries_are_there"
+    ]
+  },
+  {
+    "break": "a script that cannot tell counts as a proof",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "proof.is_some_and(|p| p.new.verdict() == ProofVerdict::Broken)",
+    "new": "proof.is_some_and(|p| p.new.verdict() != ProofVerdict::Holds)",
+    "run": "cargo test -p agents --test live_auditor what_a_replacement_proves",
+    "tests": [
+      "what_a_replacement_proves_is_shown_and_does_not_count"
+    ]
+  },
+  {
+    "break": "a call that a killed run had on the way costs nothing",
+    "file": "crates/agents/judge/ledger.rs",
+    "old": "line.cost.or(line.most)",
+    "new": "line.cost",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_call_that_a_killed_run_had_on_the_way_counts_at_its_highest_price"
+    ]
+  },
+  {
+    "break": "a proof belongs to the defect whose repair does not help",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "ProofVerdict::Holds => shows.holds.push(name.to_string()),\n                ProofVerdict::Broken => {}",
+    "new": "ProofVerdict::Broken => shows.holds.push(name.to_string()),\n                ProofVerdict::Holds => {}",
+    "run": "cargo test -p agents --test live_auditor what_both",
+    "tests": [
+      "what_both_reviewers_prove_is_counted_and_saved"
+    ]
+  },
+  {
+    "break": "a saved try is forgotten",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "let saved = self.saved()?.into_iter().find(|t| t.number == number);",
+    "new": "let saved: Option<Try> = None;",
+    "run": "cargo test -p agents --test live_auditor an_unfinished",
+    "tests": [
+      "an_unfinished_try_goes_on_where_it_was"
+    ]
+  },
+  {
+    "break": "a branch that does not build is not noticed",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "checkouts.built(version).map_err(|why| format!(\"{version:?}: {why}\"))?;",
+    "new": "            let _ = checkouts.built(version);",
+    "run": "cargo test -p agents --test live_auditor a_branch_that",
+    "tests": [
+      "a_branch_that_does_not_build_is_an_error_before_any_call"
+    ]
+  },
+  {
+    "break": "a login that ends too soon counts as ready",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "Login::read(&config.home, needed, chrono::Utc::now())?",
+    "new": "Login::read(&config.home, needed / 1000, chrono::Utc::now())?",
+    "run": "cargo test -p agents --lib auditor::codex::tests::what_is_missing",
+    "tests": [
+      "auditor::codex::tests::what_is_missing_is_known_without_a_start"
+    ]
+  },
+  {
+    "break": "a goal that nobody looked at does not matter",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "if !needed.is_empty() || nobody_looked {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::a_goal_that_nobody_looked_at_keeps_the_plan",
+      "auditor::round::conclusion::tests::an_audit_without_a_look_is_never_clean",
+      "auditor::round::conclusion::tests::a_later_round_without_a_look_at_the_change_stalls"
+    ]
+  },
+  {
+    "break": "every audit is degraded for a reason that is none",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "let mut degraded = without_a_full_look(audit, what);",
+    "new": "let mut degraded = vec![what.to_string()];",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::an_audit_that_looked_at_everything_has_no_gap",
+      "auditor::round::conclusion::tests::a_gap_outside_of_the_goals_is_named",
+      "auditor::round::conclusion::tests::what_only_the_second_reviewer_saw_is_a_gap_and_no_stall",
+      "auditor::round::conclusion::tests::a_missing_look_at_the_whole_branch_degrades_the_audit",
+      "auditor::round::conclusion::tests::in_a_later_round_the_look_at_the_change_is_enough_for_a_goal_that_was_not_broken"
+    ]
+  },
+  {
+    "break": "the replacement is never asked",
+    "file": "crates/agents/src/auditor/round/questions.rs",
+    "old": "if finder != Some(replacement) && !others.contains(&replacement) {",
+    "new": "if false {",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::questions::tests::the_other_reviewer_is_asked_and_then_the_replacement"
+    ]
+  },
+  {
+    "break": "the reason of a stall numbers the findings from 0",
+    "file": "crates/agents/src/auditor/round/questions.rs",
+    "old": ".map(|at| (at + 1, &audit.findings[at]))",
+    "new": ".map(|at| (at, &audit.findings[at]))",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::questions::tests::a_question_without_an_answer_stalls_and_names_the_finding"
+    ]
+  },
+  {
+    "break": "only DEL is escaped",
+    "file": "crates/loopr/src/output.rs",
+    "old": "'\\u{7f}'..='\\u{9f}' =>",
+    "new": "'\\u{7f}' =>",
+    "run": "cargo test -p loopr --lib terminal",
+    "tests": [
+      "output::tests::no_format_lets_a_text_drive_the_terminal",
+      "commands::watch::tests::a_text_in_an_event_cannot_drive_the_terminal"
+    ]
+  },
+  {
+    "break": "a Work does not say that it repairs an audit",
+    "file": "crates/loopr/src/summary/work.rs",
+    "old": "if let Some(audit) = &work.fixes_audit {",
+    "new": "if let Some(audit) = work.fixes_audit.as_ref().filter(|_| false) {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::work::tests::a_work_that_repairs_an_audit_names_it"
+    ]
+  },
+  {
+    "break": "the summary of a Plan shows the first audit",
+    "file": "crates/loopr/src/summary/plan.rs",
+    "old": "Ok([last, ..]) => {",
+    "new": "Ok([.., last]) => {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::plan::tests::the_verdict_of_the_last_audit_stands_under_the_status"
+    ]
+  },
+  {
+    "break": "nobody is told that an audit was degraded",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "count(shown.degraded.len(), \"reason\", \"reasons\")",
+    "new": "count(0, \"reason\", \"reasons\")",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_summary_leads_with_the_verdict_and_keeps_what_blocks_apart",
+      "summary::audit::tests::a_full_audit_a_skipped_one_and_a_running_one_have_their_own_words"
+    ]
+  },
+  {
+    "break": "a red check is not in the verdict",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "count(shown.red_checks.len(), ",
+    "new": "count(0, ",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_red_check_blocks_and_has_no_command_to_overrule_it"
+    ]
+  },
+  {
+    "break": "a yes is shown as a no",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "let does = if opinion.demanded {",
+    "new": "let does = if !opinion.demanded {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::an_opinion_says_who_with_which_words_of_the_plan"
+    ]
+  },
+  {
+    "break": "a finding that waits for an answer has no command to overrule it",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "(stored.blocking || stored.needs_opinion())",
+    "new": "stored.blocking",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_finding_that_waits_for_an_answer_can_be_dismissed_and_is_shown"
+    ]
+  },
+  {
+    "break": "a running audit shows nothing that would block",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "judged.iter_mut().for_each(AuditFinding::judge);",
+    "new": "judged.truncate(usize::MAX);",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_running_audit_shows_what_would_block"
+    ]
+  },
+  {
+    "break": "every finding that holds counts as repaired",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "f.blocking || f.proof.as_ref().is_some_and(is_broken)",
+    "new": "f.blocking || f.proof.as_ref().is_some_and(is_broken) || true",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_repair_is_shown_in_both_rounds_and_a_harmless_finding_is_none"
+    ]
+  },
+  {
+    "break": "a dismissed finding is not shown as one",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "if let Some(reason) = &finding.dismissed {",
+    "new": "if let Some(reason) = finding.dismissed.as_ref().filter(|_| false) {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_dismissal_shows_its_reason_and_lets_the_audit_pass"
+    ]
+  },
+  {
+    "break": "a reviewer that failed is shown as finished",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "Some(ReviewerOutcome::Failed(why)) => format!(\"FAILED: {}\", text(why)),",
+    "new": "Some(ReviewerOutcome::Failed(_)) => \"finished\".to_string(),",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::a_reviewer_shows_its_job_its_end_and_its_cost"
+    ]
+  },
+  {
+    "break": "foreign text is shown as it is",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "    one_line(&words.lines().map(str::trim).collect::<Vec<_>>().join(\" \"))",
+    "new": "    words",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::audit::tests::foreign_text_opens_no_section_and_drives_no_terminal"
+    ]
+  },
+  {
+    "break": "the trace shows no verdict",
+    "file": "crates/loopr/src/logs/trace/events.rs",
+    "old": "        one_line(verdict)\n",
+    "new": "        verdict.chars().take(0).collect()\n",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": [
+      "logs::trace::tests::the_end_of_an_audit_shows_its_verdict"
+    ]
+  },
+  {
+    "break": "the checks of the integrator leave no line in the trace",
+    "file": "crates/loopr/src/daemon/runner/audit/checks.rs",
+    "old": "async { record_check(&traced) }",
+    "new": "async { drop(traced.command.clone()) }",
+    "run": "cargo test -p loopr --test final_audit both_rounds",
+    "tests": [
+      "both_rounds_are_shown_with_the_same_numbers_everywhere"
+    ]
+  },
+  {
+    "break": "fewer than three full tries are a measurement",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": ".max(FULL_TRIES.saturating_sub(full.len()))",
+    "new": "",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::only_three_tries_of_both_reviewers_are_a_measurement"
+    ]
+  },
+  {
+    "break": "a reviewer that did not finish counts as finished",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "if !has_ended {",
+    "new": "if false {",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::only_three_tries_of_both_reviewers_are_a_measurement",
+      "what_a_replacement_proves_is_shown_and_does_not_count"
+    ]
+  },
+  {
+    "break": "an alarm of a replacement is one of the two reviewers",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "open.filter(|(_, f)| self.is_of_the_pair(f))",
+    "new": "open.filter(|_| true)",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::what_a_replacement_found_or_answered_does_not_count"
+    ]
+  },
+  {
+    "break": "the work of a replacement is not shown on its own",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": ".partition(|(_, f)| tried.is_of_the_pair(f))",
+    "new": ".partition(|_| true)",
+    "run": "cargo test -p agents --test live_auditor what_a_replacement_proves",
+    "tests": [
+      "what_a_replacement_proves_is_shown_and_does_not_count"
+    ]
+  },
+  {
+    "break": "a repair that could not tell does not matter",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "            Some(shows) if !shows.unclear.is_empty() => Is::Unclear,\n",
+    "new": "",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::a_repair_that_could_not_tell_leaves_the_finding_to_a_person",
+      "a_proof_that_cannot_tell_with_a_repair_is_not_attributed"
+    ]
+  },
+  {
+    "break": "nobody writes down that a repair could not tell",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "ProofVerdict::CouldNotTell => shows.unclear.push(name.to_string()),",
+    "new": "ProofVerdict::CouldNotTell => {}",
+    "run": "cargo test -p agents --test live_auditor a_proof_that_cannot",
+    "tests": [
+      "a_proof_that_cannot_tell_with_a_repair_is_not_attributed"
+    ]
+  },
+  {
+    "break": "every word is a verdict",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Some(name) if is_name(name) =>",
+    "new": "Some(name) if is_name(name) || true =>",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_verdict_of_a_person_has_one_of_two_forms_and_names_a_finding"
+    ]
+  },
+  {
+    "break": "a verdict about a finding that is not there is ignored",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "finding == 0 || finding > t.audit.findings.len()",
+    "new": "finding > t.audit.findings.len() + 99",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::a_verdict_of_a_person_has_one_of_two_forms_and_names_a_finding",
+      "a_proof_of_something_unknown_is_left_to_a_person"
+    ]
+  },
+  {
+    "break": "a try of another product goes on",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "tried.fingerprint != now",
+    "new": "tried.fingerprint.len() != now.len()",
+    "run": "cargo test -p agents --test live_auditor a_try_of",
+    "tests": [
+      "a_try_of_something_else_is_refused"
+    ]
+  },
+  {
+    "break": "another model of Codex is the same reviewer",
+    "file": "crates/agents/judge/auditor/fingerprint.rs",
+    "old": "let settings = codex_settings(&config.codex_config())?;",
+    "new": "let settings = \"\";",
+    "run": "cargo test -p agents --test live_auditor a_try_of",
+    "tests": [
+      "a_try_of_something_else_is_refused"
+    ]
+  },
+  {
+    "break": "only the names of the files are in the fingerprint",
+    "file": "crates/agents/judge/auditor/fingerprint.rs",
+    "old": "            hash.update(content);\n",
+    "new": "",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_fingerprint_is_of_all_files_but_the_unit_tests"
+    ]
+  },
+  {
+    "break": "a restart takes the highest cap",
+    "file": "crates/agents/judge/paid.rs",
+    "old": "Some(cap) if !self.is_named =>",
+    "new": "Some(cap) if !self.is_named && cap > micros(self.limits.most_dollars) =>",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "counted::a_run_keeps_its_cap_until_somebody_names_another_one",
+      "only_a_run_with_a_new_number_has_a_new_cap"
+    ]
+  },
+  {
+    "break": "any number is a new run",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "if run != last && run != last + 1 {",
+    "new": "if false {",
+    "run": "cargo test -p agents --test live_auditor only_a_run",
+    "tests": [
+      "only_a_run_with_a_new_number_has_a_new_cap"
+    ]
+  },
+  {
+    "break": "a new run has the ledger of the last one",
+    "file": "crates/agents/judge/auditor.rs",
+    "old": "budget.kept_in(&self.ledger(run))",
+    "new": "budget.kept_in(&self.ledger(1))",
+    "run": "cargo test -p agents --test live_auditor only_a_run",
+    "tests": [
+      "only_a_run_with_a_new_number_has_a_new_cap"
+    ]
+  },
+  {
+    "break": "a try that used up its allowance is no full one",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "Some(ReviewerOutcome::OutOfMoney) => job == ReviewerJob::Sentences,",
+    "new": "Some(ReviewerOutcome::OutOfMoney) => false,",
+    "run": "cargo test -p agents --test live_auditor",
+    "tests": [
+      "a_try_that_used_up_the_allowance_of_the_product_counts",
+      "counted::a_try_that_used_up_its_allowance_is_a_full_one_and_one_that_the_cap_ended_is_not"
+    ]
+  },
+  {
+    "break": "a try that the cap or a stall has ended is full when its reviewers are done",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "tries.iter().filter(|t| t.state == State::Finished).count();",
+    "new": "tries.len();\n    let tries: Vec<Try> = tries.iter().cloned().map(|t| Try { state: State::Finished, ..t }).collect();\n    let (tries, full): (&[Try], Vec<&Try>) = (&tries, tries.iter().collect());",
+    "run": "cargo test -p agents --test live_auditor counted",
+    "tests": [
+      "counted::a_try_that_used_up_its_allowance_is_a_full_one_and_one_that_the_cap_ended_is_not"
+    ]
+  },
+  {
+    "break": "the cap of the paid run is taken for the allowance of the product",
+    "file": "crates/agents/src/auditor/look.rs",
+    "old": "sent.map_err(|e| Stop::Failed(format!(\"the model did not answer: {e}\")))",
+    "new": "sent.map_err(|e| {\n            audit.reviewer(model, self.job).outcome = Some(domain::ReviewerOutcome::OutOfMoney);\n            Stop::Refused(e.to_string())\n        })",
+    "run": "cargo test -p agents --test live_auditor only_a_run",
+    "tests": [
+      "only_a_run_with_a_new_number_has_a_new_cap"
+    ]
+  },
+  {
+    "break": "the items that only Codex saw are not named",
+    "file": "crates/agents/judge/auditor/verdict.rs",
+    "old": "filter(|s| !s.was_audited_alone())",
+    "new": "filter(|s| s.looks.is_empty())",
+    "run": "cargo test -p agents --test live_auditor a_try_that",
+    "tests": [
+      "a_try_that_used_up_the_allowance_of_the_product_counts"
+    ]
+  },
+  {
+    "unproven": "live_audit_of_a_recorded_branch",
+    "reason": "ignored: it calls a paid API and the real Codex"
+  },
+  {
+    "unproven": "everything_is_ready",
+    "reason": "ignored: it reads the login of Codex and builds recorded branches that are only on this machine"
+  },
+  {
+    "unproven": "rehearsal_with_recorded_findings",
+    "reason": "ignored: it needs the evidence folder of this machine. It passed by hand, and the offline twin covers its code"
+  },
+  {
+    "unproven": "the_results_so_far",
+    "reason": "ignored: it prints saved results and asserts nothing about them"
+  },
+  {
+    "break": "an audit without any finished reviewer passes",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "    let all_failed = ended > 0 && failures.len() == ended;\n    let not_finished: Vec<String> = looks().filter_map(not_done).collect();\n    let is_finished = |r: &AuditReviewer| r.outcome == Some(ReviewerOutcome::Finished);\n    let somebody_finished = looks().any(is_finished);\n",
+    "new": "    let all_failed = ended > 1000;\n    let not_finished: Vec<String> = looks().filter_map(not_done).collect();\n    let is_finished = |r: &AuditReviewer| r.outcome == Some(ReviewerOutcome::Finished);\n    let somebody_finished = ended > 0;\n",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "auditor::round::conclusion::tests::only_an_audit_that_nobody_finished_stalls_for_its_reviewers",
+      "auditor::round::conclusion::tests::an_answer_is_no_look_and_a_missing_one_is_named"
+    ]
+  }
+]
+```

@@ -33,8 +33,7 @@ pub struct Daemon<M: LlmClient + Send + Sync + 'static> {
 impl Target {
     /// `None` on a host that cannot make a sandbox.
     pub async fn new(goal: &str) -> Option<Self> {
-        if !tools::detect_bwrap_functional() {
-            eprintln!("skipped: bwrap is not functional on this host");
+        if !tools::jail::required_by_a_test() {
             return None;
         }
         let dir = TempDir::new().unwrap();

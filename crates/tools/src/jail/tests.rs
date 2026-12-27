@@ -5,20 +5,18 @@ use std::net::TcpListener;
 use tempfile::TempDir;
 
 use super::*;
-use crate::detect_bwrap_functional;
 
-const LONG: Duration = Duration::from_secs(60);
+pub(super) const LONG: Duration = Duration::from_secs(60);
 
-struct Folders {
-    dir: TempDir,
-    packages: Packages,
+pub(super) struct Folders {
+    pub(super) dir: TempDir,
+    pub(super) packages: Packages,
 }
 
 impl Folders {
     /// `None` on a host that cannot make a sandbox.
-    fn new() -> Option<Self> {
-        if !detect_bwrap_functional() {
-            eprintln!("skipped: bwrap is not functional on this host");
+    pub(super) fn new() -> Option<Self> {
+        if !required_by_a_test() {
             return None;
         }
         let dir = TempDir::new().unwrap();
@@ -28,20 +26,20 @@ impl Folders {
         Some(Self { dir, packages })
     }
 
-    fn checkout(&self) -> PathBuf {
+    pub(super) fn checkout(&self) -> PathBuf {
         self.dir.path().join("checkout")
     }
 
-    fn to_try(&self) -> Jail {
+    pub(super) fn to_try(&self) -> Jail {
         Jail::to_try(&self.checkout(), &self.packages)
     }
 
-    fn to_build(&self) -> Jail {
+    pub(super) fn to_build(&self) -> Jail {
         Jail::to_build(&self.checkout(), &self.packages)
     }
 }
 
-async fn ends_with(jail: &Jail, code: i32, script: &str, args: &[&str]) -> String {
+pub(super) async fn ends_with(jail: &Jail, code: i32, script: &str, args: &[&str]) -> String {
     let run = jail.run(script, args, LONG).await.unwrap();
     assert_eq!((run.exit_code, run.timed_out), (code, false), "{}", run.output);
     run.output
@@ -71,7 +69,7 @@ async fn a_try_leaves_nothing_and_a_build_leaves_its_files() {
     let script = "echo x > new; echo x > $CARGO_HOME/registry/new; rm code; echo x > $HOME/x; echo x > /tmp/x";
     let made = [
         folders.checkout().join("new"),
-        folders.packages.folder.join("registry/new/new"),
+        folders.dir.path().join("packages/registry/new/new"),
     ];
 
     ends_with(&folders.to_try(), 0, script, &[]).await;
@@ -245,13 +243,16 @@ async fn a_line_without_an_end_is_an_error() {
     assert!(line.unwrap_err().to_string().contains("no end"));
 }
 
+/// Longer than any pipe, so that nothing may wait for somebody who reads it.
 #[tokio::test]
-async fn a_secret_that_does_not_fit_is_refused() {
+async fn a_secret_of_any_length_gets_there() {
     let Some(folders) = Folders::new() else { return };
     let secret = SecretFile {
         inside: "/work/secret",
-        content: &[b'x'; 60_001],
+        content: &[b'x'; 5_000_000],
     };
-    let refused = folders.to_try().start("true", &[], secret).unwrap_err();
-    assert_eq!(refused.to_string(), "/work/secret is too long");
+    let count = "tr -d x < /work/secret | wc -c; wc -c < /work/secret";
+    let mut session = folders.to_try().start(count, &[], secret).unwrap();
+    assert_eq!(next(&mut session).await.as_deref(), Some("0"));
+    assert_eq!(next(&mut session).await.as_deref(), Some("5000000"));
 }

@@ -1,5 +1,6 @@
-//! What the calls of a paid test cost, in a file that outlives the process: one line
+//! What the calls of a paid run cost, in a file that outlives the process: one line
 //! before each call with the most that it can cost, and one with its cost after it.
+//! Another line has the cost cap of the run, and the last one counts.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -17,8 +18,30 @@ pub struct Ledger {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Line {
+    Call(Call),
+    Cap(Cap),
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Line {
+struct Cap {
+    /// In millionths of a dollar.
+    cap: u64,
+}
+
+/// What a ledger says.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// In millionths of a dollar, like `cap`.
+    pub spent: u64,
+    pub cap: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
     run: usize,
     call: usize,
     /// In millionths of a dollar, like `cost`.
@@ -41,40 +64,69 @@ fn lock(file: &File) -> Result<()> {
     file.try_lock().map_err(|_| Error::other("another run uses it"))
 }
 
+/// What the whole lines of `text` say, and the number of the next process.
+fn read(text: &str) -> Result<(Kept, usize)> {
+    let mut calls: HashMap<(usize, usize), u64> = HashMap::new();
+    let (mut cap, mut run) = (None, 0);
+    for line in text.lines() {
+        match serde_json::from_str(line).map_err(|e| Error::new(ErrorKind::InvalidData, e))? {
+            Line::Cap(line) => cap = Some(line.cap),
+            Line::Call(line) => {
+                run = run.max(line.run + 1);
+                if let Some(micros) = line.cost.or(line.most) {
+                    calls.insert((line.run, line.call), micros);
+                }
+            }
+        }
+    }
+    let spent = calls.values().sum();
+    Ok((Kept { spent, cap }, run))
+}
+
+/// A run that was killed while it wrote. A call that has no whole line was not sent yet,
+/// and one whose cost has none counts at its highest price.
+fn whole_lines(text: &str) -> &str {
+    &text[..text.rfind('\n').map_or(0, |at| at + 1)]
+}
+
+/// What the ledger in `path` says, also while a run uses it.
+#[allow(dead_code)] // not every test that includes this file has a ledger
+pub fn kept(path: &Path) -> Result<Kept> {
+    read(whole_lines(&std::fs::read_to_string(path)?)).map(|(kept, _)| kept)
+}
+
 impl Ledger {
-    /// The ledger in `path`, and what it says that was spent.
-    pub fn open(path: &Path) -> Result<(Self, u64)> {
+    /// The ledger in `path`, and what it says.
+    pub fn open(path: &Path) -> Result<(Self, Kept)> {
         let mut file = OpenOptions::new().read(true).append(true).create(true).open(path)?;
         lock(&file)?;
         let mut text = String::new();
         file.read_to_string(&mut text)?;
-        // A run that was killed while it wrote. A call that has no whole line was not
-        // sent yet, and one whose cost has none counts at its highest price.
-        let whole = text.rfind('\n').map_or(0, |at| at + 1);
-        file.set_len(whole as u64)?;
-        let mut calls: HashMap<(usize, usize), u64> = HashMap::new();
-        let mut run = 0;
-        for line in text[..whole].lines() {
-            let line: Line = serde_json::from_str(line).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
-            run = run.max(line.run + 1);
-            if let Some(micros) = line.cost.or(line.most) {
-                calls.insert((line.run, line.call), micros);
-            }
-        }
-        Ok((Self { file, run }, calls.values().sum()))
+        let whole = whole_lines(&text);
+        file.set_len(whole.len() as u64)?;
+        let (kept, run) = read(whole)?;
+        Ok((Self { file, run }, kept))
+    }
+
+    pub fn set_cap(&self, cap: u64) -> Result<()> {
+        self.write(&Line::Cap(Cap { cap }))
     }
 
     pub fn reserve(&self, call: usize, most: u64) -> Result<()> {
-        self.write(call, Some(most), None)
+        self.call(call, Some(most), None)
     }
 
     pub fn settle(&self, call: usize, cost: u64) -> Result<()> {
-        self.write(call, None, Some(cost))
+        self.call(call, None, Some(cost))
     }
 
-    fn write(&self, call: usize, most: Option<u64>, cost: Option<u64>) -> Result<()> {
+    fn call(&self, call: usize, most: Option<u64>, cost: Option<u64>) -> Result<()> {
         let run = self.run;
-        let mut line = serde_json::to_vec(&Line { run, call, most, cost })?;
+        self.write(&Line::Call(Call { run, call, most, cost }))
+    }
+
+    fn write(&self, line: &Line) -> Result<()> {
+        let mut line = serde_json::to_vec(line)?;
         line.push(b'\n');
         (&self.file).write_all(&line)
     }

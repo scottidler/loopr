@@ -58,6 +58,10 @@ Tools are the hands of the agent. They should be small, testable, and side-effec
 
 Sandbox discipline: the `required|preferred|off` knob is enforced here. `loopr init` verifies and refuses appropriately; this crate provides the detection + wrapping primitives.
 
+## The jail
+
+`jail.rs` is the stricter sandbox of the final audit, beside the lanes. A test that needs it begins with `jail::required_by_a_test`: without a jail that works the test fails, in `otto ci` and everywhere else. On a machine that cannot have one, `LOOPR_TESTS_WITHOUT_JAIL=1` leaves these tests out, and stderr has a line `NOT TESTED: <test>` for each. Never return early from such a test in another way.
+
 ## Dependencies
 
 `telemetry` (for span emission per tool call) and workspace-shared (`tokio`, `serde`, `eyre`). Added via `cargo add`.

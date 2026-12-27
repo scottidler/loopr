@@ -245,8 +245,7 @@ struct Case {
 
 impl Case {
     async fn new() -> Option<Self> {
-        if !tools::detect_bwrap_functional() {
-            eprintln!("skipped: bwrap is not functional on this host");
+        if !tools::jail::required_by_a_test() {
             return None;
         }
         let dir = TempDir::new().unwrap();

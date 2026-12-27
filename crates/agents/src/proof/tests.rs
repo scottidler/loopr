@@ -20,8 +20,7 @@ pub(crate) struct Target {
 impl Target {
     /// `None` on a host that cannot make a sandbox.
     pub(crate) fn new() -> Option<Self> {
-        if !tools::detect_bwrap_functional() {
-            eprintln!("skipped: bwrap is not functional on this host");
+        if !tools::jail::required_by_a_test() {
             return None;
         }
         let mut target = Self {
@@ -237,6 +236,97 @@ async fn neither_the_target_nor_the_next_run_sees_what_a_proof_changes() {
     assert_eq!(state(), before);
     drop(checkouts);
     assert!(soon(|| target.folders() == 0).await, "the checkouts are still there");
+}
+
+/// The cache is made by hand, so nothing has to be downloaded.
+#[tokio::test]
+async fn a_build_has_the_repositories_that_the_commit_has_locked() {
+    let Some(target) = Target::new() else { return };
+    let lock = "source = \"git+https://example.com/me/used?tag=v1#abc\"\n";
+    std::fs::write(target.path().join("Cargo.lock"), lock).unwrap();
+    let commit = target.commit("feature");
+    let host = TempDir::new().unwrap();
+    for name in ["used", "private"] {
+        let [db, code] = ["db", "checkouts"].map(|part| host.path().join("git").join(part).join(name));
+        std::fs::create_dir_all(&db).unwrap();
+        std::fs::create_dir_all(&code).unwrap();
+        std::fs::write(
+            db.join("FETCH_HEAD"),
+            format!("abc\t\ttag 'v1' of https://example.com/me/{name}\n"),
+        )
+        .unwrap();
+    }
+    let folder = Folder::new(target.path(), &target.audit.id).unwrap();
+    let cargo = Some(host.path().to_path_buf());
+    let packages = Packages::over(folder.path().join("packages"), cargo, None).unwrap();
+    let config = quick(&["ls $CARGO_HOME/git/checkouts > seen"]);
+    let built = build(target.path(), &commit, folder.path().join("new"), &packages, &config).await;
+    let seen = built.unwrap().unwrap().join("seen");
+    assert_eq!(std::fs::read_to_string(seen).unwrap(), "used\n");
+}
+
+/// A target can commit the records of loopr, with the reviews of earlier Works.
+#[tokio::test]
+async fn no_record_of_loopr_is_in_a_checkout_or_its_history() {
+    let Some(mut target) = Target::new() else { return };
+    std::fs::write(target.path().join(".git/info/exclude"), "").unwrap();
+    let records = target.path().join(".loopr/taskstore");
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(records.join("empty"), "").unwrap();
+    std::fs::write(target.path().join("also-empty"), "").unwrap();
+    let record = |text: &str| {
+        std::fs::write(records.join("reviews.jsonl"), text).unwrap();
+        target.commit("feature")
+    };
+    let old = record("accepted, says the reviewer\n");
+    let new = record("accepted once more\n");
+    (target.audit.base_commit, target.audit.head_commit) = (Some(old.clone()), new);
+    let checkouts = target.checkouts(quick(&[])).await;
+    let look = format!(
+        "git log -p --all; git diff {old} HEAD; git show HEAD:.loopr/taskstore/reviews.jsonl
+        cat .loopr/taskstore/reviews.jsonl
+        git cat-file --batch-all-objects --batch --unordered; git --no-replace-objects log -p; true"
+    );
+    let mut workshop = checkouts.workshop().unwrap();
+    for version in [Version::Old, Version::New] {
+        let seen = workshop
+            .run(
+                version,
+                &format!("({look}) 2> /dev/null | grep -a accepted"),
+                CHECK_TIMEOUT,
+            )
+            .await
+            .unwrap();
+        assert_eq!((seen.exit_code, seen.output.as_str()), (1, ""), "{version:?}");
+        // The rest is all there, and git works.
+        let rest = "git status --porcelain && git log -p --format=%s HEAD && cat program feature also-empty";
+        let seen = workshop.run(version, rest, CHECK_TIMEOUT).await.unwrap();
+        assert_eq!(seen.exit_code, 0, "{}", seen.output);
+        assert!(seen.output.starts_with("feature\n") && seen.output.contains("a record of loopr"));
+        assert!(seen.output.ends_with("text\ntext\n") && seen.output.contains("+++ b/program"));
+    }
+    let proof = checkouts.prove("true", &format!("{look}; exit 10")).await;
+    assert_eq!(verdicts(&proof), (ProofVerdict::Broken, ProofVerdict::Broken));
+    assert!(!format!("{proof:?}").contains("accepted"), "{proof:#?}");
+}
+
+/// A real reviewer has closed folders in its layers, and the daemon was killed.
+#[tokio::test]
+async fn what_a_killed_reviewer_wrote_goes_at_the_next_start() {
+    let Some(target) = Target::new() else { return };
+    let checkouts = target.checkouts(quick(&[])).await;
+    let mut workshop = checkouts.workshop().unwrap();
+    let write = "for at in . ../other ../scratch; do
+        mkdir -p $at/closed/below; echo 'its login' > $at/closed/below/x; chmod 0 $at/closed/below $at/closed
+    done";
+    let run = workshop.run(Version::New, write, CHECK_TIMEOUT).await.unwrap();
+    assert_eq!(run.exit_code, 0, "{}", run.output);
+    // Nothing is dropped.
+    std::mem::forget(workshop);
+    std::mem::forget(checkouts);
+    assert_eq!(target.folders(), 1);
+    assert_eq!(remove_leftovers(target.path()).unwrap(), 1);
+    assert_eq!(target.folders(), 0);
 }
 
 pub(crate) fn runs(marker: &str) -> bool {

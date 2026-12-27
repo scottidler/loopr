@@ -34,7 +34,7 @@ use domain::{Audit, AuditFinding, AuditLook, AuditSentence, ReviewerJob, Reviewe
 use llm::{CallContext, LlmClient};
 use tracing::{info, instrument, warn};
 
-pub use self::codex::{CODEX, CodexConfig, CodexDeps, ask_codex, codex_is_ready, run_codex};
+pub use self::codex::{CODEX, CodexConfig, CodexDeps, ask_codex, codex_is_ready, codex_settings, run_codex};
 pub use self::config::AuditConfig;
 use self::look::{COMMAND_TIMEOUT, Looked};
 pub use self::opinion::ask_model;
