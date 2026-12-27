@@ -54,6 +54,13 @@ fn a_question_without_an_answer_stalls_and_names_the_finding() {
         "{why}"
     );
     assert_eq!(degraded(&audit).count(), 1);
+    assert!(!why.contains("max-cost-usd"), "{why}");
+    audit.reviewer(SONNET, ReviewerJob::Confirmation).outcome = Some(ReviewerOutcome::OutOfMoney);
+    let why = all_are_known(&audit).unwrap_err();
+    assert!(
+        why.contains("- sonnet: its money ran out\n") && why.contains("raise `audit.max-cost-usd`"),
+        "{why}"
+    );
 
     audit.findings[1].dismissed = Some("no".to_string());
     assert!(all_are_known(&audit).is_ok());

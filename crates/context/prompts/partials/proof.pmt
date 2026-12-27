@@ -5,3 +5,4 @@ A finding needs a proof: a start command and a bash script. You do not hand in t
 - The script exits 0 when the sentence of the plan holds, 10 when it is broken, and any other code when it could not tell, such as when its own setup failed. Two runs on the same version have to agree.
 - Measure both versions in the same way, also when the old code lacks what the sentence is about. Do not ask in the script whether a feature is there. What the sentence demands and the old code cannot do is broken there: exit 10. What the sentence forbids and the old code does not do holds there: exit 0. The old program refusing a new option, for example, is no failed setup.
 - Try both on both versions before you report.
+- A defect that no script can show, and a fault of the plan itself, such as two items that contradict each other, are findings too: leave `start_command` and `script` empty. They are recorded and shown, and they stop nothing. Whatever a script can show needs one.

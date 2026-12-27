@@ -59,7 +59,7 @@ impl LlmClient for Model {
         model: Option<&str>,
     ) -> Result<(ToolCall, Usage), LlmError> {
         assert_eq!((tool.name.as_str(), model), ("answer", Some("claude-sonnet-4-6")));
-        let no = json!({ "finding": 1, "answer": "no", "quote": "build it", "why": "" });
+        let no = json!({ "finding": 1, "answer": "no", "quote": "build it", "why": "it names no file" });
         let call = ToolCall {
             tool_name: tool.name,
             input: json!({ "answers": [no] }),

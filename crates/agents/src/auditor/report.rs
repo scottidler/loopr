@@ -1,7 +1,10 @@
 //! The two tools of a reviewer, and what it reports.
+//!
+//! A finding is in the audit as soon as its proof has run. From there on it keeps its
+//! number, and no later report of the reviewer takes a proven defect back.
 
 use context::dynamic_fence;
-use domain::{AuditFinding, ProofRuns, ProofVerdict, ReviewerJob};
+use domain::{Audit, AuditFinding, ProofRuns, ProofVerdict, ReviewerJob};
 use llm::ToolSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,19 +26,23 @@ pub(super) fn finding_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["sentence", "defect", "start_command", "script", "files"],
+        "required": ["sentence", "defect", "start_command", "script", "files", "repairs"],
         "properties": {
             "sentence": {
                 "type": "integer",
                 "description": "The number in brackets of the plan item that is broken.",
             },
             "defect": text("What the new code does, on which input, and what the sentence demands instead."),
-            "start_command": text("Shows that the built program starts."),
-            "script": text("The bash script that proves the defect."),
+            "start_command": text("Shows that the built program starts. Empty when there is no script."),
+            "script": text("The bash script that proves the defect. Empty when nothing can prove it."),
             "files": {
                 "type": "array",
                 "items": { "type": "string" },
                 "description": "The files that have to change to repair it, relative to the checkout.",
+            },
+            "repairs": {
+                "type": "integer",
+                "description": "0, or the number of the finding that you got back and whose proof this one repairs.",
             },
         },
     })
@@ -92,16 +99,34 @@ pub(super) fn read_command(input: &Value) -> Result<(Version, &str), String> {
 pub(super) struct Reported {
     pub(super) sentence: usize,
     pub(super) defect: String,
+    #[serde(default)]
     pub(super) start_command: String,
+    /// Blank when the reviewer has no proof.
+    #[serde(default)]
     pub(super) script: String,
     #[serde(default)]
     pub(super) files: Vec<String>,
+    #[serde(default)]
+    pub(super) repairs: Option<usize>,
 }
 
-/// The findings of a report, or what is wrong with it. One finding that cannot be
-/// read makes all of it unreadable: a finding that is dropped would be lost without
-/// a word.
-pub(super) fn read_report(input: &Value, item_count: usize, job: ReviewerJob) -> Result<Vec<Reported>, String> {
+/// What of a report can be read.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Report {
+    pub(super) findings: Vec<Reported>,
+    /// What is wrong with each of the others.
+    pub(super) wrong: Vec<String>,
+}
+
+impl Report {
+    /// The reviewer says that it has found nothing.
+    pub(super) fn is_empty(&self) -> bool {
+        self.findings.is_empty() && self.wrong.is_empty()
+    }
+}
+
+/// The error is what is wrong with all of it.
+pub(super) fn read_report(input: &Value, item_count: usize, job: ReviewerJob) -> Result<Report, String> {
     let findings = input["findings"].as_array().ok_or("`findings` is not a list")?;
     let max_findings = max_findings(job);
     if findings.len() > max_findings {
@@ -114,14 +139,11 @@ pub(super) fn read_report(input: &Value, item_count: usize, job: ReviewerJob) ->
         let number = at + 1;
         let mut read: Reported =
             serde_json::from_value(finding.clone()).map_err(|e| format!("finding {number} does not fit: {e}"))?;
-        for (field, text) in [
-            ("defect", &read.defect),
-            ("start_command", &read.start_command),
-            ("script", &read.script),
-        ] {
-            if text.trim().is_empty() {
-                return Err(format!("finding {number} has an empty `{field}`"));
-            }
+        if read.defect.trim().is_empty() {
+            return Err(format!("finding {number} has an empty `defect`"));
+        }
+        if read.start_command.trim().is_empty() && !read.script.trim().is_empty() {
+            return Err(format!("finding {number} has a `script` and an empty `start_command`"));
         }
         if !(1..=item_count).contains(&read.sentence) {
             let got = read.sentence;
@@ -132,7 +154,14 @@ pub(super) fn read_report(input: &Value, item_count: usize, job: ReviewerJob) ->
         read.files = read.files.iter().filter_map(|file| in_repo(file)).collect();
         Ok(read)
     });
-    read.collect()
+    let mut report = Report::default();
+    for read in read {
+        match read {
+            Ok(finding) => report.findings.push(finding),
+            Err(wrong) => report.wrong.push(wrong),
+        }
+    }
+    Ok(report)
 }
 
 /// `file` relative to the repository. A reviewer sees the code at two places.
@@ -146,62 +175,140 @@ fn in_repo(file: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// Run the proofs. Whether a finding blocks is not decided here.
-pub(super) async fn prove(reported: Vec<Reported>, checkouts: &Checkouts, model: &str) -> Vec<AuditFinding> {
-    let mut findings = Vec::new();
-    for Reported {
+/// Run the proof. Whether the finding blocks is not decided here.
+async fn prove(reported: Reported, checkouts: &Checkouts, model: &str) -> AuditFinding {
+    let Reported {
         sentence,
         defect,
         start_command,
         script,
         files,
-    } in reported
-    {
-        findings.push(AuditFinding {
-            defect,
-            blocking: false,
-            dismissed: None,
-            proof: Some(checkouts.prove(&start_command, &script).await),
-            sentence: Some(sentence),
-            found_by: Some(model.to_string()),
-            files,
-            ..AuditFinding::default()
-        });
+        repairs: _,
+    } = reported;
+    let proof = match script.trim() {
+        "" => None,
+        _ => Some(checkouts.prove(&start_command, &script).await),
+    };
+    AuditFinding {
+        defect,
+        proof,
+        sentence: Some(sentence),
+        found_by: Some(model.to_string()),
+        files,
+        ..AuditFinding::default()
     }
-    findings
+}
+
+/// What came of the reports of one conversation. Its findings are the last ones of the
+/// audit.
+pub(super) struct Reports {
+    begin: usize,
+    /// The places of the findings that went back for a better proof. That happens once.
+    given_back: Option<Vec<usize>>,
+}
+
+impl Reports {
+    pub(super) fn of(audit: &Audit) -> Self {
+        Self {
+            begin: audit.findings.len(),
+            given_back: None,
+        }
+    }
+
+    pub(super) fn has_findings(&self, audit: &Audit) -> bool {
+        audit.findings.len() > self.begin
+    }
+
+    /// Take the findings out of the audit, for whoever puts them back.
+    pub(super) fn take_out(self, audit: &mut Audit) -> Vec<AuditFinding> {
+        audit.findings.split_off(self.begin)
+    }
+
+    /// Prove what `report` has and write it into `audit`. The caller saves that before it
+    /// asks for more: what comes back is what the reviewer has to repair, if anything.
+    pub(super) async fn add(
+        &mut self,
+        audit: &mut Audit,
+        report: Report,
+        checkouts: &Checkouts,
+        model: &str,
+    ) -> Option<String> {
+        for reported in report.findings {
+            // A reviewer can send all of it again when a part was asked for.
+            if audit.findings[self.begin..].iter().any(|f| is_the_same(f, &reported)) {
+                continue;
+            }
+            let repairs = reported.repairs.and_then(|number| number.checked_sub(1));
+            let finding = prove(reported, checkouts, model).await;
+            match self.replaced_by(audit, repairs, &finding) {
+                Some(at) => audit.findings[at] = finding,
+                None => audit.findings.push(finding),
+            }
+        }
+        let mut back = Vec::new();
+        if !report.wrong.is_empty() {
+            back.push(format!(
+                "These findings cannot be read, and the others of your report are recorded:\n- {}\n\nReport again, \
+                 with only these, corrected.",
+                report.wrong.join("\n- ")
+            ));
+        }
+        if self.given_back.is_none() {
+            let new = (1..).zip(&audit.findings).skip(self.begin);
+            let undecided: Vec<(usize, &AuditFinding)> = new.filter(|(_, f)| could_not_tell(f)).collect();
+            if let Some(text) = give_back(&undecided) {
+                back.push(text);
+                self.given_back = Some(undecided.iter().map(|(number, _)| number - 1).collect());
+            }
+        }
+        (!back.is_empty()).then(|| back.join("\n\n"))
+    }
+
+    /// The place of the finding that `finding` stands in for from now on. One that is
+    /// broken on the merged branch gives way only to a proof that shows the same there.
+    fn replaced_by(&mut self, audit: &Audit, repairs: Option<usize>, finding: &AuditFinding) -> Option<usize> {
+        let given_back = self.given_back.as_mut()?;
+        let at = given_back.iter().position(|at| Some(*at) == repairs)?;
+        if audit.findings[given_back[at]].is_broken() && !finding.is_broken() {
+            return None;
+        }
+        Some(given_back.swap_remove(at))
+    }
+}
+
+fn is_the_same(finding: &AuditFinding, reported: &Reported) -> bool {
+    let proof = finding.proof.as_ref();
+    let (start_command, script) = proof.map_or(("", ""), |p| (p.start_command.as_str(), p.script.as_str()));
+    (finding.sentence, finding.defect.as_str()) == (Some(reported.sentence), reported.defect.as_str())
+        && (start_command, script) == (reported.start_command.as_str(), reported.script.as_str())
 }
 
 /// Whether a better script could tell more. Code that does not build is not the
 /// fault of the script.
-pub(super) fn could_not_tell(finding: &AuditFinding) -> bool {
+fn could_not_tell(finding: &AuditFinding) -> bool {
     let failed = |runs: &ProofRuns| runs.not_run.is_none() && runs.verdict() == ProofVerdict::CouldNotTell;
     finding.proof.as_ref().is_some_and(|p| failed(&p.old) || failed(&p.new))
 }
 
-/// The findings of both reports. The second one replaces what could not tell in the
-/// first one.
-pub(super) fn repaired(first: &[AuditFinding], second: Vec<AuditFinding>) -> Vec<AuditFinding> {
-    let decided = first.iter().filter(|f| !could_not_tell(f)).cloned();
-    decided.chain(second).collect()
-}
-
-/// What the reviewer reads about the findings whose proof could not tell. `None` when
-/// there are none.
-pub(super) fn give_back(findings: &[AuditFinding]) -> Option<String> {
-    let undecided = findings.iter().filter(|f| could_not_tell(f));
-    let shown: Vec<String> = undecided.map(of_finding).collect();
+/// What the reviewer reads about the findings whose proof could not tell, given with
+/// their numbers. `None` when there are none.
+fn give_back(undecided: &[(usize, &AuditFinding)]) -> Option<String> {
+    let shown: Vec<String> = undecided.iter().map(|(number, f)| of_finding(*number, f)).collect();
     (!shown.is_empty()).then(|| {
         format!(
             "The proofs of these findings could not tell. The other findings of your report are recorded. You get one \
-             more try: repair the start command or the script, and report again, with these findings only. Leave \
-             one out to withdraw it.\n\n{}",
+             more try: repair the start command or the script, and report again, with these findings only, each with \
+             its number in `repairs`. One that you leave out stays recorded as it is.\n\n{}",
             shown.join("\n")
         )
     })
 }
 
-fn of_finding(finding: &AuditFinding) -> String {
-    let mut text = format!("## A finding about item {}\n\n", finding.sentence.unwrap_or_default());
+fn of_finding(number: usize, finding: &AuditFinding) -> String {
+    let mut text = format!(
+        "## Finding {number}, about item {}\n\n",
+        finding.sentence.unwrap_or_default()
+    );
     text.push_str(&dynamic_fence(&finding.defect));
     let versions = finding.proof.iter().flat_map(|p| [("old", &p.old), ("new", &p.new)]);
     for (version, runs) in versions {

@@ -42,7 +42,7 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Round<'_, L, C, D> {
                     ask_codex(self.plan, audit, &open, self.checkouts, &self.codex()).await
                 } else {
                     // One reply, and no time limit.
-                    let deps = self.deps_of(other, 1, None, self.for_questions);
+                    let deps = self.deps_of(other, 1, None, self.allowance_of_answer(audit, other));
                     ask_model(self.plan, audit, &open, &deps).await
                 })?;
             }
@@ -79,8 +79,15 @@ pub(super) fn all_are_known(audit: &Audit) -> Result<(), String> {
     if open.is_empty() {
         return Ok(());
     }
-    let asked = audit.reviewers.iter().filter(|r| r.job == ReviewerJob::Confirmation);
-    let why: Vec<String> = asked.filter_map(not_done).map(|why| format!("- {why}")).collect();
+    let asked = || audit.reviewers.iter().filter(|r| r.job == ReviewerJob::Confirmation);
+    let why: Vec<String> = asked().filter_map(not_done).map(|why| format!("- {why}")).collect();
+    let money = match asked().any(|r| r.outcome == Some(ReviewerOutcome::OutOfMoney)) {
+        true => {
+            ". For the one whose money ran out, raise `audit.max-cost-usd`, or `audit.replacement-cost-usd` for \
+             `audit.replacement`, and restart the daemon before that"
+        }
+        false => "",
+    };
     let why = if why.is_empty() {
         "Nobody but the one that found them is there to ask.".to_string()
     } else {
@@ -90,7 +97,7 @@ pub(super) fn all_are_known(audit: &Audit) -> Result<(), String> {
         "these defects are proven on the merged branch, but the old code had them too, and no other reviewer could \
          say whether the plan demands their repair:\n{}\n{why}\n\
          `loopr audit dismiss {} <finding> --reason \"...\"` overrules the one with that number, and \
-         `loopr plan override {} --to active` asks again about the others",
+         `loopr plan override {} --to active` asks again about the others{money}",
         listed(&open),
         audit.id,
         audit.plan_id

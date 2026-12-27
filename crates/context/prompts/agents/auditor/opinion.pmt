@@ -12,8 +12,9 @@ Each answer has:
 
 - `finding`: the number of the finding.
 - `answer`: `yes` or `no`.
-- `quote`: the words of the plan that decide it, copied exactly, at least {{quote_words}} words in a row or a whole item. For a `yes` the words that demand it. For a `no` the words that come closest, and that do not demand it. Loopr looks for the quote in the plan, and an answer whose quote is not there does not count.
-- `why`: one or two sentences.
+- `quote`: the words of the plan that decide it, copied exactly, at least {{quote_words}} words in a row or a whole item. For a `yes` the words that demand it. For a `no` the words of the broken item that come closest, and that do not demand it. When another item decides that the plan does not demand it, quote that one. Loopr looks for the quote in the plan, and an answer whose quote is not there does not count.
+- `item`: the number in brackets of the item that the quote is from. A `no` whose quote is not in that item does not count.
+- `why`: one or two sentences. An answer without a reason does not count.
 
 Answer every finding exactly once.
 {{#if own_shell}}

@@ -94,7 +94,7 @@ struct Models {
 }
 
 fn answer(finding: usize, answer: &str, quote: &str) -> Value {
-    json!({ "answers": [{ "finding": finding, "answer": answer, "quote": quote, "why": "" }] })
+    json!({ "answers": [{ "finding": finding, "answer": answer, "quote": quote, "why": "it says so" }] })
 }
 
 impl Models {
@@ -495,14 +495,25 @@ async fn a_missing_feature_blocks_after_a_yes_and_not_after_a_no() {
 async fn a_finding_without_a_proof_never_blocks() {
     let Some(case) = Case::new().await else { return };
     let undecided = finding(NO_FILE, "it may leave a file", "exit 7");
+    let mut without = finding(NO_FILE, "nobody can tell what a file is", "");
+    without["start_command"] = json!("");
     // It gets the proof back once, and has no better one.
-    let models = Models::new([(own(NO_FILE), vec![undecided.clone()]), (own(NO_FILE), vec![undecided])]);
+    let models = Models::new([
+        (own(NO_FILE), vec![undecided.clone(), without]),
+        (own(NO_FILE), vec![undecided]),
+    ]);
     let daemon = case.start(&models).await;
     let ended = case.ends(&daemon, PlanStatus::Complete).await;
     models.assert_used_up();
     assert_eq!((ended.audits.len(), ended.fixes.len()), (1, 0));
-    assert!(!ended.audits[0].findings[0].blocking);
+    let [undecided, without] = &ended.audits[0].findings[..] else {
+        panic!("{:?}", ended.audits[0].findings)
+    };
+    assert!(!undecided.blocking && !without.blocking);
     assert_eq!(ended.verdict(1), ProofVerdict::CouldNotTell);
+    assert!(without.proof.is_none());
+    let shown = case.show(&daemon).await;
+    assert_eq!(shown.audits[0].only_recorded[1].why, "nobody gave a proof");
     daemon.stop().await;
 }
 
@@ -814,6 +825,48 @@ async fn a_dismissal_holds_in_the_next_round() {
     daemon.stop().await;
 }
 
+/// The Work is there already. Its review neither runs the proof nor says that it holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finding_that_is_dismissed_during_its_repair_is_overruled_in_the_review() {
+    let Some(case) = Case::new().await else { return };
+    let models = Models::new([(own(NO_FILE), vec![leaves_a_file()])])
+        .repairing([vec![("tool.sh", Some("echo list\ntouch left-over\n# as before\n"))]]);
+    let held = models.gate.write().await;
+    let daemon = case.start(&models).await;
+    let before = case.ends(&daemon, PlanStatus::Active).await;
+    let said = case.dismiss(&daemon, &before.audits[0], 1).await;
+    assert!(said.next.contains("does not run this proof any more"), "{}", said.next);
+    drop(held);
+    let ended = case.ends(&daemon, PlanStatus::Complete).await;
+    models.assert_used_up();
+    assert_eq!(ended.fixes[0].status, WorkStatus::Done);
+    let bundles = daemon
+        .ctx
+        .store
+        .bundles()
+        .list_by_work_id(&ended.fixes[0].id)
+        .await
+        .unwrap();
+    let runs = daemon
+        .ctx
+        .store
+        .check_runs()
+        .list_by_bundle(&bundles[0].id)
+        .await
+        .unwrap();
+    let [proof] = &runs[..] else { panic!("{runs:?}") };
+    assert_eq!(
+        (proof.exit_code, proof.overruled.as_deref()),
+        (-1, Some("the plan allows it"))
+    );
+    assert_eq!(
+        ended.verdict(1),
+        ProofVerdict::Broken,
+        "the next round shows it as it is"
+    );
+    daemon.stop().await;
+}
+
 // ---------- What stalls instead of a repair ----------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -873,6 +926,62 @@ async fn a_finding_that_nobody_can_judge_stalls_the_plan() {
     daemon.stop().await;
 }
 
+/// The Plan waits for a word about finding 1 when somebody commits something else. The
+/// next look does not find the defect again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finding_that_waits_for_an_answer_survives_a_commit() {
+    let Some(case) = Case::new().await else { return };
+    let nonsense = || json!({ "answers": "yes" });
+    let models = Models::new([(own(TABLE), vec![no_table()])])
+        .answering([nonsense(), nonsense(), answer(1, "yes", "tool.sh prints a table")])
+        .repairing([vec![("tool.sh", Some("echo list\necho table\n"))]]);
+    let daemon = case.start(&models).await;
+    let stalled = case.ends(&daemon, PlanStatus::Stalled).await;
+    case.commit_by_hand("echo list\necho more\n");
+    case.revive(&daemon).await;
+    let ended = case.ends(&daemon, PlanStatus::Complete).await;
+    models.assert_used_up();
+    let first = &ended.audits[0];
+    assert_eq!((&first.id, ended.audits.len()), (&stalled.audits[0].id, 2));
+    let [found] = &first.findings[..] else {
+        panic!("{:?}", first.findings)
+    };
+    assert_eq!(found.broken_on.as_ref(), Some(&stalled.audits[0].head_commit));
+    assert_eq!(found.proof.as_ref().unwrap().new.verdict(), ProofVerdict::Broken);
+    assert!(found.blocking && ended.criteria()[0].contains("proof of finding 1 of audit"));
+    assert_eq!(ended.verdict(1), ProofVerdict::Holds);
+    assert_eq!(ended.audits[1].findings[0].repeats_finding, Some(1));
+    daemon.stop().await;
+}
+
+/// Without the money for the question the finding is neither dropped nor confirmed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_that_nobody_can_pay_waits_for_a_higher_limit() {
+    let Some(case) = Case::new().await else { return };
+    let models = Models::new([(own(TABLE), vec![no_table()])]).answering([answer(1, "no", "tool.sh prints a table")]);
+    let limit = |dollars: f64| move |config: &mut Config| config.audit.replacement_cost_usd = dollars;
+    let daemon = case.start_with(&models, limit(0.01)).await;
+    let ended = case.ends(&daemon, PlanStatus::Stalled).await;
+    assert!(ended.audits[0].outcome.is_none() && models.asked.lock().unwrap().is_empty());
+    assert!(
+        ended
+            .reason
+            .contains("- [1] there is no table\nWho was asked:\n- claude-sonnet-4-6: its money ran out")
+            && ended
+                .reason
+                .contains("raise `audit.max-cost-usd`, or `audit.replacement-cost-usd`"),
+        "{}",
+        ended.reason
+    );
+    daemon.stop().await;
+    case.target.revive().await;
+    let daemon = case.start_with(&models, limit(1.0)).await;
+    let ended = case.ends(&daemon, PlanStatus::Complete).await;
+    models.assert_used_up();
+    assert_eq!(ended.audits.len(), 1);
+    daemon.stop().await;
+}
+
 // ---------- The configured checks ----------
 
 const CHECK: &str = "! grep -q left-over tool.sh || { echo 'it leaves a file'; exit 3; }";
@@ -905,6 +1014,79 @@ async fn a_red_check_on_the_merged_branch_blocks_like_a_finding() {
             .exists()
     );
     daemon.stop().await;
+}
+
+/// A check that is red by accident. Only the operator can have it run again, all of them
+/// have to pass then, and a finding stays open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revival_after_the_last_round_runs_the_checks_once_more() {
+    for findings in [Vec::new(), vec![leaves_a_file()]] {
+        let Some(case) = Case::new().await else { return };
+        let has_finding = !findings.is_empty();
+        let models = Models::new([(own(NO_FILE), findings)]);
+        let outside = TempDir::new().unwrap();
+        let (log, ready) = (outside.path().join("log"), outside.path().join("ready"));
+        let flaky = format!("echo ran >> {}; test -e {} || exit 3", log.display(), ready.display());
+        let checked = |config: &mut Config| {
+            config.audit.max_rounds = 1;
+            config.integrator.validation_commands = vec![flaky.clone(), "true".to_string()];
+        };
+        let runs = || std::fs::read_to_string(&log).unwrap().lines().count();
+        let daemon = case.start_with(&models, checked).await;
+        let ended = case.ends(&daemon, PlanStatus::Stalled).await;
+        assert!(
+            ended.reason.contains("ended with exit 3. It cannot be overruled"),
+            "{}",
+            ended.reason
+        );
+        assert_eq!(runs(), 1);
+        // A restart is no revival.
+        daemon.stop().await;
+        std::fs::write(&ready, "").unwrap();
+        let daemon = case.start_with(&models, checked).await;
+        assert_eq!(daemon.plan(case.plan_id()).await.status, PlanStatus::Stalled);
+        assert_eq!(runs(), 1);
+
+        std::fs::remove_file(&ready).unwrap();
+        case.revive(&daemon).await;
+        wait_until("they ran again", async || runs() == 2).await;
+        case.ends(&daemon, PlanStatus::Stalled).await;
+        std::fs::write(&ready, "").unwrap();
+        let looks = models.shown.lock().unwrap().len();
+        case.revive(&daemon).await;
+        wait_until("they ran once more", async || runs() == 3).await;
+        let status = if has_finding { PlanStatus::Stalled } else { PlanStatus::Complete };
+        let ended = case.ends(&daemon, status).await;
+        assert_eq!(models.shown.lock().unwrap().len(), looks, "no model is asked");
+        let [audit] = &ended.audits[..] else {
+            panic!("{:?}", ended.audits)
+        };
+        assert_eq!(audit.checks.iter().map(|c| c.exit_code).collect::<Vec<_>>(), [0, 0]);
+        assert_eq!(
+            audit.earlier_checks.iter().map(|c| c.exit_code).collect::<Vec<_>>(),
+            [3, 0, 3, 0]
+        );
+        let shown = &case.show(&daemon).await.audits[0];
+        assert!(
+            shown.earlier_checks[0].ends_with("exit 3") && shown.verdict.contains("DEGRADED"),
+            "{shown:?}"
+        );
+        assert!(
+            shown
+                .degraded
+                .iter()
+                .any(|line| line.contains("passed when it ran again")),
+            "{shown:?}"
+        );
+        if has_finding {
+            assert!(
+                ended.reason.contains("- [1] it leaves a file") && !ended.reason.contains("exit 3"),
+                "{}",
+                ended.reason
+            );
+        }
+        daemon.stop().await;
+    }
 }
 
 /// Nobody can repair that in the code. The audit goes on when the operator has.

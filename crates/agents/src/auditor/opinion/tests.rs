@@ -29,6 +29,42 @@ fn plan() -> AuditedPlan {
     }
 }
 
+/// A no releases a proven defect. The finding is about item 2.
+#[test]
+fn a_no_needs_the_words_of_the_broken_item_or_the_number_of_another_one() {
+    let read = |item: Value, quote: &str| {
+        let mut answer = answer(1, "no", quote);
+        answer["item"] = item;
+        answer_about(1, Some(2), &json!({ "answers": [answer] }), &plan())
+    };
+    let outside = "It never writes outside of";
+    for (item, quote) in [
+        (Value::Null, "a table"),
+        (json!(0), "`a table`"),
+        (json!(2), "\"a table\""),
+        (json!(1), outside),
+        (json!(1), "[1] It never writes outside"),
+    ] {
+        assert!(!read(item.clone(), quote).unwrap().0, "{item} {quote}");
+    }
+    for (item, quote, why) in [
+        (Value::Null, outside, "This is not in item [2]"),
+        (json!(2), outside, "This is not in item [2]"),
+        (json!(1), "a table", "This is not in item [1]"),
+        (json!(9), "a table", "the plan has no item 9"),
+        // A heading is no item.
+        (json!(1), "# Tool ## Goals - It", "This is not in item [1]"),
+    ] {
+        let refused = read(item, quote).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+    let yes = json!({ "answers": [answer(1, "yes", outside)] });
+    assert!(
+        answer_about(1, Some(2), &yes, &plan()).unwrap().0,
+        "it blocks, and any item can demand it"
+    );
+}
+
 #[test]
 fn a_quote_has_to_be_in_the_plan() {
     for quote in [
@@ -151,10 +187,9 @@ const RICH: u64 = 10_000_000;
 
 #[tokio::test]
 async fn a_yes_and_a_no_with_their_quotes_are_opinions() {
-    let reply = answers(&[
-        answer(3, "no", "It never writes outside of its own folder"),
-        answer(2, "yes", " a table "),
-    ]);
+    let mut no = answer(3, "no", "It never writes outside of its own folder");
+    no["item"] = json!(1);
+    let reply = answers(&[no, answer(2, "yes", " a table ")]);
     let (audit, model) = asked([reply], RICH).await;
     let opinion = |at: usize| audit.findings[at].opinion.clone().unwrap();
     assert_eq!((opinion(1).demanded, opinion(1).quote.as_str()), (true, "a table"));
@@ -181,6 +216,8 @@ async fn a_yes_and_a_no_with_their_quotes_are_opinions() {
 #[tokio::test]
 async fn an_answer_that_does_not_count_is_asked_for_once_more() {
     let good = || answer(2, "yes", "a table");
+    let mut without_a_reason = answer(3, "no", "a table");
+    without_a_reason["why"] = json!(" ");
     for (wrong, why) in [
         (json!([good()]), "finding 3: there is no answer"),
         (json!([good(), answer(3, "yes", "")]), "`quote` has to be"),
@@ -196,6 +233,11 @@ async fn an_answer_that_does_not_count_is_asked_for_once_more() {
         (
             json!([good(), answer(3, "yes", "a table"), answer(3, "no", "a table")]),
             "more than one answer",
+        ),
+        (json!([good(), without_a_reason]), "`why` is empty"),
+        (
+            json!([good(), answer(3, "no", "It never writes outside of")]),
+            "This is not in item [2]",
         ),
     ] {
         let first = Ok(json!({ "answers": wrong }));
@@ -224,6 +266,26 @@ async fn without_an_answer_that_counts_there_is_no_opinion() {
     let (audit, _) = asked([Err(refused)], RICH).await;
     assert!(matches!(&audit.reviewers[0].outcome, Some(ReviewerOutcome::Failed(why)) if why.contains("no key")));
 
+    // As for two different answers in one reply.
+    let twice = || {
+        Err(LlmError::Fatal {
+            reason: FatalReason::SchemaValidation {
+                message: "more than once".to_string(),
+                usage: Usage::default(),
+            },
+        })
+    };
+    let good = answers(&[answer(2, "yes", "a table"), answer(3, "yes", "a table")]);
+    let (audit, model) = asked([twice(), good], RICH).await;
+    assert!(model.asked.lock().unwrap()[1].contains("These answers do not count:\n\n- more than once"));
+    assert_eq!(audit.reviewers[0].outcome, Some(ReviewerOutcome::Finished));
+    let (audit, _) = asked([twice(), twice()], RICH).await;
+    assert!(audit.findings.iter().all(|f| f.opinion.is_none()));
+
+    // The first call fits, and there is no money for a second one.
+    let (audit, model) = asked([unreadable()], 150_000).await;
+    assert_eq!(audit.reviewers[0].outcome, Some(ReviewerOutcome::OutOfMoney));
+    assert_eq!(model.asked.lock().unwrap().len(), 1);
     let (audit, model) = asked([], 100_000).await;
     assert_eq!(audit.reviewers[0].outcome, Some(ReviewerOutcome::OutOfMoney));
     assert!(model.asked.lock().unwrap().is_empty());

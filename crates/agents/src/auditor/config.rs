@@ -41,15 +41,16 @@ pub struct AuditConfig {
     pub replacement: String,
     /// How many replies it has.
     pub replacement_rounds: u32,
-    /// What it may cost in one audit, in U.S. dollars. It never gets more than half of
-    /// what is left for the audit.
+    /// What it may cost in one audit, in U.S. dollars, with its answers about findings.
+    /// Its look never gets more than half of what is left for the audit.
     pub replacement_cost_usd: f64,
     /// How many replies the first reviewer has for one goal, or for one group of
     /// other sentences. The last one is for its report.
     pub sentence_rounds: u32,
     /// What all audits of a Plan may cost together, in U.S. dollars.
     pub max_cost_usd: f64,
-    /// How much of that the first audit leaves for the one after the fix.
+    /// How much of that the first audit leaves for the one after the fix, its questions
+    /// about findings included.
     pub second_round_cost_usd: f64,
     /// A diff of the branch with more bytes is replaced by the list of its files.
     pub diff_byte_cap: usize,
@@ -182,19 +183,16 @@ impl AuditConfig {
         (micros.round() as u64).saturating_sub(others)
     }
 
-    /// The same for the questions whether the plan demands a finding, in every round.
-    /// They cost little, and an answer that is missing stalls the Plan. So they may
-    /// use what is kept for the second round.
-    pub fn question_micros(&self, others: u64) -> u64 {
-        let micros = (self.max_cost_usd * 1_000_000.0).round() as u64;
-        micros.saturating_sub(others)
+    /// What the replacement of Codex may spend in one audit in all, in millionths of a
+    /// dollar.
+    pub fn replacement_cap_micros(&self) -> u64 {
+        (self.replacement_cost_usd * 1_000_000.0).round() as u64
     }
 
-    /// What the replacement of Codex may spend in all, when the audit has `left` without
-    /// it, both in millionths of a dollar. The rest is for the first reviewer.
+    /// The same up to the end of its look, when the audit has `left` without it. The rest
+    /// is for the first reviewer.
     pub fn replacement_micros(&self, left: u64) -> u64 {
-        let cap = (self.replacement_cost_usd * 1_000_000.0).round() as u64;
-        cap.min(left / 2)
+        self.replacement_cap_micros().min(left / 2)
     }
 
     pub fn has_codex(&self) -> bool {

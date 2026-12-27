@@ -9,10 +9,12 @@ fn finding(sentence: usize) -> Value {
 }
 
 #[test]
-fn a_report_is_read_whole_or_not_at_all() {
+fn what_cannot_be_read_takes_nothing_else_with_it() {
     let read_report = |input: &Value, items| super::read_report(input, items, ReviewerJob::Sentences);
-    assert_eq!(read_report(&json!({ "findings": [] }), 3), Ok(Vec::new()));
+    assert!(read_report(&json!({ "findings": [] }), 3).unwrap().is_empty());
     let read = read_report(&json!({ "findings": [finding(1), finding(3)] }), 3).unwrap();
+    assert!(read.wrong.is_empty());
+    let read = read.findings;
     assert_eq!(read.iter().map(|f| f.sentence).collect::<Vec<_>>(), [1, 3]);
     assert_eq!(
         (read[0].defect.as_str(), read[0].script.as_str()),
@@ -20,19 +22,29 @@ fn a_report_is_read_whole_or_not_at_all() {
     );
 
     let mut blank = finding(1);
-    blank["script"] = json!(" \n");
+    blank["start_command"] = json!(" \n");
     let mut lacks = finding(1);
     lacks.as_object_mut().unwrap().remove("defect");
+    for (one, wrong) in [
+        (json!("text"), "finding 2 does not fit"),
+        (blank, "finding 2 has a `script` and an empty `start_command`"),
+        (lacks, "missing field `defect`"),
+        (finding(0), "finding 2 names item 0"),
+        (
+            finding(4),
+            "finding 2 names item 4, and the items of the plan go from 1 to 3",
+        ),
+    ] {
+        let read = read_report(&json!({ "findings": [finding(1), one, finding(3)] }), 3).unwrap();
+        assert_eq!(read.findings.iter().map(|f| f.sentence).collect::<Vec<_>>(), [1, 3]);
+        assert!(
+            read.wrong.len() == 1 && read.wrong[0].contains(wrong),
+            "{:?}",
+            read.wrong
+        );
+    }
     for (findings, wrong) in [
         (json!("[]"), "`findings` is not a list"),
-        (json!([finding(1), "text"]), "finding 2 does not fit"),
-        (json!([finding(1), blank]), "finding 2 has an empty `script`"),
-        (json!([lacks]), "missing field `defect`"),
-        (json!([finding(0)]), "finding 1 names item 0"),
-        (
-            json!([finding(4)]),
-            "finding 1 names item 4, and the items of the plan go from 1 to 3",
-        ),
         (json!(vec![finding(1); 11]), "it has 11 findings"),
     ] {
         let refused = read_report(&json!({ "findings": findings }), 3).unwrap_err();
@@ -50,7 +62,7 @@ fn the_files_of_a_finding_are_named_as_in_the_repository() {
         let mut finding = finding(1);
         finding["files"] = files;
         let read = read_report(&json!({ "findings": [finding] }), 3, ReviewerJob::Sentences);
-        read.map(|read| read[0].files.clone())
+        read.map(|read| read.findings.first().map(|f| f.files.clone()))
     };
     let named = json!([
         "src/a.rs",
@@ -60,9 +72,10 @@ fn the_files_of_a_finding_are_named_as_in_the_repository() {
         "",
         "/work/checkout"
     ]);
-    assert_eq!(files(named).unwrap(), ["src/a.rs", "src/b.rs", "src/c.rs", "d.rs"]);
-    assert_eq!(files(json!([])).unwrap(), Vec::<String>::new());
-    assert!(files(json!("src/a.rs")).is_err());
+    let expected = ["src/a.rs", "src/b.rs", "src/c.rs", "d.rs"].map(str::to_string);
+    assert_eq!(files(named).unwrap(), Some(expected.to_vec()));
+    assert_eq!(files(json!([])).unwrap(), Some(Vec::new()));
+    assert_eq!(files(json!("src/a.rs")).unwrap(), None);
 }
 
 /// Codex proved up to 11 defects of one branch.
@@ -70,7 +83,7 @@ fn the_files_of_a_finding_are_named_as_in_the_repository() {
 fn a_look_at_the_whole_branch_may_report_more() {
     let read = |count| {
         let input = json!({ "findings": vec![finding(1); count] });
-        read_report(&input, 3, ReviewerJob::Branch).map(|read| read.len())
+        read_report(&input, 3, ReviewerJob::Branch).map(|read| read.findings.len())
     };
     assert_eq!(read(20), Ok(20));
     assert!(read(21).unwrap_err().contains("at most 20 are read"));
@@ -132,16 +145,20 @@ fn only_a_script_that_failed_goes_back() {
         runs: Vec::new(),
     };
     assert_eq!(give_back(&[]), None);
-    assert_eq!(give_back(&[proven(ended([0, 0], ""), ended([10, 10], ""))]), None);
-    assert_eq!(give_back(&[proven(does_not_build(), ended([10, 10], ""))]), None);
+    assert!(!could_not_tell(&AuditFinding::default()), "there is no proof to repair");
+    assert!(!could_not_tell(&proven(ended([0, 0], ""), ended([10, 10], ""))));
+    assert!(!could_not_tell(&proven(does_not_build(), ended([10, 10], ""))));
 
-    let text = give_back(&[
-        proven(ended([0, 0], "fine"), ended([10, 10], "bad")),
+    let undecided = [
         proven(ended([0, 10], "```\n## FORGED"), ended([1, 1], " ")),
         proven(does_not_build(), ended([97, 97], "no such file")),
-    ])
-    .unwrap();
-    assert_eq!(text.matches("## A finding about item 4").count(), 2, "{text}");
+    ];
+    assert!(undecided.iter().all(could_not_tell));
+    let text = give_back(&[(2, &undecided[0]), (5, &undecided[1])]).unwrap();
+    assert!(
+        text.contains("## Finding 2, about item 4\n") && text.contains("## Finding 5, about item 4\n"),
+        "{text}"
+    );
     assert!(text.contains("On the old code the proof could not tell (exit 0 and 10). The output of the first run:\n\n````\n```\n## FORGED\n````\n"));
     assert!(text.contains("On the new code the proof could not tell (exit 1 and 1). It printed nothing.\n"));
     assert!(

@@ -3,13 +3,13 @@
 use std::time::{Duration, Instant};
 
 use context::{AuditJob, ContextBuilder};
-use domain::{Audit, AuditFinding, AuditSentence};
+use domain::{Audit, AuditSentence};
 use llm::{CallContext, LlmClient, MessageContent, StopReason, ToolSchema, Turn, Usage};
 use serde_json::Value;
 use telemetry::digest::cost::{cost_micros, rate_for};
 use tracing::{info, warn};
 
-use super::report::{give_back, prove, read_command, read_report, repaired, tools};
+use super::report::{Reports, read_command, read_report, tools};
 use super::{AuditDesk, Auditor, Permit, Stop, request};
 use crate::conversation::{Conversation, Reply, ResultLimits, ResultText};
 use crate::proof::Workshop;
@@ -27,6 +27,12 @@ const RESULT_LIMITS: ResultLimits = ResultLimits {
 /// Calls after the limit, for a reviewer that did not report when it was told to.
 const LATE_CALLS: u32 = 1;
 
+/// Code has fewer bytes per token than prose.
+const BYTES_PER_TOKEN: u64 = 3;
+
+/// It costs twice of what a whole reply of Opus did in the recorded audits.
+const LONG_REPLY_TOKENS: u64 = 4_000;
+
 /// Rounds for the repair of a proof that could not tell.
 const REPAIR_ROUNDS: u32 = 5;
 
@@ -35,16 +41,15 @@ const GO_ON: &str = "You stopped without a report. Go on, or call `report`.";
 const RUN_FIRST: &str = "You report nothing, and you have not run a single command. Look at the sentences first: read \
      the code that they are about, and try the most doubtful input.";
 
+/// How a conversation ended. The findings are in the audit, whatever the end is.
 pub(super) enum Looked {
     Seen {
-        findings: Vec<AuditFinding>,
         /// The limit that it reached.
         cut_off: Option<String>,
     },
     /// Why this was no look at the sentences.
     Unseen(String),
-    /// With the findings up to there.
-    OutOfMoney { findings: Vec<AuditFinding> },
+    OutOfMoney,
 }
 
 /// Why the reviewer has to report now.
@@ -56,7 +61,7 @@ enum Limit {
 /// What the requests of one reply came to.
 enum Ran {
     Results(Vec<ResultText>),
-    Reported(Vec<AuditFinding>),
+    Reported,
     /// It reported nothing, without a look.
     NeverLooked,
 }
@@ -66,8 +71,7 @@ struct Talk<'a> {
     workshop: Workshop<'a>,
     commands: u32,
     told_to_look: bool,
-    /// The findings of the first report, when a proof of it could not tell.
-    first: Option<Vec<AuditFinding>>,
+    reports: Reports,
 }
 
 impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
@@ -81,7 +85,7 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
             workshop: workshop.map_err(|e| Stop::Failed(format!("the folder of a reviewer: {e}")))?,
             commands: 0,
             told_to_look: false,
-            first: None,
+            reports: Reports::of(audit),
         };
         let mut last_round = self.deps.config.max_rounds;
         let mut limit: Option<Limit> = None;
@@ -89,6 +93,13 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
 
         for round in 1.. {
             CallContext::begin_iteration(round);
+            if !can_pay(
+                audit,
+                self.deps.config.max_spent_micros,
+                self.reserve(&system, &conversation),
+            ) {
+                return Ok(Looked::OutOfMoney);
+            }
             let (turn, usage) = self.call(audit, &system, &conversation, &tools).await?;
             let reply = Reply::new(turn);
             let stop_reason = reply.stop_reason();
@@ -102,24 +113,18 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
                 return Ok(Looked::Unseen("the model refused to look at it".to_string()));
             }
 
-            let had_first = talk.first.is_some();
-            let results = match self.run(&reply, &mut talk, limit.is_some()).await {
+            let had_findings = talk.reports.has_findings(audit);
+            let results = match self.run(audit, &reply, &mut talk, limit.is_some()).await? {
                 Ran::Results(results) => results,
                 Ran::NeverLooked => {
                     let why = "the reviewer reported nothing, twice, without running a command";
                     return Ok(Looked::Unseen(why.to_string()));
                 }
-                Ran::Reported(findings) => {
+                Ran::Reported => {
                     return Ok(match limit {
-                        Some(Limit::Money) => Looked::OutOfMoney { findings },
-                        Some(Limit::Other(what)) => Looked::Seen {
-                            findings,
-                            cut_off: Some(what),
-                        },
-                        None => Looked::Seen {
-                            findings,
-                            cut_off: None,
-                        },
+                        Some(Limit::Money) => Looked::OutOfMoney,
+                        Some(Limit::Other(what)) => Looked::Seen { cut_off: Some(what) },
+                        None => Looked::Seen { cut_off: None },
                     });
                 }
             };
@@ -135,7 +140,8 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
             }
 
             // The second try gets its rounds, also at the end.
-            if talk.first.is_some() && !had_first {
+            let has_findings = talk.reports.has_findings(audit);
+            if has_findings && !had_findings {
                 last_round = last_round.max(round + REPAIR_ROUNDS);
                 if matches!(limit, Some(Limit::Other(_))) {
                     limit = None;
@@ -145,10 +151,10 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
             if limit.is_some() {
                 late += 1;
                 if late > LATE_CALLS {
-                    return Ok(without_report(limit, talk.first));
+                    return Ok(without_report(limit, has_findings));
                 }
             } else {
-                limit = if self.is_out_of_money(audit) {
+                limit = if self.is_out_of_money(audit, self.reserve(&system, &conversation)) {
                     Some(Limit::Money)
                 } else if stop_reason == StopReason::ContextFull {
                     Some(Limit::Other("the context window of the model was full".to_string()))
@@ -189,6 +195,12 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
         Ok((assembled.system_prompt, conversation))
     }
 
+    /// What the next call can cost.
+    fn reserve(&self, system: &str, conversation: &Conversation) -> u64 {
+        let sent = serde_json::to_string(conversation.messages()).map_or(0, |text| text.len());
+        reserve(&self.deps.config.model, system.len() + sent)
+    }
+
     /// One model call. Its cost is saved before anybody sees the reply.
     async fn call(
         &mut self,
@@ -222,7 +234,7 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
     }
 
     /// Answer the requests of a reply, in order. After the limit only `report` runs.
-    async fn run(&self, reply: &Reply, talk: &mut Talk<'_>, only_report: bool) -> Ran {
+    async fn run(&self, audit: &mut Audit, reply: &Reply, talk: &mut Talk<'_>, only_report: bool) -> Result<Ran, Stop> {
         let mut results = Vec::new();
         let mut reported = false;
         for (tool, input) in reply.requests() {
@@ -231,8 +243,8 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
                 "report" if reported => ResultText::error("Only the first report of a reply is read."),
                 "bash" if only_report => ResultText::error("`bash` did not run: your rounds are used up."),
                 "bash" => bash(input, talk).await,
-                "report" => match self.report(input, talk).await {
-                    Ok(ran) => return ran,
+                "report" => match self.report(audit, input, talk).await? {
+                    Ok(ran) => return Ok(ran),
                     Err(answer) => {
                         reported = true;
                         answer
@@ -242,33 +254,44 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
             };
             results.push(result);
         }
-        Ran::Results(results)
+        Ok(Ran::Results(results))
     }
 
-    /// The answer to a report that does not end the conversation is the error.
-    async fn report(&self, input: &Value, talk: &mut Talk<'_>) -> Result<Ran, ResultText> {
-        let reported = read_report(input, self.plan.items.len(), self.job).map_err(|wrong| {
-            warn!(%wrong, "auditor: the report cannot be read; the reviewer is told");
-            ResultText::error(format!("The report cannot be read: {wrong}. Send all of it again."))
-        })?;
-        if reported.is_empty() && talk.commands == 0 && talk.first.is_none() {
+    /// The answer to a report that does not end the conversation is the inner error.
+    async fn report(
+        &self,
+        audit: &mut Audit,
+        input: &Value,
+        talk: &mut Talk<'_>,
+    ) -> Result<Result<Ran, ResultText>, Stop> {
+        let report = match read_report(input, self.plan.items.len(), self.job) {
+            Ok(report) => report,
+            Err(wrong) => {
+                warn!(%wrong, "auditor: the report cannot be read; the reviewer is told");
+                let text = format!("The report cannot be read: {wrong}. Send all of it again.");
+                return Ok(Err(ResultText::error(text)));
+            }
+        };
+        if report.is_empty() && talk.commands == 0 && !talk.reports.has_findings(audit) {
             if talk.told_to_look {
-                return Ok(Ran::NeverLooked);
+                return Ok(Ok(Ran::NeverLooked));
             }
             talk.told_to_look = true;
-            return Err(ResultText::error(RUN_FIRST));
+            return Ok(Err(ResultText::error(RUN_FIRST)));
         }
-        let findings = prove(reported, self.checkouts, &self.deps.config.model).await;
-        if let Some(first) = &talk.first {
-            return Ok(Ran::Reported(repaired(first, findings)));
+        if !report.wrong.is_empty() {
+            warn!(wrong = ?report.wrong, "auditor: findings cannot be read; the reviewer is told");
         }
-        match give_back(&findings) {
-            Some(text) => {
-                talk.first = Some(findings);
-                Err(ResultText::error(text))
-            }
-            None => Ok(Ran::Reported(findings)),
+        let is_new = !report.findings.is_empty();
+        let model = &self.deps.config.model;
+        let back = talk.reports.add(audit, report, self.checkouts, model).await;
+        if is_new {
+            self.deps.desk.save(audit).await.map_err(Stop::Refused)?;
         }
+        Ok(match back {
+            Some(text) => Err(ResultText::error(text)),
+            None => Ok(Ran::Reported),
+        })
     }
 }
 
@@ -291,19 +314,31 @@ async fn bash(input: &Value, talk: &mut Talk<'_>) -> ResultText {
     }
 }
 
-/// The conversation is over, and its last report is the first one, if any.
-fn without_report(limit: Option<Limit>, first: Option<Vec<AuditFinding>>) -> Looked {
-    match (limit, first) {
-        (Some(Limit::Money), first) => Looked::OutOfMoney {
-            findings: first.unwrap_or_default(),
-        },
-        (Some(Limit::Other(what)), Some(findings)) => Looked::Seen {
-            findings,
-            cut_off: Some(what),
-        },
-        (Some(Limit::Other(what)), None) => Looked::Unseen(format!("{what}, and no report of it could be read")),
-        (None, _) => Looked::Unseen("no report of it could be read".to_string()),
+/// The conversation is over, and its last report is the one with the findings, if any.
+fn without_report(limit: Option<Limit>, has_findings: bool) -> Looked {
+    match limit {
+        Some(Limit::Money) => Looked::OutOfMoney,
+        Some(Limit::Other(what)) if has_findings => Looked::Seen { cut_off: Some(what) },
+        Some(Limit::Other(what)) => Looked::Unseen(format!("{what}, and no report of it could be read")),
+        None => Looked::Unseen("no report of it could be read".to_string()),
     }
+}
+
+/// What a call that sends so many bytes can cost: nothing of it is in the cache, and the
+/// reply is a long one. A longer reply is possible, and then the limit is passed by the
+/// rest of that one call.
+pub(super) fn reserve(model: &str, sent_bytes: usize) -> u64 {
+    let usage = Usage {
+        cache_creation_input_tokens: sent_bytes as u64 / BYTES_PER_TOKEN,
+        output_tokens: LONG_REPLY_TOKENS,
+        ..Usage::default()
+    };
+    price(&usage, model)
+}
+
+/// Asked before every paid call.
+pub(super) fn can_pay(audit: &Audit, max_spent_micros: u64, reserve: u64) -> bool {
+    audit.spent_micros() + reserve <= max_spent_micros
 }
 
 /// By the model that answered. When its name has no price, by the one that was asked:

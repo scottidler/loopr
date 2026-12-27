@@ -157,6 +157,30 @@ fn only_an_audit_that_nobody_finished_stalls_for_its_reviewers() {
     assert_eq!(conclude(&mut failed, None), Ok(()));
 }
 
+/// Each of them has looked at something, and none to its end.
+#[test]
+fn a_look_that_somebody_finished_is_needed_also_when_every_goal_was_seen() {
+    let mut partial = audit(&[(Rule, false), (Rule, true)], OutOfMoney);
+    partial.reviewers.retain(|r| r.model == "opus");
+    partial.reviewer("codex", ReviewerJob::Branch).outcome = Some(Failed("no login".to_string()));
+    partial.reviewer("sonnet", ReviewerJob::Branch).outcome = Some(CutOff("60 rounds".to_string()));
+    let about_1 = domain::AuditFinding {
+        sentence: Some(1),
+        ..Default::default()
+    };
+    partial.branch_was_seen("sonnet", vec![about_1], Some("60 rounds".to_string()));
+    let why =
+        "no reviewer finished the final audit:\n- opus: its money ran out\n- codex: no login\n- sonnet: 60 rounds";
+    assert_eq!(conclude(&mut partial, None).unwrap_err(), why);
+
+    // The money may end after the first reviewer has seen every goal by itself.
+    let mut degraded = audit(&[(Rule, true), (Rule, true), (Decision, false)], OutOfMoney);
+    degraded.reviewers.retain(|r| r.model == "opus");
+    assert_eq!(conclude(&mut degraded, None), Ok(()));
+    degraded.reviewer("opus", ReviewerJob::Sentences).outcome = Some(CutOff("a limit".to_string()));
+    assert!(conclude(&mut degraded, None).is_err());
+}
+
 /// Two goals, of which the second one was broken, after a round that was degraded.
 fn later_round(fix: Option<ReviewerOutcome>) -> (Audit, Audit) {
     let mut last = audit(&[(Rule, true)], Finished);
@@ -185,6 +209,15 @@ fn a_later_round_without_a_look_at_the_change_stalls() {
     next.branch_was_seen("codex", Vec::new(), Some("60 rounds".to_string()));
     let why = conclude(&mut next, Some(&last)).unwrap_err();
     assert!(why.ends_with(":\n- [1] sentence\\n1 (codex: 60 rounds)"), "{why}");
+
+    // Every goal was broken, so each has a look of its own. Nobody has seen the repair.
+    let (last, mut next) = later_round(Some(Failed("no login".to_string())));
+    next.sentences.remove(0);
+    let why = conclude(&mut next, Some(&last)).unwrap_err();
+    assert!(
+        why.starts_with("nobody finished the look at the last change") && why.ends_with(":\n- codex: no login"),
+        "{why}"
+    );
 }
 
 /// Whoever only answers questions has looked at nothing.

@@ -221,9 +221,9 @@ async fn the_replacement_leaves_money_for_the_first_reviewer() {
         .await;
     let (_, audit) = target.ends(daemon, PlanStatus::Complete).await;
     let spent = |model: &str| audit.reviewers.iter().find(|r| r.model == model).unwrap().spent_micros;
-    // It is told to report when two more calls do not fit, and gets one more.
+    // It is told to report when two more calls do not fit.
     assert_eq!(models.calls_of(SONNET) as u64 * SONNET_MICROS, spent(SONNET));
-    assert!(spent(SONNET) <= 400_000 + SONNET_MICROS, "{}", spent(SONNET));
+    assert!((300_000..=400_000).contains(&spent(SONNET)), "{}", spent(SONNET));
     assert_eq!(spent(OPUS), 4 * OPUS_MICROS, "it had its own share");
     assert!(audit.degraded.iter().any(|line| line.contains("its money ran out")));
 

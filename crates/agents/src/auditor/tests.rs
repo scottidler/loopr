@@ -124,6 +124,8 @@ impl LlmClient for Model {
 pub(super) struct Desk {
     permits: Mutex<VecDeque<Permit>>,
     spent: Mutex<Vec<u64>>,
+    /// How many findings each save had.
+    findings: Mutex<Vec<usize>>,
 }
 
 impl Desk {
@@ -131,7 +133,13 @@ impl Desk {
         Self {
             permits: Mutex::new(permits.into_iter().collect()),
             spent: Mutex::default(),
+            findings: Mutex::default(),
         }
+    }
+
+    /// How many findings the last save had.
+    pub(super) fn last_findings(&self) -> usize {
+        self.findings.lock().unwrap().last().copied().unwrap_or_default()
     }
 }
 
@@ -142,6 +150,7 @@ impl AuditDesk for Desk {
 
     async fn save(&self, audit: &mut Audit) -> Result<(), String> {
         self.spent.lock().unwrap().push(audit.spent_micros());
+        self.findings.lock().unwrap().push(audit.findings.len());
         Ok(())
     }
 }
@@ -328,8 +337,8 @@ async fn every_group_has_its_own_conversation_and_folder() {
     );
     assert!(!found.blocking);
 
-    // After every call, and after every conversation.
-    let calls = [1, 2, 3, 3, 4, 5, 5, 5].map(|calls| calls * CALL_MICROS);
+    // After every call, with every finding, and after every conversation.
+    let calls = [1, 2, 3, 3, 3, 4, 5, 5, 5].map(|calls| calls * CALL_MICROS);
     assert_eq!(*desk.spent.lock().unwrap(), calls);
 }
 
@@ -339,17 +348,25 @@ async fn a_proof_that_could_not_tell_goes_back_once() {
         return;
     };
     let undecided = finding("echo no input; exit 7");
+    let instead_of = |number: usize, script: &str| {
+        let mut repaired = finding(script);
+        repaired["repairs"] = json!(number);
+        repaired
+    };
     let model = Model::new([
-        // Repaired.
+        // Repaired, with all of the report sent again.
         report(json!([finding(PROOF), undecided])),
         bash("true"),
-        report(json!([finding("test ! -e feature || exit 10; true")])),
-        // Withdrawn.
-        report(json!([finding(PROOF), undecided])),
-        report(json!([])),
-        // Not better.
+        report(json!([
+            finding(PROOF),
+            instead_of(2, "test ! -e feature || exit 10; true")
+        ])),
+        // Left out.
         report(json!([undecided])),
-        report(json!([finding("exit 8")])),
+        report(json!([])),
+        // Not better, and a number that did not go back.
+        report(json!([undecided])),
+        report(json!([instead_of(4, "exit 8"), instead_of(1, "exit 9")])),
     ]);
     assert_eq!(room.run(&model).await, ReviewerOutcome::Finished);
     let told = model.told(1);
@@ -357,10 +374,88 @@ async fn a_proof_that_could_not_tell_goes_back_once() {
         told.contains("You get one more try") && told.contains("```\nno input\n```"),
         "{told}"
     );
-    assert_eq!(told.matches("## A finding").count(), 1, "the other one is recorded");
+    assert_eq!(told.matches("## Finding ").count(), 1, "the other one is recorded");
+    assert!(told.contains("## Finding 2, about item 1\n"), "{told}");
     let undecided = (ProofVerdict::CouldNotTell, ProofVerdict::CouldNotTell);
-    assert_eq!(room.verdicts(), [BROKEN, BROKEN, BROKEN, undecided]);
-    assert_eq!(room.audit.findings[3].defect, "shown by exit 8");
+    assert_eq!(room.verdicts(), [BROKEN, BROKEN, undecided, undecided, undecided]);
+    let defects: Vec<&str> = room.audit.findings[2..].iter().map(|f| f.defect.as_str()).collect();
+    assert_eq!(
+        defects,
+        ["shown by echo no input; exit 7", "shown by exit 8", "shown by exit 9"]
+    );
+}
+
+/// It is broken on the merged branch, and only its run on the old code says nothing. The
+/// Plan is asked about it, whatever the reviewer does then.
+#[tokio::test]
+async fn a_defect_that_is_proven_on_the_new_code_survives_its_repair() {
+    // The old code has no `feature`, so it cannot start there.
+    let mut started = finding("exit 10");
+    started["start_command"] = json!("test -e feature");
+    let instead = |script: &str| {
+        let mut repaired = finding(script);
+        repaired["repairs"] = json!(1);
+        report(json!([repaired]))
+    };
+    let open = (ProofVerdict::CouldNotTell, ProofVerdict::Broken);
+    let could_not_tell = (ProofVerdict::CouldNotTell, ProofVerdict::CouldNotTell);
+    let holds = (ProofVerdict::Holds, ProofVerdict::Holds);
+    for (second, expected) in [
+        (report(json!([])), vec![open]),
+        (instead("exit 0"), vec![open, holds]),
+        (instead("exit 7"), vec![open, could_not_tell]),
+        (instead(PROOF), vec![BROKEN]),
+        (says("No.", StopReason::Refusal), vec![open]),
+    ] {
+        let Some(mut room) = Room::new(&[Rule]).await else {
+            return;
+        };
+        room.run(&Model::new([report(json!([started])), second])).await;
+        assert_eq!(room.verdicts(), expected);
+        let first = &room.audit.findings[0];
+        assert!(first.needs_opinion() || expected == [BROKEN], "{first:?}");
+    }
+}
+
+/// The daemon can end while the reviewer repairs another proof.
+#[tokio::test]
+async fn what_is_proven_is_saved_before_anything_is_asked_again() {
+    let Some(mut room) = Room::new(&[Rule]).await else {
+        return;
+    };
+    let model = Model::new([report(json!([finding(PROOF), finding("exit 7")]))]);
+    let desk = Desk::new([Permit::Granted, Permit::PlanLeft]);
+    assert_eq!(room.run_at(&model, &desk).await, AuditorEnd::PlanLeft);
+    assert_eq!(desk.last_findings(), 2);
+    assert_eq!(room.verdicts()[0], BROKEN);
+}
+
+#[tokio::test]
+async fn a_finding_that_cannot_be_read_leaves_the_others_and_is_asked_for_again() {
+    let Some(mut room) = Room::new(&[Rule]).await else {
+        return;
+    };
+    let mut nameless = finding("test ! -e feature || exit 10; true");
+    nameless["defect"] = json!(" ");
+    let mut without_a_proof = finding("");
+    without_a_proof["defect"] = json!("items 1 and 2 contradict each other");
+    let model = Model::new([
+        report(json!([finding(PROOF), nameless, without_a_proof])),
+        report(json!([nameless])),
+        report(json!([finding("test ! -e feature || exit 10; true")])),
+    ]);
+    assert_eq!(room.run(&model).await, ReviewerOutcome::Finished);
+    for call in [1, 2] {
+        let told = model.told(call);
+        assert!(
+            told.contains("cannot be read") && told.contains("has an empty `defect`"),
+            "{told}"
+        );
+    }
+    assert!(model.told(1).contains("finding 2 has") && !model.told(1).contains("one more try"));
+    let proofs: Vec<bool> = room.audit.findings.iter().map(|f| f.proof.is_some()).collect();
+    assert_eq!(proofs, [true, false, true]);
+    assert_eq!(room.audit.findings[1].defect, "items 1 and 2 contradict each other");
 }
 
 #[tokio::test]
@@ -369,6 +464,8 @@ async fn at_its_limit_it_reports_what_it_has() {
         return;
     };
     room.max_rounds = 3;
+    let mut repaired = finding(PROOF);
+    repaired["repairs"] = json!(2);
     let model = Model::new([
         bash("true"),
         bash("true"),
@@ -378,7 +475,7 @@ async fn at_its_limit_it_reports_what_it_has() {
         bash("true"),
         report(json!([finding("exit 7")])),
         bash("echo again"),
-        report(json!([finding(PROOF)])),
+        report(json!([repaired])),
     ]);
     assert_eq!(room.run(&model).await, ReviewerOutcome::Finished);
     assert!(
@@ -496,6 +593,22 @@ async fn the_money_ends_the_audit_in_the_middle_of_a_sentence() {
         (room.audit.spent_micros(), room.audit.reviewers.len()),
         (10 * CALL_MICROS, 1)
     );
+}
+
+/// A call that is dearer than the ones before can use up what was left for the report.
+#[tokio::test]
+async fn no_call_begins_without_the_money_for_it() {
+    let Some(mut room) = Room::new(&[Rule]).await else {
+        return;
+    };
+    room.max_spent_micros = 4 * CALL_MICROS;
+    // Its answer is in the next request, and nothing of that is in the cache.
+    let model = Model::new([bash("true"), bash("head -c 19000 /dev/zero | tr '\\0' x"), bash("true")]);
+    let desk = Desk::new([]);
+    assert_eq!(room.run_at(&model, &desk).await, AuditorEnd::Ended);
+    assert_eq!(room.audit.reviewers[0].outcome, Some(ReviewerOutcome::OutOfMoney));
+    assert!(room.audit.spent_micros() <= room.max_spent_micros);
+    assert!(room.looks(0).is_empty());
 }
 
 #[tokio::test]

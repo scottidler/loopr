@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use context::{AssembledContext, AuditJob, ContextBuilder};
-use domain::{Audit, AuditFinding, ReviewerJob, ReviewerOutcome, TokenCount};
+use domain::{Audit, ReviewerJob, ReviewerOutcome, TokenCount};
 use llm::MessageContent;
 use serde_json::Value;
 use tools::jail::{SecretFile, Session};
@@ -28,7 +28,7 @@ use self::events::Event;
 use self::login::Login;
 pub use self::opinion::ask_codex;
 use self::proxy::Proxy;
-use super::report::{Reported, finding_schema, give_back, prove, read_report, repaired};
+use super::report::{Report, Reports, finding_schema, read_report};
 use super::{AuditDesk, AuditedPlan, AuditorEnd, Permit, Stop, changes_of, end, request};
 use crate::proof::{Checkouts, Version, Workshop};
 
@@ -241,8 +241,8 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
             };
             let why = match asked {
                 Ok((conversation, answer)) => match self.read(&answer) {
-                    Ok(reported) => {
-                        self.record(audit, conversation, reported, begun).await?;
+                    Ok(report) => {
+                        self.record(audit, conversation, report, begun).await?;
                         return Ok(ReviewerOutcome::Finished);
                     }
                     Err(Unusable { why, question }) => {
@@ -315,46 +315,54 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
         })
     }
 
-    fn read(&self, answer: &Answer) -> Result<Vec<Reported>, Unusable> {
-        let reported = self.parse(answer).map_err(|wrong| Unusable {
+    fn read(&self, answer: &Answer) -> Result<Report, Unusable> {
+        let unreadable = |wrong: String| Unusable {
             why: format!("its report cannot be read: {wrong}"),
             question: format!("The report cannot be read: {wrong}. Send all of it again."),
-        })?;
-        if reported.is_empty() && answer.commands == 0 {
+        };
+        let report = self.parse(answer).map_err(unreadable)?;
+        if report.findings.is_empty() && !report.wrong.is_empty() {
+            return Err(unreadable(report.wrong.join("; ")));
+        }
+        if report.is_empty() && answer.commands == 0 {
             return Err(Unusable {
                 why: "it reported nothing, without running a command".to_string(),
                 question: RUN_FIRST.to_string(),
             });
         }
-        Ok(reported)
+        Ok(report)
     }
 
-    fn parse(&self, answer: &Answer) -> Result<Vec<Reported>, String> {
+    fn parse(&self, answer: &Answer) -> Result<Report, String> {
         let report: Value = serde_json::from_str(&answer.text).map_err(|_| "it is not a JSON object".to_string())?;
         read_report(&report, self.plan.items.len(), self.job)
     }
 
-    /// Run the proofs, and give back once those that could not tell. The report counts
-    /// from here on, whatever becomes of the repair. `begun` is when the try began.
+    /// Run the proofs, and give back once what could not be read and what could not tell.
+    /// The report is saved before that, whatever becomes of the second one. `begun` is
+    /// when the try began.
     async fn record(
         &self,
         audit: &mut Audit,
         mut conversation: Conversation<'_>,
-        reported: Vec<Reported>,
+        report: Report,
         begun: Instant,
     ) -> Result<(), Stop> {
         let left = self.deps.config.timeout.saturating_sub(begun.elapsed());
-        let mut findings = prove(reported, self.checkouts, CODEX).await;
-        if let Some(question) = give_back(&findings)
+        let mut reports = Reports::of(audit);
+        let back = reports.add(audit, report, self.checkouts, CODEX).await;
+        self.deps.desk.save(audit).await.map_err(Stop::Refused)?;
+        if let Some(question) = back
             && !left.is_zero()
             && conversation.thread.is_some()
         {
             match conversation.ask(self, audit, &question, left).await {
                 Ok(answer) => match self.parse(&answer) {
-                    // An empty one withdraws the findings.
                     Ok(second) => {
-                        let second: Vec<AuditFinding> = prove(second, self.checkouts, CODEX).await;
-                        findings = repaired(&findings, second);
+                        if !second.wrong.is_empty() {
+                            warn!(wrong = ?second.wrong, "codex: findings that cannot be read, also the second time");
+                        }
+                        reports.add(audit, second, self.checkouts, CODEX).await;
                     }
                     Err(wrong) => warn!(%wrong, "codex: its second report cannot be read; the first one counts"),
                 },
@@ -364,6 +372,7 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
                 }
             }
         }
+        let findings = reports.take_out(audit);
         audit.branch_was_seen(CODEX, findings, None);
         Ok(())
     }

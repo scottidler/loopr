@@ -187,38 +187,60 @@ async fn a_report_of_codex_counts_for_every_sentence() {
 #[tokio::test]
 async fn a_proof_that_could_not_tell_goes_back_to_the_same_conversation() {
     let undecided = finding("echo no input; exit 7");
+    let mut nameless = finding("exit 10");
+    nameless["defect"] = json!("");
     let second = |answer: &str| {
         format!(
             r#"if [ -z "$thread" ]; then touch /work/codex-home/mine; {}; exit; fi
             [ "$thread" = t1 ] && [ -e /work/codex-home/mine ] || exit 9
-            [[ $question == *"You get one more try"*"no input"* ]] || exit 8
+            [[ $question == *"finding 2 has an empty"*"You get one more try"*"Finding 2,"*"no input"* ]] || exit 8
             {answer}"#,
-            report(json!([finding(PROOF), undecided]))
+            report(json!([finding(PROOF), nameless, undecided]))
         )
     };
-    let repaired = format!("{}used 9", say(&json!([finding("exit 10")])));
-    let withdrawn = say(&json!([]));
+    let mut better = finding("exit 10");
+    better["repairs"] = json!(2);
+    let repaired = format!("{}used 9", say(&json!([better])));
+    let left_out = say(&json!([]));
     for (answer, last) in [
-        (repaired.as_str(), Some("shown by exit 10")),
-        (withdrawn.as_str(), None),
+        (repaired.as_str(), "shown by exit 10"),
         // The first report counts, whatever becomes of the second one.
-        ("say 'no report'", Some("shown by echo no input; exit 7")),
-        ("exit 3", Some("shown by echo no input; exit 7")),
+        (left_out.as_str(), "shown by echo no input; exit 7"),
+        ("say 'no report'", "shown by echo no input; exit 7"),
+        ("exit 3", "shown by echo no input; exit 7"),
     ] {
         let Some(mut stage) = Stage::new(&second(answer)).await else {
             return;
         };
         assert_eq!(stage.run().await, ReviewerOutcome::Finished);
-        let expected: Vec<&str> = ["shown by test ! -e feature || exit 10"]
-            .into_iter()
-            .chain(last)
-            .collect();
+        let expected = ["shown by test ! -e feature || exit 10", last];
         assert_eq!(stage.defects(), expected, "{answer}");
         assert_eq!(stage.room.looks(0), [None]);
         // The second number has the first one in it.
         let tokens = if answer == repaired { 9 } else { 5 };
         assert_eq!(stage.input_tokens(), tokens);
     }
+}
+
+/// The daemon ends while Codex repairs a proof.
+#[tokio::test]
+async fn what_codex_has_proven_is_saved_before_it_is_asked_again() {
+    let stand_in = format!(
+        r#"if [ -n "$thread" ]; then sleep 60; fi
+        {}"#,
+        report(json!([finding(PROOF), finding("exit 7")]))
+    );
+    let Some(mut stage) = Stage::new(&stand_in).await else {
+        return;
+    };
+    // For the first question, and while it waits for the second answer.
+    let desk = Desk::new([Permit::Granted, Permit::PlanLeft]);
+    assert_eq!(stage.run_with(&desk).await, AuditorEnd::PlanLeft);
+    assert_eq!(
+        stage.defects(),
+        ["shown by test ! -e feature || exit 10", "shown by exit 7"]
+    );
+    assert_eq!(desk.last_findings(), 2);
 }
 
 // ---------- What fails ----------

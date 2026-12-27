@@ -2,19 +2,20 @@
 //! is proven on the new code when the old code did not hold either: then the proof
 //! does not say whether something broke, or whether nobody ever asked for it.
 //!
-//! An answer counts only with a quote that is in the plan. One that does not is asked
-//! for once more, and what is open after that is left to the caller: no answer is
-//! never a no.
+//! An answer counts only with a reason and a quote that is in the plan. A no releases a
+//! proven defect, so its quote has to be from the item that is broken, or from another one
+//! that the answer names. One that does not count is asked for once more, and what is open
+//! after that is left to the caller: no answer is never a no.
 
 use context::{AssembledContext, Claim, ContextBuilder, OpinionRequest};
 use domain::{Audit, Opinion, ReviewerJob, ReviewerOutcome};
-use llm::{LlmClient, ToolSchema};
+use llm::{FatalReason, LlmClient, LlmError, ToolSchema};
 use serde_json::{Value, json};
 use tracing::{info, instrument, warn};
 
-use super::look::price;
+use super::look::{can_pay, price, reserve};
 use super::report::in_words;
-use super::{AuditDesk, AuditedPlan, AuditorDeps, AuditorEnd, Permit, Stop, end, may_begin};
+use super::{AuditDesk, AuditedPlan, AuditorDeps, AuditorEnd, Permit, Stop, end};
 use crate::retry::{RetryPolicy, with_llm_retry};
 
 /// A shorter quote is in almost every plan.
@@ -67,7 +68,8 @@ where
     let mut message = assembled.first_user_text().unwrap_or_default().to_string();
     let mut wrong = String::new();
     for number in 1..=TRIES {
-        if !may_begin(audit, deps.config.max_spent_micros) {
+        let reserve = reserve(model, assembled.system_prompt.len() + message.len());
+        if !can_pay(audit, deps.config.max_spent_micros, reserve) {
             return Ok(ReviewerOutcome::OutOfMoney);
         }
         match deps.desk.permit().await {
@@ -89,10 +91,16 @@ where
         }
         let read = match &sent {
             Ok((call, _)) => record(&call.input, plan, audit, open, model),
+            // For example two different answers in one reply.
+            Err(LlmError::Fatal {
+                reason: FatalReason::SchemaValidation { message, .. },
+            }) => Err(format!("- {message}")),
             Err(_) => Ok(()),
         };
         deps.desk.save(audit).await.map_err(Stop::Refused)?;
-        sent.map_err(|e| Stop::Failed(format!("the model did not answer: {e}")))?;
+        if let (Err(e), Ok(())) = (&sent, &read) {
+            return Err(Stop::Failed(format!("the model did not answer: {e}")));
+        }
         let Err(why) = read else {
             return Ok(ReviewerOutcome::Finished);
         };
@@ -125,7 +133,13 @@ pub(super) fn assemble<C: ContextBuilder>(
             start_command: &proof.start_command,
             script: &proof.script,
             old: in_words(&proof.old),
-            new: in_words(&proof.new),
+            new: match &finding.broken_on {
+                Some(commit) => format!(
+                    "{}. On its earlier commit {commit}, the sentence was broken",
+                    in_words(&proof.new)
+                ),
+                None => in_words(&proof.new),
+            },
         })
     });
     let request = OpinionRequest {
@@ -156,10 +170,11 @@ pub(super) fn answer_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["finding", "answer", "quote", "why"],
+        "required": ["finding", "answer", "item", "quote", "why"],
         "properties": {
             "finding": { "type": "integer", "description": "The number of the finding." },
             "answer": { "type": "string", "enum": ["yes", "no"], "description": "Whether the plan demands it." },
+            "item": { "type": "integer", "description": "The number of the plan item that `quote` is from." },
             "quote": text("The words of the plan that decide it, copied exactly."),
             "why": text("One or two sentences."),
         },
@@ -180,7 +195,7 @@ pub(super) fn record(
         if audit.findings[at].opinion.is_some() {
             continue;
         }
-        match answer_about(at + 1, input, plan) {
+        match answer_about(at + 1, audit.findings[at].sentence, input, plan) {
             Ok((demanded, quote, why)) => {
                 info!(finding = at + 1, by, demanded, %quote, "auditor: the plan was asked");
                 audit.findings[at].opinion = Some(Opinion {
@@ -200,8 +215,14 @@ pub(super) fn ask_again(wrong: &str) -> String {
     format!("These answers do not count:\n\n{wrong}\n\nAnswer these findings again, and only these.")
 }
 
-/// The answer, its quote and its reason, or what is wrong with it.
-fn answer_about(number: usize, input: &Value, plan: &AuditedPlan) -> Result<(bool, String, String), String> {
+/// The answer, its quote and its reason, or what is wrong with it. `broken` is the item
+/// that the finding is about.
+fn answer_about(
+    number: usize,
+    broken: Option<usize>,
+    input: &Value,
+    plan: &AuditedPlan,
+) -> Result<(bool, String, String), String> {
     let answers = input[ANSWERS].as_array().ok_or("`answers` is not a list")?;
     let mut about = answers.iter().filter(|a| a["finding"].as_u64() == Some(number as u64));
     let answer = match (about.next(), about.next()) {
@@ -221,7 +242,22 @@ fn answer_about(number: usize, input: &Value, plan: &AuditedPlan) -> Result<(boo
              This is not in the plan: {quote:?}"
         ));
     }
+    if !demanded {
+        let item = answer["item"].as_u64().filter(|item| *item > 0);
+        let item = item.map(|item| item as usize).or(broken).unwrap_or_default();
+        let text = item.checked_sub(1).and_then(|at| plan.items.get(at));
+        let text = text.ok_or_else(|| format!("the plan has no item {item}"))?;
+        if !is_quote_of(quote, item, text) {
+            return Err(format!(
+                "a \"no\" needs a `quote` from the item that is broken, or `item` with the number of the one that \
+                 it is from. This is not in item [{item}]: {quote:?}"
+            ));
+        }
+    }
     let why = answer["why"].as_str().unwrap_or_default().trim();
+    if why.is_empty() {
+        return Err("`why` is empty".to_string());
+    }
     Ok((demanded, quote.to_string(), why.to_string()))
 }
 
@@ -236,6 +272,14 @@ fn is_quote(quote: &str, plan: &AuditedPlan) -> bool {
     let is_long = quote.split(' ').count() >= QUOTE_WORDS;
     let is_there = |text: &str| plain(text).contains(quote);
     (is_long && (is_there(&plan.text) || is_there(&plan.numbered))) || plan.items.iter().any(|i| plain(i) == quote)
+}
+
+/// Whether item `number` with this `text` has the words of `quote`, which is in the plan.
+fn is_quote_of(quote: &str, number: usize, text: &str) -> bool {
+    let quote = plain(quote);
+    let quote = quote.trim_matches('"').trim();
+    let quote = quote.strip_prefix(&format!("[{number}]")).unwrap_or(quote).trim();
+    !quote.is_empty() && plain(text).contains(quote)
 }
 
 fn plain(text: &str) -> String {

@@ -199,11 +199,11 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #     codex-program: codex
 #
 #   When Codex is missing, fails twice or takes too long, the model `replacement`
-#   looks at the whole branch in its place, and the audit is degraded. It may cost
-#   `replacement-cost-usd` per audit, and never more than half of the money that
-#   the audit has left. It also answers for a reviewer that cannot say whether the
-#   plan demands what the other one has found, so it has to be another model than
-#   the first of `reviewers`:
+#   looks at the whole branch in its place, and the audit is degraded. It also
+#   answers for a reviewer that cannot say whether the plan demands what the other
+#   one has found, so it has to be another model than the first of `reviewers`. Both
+#   together may cost `replacement-cost-usd` per audit, and its look never more than
+#   half of the money that the audit has left:
 #
 #     replacement: claude-sonnet-4-6
 #     replacement-rounds: 60
@@ -211,15 +211,21 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #
 #   All audits of a Plan together may cost `max-cost-usd`. That counts against
 #   `budgets.per-run-cost-usd` too. The first one leaves `second-round-cost-usd`
-#   of it for the audit after a fix. Codex is not in it: loopr does not know its
-#   price. When nobody has looked at a goal or a non-goal, the Plan stalls:
+#   of it for the audit after a fix, unless `max-rounds` is 1. Codex is not in it:
+#   loopr does not know its price. Before each call loopr estimates what it can
+#   cost, and does not make one that could pass a limit. A reply that is much longer
+#   than usual can still pass it, by that one call. When the money ends before every
+#   goal and non-goal was looked at, or before a question about a finding is
+#   answered, the Plan stalls and goes on after a higher limit and a revival:
 #
 #     max-cost-usd: 10
 #     second-round-cost-usd: 3
 #
 #   Every audit also runs `reviewer.check-commands` and
-#   `integrator.validation-commands` on the merged branch. A red one blocks like a
-#   finding, and nobody can overrule it. One that cannot run stalls the Plan.
+#   `integrator.validation-commands` on the merged branch, each in a new checkout.
+#   A red one blocks like a finding, and nobody can overrule it. After the last
+#   round, `loopr plan override <plan-id> --to active` runs all of them once more.
+#   One that cannot run stalls the Plan.
 #
 #   A finding of an audit needs a proof: a script that loopr runs on the code
 #   from before the Plan and on the merged branch. For that, loopr builds both in

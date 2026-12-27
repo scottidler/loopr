@@ -127,9 +127,10 @@ For the two that are models of loopr:
 
 - **Its shell** is a `proof::Workshop`: a layer of its own on the built checkouts, so no proof ever sees its changes. Every conversation has a new one. Never give a reviewer the path of `Checkouts::built`.
 - **What counts as a look** (`auditor/look.rs`): a report that can be read, after at least one command. A reviewer that reached its rounds and reported then has looked, and `AuditLook.cut_off` says so. One that never reported, that refused, or whose money ran out has not looked: `AuditSentence.unseen` says why. When in doubt, it is no look.
+- **A finding is in the audit and saved as soon as its proof has run** (`report.rs:Reports`), before the reviewer is asked for anything more. It keeps its place, because `loopr audit dismiss` and the Work of the repair name it by its number: replace a finding in its place, append, and never remove one.
 - **Rounds:** the last one is for the report, and one more call follows when it brings none. After that `bash` does not run any more.
-- **Money:** no call begins when the next two could cost more than is left, and no conversation with less than `START_MICROS`. The price is that of the model that answered, or of the one that was asked when the answer names one without a price.
-- **A report** is read whole or not at all, and the reviewer is told what is wrong. Its proofs run at once. A proof that could not tell goes back once, with its output and `REPAIR_ROUNDS`. The second report has only these findings, and one that it leaves out is withdrawn. When no second report comes, the first version is recorded. Code that does not build is no reason to send a proof back.
+- **Money:** `look.rs:can_pay` stands before every paid call, the one for the report and the questions included. `reserve` is what the call can cost: all that is sent, as if nothing of it were in the cache, and a long reply. The reviewer has to report when another call like the last one would leave too little for that. No conversation begins with less than `START_MICROS`. The cost is saved before anybody reads the reply. The price is that of the model that answered, or of the one that was asked when the answer names one without a price.
+- **A report** can have findings that cannot be read. The reviewer is told which, and the others count. A finding without a script is legal, and only recorded. A proof that could not tell goes back once, with its number, its output and `REPAIR_ROUNDS`. The next report names that number in `repairs`. A finding that is broken on the new code gives way only to a proof that shows the same there: nobody withdraws it, and `needs_opinion` asks the other reviewer. Code that does not build is no reason to send a proof back.
 - A reviewer leaves `blocking` at `false`. `conclude_round` sets it for all findings, and what follows for the Plan is up to `loopr`.
 - A later round (`Audit.follows`): the look at everything at once becomes one at the last change (`ReviewerJob::Fix`), with that diff alone, and `run_auditor` takes only the sentences that were broken.
 - An error of the model or of the sandbox ends the reviewer as `Failed`, and what it has seen is kept.
@@ -139,15 +140,15 @@ For the two that are models of loopr:
 `auditor/opinion.rs`. `ask_model` and `codex/opinion.rs:ask_codex` ask one reviewer about the findings of another one. Whom to ask is decided in `auditor/round/questions.rs`.
 
 - One question holds all open findings, each with its sentence, its proof and what the proof did.
-- **An answer counts only with a quote that code finds in the plan** (`is_quote`): `QUOTE_WORDS` words in a row, or a whole item. The same holds for a `no`. Anything else, such as a second answer about the same finding, is asked for once more, and the answers that count are kept.
+- **An answer counts only with a reason and a quote that code finds in the plan** (`is_quote`): `QUOTE_WORDS` words in a row, or a whole item. The quote of a `no` has to be from the broken item, or from the one that the answer names in `item`. Whether a `no` is wise, no code can tell. Anything else, such as a second answer about the same finding or a reply with two different calls, is asked for once more, and the answers that count are kept.
 - What is open after that has no `Opinion`. Never turn that into a no or a yes here.
 
 ## The review of a repair
 
 A Work with `fixes_audit` goes through `run_reviewer` like any other, with two additions that do not depend on the reviewer:
 
-- `proof::WithProofs` is its `CheckRunner`: behind the configured checks it runs the proofs of the audit on the commit of the Bundle, built as the audit builds it. A red one turns an accept into `ChangeRequested`. They are `CheckRun` records, because here a nonzero exit is a failure, and the criteria cite them. The breaks do not run them.
-- `reviewer/fix.rs`: `breaks::gone_tests` compares the tests of both commits, and each one that is gone is an `error` issue. A renamed test is gone, a moved one is not. For every other Work only the prompts forbid it.
+- `proof::WithProofs` is its `CheckRunner`: behind the configured checks it runs the proofs of the audit on the commit of the Bundle, built as the audit builds it. A red one turns an accept into `ChangeRequested`. They are `CheckRun` records, because here a nonzero exit is a failure, and the criteria cite them. The breaks do not run them. A proof whose finding the operator has dismissed meanwhile does not run: `CheckOutcome.overruled` and `CheckRun.overruled` say so, with the exit code `-1`. It is not red, and it can be cited for its criterion. Never store it as exit 0.
+- `reviewer/fix.rs`: `breaks::gone_tests` compares the tests of both commits, and each one that is gone is an `error` issue. A renamed test is gone. One that moved is not when its code is the same, comments and white space aside: another test with its name can be an unrelated one. For every other Work only the prompts forbid it.
 
 ## Codex in the final audit
 

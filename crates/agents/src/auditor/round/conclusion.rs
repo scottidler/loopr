@@ -10,15 +10,19 @@ const QUOTE_CHARS: usize = 160;
 
 /// Say of each sentence why nobody looked at it, and mark an audit that is worth less
 /// than a full one. The error is the reason why the Plan cannot complete with it: no
-/// reviewer finished, or nobody looked at a goal, at a non-goal, or at anything at
-/// all. `last` is the round before.
+/// reviewer finished, or nobody looked at a goal, at a non-goal, at anything at all, or
+/// to the end at the last change. `last` is the round before.
 pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>) -> Result<(), String> {
     audit.degraded.clear();
     let what = at_once(audit);
     let looks = || audit.reviewers.iter().filter(|r| r.job != ReviewerJob::Confirmation);
     let failures: Vec<String> = looks().filter_map(failure).collect();
     let ended = looks().filter(|r| r.outcome.is_some()).count();
-    let nobody_finished = ended > 0 && failures.len() == ended;
+    let all_failed = ended > 0 && failures.len() == ended;
+    let not_finished: Vec<String> = looks().filter_map(not_done).collect();
+    let is_finished = |r: &AuditReviewer| r.outcome == Some(ReviewerOutcome::Finished);
+    let somebody_finished = looks().any(is_finished);
+    let change_was_seen = looks().any(|r| r.job.is_at_once() && is_finished(r));
     // An audit that goes on with another model has an entry for each.
     let first = audit.reviewers.iter().rfind(|r| r.job == ReviewerJob::Sentences);
     let why = first
@@ -47,7 +51,7 @@ pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>) -> Result<(), St
             None => seen_with_the_rest.push((why, vec![number])),
         }
     }
-    if nobody_finished {
+    if all_failed {
         let failures = failures.join("\n- ");
         return Err(format!("no reviewer finished the final audit:\n- {failures}"));
     }
@@ -63,6 +67,19 @@ pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>) -> Result<(), St
         return Err(format!(
             "the final audit has cost ${spent:.2}, and nobody has looked at this part of the plan:\n- {}",
             needed.join("\n- ")
+        ));
+    }
+
+    if !somebody_finished && !money_ended_after_the_rules(audit) {
+        return Err(format!(
+            "no reviewer finished the final audit:\n- {}",
+            not_finished.join("\n- ")
+        ));
+    }
+    if is_later && !change_was_seen {
+        return Err(format!(
+            "nobody finished the look at the last change, which can have broken something that worked:\n- {}",
+            not_finished.join("\n- ")
         ));
     }
 
@@ -88,6 +105,14 @@ pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>) -> Result<(), St
         warn!(audit_id = %audit.id, degraded = ?audit.degraded, "the audit is degraded");
     }
     Ok(())
+}
+
+/// The first reviewer had no money for the rest, after a look of its own at every goal
+/// and non-goal. That is the one end before the last sentence that is worth an audit.
+fn money_ended_after_the_rules(audit: &Audit) -> bool {
+    let first = audit.reviewers.iter().rfind(|r| r.job == ReviewerJob::Sentences);
+    let mut rules = audit.sentences.iter().filter(|s| s.kind == SentenceKind::Rule);
+    first.is_some_and(|r| r.outcome == Some(ReviewerOutcome::OutOfMoney)) && rules.all(|s| s.was_audited_alone())
 }
 
 fn failure(reviewer: &AuditReviewer) -> Option<String> {

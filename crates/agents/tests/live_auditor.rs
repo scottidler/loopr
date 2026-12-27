@@ -337,7 +337,7 @@ fn found(findings: &[Value]) -> Value {
 }
 
 fn answer(finding: usize, answer: &str, quote: &str) -> Value {
-    json!({ "finding": finding, "answer": answer, "quote": quote, "why": "" })
+    json!({ "finding": finding, "answer": answer, "quote": quote, "why": "it says so" })
 }
 
 const COUNT_IS_A_GOAL: &str = "prints how many files it has changed";

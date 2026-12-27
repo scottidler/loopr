@@ -95,7 +95,6 @@ where
         checkouts,
         deps,
         allowance,
-        for_questions: deps.config.question_micros(others),
     };
     match round.run(audit, due).await {
         Ok(()) => AuditorEnd::Ended,
@@ -128,10 +127,8 @@ struct Round<'a, L, C, D> {
     plan: &'a AuditedPlan,
     checkouts: &'a Checkouts,
     deps: &'a RoundDeps<'a, L, C, D>,
-    /// What the audit may have spent after its looks, in millionths of a dollar.
+    /// What the audit may have spent at its end, in millionths of a dollar.
     allowance: u64,
-    /// The same after its questions.
-    for_questions: u64,
 }
 
 impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Round<'_, L, C, D> {
@@ -179,12 +176,20 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Round<'_, L, C, D> {
             self.deps.desk.save(audit).await.map_err(AuditorEnd::Stopped)?;
             warn!(audit_id = %audit.id, model, "codex could not audit the branch; the replacement does it");
         }
-        let own = audit.reviewer(model, job).spent_micros;
-        let others = audit.spent_micros() - own;
+        let others = audit.spent_micros() - spent_by(audit, model);
         let share = config.replacement_micros(self.allowance.saturating_sub(others));
         let time = Duration::from_secs(config.timeout_secs);
         let deps = self.deps_of(model, config.replacement_rounds, Some(time), others + share);
         go_on(run_branch_auditor(self.target, self.plan, audit, self.checkouts, &deps).await)
+    }
+
+    /// What the audit may have spent when `model` has answered a question.
+    fn allowance_of_answer(&self, audit: &Audit, model: &str) -> u64 {
+        if model != self.deps.config.replacement {
+            return self.allowance;
+        }
+        let others = audit.spent_micros() - spent_by(audit, model);
+        self.allowance.min(others + self.deps.config.replacement_cap_micros())
     }
 
     fn codex(&self) -> CodexDeps<'_, C, D> {
@@ -224,6 +229,12 @@ fn go_on(end: AuditorEnd) -> Result<(), AuditorEnd> {
     }
 }
 
+/// What `model` has spent on this audit in all its jobs.
+fn spent_by(audit: &Audit, model: &str) -> u64 {
+    let entries = audit.reviewers.iter().filter(|r| r.model == model);
+    entries.map(|r| r.spent_micros).sum()
+}
+
 /// Somebody has finished the look at everything at once.
 fn branch_was_audited(audit: &Audit) -> bool {
     let finished = Some(ReviewerOutcome::Finished);
@@ -238,3 +249,6 @@ fn branch_was_audited_by(audit: &Audit, model: &str) -> bool {
     let mut reviewers = audit.reviewers.iter().filter(|r| r.model == model);
     reviewers.any(|r| r.job.is_at_once() && r.outcome == finished)
 }
+
+#[cfg(test)]
+mod tests;

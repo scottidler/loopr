@@ -998,17 +998,6 @@ fn the_replacement_leaves_at_least_half_for_the_first_reviewer() {
     assert_eq!(audit.replacement_micros(0), 0);
 }
 
-/// Otherwise a first reviewer that uses up its share would leave no answer to a
-/// question that costs a few cents.
-#[test]
-fn the_questions_may_use_what_the_first_round_leaves() {
-    let audit = Config::default().audit;
-    assert_eq!(audit.allowance_micros(1, 0), 7_000_000);
-    assert_eq!(audit.question_micros(0), 10_000_000);
-    assert_eq!(audit.question_micros(9_000_000), 1_000_000);
-    assert_eq!(audit.question_micros(11_000_000), 0);
-}
-
 #[test]
 fn the_first_audit_leaves_money_for_the_second() {
     let audit = agents::auditor::AuditConfig::default();

@@ -38,6 +38,7 @@ pub use self::codex::{CODEX, CodexConfig, CodexDeps, ask_codex, codex_is_ready, 
 pub use self::config::AuditConfig;
 use self::look::{COMMAND_TIMEOUT, Looked};
 pub use self::opinion::ask_model;
+use self::report::Reports;
 pub use self::round::{Due, RoundDeps, Shortfall, conclude_round, run_round};
 use crate::proof::{Checkouts, Version};
 
@@ -307,17 +308,17 @@ struct Auditor<'a, L, C, D> {
 impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
     async fn look_at_all(&mut self, audit: &mut Audit) -> Result<ReviewerOutcome, Stop> {
         for group in groups(audit) {
-            let max = self.deps.config.max_spent_micros;
-            if !may_begin(audit, max) || self.is_out_of_money(audit) {
+            if self.is_out_of_money(audit, START_MICROS) {
                 return Ok(ReviewerOutcome::OutOfMoney);
             }
             let sentences: Vec<AuditSentence> = group.iter().map(|&at| audit.sentences[at].clone()).collect();
             let numbers: Vec<usize> = sentences.iter().map(|s| s.number).collect();
             info!(sentences = ?numbers, "auditor: looking");
+            let before = audit.findings.len();
             let looked = self.look_apart(audit, &sentences).await?;
             let model = &self.deps.config.model;
-            let (findings, unseen, out_of_money) = match looked {
-                Looked::Seen { findings, cut_off } => {
+            let (unseen, out_of_money) = match looked {
+                Looked::Seen { cut_off } => {
                     for &at in &group {
                         let sentence = &mut audit.sentences[at];
                         sentence.unseen = None;
@@ -327,13 +328,12 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
                             cut_off: cut_off.clone(),
                         });
                     }
-                    (findings, None, false)
+                    (None, false)
                 }
-                Looked::Unseen(why) => (Vec::new(), Some(why), false),
-                Looked::OutOfMoney { findings } => (findings, Some(OUT_OF_MONEY.to_string()), true),
+                Looked::Unseen(why) => (Some(why), false),
+                Looked::OutOfMoney => (Some(OUT_OF_MONEY.to_string()), true),
             };
-            info!(sentences = ?numbers, findings = findings.len(), ?unseen, "auditor: looked");
-            audit.findings.extend(findings);
+            info!(sentences = ?numbers, findings = audit.findings.len() - before, ?unseen, "auditor: looked");
             if let Some(why) = unseen {
                 for &at in &group {
                     audit.sentences[at].unseen = Some(why.clone());
@@ -351,15 +351,18 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
         if !may_begin(audit, self.deps.config.max_spent_micros) {
             return Ok(ReviewerOutcome::OutOfMoney);
         }
+        let reports = Reports::of(audit);
         let looked = self.look_apart(audit, &[]).await?;
         let model = &self.deps.config.model;
         match looked {
-            Looked::Seen { findings, cut_off } => {
+            Looked::Seen { cut_off } => {
+                let findings = reports.take_out(audit);
                 audit.branch_was_seen(model, findings, cut_off.clone());
                 Ok(cut_off.map_or(ReviewerOutcome::Finished, ReviewerOutcome::CutOff))
             }
             Looked::Unseen(why) => Err(Stop::Failed(why)),
-            Looked::OutOfMoney { findings } => {
+            Looked::OutOfMoney => {
+                let findings = reports.take_out(audit);
                 audit.branch_was_seen(model, findings, Some(OUT_OF_MONEY.to_string()));
                 Ok(ReviewerOutcome::OutOfMoney)
             }
@@ -376,10 +379,10 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
         CallContext::scope(context, Box::pin(self.look(audit, sentences))).await
     }
 
-    /// Whether the next two calls could cost more than is left. Two, because the
-    /// first one may bring no report.
-    fn is_out_of_money(&self, audit: &Audit) -> bool {
-        audit.spent_micros() + 2 * self.last_call_micros >= self.deps.config.max_spent_micros
+    /// Whether another call like the last one would leave too little for the report,
+    /// which can cost `reserve`.
+    fn is_out_of_money(&self, audit: &Audit, reserve: u64) -> bool {
+        audit.spent_micros() + self.last_call_micros + reserve >= self.deps.config.max_spent_micros
     }
 }
 
