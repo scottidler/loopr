@@ -491,7 +491,7 @@ So code can read phases, order and criteria. It cannot read which files a phase 
   - a phase to be built has no task or no success criterion
   - `Open Questions` is not empty
   - a phase waits for an approval and has no `Approved by author` line
-  - a phase builds nothing and is not marked as an operator step. A Work without a commit cannot be merged.
+  - a phase builds nothing and is not marked as an operator step. It would only cost an attempt. Since operator step 5b a Work without a commit can be finished, so this is no longer about the merge.
   - a phase names another repo (`**Repo:**`)
   - an operator step stands between two phases. As background it would be skipped, and the build would run on. The doc has to be split there
   - its status is `Implemented` or `Superseded`
@@ -850,6 +850,13 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - Fixed: the integrator merges nothing for such a Bundle, validates the branch as it is, and writes the Tick.
   - The rest worked: one Work was merged, one was accepted at its first review, and the Director named the fault in loopr and stopped.
   - Evidence: the folder `second` beside the first one.
+- **Third run (2026-12-26, $0.97, at `6ded1d52`): PASS.** The Plan completed and `bin/e2e` exited 0 after 407 seconds. The 10 contract tests pass, and the suite of the target goes red for each of the six broken routes. Rule 4 applies, so Phase 16 starts.
+  - Three Works, one attempt each. No weak test, no withdrawn break, no stop and no guidance of the Director. Nobody had to step in.
+  - Per role: Reviewer $0.42, Implementer $0.27, Director $0.15, Decomposer $0.14. The split was accepted at the second reply.
+  - All 10 breaks of the last review were caught.
+  - It does not show the second fix: every Work had a commit this time. Only the tests show that one.
+  - Goals 2, 3 and 4 are recorded as `untested`, although the finished branch tests them. The Works that own them came before the Work with the tests, and that one does not own them. So `untested` says something about a Work and not about the branch. It does not block, but the final audit must not read it as a gap in the branch.
+  - Three runs, $2.35 together. Two faults in loopr that the runs on `whitespace` had not shown. One pass on a second plan is no proof against overfitting.
 
 #### Operator step 6: the finished audit (after Phase 21)
 - Approved by author: standing approval in CLAUDE.md, `live_auditor` on three recorded branches, capped at $20 per run (2026-12-26)
