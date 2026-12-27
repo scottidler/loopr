@@ -11,8 +11,7 @@ use std::time::Duration;
 
 use agents::THE_STORE;
 use domain::{
-    Bundle, BundleId, BundleStatus, ChangedFiles, FailureCause, FailureReason, PlanId, PlanStatus, Role, Work, WorkId,
-    WorkStatus,
+    Bundle, BundleId, BundleStatus, ChangedFiles, FailureCause, FailureReason, PlanId, Role, Work, WorkId, WorkStatus,
 };
 use integrator::{IntegratorDeps, Landed, Validation, adopt, branch_of, find_landed, validation_of};
 use llm::LlmClient;
@@ -345,10 +344,10 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         }
     }
 
-    /// `false` when the stall is not saved. A Plan that is not active needs none.
+    /// `false` when the stall is not saved. A Plan that is not live needs none.
     async fn stall_plan(&self, plan_id: &PlanId, reason: String) -> bool {
         let stalled = match self.store.plans().get(plan_id).await {
-            Ok(plan) if plan.status != PlanStatus::Active => Ok(()),
+            Ok(plan) if !plan.status.is_live() => Ok(()),
             Ok(mut plan) => {
                 // Only for the summary.
                 let works = self.store.works().list_by_parent_id(plan_id).await.unwrap_or_default();

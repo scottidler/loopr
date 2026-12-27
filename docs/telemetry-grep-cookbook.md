@@ -340,6 +340,15 @@ grep '"message":"director: the reply cannot be used; asking again"' events.log \
 `why` is the error of the parser, or which orders did not fit the state that
 the Director was shown. Nothing of such a reply is carried out.
 
+**How did the final audit of a Plan go?**
+
+```bash
+grep -E '"message":"(plan Active -> Auditing|the audit (begins again|is finished|has blocking findings).*|the Plan has left its audit)"' events.log \
+  | jq '{ts: .timestamp, msg: .fields.message, audit: .fields.audit_id, outcome: .fields.outcome, to: .fields.to}'
+```
+
+The records are in `<target>/.loopr/taskstore/audits.jsonl`, one line per write, and the last line of an `id` counts.
+
 **Which Plans were Stalled because another attempt would not help?**
 
 ```

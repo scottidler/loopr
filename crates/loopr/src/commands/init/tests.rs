@@ -264,3 +264,14 @@ fn reviewer_break_limits_are_in_the_template_with_their_defaults() {
     }
     assert!(super::CONFIG_TEMPLATE.contains("0 is refused at startup"));
 }
+
+#[test]
+fn the_audit_is_in_the_template_with_its_defaults() {
+    let defaults = crate::config::AuditSection::default();
+    let lines = format!(
+        "#     max-rounds: {}\n#     time-limit-secs: {}\n",
+        defaults.max_rounds, defaults.time_limit_secs
+    );
+    assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
+    assert!(super::CONFIG_TEMPLATE.contains("\n# audit:\n"));
+}

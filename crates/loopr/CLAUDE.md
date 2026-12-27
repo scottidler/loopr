@@ -69,7 +69,7 @@ Design doc: [`docs/design/2026-05-09-director-phase-1-followups.md`](../../docs/
 Three layers gate `Work.attempt_count` so a Plan's retry budget can't loop indefinitely:
 
 1. **Layer 1 — increment.** `transition_and_persist_work` (`crates/loopr/src/daemon/context/transition.rs`) bumps `Work.attempt_count` by 1 on any successful transition into `WorkStatus::Ready`, before the persist write. 1-based: a Work that has run once has `attempt_count == 1`. Fires for both initial `Pending -> Ready` dispatch and Director-issued `Blocked -> Ready` retries.
-2. **Layer 2 — Director-layer soft cap.** The `RetryWork` arm of `DirectorSession::iterate` checks `work.attempt_count >= deps.config.max_work_attempts` (default 3, operator-tunable via `agents.director.max-work-attempts`). On exhaustion, the Director transitions the Plan to `PlanStatus::Stalled` and returns `DirectorError::NeedHelp` without dispatching the retry. Persist precedes NeedHelp so a daemon restart's `resume_active_plans` skips the Stalled Plan and the cold-boot loop closes.
+2. **Layer 2 — Director-layer soft cap.** The `RetryWork` arm of `DirectorSession::iterate` checks `work.attempt_count >= deps.config.max_work_attempts` (default 3, operator-tunable via `agents.director.max-work-attempts`). On exhaustion, the Director transitions the Plan to `PlanStatus::Stalled` and returns `DirectorError::NeedHelp` without dispatching the retry. Persist precedes NeedHelp so a daemon restart's `resume_live_plans` skips the Stalled Plan and the cold-boot loop closes.
 3. **Layer 3 — spawner-layer hard cap.** `MAX_WORK_ATTEMPTS_HARD_CAP = 100` in `transition_and_persist_work` refuses the persist when `attempt_count >= HARD_CAP`. Defense-in-depth backstop behind Layer 2's soft cap; should never fire in well-behaved deployments.
 
 Operator-recovery path: a `Stalled` Plan transitions back to `Active` via the Director-role override (`Stalled => Active`). The CLI verb is the existing `loopr plan override <plan-id> --to active` (no new verb). A Blocked Work needs `loopr work override <work-id> --status ready` first, or the Plan can stop again at once. The reason of a stall by the Director names both commands.
@@ -80,15 +80,39 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 
 ## One runner per Plan
 
-`daemon/runner.rs`. A runner is a decomposition, a Director, or a short job that completes or stalls the Plan. `runner::start` is the only place that starts one; `resume` also starts the Works that wait for an Implementer, for a revival, a start of the daemon and `budget.reset`.
+`daemon/runner.rs`. A runner is a decomposition, a Director, the final audit, or a short job that stalls the Plan. `runner::start` is the only place that starts one; `resume` also starts the Works that wait for an Implementer, for a revival, a start of the daemon and `budget.reset`.
 
-- `DaemonContext::runners` holds the Plans that have a runner. A start while one runs sets "run again". `next_job` decides under the same lock what follows a job, from the store alone: no Works, a decomposition; Works, a Director; all finished, `Complete`.
+- `DaemonContext::runners` holds the Plans that have a runner. A start while one runs sets "run again". `next_job` decides under the same lock what follows a job, from the store alone: no Works, a decomposition; Works, a Director; all finished, or the Plan in `Auditing`, the audit.
 - Whoever sets a Plan to `Active` holds that lock from before the write until `run_again`. Otherwise the Director that has just stalled the Plan would stall it once more on its way out.
-- An active Plan never stays without a runner. The next job starts, with `agents.director.max-restarts` as the limit when the same job follows itself. Or the Plan stalls with the reason, and a stall that cannot be saved is tried until it is. Or the Plan waits for the budget, also before its decomposition: then nothing runs. Over the cap, only a higher cap and a restart of the daemon help. The cap is read at the start of the daemon, and `loopr budget reset` only looks again.
+- A live Plan (`Active` or `Auditing`) never stays without a runner. The next job starts, with `agents.director.max-restarts` as the limit when the same job follows itself. Or the Plan stalls with the reason, and a stall that cannot be saved is tried until it is. Or the Plan waits for the budget, also before its decomposition: then nothing runs. Over the cap, only a higher cap and a restart of the daemon help. The cap is read at the start of the daemon, and `loopr budget reset` only looks again.
 - Works that cannot be read are never "no Works": a revival is refused, and a runner stalls the Plan.
 - Never lock `runners` while holding the lock of a task pool. A drain holds the pool's lock and waits for jobs that need the registry.
 - Whether the Plan is active is checked in `spawn_implementer_for_work`, after the queue. An order for a Work of a stalled Plan leaves the Work as it is, and the revival starts it. Two orders for one Work are harmless: the store lets one begin, `implementer_abort_handles` keeps both handles, and the live ids (`ScopedIdGuard`) are counted, so the end of the losing order does not make the running attempt look dead.
 - Over a shutdown, the Director makes no further model call, also no retry of a failed one (`reply::call_until`). The Implementer and the Reviewer keep their retries: they have their drain to finish, and an error would be saved as the reason of a failed attempt.
+
+## The final audit
+
+`daemon/runner/audit.rs`, a job of the runner. A Plan is complete only after it.
+
+- `audit/step.rs:next_step` decides from the audits, the Works and the tip of the Plan's branch alone, and each step is saved before the next one. So a restart and a revival need no case of their own:
+
+  | What was saved last | Next |
+  |---|---|
+  | an open Work | the Plan is `Active` again, and the Work starts |
+  | nothing | round 1 |
+  | an unfinished audit | the same round again |
+  | a finished one that allows the tip (`Audit::allows_completion_at`) | `Complete` |
+  | a finished one without an open finding, but the branch has moved | another round |
+  | an open finding, and its fix has ended | another round |
+  | an open finding, no fix, a round is left | the Work that fixes it |
+  | an open finding after the last round | the Plan stalls; when somebody moved the branch, another round |
+
+- `Auditing -> Complete` is written in one place, the step `Complete`. Never add a second one.
+- **Limits.** `audit.max-rounds`, and `audit.time-limit-secs` for one audit. A panic, the time limit and an end of the daemon are an entry in `Audit.interruptions`, and the third one per Plan stalls it. They are counted in the store and not by the runner, so a revival has no new count. A graceful shutdown drops the audit at once and counts too.
+- **`Reviewers`** is where the reviewers go. Today it is `NoReviewers`, and every audit is `Skipped`. Its future is dropped at the time limit, so nothing in it may outlive a drop.
+- The result of an audit is saved also when the operator stalled the Plan meanwhile. The revival then completes with it.
+- The branch can be where it started, when no Work needed a change. Then `head_commit` is `base_commit`. `base_commit` is `None` for a Plan from before the field.
+- The audit does not ask the budget gate, because it makes no model call yet.
 
 ## Background and stalled reason of a Plan
 
@@ -164,9 +188,9 @@ The newest Bundle (highest attempt number in `branch_name`):
 
 ## What follows a Work reaching `Done`
 
-`daemon/context/completion.rs:finish_done_work` reaps the worktree, starts the dependents and completes the Plan. The integrator, the Director's sweep (`override_work`) and the operator's `work.override` can all write `Integrated -> Done`. The one whose write persists must call it; a writer that gets `Stale` must not.
+`daemon/context/completion.rs:finish_done_work` reaps the worktree, starts the dependents and, after the last Work, takes the Plan to `Auditing`. The integrator, the Director's sweep (`override_work`) and the operator's `work.override` can all write `Integrated -> Done`. The one whose write persists must call it; a writer that gets `Stale` must not.
 
-`follow_override` next to it is what follows every override, by the sweep and by the operator over IPC: `Ready` starts the attempt, `Done` runs `finish_done_work`, and `Abandoned` or `Superseded` blocks the dependents and reaps the worktree. A new writer of an override calls it and copies nothing.
+`follow_override` next to it is what follows every override, by the sweep and by the operator over IPC: `Ready` starts the attempt, `Done` runs `finish_done_work`, and `Abandoned` or `Superseded` blocks the dependents, reaps the worktree and, after the last open Work, takes the Plan to `Auditing` too. A new writer of an override calls it and copies nothing.
 
 ## What a person sees of a review
 

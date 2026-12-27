@@ -249,6 +249,7 @@ async fn serde_roundtrip_survives_jsonl() {
         ("unicode: 日本語 émojis 🌊", PlanStatus::Active),
         ("", PlanStatus::Draft),
         ("pending", PlanStatus::Pending),
+        ("in its audit", PlanStatus::Auditing),
         ("done", PlanStatus::Complete),
         ("replaced", PlanStatus::Superseded),
         ("given up", PlanStatus::Abandoned),
@@ -284,7 +285,7 @@ async fn update_floors_updated_at_strictly_above_prior() {
     plan.created_at = future;
     store.plans().create(plan.clone()).await.expect("create");
 
-    plan.status = PlanStatus::Complete;
+    plan.status = PlanStatus::Auditing;
     let new_ts = store
         .plans()
         .update(plan, future, Role::Reactor, TargetKind::Normal)
@@ -293,7 +294,7 @@ async fn update_floors_updated_at_strictly_above_prior() {
     assert_eq!(new_ts, future + 1, "floor lands exactly at prior + 1");
     let got = store.plans().get(&id).await.expect("get");
     assert_eq!(got.updated_at, future + 1);
-    assert_eq!(got.status, PlanStatus::Complete);
+    assert_eq!(got.status, PlanStatus::Auditing);
 }
 
 #[tokio::test]
@@ -309,7 +310,7 @@ async fn update_stale_expected_is_rejected() {
 
     // Winner advances the Plan.
     let mut winner = store.plans().get(&id).await.expect("get");
-    winner.status = PlanStatus::Complete;
+    winner.status = PlanStatus::Auditing;
     store
         .plans()
         .update(winner, snapshot, Role::Reactor, TargetKind::Normal)
@@ -332,11 +333,11 @@ async fn update_stale_expected_is_rejected() {
         }
         other => panic!("expected Stale, got {other:?}"),
     }
-    // The winner's Complete must survive.
+    // The winner's Auditing must survive.
     let after = store.plans().get(&id).await.expect("get after");
     assert_eq!(
         after.status,
-        PlanStatus::Complete,
+        PlanStatus::Auditing,
         "stale loser must not clobber winner"
     );
 }
@@ -405,4 +406,47 @@ async fn an_old_row_without_background_and_stalled_reason_loads() {
     let plan = store.plans().get(&id).await.expect("get");
     assert_eq!(plan.status, PlanStatus::Stalled);
     assert_eq!((plan.background, plan.stalled_reason), (None, None));
+}
+
+/// Whoever writes, and with or without an override: a Plan has to go through
+/// its audit.
+#[tokio::test]
+async fn active_never_completes() {
+    let (_dir, store) = fresh_store().await;
+    for role in [
+        Role::Reactor,
+        Role::Director,
+        Role::Decomposer,
+        Role::Implementer,
+        Role::Reviewer,
+        Role::Integrator,
+        Role::Researcher,
+    ] {
+        for kind in [TargetKind::Normal, TargetKind::Override] {
+            let mut plan = Plan::new("goal".to_string());
+            store.plans().create(plan.clone()).await.expect("create");
+            plan.status = PlanStatus::Complete;
+            let refused = store.plans().update(plan.clone(), plan.updated_at, role, kind).await;
+            assert!(
+                matches!(refused, Err(StoreError::IllegalTransition { .. })),
+                "{role} {kind:?}: {refused:?}"
+            );
+            let kept = store.plans().get(&plan.id).await.expect("get");
+            assert_eq!(kept.status, PlanStatus::Active, "{role} {kind:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_plan_in_its_audit_completes() {
+    let (_dir, store) = fresh_store().await;
+    let mut plan = Plan::new("goal".to_string());
+    plan.status = PlanStatus::Auditing;
+    store.plans().create(plan.clone()).await.expect("create");
+    plan.status = PlanStatus::Complete;
+    store
+        .plans()
+        .update(plan.clone(), plan.updated_at, Role::Reactor, TargetKind::Normal)
+        .await
+        .expect("the audit is over");
 }

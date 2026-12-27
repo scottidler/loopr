@@ -715,7 +715,7 @@ impl DirectorSession {
                     }
                     // Layer 2 retry-budget cap. Persist Plan -> Stalled BEFORE
                     // returning NeedHelp so a daemon restart's
-                    // `resume_active_plans` skips the Plan instead of
+                    // `resume_live_plans` skips the Plan instead of
                     // respawning a Director that would immediately re-exhaust
                     // the same budget. Layer 1 (in
                     // `transition_and_persist_work`) makes `attempt_count`
@@ -816,7 +816,7 @@ impl DirectorSession {
         //     do it here so a single point owns the reset logic. The
         //     trip transitions the Plan to `Stalled` (Director role) and
         //     exits with `NeedHelp`; persist BEFORE NeedHelp so a daemon
-        //     restart's `resume_active_plans` skips the Stalled
+        //     restart's `resume_live_plans` skips the Stalled
         //     Plan instead of respawning a Director that would re-trip
         //     the same counter.
         if self.current_mode == DirectorMode::NeedsOperator && unread_note_ids.is_empty() {

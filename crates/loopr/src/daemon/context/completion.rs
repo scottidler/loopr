@@ -13,13 +13,13 @@ use llm::LlmClient;
 use tracing::{info, instrument, warn};
 
 use super::{
-    DaemonContext, block_dependent_siblings, compute_plan_summary_extras, promote_unblocked_siblings,
+    DaemonContext, PlanSummaryExtras, block_dependent_siblings, promote_unblocked_siblings,
     reap_terminal_work_worktree, transition_and_persist_plan,
 };
 use crate::daemon::runner;
 
 /// Reap the Work's warm worktree, start the Works that waited on it, and
-/// complete the Plan when this was its last open Work. Best-effort: each step
+/// begin the audit of the Plan when this was its last open Work. Best-effort: each step
 /// logs its own failure.
 #[instrument(
     name = "daemon.finish_done_work",
@@ -30,10 +30,7 @@ use crate::daemon::runner;
 pub(crate) async fn finish_done_work<L: LlmClient + Send + Sync + 'static>(ctx: Arc<DaemonContext<L>>, work: &Work) {
     reap_terminal_work_worktree(&ctx.target, &work.id, work.status).await;
     promote_unblocked_siblings(Arc::clone(&ctx), work.parent_id.clone()).await;
-    if let Err(e) = complete_plan_if_finished(&ctx, &work.parent_id).await {
-        warn!(error = %e, "the Plan could not be completed; its runner tries again");
-        runner::start(&ctx, &work.parent_id).await;
-    }
+    audit_if_finished(&ctx, &work.parent_id).await;
 }
 
 /// What follows an override of `work` that was saved, by the Director's sweep or by
@@ -59,6 +56,7 @@ pub(crate) async fn follow_override<L: LlmClient + Send + Sync + 'static>(
         WorkStatus::Abandoned | WorkStatus::Superseded => {
             block_dependent_siblings(Arc::clone(ctx), work.parent_id.clone(), work.id.clone(), work.status).await;
             reap_terminal_work_worktree(&ctx.target, &work.id, work.status).await;
+            audit_if_finished(ctx, &work.parent_id).await;
         }
         WorkStatus::Draft
         | WorkStatus::Pending
@@ -74,32 +72,45 @@ pub(crate) fn is_finished(works: &[Work]) -> bool {
     works.iter().all(|w| w.status.is_terminal()) && works.iter().any(|w| w.status == WorkStatus::Done)
 }
 
-/// Plan `Active -> Complete` when its Works are finished. An error says that a
-/// read or the write failed, so the Plan may have to be completed yet. The Plan is read here and not passed in: a Plan loaded before the
-/// integration would carry a stale OCC version.
-pub(crate) async fn complete_plan_if_finished<L: LlmClient + Send + Sync + 'static>(
+/// Plan `Active -> Auditing` when its Works are finished. The runner of the Plan
+/// does the rest. `true` when this call made the change. An error says that a
+/// read or the write failed, so the audit may have to begin yet. The Plan is read
+/// here and not passed in: a Plan loaded before the integration would carry a
+/// stale OCC version.
+pub(crate) async fn begin_audit_if_finished<L: LlmClient + Send + Sync + 'static>(
     ctx: &DaemonContext<L>,
     plan_id: &PlanId,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let read = |e| format!("the store could not be read: {e}");
     let mut plan = ctx.store.plans().get(plan_id).await.map_err(read)?;
     let siblings = ctx.store.works().list_by_parent_id(&plan.id).await.map_err(read)?;
     if plan.status != PlanStatus::Active || !is_finished(&siblings) {
-        return Ok(());
+        return Ok(false);
     }
-    let extras = compute_plan_summary_extras(&ctx.store, &plan.id, &siblings).await;
     transition_and_persist_plan(
         &*ctx.summary_fanout,
         &mut plan,
         siblings,
-        PlanStatus::Complete,
+        PlanStatus::Auditing,
         Role::Reactor,
-        extras,
+        PlanSummaryExtras::default(),
         false,
     )
     .await?;
-    info!(plan_id = %plan.id, "plan Active -> Complete");
-    Ok(())
+    info!(plan_id = %plan.id, "plan Active -> Auditing");
+    Ok(true)
+}
+
+/// What follows the end of a Work: when it was the last open one, the audit.
+async fn audit_if_finished<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<DaemonContext<L>>, plan_id: &PlanId) {
+    match begin_audit_if_finished(ctx, plan_id).await {
+        Ok(false) => return,
+        Ok(true) => {}
+        Err(e) => warn!(error = %e, "the audit of the Plan could not begin; its runner tries again"),
+    }
+    runner::start(ctx, plan_id).await;
+    // It is the runner until it ends, and it can be asleep.
+    ctx.wake_director(plan_id).await;
 }
 
 #[cfg(test)]

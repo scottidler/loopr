@@ -25,7 +25,8 @@ pub fn own_plan_branch(plan_id: &PlanId) -> String {
 }
 
 /// Lifecycle state for `Plan`. Copies v4's proven `hierarchy.yml` transition
-/// table (Draft/Pending/Active terminalized to Complete/Superseded/Abandoned).
+/// table (Draft/Pending/Active terminalized to Complete/Superseded/Abandoned),
+/// with `Auditing` between `Active` and `Complete`.
 ///
 /// Display output is lowercase to match the serde wire form — the Record
 /// derive calls `ToString::to_string` on indexed fields, so the index map
@@ -50,10 +51,16 @@ pub fn own_plan_branch(plan_id: &PlanId) -> String {
         Pending => Active     by (Reactor),
         Pending => Superseded by (Reactor, Director),
         Pending => Abandoned  by (Reactor, Director),
-        Active  => Complete   by (Reactor, Decomposer),
+        Active  => Auditing   by (Reactor),
         Active  => Stalled    by (Director, Reactor),
         Active  => Superseded by (Reactor, Director),
         Active  => Abandoned  by (Reactor, Director),
+        // The only way to `Complete`. A person can stall or abandon a Plan in
+        // its audit, and nobody can skip the audit.
+        Auditing => Complete  by (Reactor),
+        Auditing => Active    by (Reactor),
+        Auditing => Stalled   by (Director, Reactor),
+        Auditing => Abandoned by (Reactor, Director),
     ),
     overrides(
         Active  => Draft     by (Director),
@@ -72,10 +79,19 @@ pub enum PlanStatus {
     Draft,
     Pending,
     Active,
+    /// Every Work has ended, and the merged branch is compared with the plan.
+    Auditing,
     Complete,
     Stalled,
     Superseded,
     Abandoned,
+}
+
+impl PlanStatus {
+    /// Loopr has something to do on the Plan, so it needs a runner.
+    pub fn is_live(self) -> bool {
+        matches!(self, PlanStatus::Active | PlanStatus::Auditing)
+    }
 }
 
 /// User-filed objective. Persisted at `<target>/.loopr/taskstore/plans.jsonl`

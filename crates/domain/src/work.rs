@@ -191,6 +191,10 @@ pub struct Work {
     /// The goals and non-goals among both.
     #[serde(default)]
     pub rules: Vec<crate::PlanRule>,
+    /// The audit whose blocking findings this Work fixes. `None` on every Work
+    /// of the decomposition. An audit has at most one.
+    #[serde(default)]
+    pub fixes_audit: Option<crate::AuditId>,
 }
 
 impl Work {
@@ -228,6 +232,7 @@ impl Work {
             plan_requirements: Vec::new(),
             plan_criteria: Vec::new(),
             rules: Vec::new(),
+            fixes_audit: None,
         }
     }
 

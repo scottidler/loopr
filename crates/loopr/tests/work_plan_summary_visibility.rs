@@ -117,6 +117,8 @@ async fn plan_terminal_summary_emits_on_complete_transition() {
 
     let store = Store::open(target_dir.path()).await.unwrap();
     let mut plan = Plan::new("phase 8 plan".to_string());
+    // The only status that leads to Complete.
+    plan.status = PlanStatus::Auditing;
     store.plans().create(plan.clone()).await.unwrap();
 
     let mut work_a = Work::new(plan.id.clone(), "a".to_string());
@@ -149,9 +151,6 @@ async fn plan_terminal_summary_emits_on_complete_transition() {
         // interest-cache: init_for_test calls ensure_global_interested_default
         // internally, so this capture path is covered (see telemetry::testing).
         let _guard = telemetry::init_for_test(log_dir.path(), "debug").expect("init_for_test");
-        // Plan::new starts at Active per docs/design (Stage 5 has no clarity
-        // loop); transition Active -> Complete to land on the terminal
-        // summary.
         transition_and_persist_plan::<Store>(
             &store,
             &mut plan,

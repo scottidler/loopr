@@ -734,6 +734,7 @@ where
     // the same fail-closed gate. A config problem is not a per-Bundle
     // terminal failure; it is a startup refusal with a named knob.
     config.integrator.validate()?;
+    config.audit.validate()?;
 
     // Before the first subprocess: the name can be one that the rule for
     // secrets does not know, such as `MY_KEY`.
@@ -839,6 +840,7 @@ where
         integrator_config,
         director_config,
         decomposer_config,
+        config.audit,
         worktree_cleanup_policy,
         snapshot,
         trace,

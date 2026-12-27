@@ -28,6 +28,10 @@ The Round 1 Architect critique — "domain should not depend on an I/O-bound per
 
 The crate exposes three `*UpdateSink` traits — `BundleUpdateSink`, `WorkUpdateSink`, `PlanUpdateSink` — that mirror the per-collection `update` methods at a per-record granularity. Real impls forward to the corresponding `Store::*` methods; `&S` and `Arc<S>` forwarding impls let callers pass `&self.store` or `Arc::clone(&self.store)` without unwrapping. The daemon's `SummaryFanout` decorator implements all three so per-record `summary.md` files land transactionally with each FSM transition. `PlanUpdateSink::update(plan, children)` carries siblings explicitly (option (c-extended) in the design): the caller fetches children before invoking, the renderer sees both arguments. `WorksStore::update` refuses a Work that becomes `Blocked` without a `blocked_cause` (`BlockedWithoutCause`), whoever writes it. An old row without one still loads and can be written again. Bundles use OCC and surface `BundleUpdateError::Stale` separately so the Reviewer/Integrator retry path can match on it.
 
+## Audits
+
+`AuditsStore` refuses a second audit of the same round of a Plan, and `update` takes the version that it changes, like the other stores. It has no sink, because only the runner of the Plan writes.
+
 ## What a review reads
 
 `WorkHistory` gives a review the earlier reviews of its Work, the oldest first, and the Works of its Plan. It is read-only and apart from `ReviewSink`, which writes. `SummaryFanout` forwards it.

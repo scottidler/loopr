@@ -37,6 +37,16 @@ pub async fn checked_out(target: &Path) -> Result<CheckedOut, std::io::Error> {
         Some(branch) => format!("refs/heads/{branch}"),
         None => "HEAD".to_string(),
     };
+    let commit = commit_of(target, &rev).await?;
+    Ok(CheckedOut { branch, commit })
+}
+
+/// The last commit of a branch, whatever the target has checked out.
+pub async fn tip_of(target: &Path, branch: &str) -> Result<String, std::io::Error> {
+    commit_of(target, &format!("refs/heads/{branch}")).await
+}
+
+async fn commit_of(target: &Path, rev: &str) -> Result<String, std::io::Error> {
     let commit = scrubbed(Command::new("git"))
         .arg("-C")
         .arg(target)
@@ -49,8 +59,7 @@ pub async fn checked_out(target: &Path) -> Result<CheckedOut, std::io::Error> {
             String::from_utf8_lossy(&commit.stderr).trim()
         )));
     }
-    let commit = String::from_utf8_lossy(&commit.stdout).trim().to_string();
-    Ok(CheckedOut { branch, commit })
+    Ok(String::from_utf8_lossy(&commit.stdout).trim().to_string())
 }
 
 /// What [`create_integration_branch`] found.

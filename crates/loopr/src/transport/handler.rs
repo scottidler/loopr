@@ -172,7 +172,7 @@ async fn handle_status<L: LlmClient + Send + Sync + 'static>(id: u64, ctx: &Arc<
         }
     };
 
-    let active_plans = plans.iter().filter(|p| p.status == domain::PlanStatus::Active).count() as u32;
+    let active_plans = plans.iter().filter(|p| p.status.is_live()).count() as u32;
     let active_works = works.iter().filter(|w| !w.status.is_terminal()).count() as u32;
 
     let plan_rollups = plans
@@ -247,7 +247,7 @@ fn build_plan_rollup<L: LlmClient + Send + Sync + 'static>(
 
 /// `budget.reset` (Phase 15 of `docs/design/2026-07-11-verified-swarm.md`):
 /// clear the daemon's one-shot per-run budget soft-pause guard, and start the
-/// Works and the runner of every active Plan. With the cap still exceeded, they
+/// Works and the runner of every live Plan. With the cap still exceeded, they
 /// wait again.
 #[instrument(name = "ipc.budget_reset", level = "info", skip_all, fields(request_id = id))]
 async fn handle_budget_reset<L: LlmClient + Send + Sync + 'static>(
@@ -256,7 +256,7 @@ async fn handle_budget_reset<L: LlmClient + Send + Sync + 'static>(
 ) -> DaemonResponse {
     let was_tripped = ctx.reset_budget_event();
     info!(request_id = id, was_tripped, "budget.reset: soft-pause guard cleared");
-    if let Err(e) = runner::resume_active_plans(ctx).await {
+    if let Err(e) = runner::resume_live_plans(ctx).await {
         return store_err_response(id, e, "plans");
     }
     let result = BudgetResetResult { was_tripped };
@@ -1303,6 +1303,7 @@ fn parse_plan_status(s: &str) -> Result<domain::PlanStatus, String> {
     match s {
         "draft" => Ok(domain::PlanStatus::Draft),
         "active" => Ok(domain::PlanStatus::Active),
+        "auditing" => Ok(domain::PlanStatus::Auditing),
         "complete" => Ok(domain::PlanStatus::Complete),
         "stalled" => Ok(domain::PlanStatus::Stalled),
         // Phase 18: kill a Plan outright (terminal; the Director exits).

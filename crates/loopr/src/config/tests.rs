@@ -852,3 +852,16 @@ fn template_names_the_default_and_the_limit_of_max_tokens() {
     assert!(template.contains(&format!("#     max-tokens: {default}\n")));
     assert!(template.contains(&format!("#   {}, because", llm::MAX_REPLY_TOKENS)));
 }
+
+#[test]
+fn the_limits_of_the_audit_are_read_and_zero_is_refused() {
+    let _g = load_guard();
+    let load = |body: &str| Config::load(target_with(body).path()).expect("load").audit;
+    let audit = load("audit:\n  max-rounds: 3\n");
+    assert_eq!((audit.max_rounds, audit.time_limit_secs), (3, 7200));
+    audit.validate().expect("legal");
+    for key in ["max-rounds", "time-limit-secs"] {
+        let refused = load(&format!("audit:\n  {key}: 0\n")).validate().expect_err(key);
+        assert!(refused.to_string().contains(&format!("audit.{key}")), "{refused}");
+    }
+}

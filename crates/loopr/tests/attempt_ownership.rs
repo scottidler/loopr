@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use agents::WorkSpawner;
 use domain::{
-    AcceptanceCriteria, Bundle, BundleStatus, CheckRun, FailureCause, FailureReason, Plan, PlanStatus, Role, Work,
-    WorkId, WorkStatus,
+    AcceptanceCriteria, AuditOutcome, Bundle, BundleStatus, CheckRun, FailureCause, FailureReason, Plan, PlanStatus,
+    Role, Work, WorkId, WorkStatus,
 };
 use ipc::{DaemonResponse, MethodName, PlanCreateResult};
 use llm::{
@@ -372,6 +372,20 @@ impl Daemon {
         self.ctx.store.plans().get(&self.work().await.parent_id).await.unwrap()
     }
 
+    /// It went through its audit, which looked at the tip of its branch.
+    async fn is_audited_and_complete(&self) {
+        wait_until("the Plan is complete", async || {
+            self.plan().await.status == PlanStatus::Complete
+        })
+        .await;
+        let plan = self.plan().await;
+        let audits = self.ctx.store.audits().list_by_plan_id(&plan.id).await.unwrap();
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].outcome, Some(AuditOutcome::Skipped));
+        let tip = git(self.repo(), &["rev-parse", plan.branch.as_deref().unwrap()]);
+        assert_eq!(audits[0].head_commit, tip);
+    }
+
     /// By attempt.
     async fn bundles(&self) -> Vec<Bundle> {
         let mut bundles = self.ctx.store.bundles().list_by_work_id(&self.work_id).await.unwrap();
@@ -444,11 +458,31 @@ async fn a_work_that_needs_no_change_is_done_and_completes_the_plan() {
         .await
         .unwrap();
     assert!(runs.iter().any(|r| r.executor == Role::Integrator && r.passed()));
-    wait_until("the Plan is complete", async || {
-        daemon.plan().await.status == PlanStatus::Complete
-    })
-    .await;
+    daemon.is_audited_and_complete().await;
     assert_eq!(git(daemon.repo(), &["rev-parse", &branch]), before);
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_merge_of_the_last_work_leads_to_the_audit() {
+    let model = Model::default();
+    let left = Left::new(WorkStatus::Ready, 1);
+    let (branch, before) = (left.branch.clone(), git(left.repo(), &["rev-parse", &left.branch]));
+    let daemon = left.serve(&model, validated).await;
+    model.order(Does::Propose("work"));
+    daemon.is(WorkStatus::Done).await;
+    daemon.is_audited_and_complete().await;
+    assert_ne!(git(daemon.repo(), &["rev-parse", &branch]), before);
+    daemon.stop().await;
+}
+
+/// The Bundle is `Merged`, and the daemon died before it wrote the Work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_repair_of_the_last_work_leads_to_the_audit() {
+    let left = after_the_first_write(BundleStatus::Merged);
+    let daemon = left.serve(&Model::default(), |_| {}).await;
+    daemon.is(WorkStatus::Done).await;
+    daemon.is_audited_and_complete().await;
     daemon.stop().await;
 }
 
@@ -663,10 +697,7 @@ async fn a_green_bundle_that_has_landed_is_adopted() {
     let ticks = daemon.ctx.store.ticks().list_by_plan_id(&plan.id).await.unwrap();
     assert_eq!(ticks.len(), 1);
     assert_eq!(ticks[0].merge_commits, [merge]);
-    wait_until("the Plan is complete", async || {
-        daemon.plan().await.status == PlanStatus::Complete
-    })
-    .await;
+    daemon.is_audited_and_complete().await;
     daemon.stop().await;
 }
 

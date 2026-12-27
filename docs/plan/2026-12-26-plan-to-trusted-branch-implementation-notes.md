@@ -9716,3 +9716,400 @@ New messages in the conversation, after an order that does not fit:
 - A Bundle without a commit and without a reason is still refused: there something got lost.
 - Turned down: `Done` for the Work without the integrator. Then a Work could be finished without a validation run, and Part 6 counts on one per Tick.
 - Tests: three in `validation_wiring.rs`, and `a_work_that_needs_no_change_is_done_and_completes_the_plan` through the daemon. Two breaks by hand, both caught: such a Bundle is refused, and a lost commit passes.
+
+## Phase 16: The state `Auditing`
+
+### Design decisions
+
+- `loopr/src/daemon/runner/audit/step.rs:next_step`: one pure function decides what an audit does next, from the audits, the Works and the tip of the branch. A restart, a revival and the normal way all ask it, so the restart table is no special case.
+- `domain/src/audit.rs:Audit::allows_completion_at` is the one check before `Auditing -> Complete`: finished, the audited commit is the tip, and no open blocking finding. The write is in one place, too.
+- `daemon/runner.rs`: the audit is a job of the registry, for a Plan that is `Active` with every Work ended, or `Auditing`. `PlanStatus::is_live` says which Plans need a runner. `resume_active_plans` is now `resume_live_plans`.
+- `daemon/context/completion.rs:audit_if_finished` runs after a Work is `Done` and after one is given up. It takes the Plan to `Auditing` at once and wakes the Director, which would otherwise be the runner until its sleep ends.
+- `Audit.interruptions` has the reason of each time that an audit was cut short. The limit of two restarts counts them over all rounds, in the store. A kill, a graceful shutdown, a panic and the time limit are all one entry.
+- `Audit.outcome` is `None` until the audit is finished. `Skipped` is all that this phase writes; `Reviewed` is there for the stored records of the tests and for Phase 18.
+- `Work.fixes_audit` names the audit that a Work fixes. So "one fix per audit" is read from the Works, and needs no reserved id.
+- `runner/audit.rs:Reviewers` is the seam for the reviewers, `NoReviewers` its one implementation. The tests bring one that panics, one that never answers and one that changes something meanwhile.
+- The start commit of the Plan is `Plan.base_commit` from Phase 2. Nothing was added for it.
+- Config: `audit.max-rounds` (2) and `audit.time-limit-secs` (7200), in the template of `loopr init`. 0 is refused at the start of the daemon.
+- A branch that is still at its start commit is audited like any other: `head_commit` is then `base_commit`.
+- `bin/e2e` waits through `auditing` already: its loop ends only on `complete`, `stalled`, `abandoned` or `superseded`. No change.
+
+### Deviations
+
+- Part 4 says that a Plan gets at most `max-rounds` audits. A clean audit whose branch has moved since gets another round, also after the last one, and so does an open finding of the last round when the branch has moved, also without a dismissal. Reason: the check of the tip would otherwise leave a Plan that can neither complete nor go on. Loopr orders no fix after the last round, so only somebody else can cause such a round.
+- `audit.time-limit-secs` is not in the list of Part 4 under that name. Part 4 asks for a time limit of the audit, and its `timeout-secs` is that of reviewer 2.
+- The table says that findings without a fix Work create it. This phase does so in a plain form: one criterion per open finding, and the files of all Works of the Plan. Phase 20 narrows the files to the Works that own the broken sentences and makes the proofs its criteria. No finding can come up before Phase 18, so no real Plan gets this Work.
+- The startup no longer completes a finished Plan itself (`settle_finished_works`, now `block_dependents_of_given_up_works`). `resume_live_plans`, which runs right after it, starts the audit.
+- `Auditing -> Superseded` does not exist, because Part 4 does not list it.
+
+### Tradeoffs
+
+- The early write of `Auditing` in `audit_if_finished` vs leaving it to the runner: a Director in a model call would hold a finished Plan in `Active` until it answers.
+- A panic and the time limit are handled inside the job vs by the restart limit of the runner: that one is `agents.director.max-restarts`, starts at zero after a restart of the daemon, and would not count a kill.
+- The result of an audit is saved also when the operator stalled the Plan meanwhile vs dropped: it is paid for, and the revival needs it.
+- No lock between reading the tip and writing `Complete`: no Work of the Plan is open then, so loopr itself does not move the branch.
+
+### Open questions
+
+- After the third interruption a revival stalls again at once, because the limit is per Plan. Then only `abandoned` or a merge by hand is left. Shall a revival by the operator allow one more try?
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "an active Plan may complete again",
+    "file": "crates/domain/src/plan.rs",
+    "old": "        Active  => Auditing   by (Reactor),\n",
+    "new": "        Active  => Auditing   by (Reactor),\n        Active  => Complete   by (Reactor),\n",
+    "run": "cargo test -p domain --test plan",
+    "tests": [
+      "an_active_plan_reaches_complete_only_through_its_audit"
+    ]
+  },
+  {
+    "break": "an active Plan may complete again, in the store",
+    "file": "crates/domain/src/plan.rs",
+    "old": "        Active  => Auditing   by (Reactor),\n",
+    "new": "        Active  => Auditing   by (Reactor),\n        Active  => Complete   by (Reactor),\n",
+    "run": "cargo test -p store --test plans",
+    "tests": [
+      "active_never_completes"
+    ]
+  },
+  {
+    "break": "the operator can take a Plan out of its audit",
+    "file": "crates/domain/src/plan.rs",
+    "old": "        Auditing => Active    by (Reactor),",
+    "new": "        Auditing => Active    by (Reactor, Director),",
+    "run": "cargo test -p domain --test plan",
+    "tests": [
+      "the_ways_out_of_the_audit"
+    ]
+  },
+  {
+    "break": "a Plan in its audit is not live",
+    "file": "crates/domain/src/plan.rs",
+    "old": "PlanStatus::Active | PlanStatus::Auditing",
+    "new": "PlanStatus::Active",
+    "run": "cargo test -p domain --test plan",
+    "tests": [
+      "a_plan_is_live_while_loopr_has_something_to_do_on_it"
+    ]
+  },
+  {
+    "break": "only the Director completes",
+    "file": "crates/domain/src/plan.rs",
+    "old": "        Auditing => Complete  by (Reactor),",
+    "new": "        Auditing => Complete  by (Director),",
+    "run": "cargo test -p store --test plans",
+    "tests": [
+      "a_plan_in_its_audit_completes"
+    ]
+  },
+  {
+    "break": "an audit allows a commit that it did not see",
+    "file": "crates/domain/src/audit.rs",
+    "old": "self.head_commit == tip && ",
+    "new": "tip != \"\" && ",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_finished_audit_allows_the_commit_that_it_looked_at"
+    ]
+  },
+  {
+    "break": "an unfinished audit allows its commit",
+    "file": "crates/domain/src/audit.rs",
+    "old": "self.outcome.is_some() && ",
+    "new": "",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::an_open_finding_or_a_missing_end_allows_nothing"
+    ]
+  },
+  {
+    "break": "the interruptions have no default",
+    "file": "crates/domain/src/audit.rs",
+    "old": "    #[serde(default)]\n    pub interruptions",
+    "new": "    pub interruptions",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_row_with_the_required_fields_alone_loads"
+    ]
+  },
+  {
+    "break": "an old Work passes for a fix",
+    "file": "crates/domain/src/work.rs",
+    "old": "    #[serde(default)]\n    pub fixes_audit: Option<crate::AuditId>,\n}",
+    "new": "    #[serde(default = \"an_audit\")]\n    pub fixes_audit: Option<crate::AuditId>,\n}\n\nfn an_audit() -> Option<crate::AuditId> {\n    Some(crate::AuditId::new())\n}",
+    "run": "cargo test -p store --test audits",
+    "tests": [
+      "an_old_work_fixes_no_audit"
+    ]
+  },
+  {
+    "break": "the last round comes first",
+    "file": "crates/store/src/audits.rs",
+    "old": "audits.sort_by_key(|a| a.round);",
+    "new": "audits.sort_by_key(|a| std::cmp::Reverse(a.round));",
+    "run": "cargo test -p store --test audits",
+    "tests": [
+      "the_audits_of_a_plan_are_listed_by_round"
+    ]
+  },
+  {
+    "break": "a round can exist twice",
+    "file": "crates/store/src/audits.rs",
+    "old": "if taken || same_round.is_some()",
+    "new": "if taken",
+    "run": "cargo test -p store --test audits",
+    "tests": [
+      "a_round_and_an_id_exist_once"
+    ]
+  },
+  {
+    "break": "a late update wins",
+    "file": "crates/store/src/audits.rs",
+    "old": "if current.updated_at != expected_updated_at",
+    "new": "if false",
+    "run": "cargo test -p store --test audits",
+    "tests": [
+      "an_update_names_the_version_that_it_changes"
+    ]
+  },
+  {
+    "break": "an update writes nothing",
+    "file": "crates/store/src/audits.rs",
+    "old": "self.inner.update(audit).await?;",
+    "new": "drop(audit);",
+    "run": "cargo test -p store --test audits",
+    "tests": [
+      "a_finished_audit_survives_a_reopened_store"
+    ]
+  },
+  {
+    "break": "0 rounds are legal",
+    "file": "crates/loopr/src/config.rs",
+    "old": "self.max_rounds == 0",
+    "new": "false",
+    "run": "cargo test -p loopr --lib config::tests::the_limits_of_the_audit",
+    "tests": [
+      "config::tests::the_limits_of_the_audit_are_read_and_zero_is_refused"
+    ]
+  },
+  {
+    "break": "the template names another limit",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "time-limit-secs: 7200",
+    "new": "time-limit-secs: 3600",
+    "run": "cargo test -p loopr --lib commands::init::tests::the_audit",
+    "tests": [
+      "commands::init::tests::the_audit_is_in_the_template_with_its_defaults"
+    ]
+  },
+  {
+    "break": "the tip is the one of the checkout",
+    "file": "crates/loopr/src/daemon/git.rs",
+    "old": "&format!(\"refs/heads/{branch}\")).await\n}",
+    "new": "&format!(\"HEAD{}\", &branch[..0])).await\n}",
+    "run": "cargo test -p loopr --lib daemon::git",
+    "tests": [
+      "daemon::git::tests::the_tip_is_the_one_of_the_named_branch"
+    ]
+  },
+  {
+    "break": "nothing follows a Work that is given up",
+    "file": "crates/loopr/src/daemon/context/completion.rs",
+    "old": "            audit_if_finished(ctx, &work.parent_id).await;\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib daemon::context::completion",
+    "tests": [
+      "daemon::context::completion::tests::giving_up_the_last_open_work_leads_to_the_audit"
+    ]
+  },
+  {
+    "break": "nothing follows the last Work that is done",
+    "file": "crates/loopr/src/daemon/context/completion.rs",
+    "old": "    audit_if_finished(&ctx, &work.parent_id).await;\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib daemon::context::completion",
+    "tests": [
+      "daemon::context::completion::tests::a_done_written_by_the_director_leads_to_the_audit"
+    ]
+  },
+  {
+    "break": "nothing follows the last Work that the operator finishes",
+    "file": "crates/loopr/src/daemon/context/completion.rs",
+    "old": "    audit_if_finished(&ctx, &work.parent_id).await;\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib work_override_to_done",
+    "tests": [
+      "transport::handler::tests::work_override_to_done_leads_to_the_audit"
+    ]
+  },
+  {
+    "break": "an audit begins beside an open Work",
+    "file": "crates/loopr/src/daemon/context/completion.rs",
+    "old": " || !is_finished(&siblings)",
+    "new": "",
+    "run": "cargo test -p loopr --lib daemon::context::completion",
+    "tests": [
+      "daemon::context::completion::tests::an_open_work_or_no_result_begins_no_audit"
+    ]
+  },
+  {
+    "break": "a restart does not see that every Work has ended",
+    "file": "crates/loopr/src/daemon/runner.rs",
+    "old": "    if is_finished(&works) {\n        return Some(Job::Audit);",
+    "new": "    if is_finished(&works) {\n        return None;",
+    "run": "cargo test -p loopr --lib daemon::context::completion",
+    "tests": [
+      "daemon::context::completion::tests::a_restart_completes_a_plan_whose_works_are_all_done"
+    ]
+  },
+  {
+    "break": "the first round is the second",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "return Step::Begin { round: 1 };",
+    "new": "return Step::Begin { round: 2 };",
+    "run": "cargo test -p loopr --lib daemon::runner::audit",
+    "tests": [
+      "daemon::runner::audit::step::tests::it_begins_and_begins_again",
+      "daemon::runner::audit::tests::row_1_nothing_is_saved_so_it_audits"
+    ]
+  },
+  {
+    "break": "a moved branch counts as audited",
+    "file": "crates/domain/src/audit.rs",
+    "old": "self.head_commit == tip && ",
+    "new": "tip != \"\" && ",
+    "run": "cargo test -p loopr --lib daemon::runner::audit",
+    "tests": [
+      "daemon::runner::audit::step::tests::an_audit_without_an_open_finding_completes_only_its_own_commit",
+      "daemon::runner::audit::tests::a_branch_that_moves_during_the_audit_is_audited_again",
+      "daemon::runner::audit::tests::row_5_the_last_round_stalls_until_its_finding_is_dismissed"
+    ]
+  },
+  {
+    "break": "nobody looks whether a fix is there",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": " || is_fixed_by_any(last, works)",
+    "new": "",
+    "run": "cargo test -p loopr --lib daemon::runner::audit",
+    "tests": [
+      "daemon::runner::audit::step::tests::a_finding_gets_one_fix_and_then_another_round"
+    ]
+  },
+  {
+    "break": "an open Work does not count",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "if works.iter().any(|w| !w.status.is_terminal())",
+    "new": "if false",
+    "run": "cargo test -p loopr --lib daemon::runner::audit",
+    "tests": [
+      "daemon::runner::audit::step::tests::an_open_work_comes_first",
+      "daemon::runner::audit::tests::row_3_a_fix_that_is_there_is_built"
+    ]
+  },
+  {
+    "break": "a stalled finding is not looked at again",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "if last.head_commit != tip",
+    "new": "if false",
+    "run": "cargo test -p loopr --lib daemon::runner::audit",
+    "tests": [
+      "daemon::runner::audit::step::tests::an_open_finding_after_the_last_round_stalls_and_names_the_commits"
+    ]
+  },
+  {
+    "break": "a dismissal changes nothing",
+    "file": "crates/domain/src/audit.rs",
+    "old": "f.blocking && f.dismissed.is_none()",
+    "new": "f.blocking",
+    "run": "cargo test -p loopr --lib daemon::runner::audit",
+    "tests": [
+      "daemon::runner::audit::step::tests::a_dismissed_finding_is_not_open",
+      "daemon::runner::audit::tests::row_2_findings_without_a_fix_get_one_work",
+      "daemon::runner::audit::tests::row_5_the_last_round_stalls_until_its_finding_is_dismissed"
+    ]
+  },
+  {
+    "break": "a finding that does not block keeps the Plan",
+    "file": "crates/domain/src/audit.rs",
+    "old": "f.blocking && f.dismissed.is_none()",
+    "new": "f.dismissed.is_none()",
+    "run": "cargo test -p loopr --lib daemon::runner::audit",
+    "tests": [
+      "daemon::runner::audit::tests::row_4_a_finished_audit_completes_without_another"
+    ]
+  },
+  {
+    "break": "an audit never begins again",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "const MAX_RESTARTS: usize = 2;",
+    "new": "const MAX_RESTARTS: usize = 0;",
+    "run": "cargo test -p loopr --lib daemon::runner::audit",
+    "tests": [
+      "daemon::runner::audit::tests::row_1_an_unfinished_audit_begins_again",
+      "daemon::runner::audit::tests::two_interruptions_are_survived"
+    ]
+  },
+  {
+    "break": "an audit begins again once too often",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "const MAX_RESTARTS: usize = 2;",
+    "new": "const MAX_RESTARTS: usize = 3;",
+    "run": "cargo test -p loopr --lib daemon::runner::audit",
+    "tests": [
+      "daemon::runner::audit::tests::row_1_the_third_kill_stalls_and_a_revival_does_not_begin_again",
+      "daemon::runner::audit::tests::a_panic_and_the_time_limit_stall_the_third_time"
+    ]
+  },
+  {
+    "break": "an old Plan has no branch",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "integrator::branch_of(plan, &ctx.target, &ctx.integrator_config)\n        .await\n        .map_err(|e| format!(\"the branch of the Plan could not be told: {e}\"))?;",
+    "new": "plan.branch.clone().ok_or(\"no branch\")?;",
+    "run": "cargo test -p loopr --lib daemon::runner::audit",
+    "tests": [
+      "daemon::runner::audit::tests::an_old_plan_is_audited_and_completes"
+    ]
+  },
+  {
+    "break": "a shutdown waits for the audit",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "_ = shutdown.wait() =>",
+    "new": "_ = std::future::pending::<()>() =>",
+    "run": "cargo test -p loopr --lib daemon::runner::audit",
+    "tests": [
+      "daemon::runner::audit::tests::a_shutdown_ends_the_audit_at_once"
+    ]
+  },
+  {
+    "break": "a stalled Plan is completed",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "        _ => return Ok(Some(Ended::Done)),\n",
+    "new": "        _ => {}\n",
+    "run": "cargo test -p loopr --lib daemon::runner::audit",
+    "tests": [
+      "daemon::runner::audit::tests::a_stall_during_the_audit_holds_and_keeps_the_result"
+    ]
+  },
+  {
+    "break": "no audit has a result",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "    audit.outcome = Some(seen.outcome);\n",
+    "new": "",
+    "run": "cargo test -p loopr --test attempt_ownership",
+    "tests": [
+      "a_merge_of_the_last_work_leads_to_the_audit",
+      "the_repair_of_the_last_work_leads_to_the_audit",
+      "a_work_that_needs_no_change_is_done_and_completes_the_plan"
+    ]
+  },
+  {
+    "unproven": "audits_store_is_send_sync",
+    "reason": "it is checked by the compiler, so a break does not build"
+  }
+]
+```

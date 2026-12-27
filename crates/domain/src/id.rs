@@ -124,6 +124,7 @@ id_type!(TickId, "tk");
 id_type!(NoteId, "nt");
 id_type!(CheckRunId, "cr");
 id_type!(ReviewId, "rv");
+id_type!(AuditId, "ad");
 
 #[cfg(test)]
 mod tests;

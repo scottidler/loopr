@@ -43,6 +43,7 @@ use telemetry::{ProcessId, SessionId, Trace};
 use tools::{BashDenylist, LaneRouter, SandboxMode, ToolContext};
 use worktree::AttemptCleanupPolicy;
 
+use crate::config::AuditSection;
 use crate::daemon::runner::Runners;
 
 /// Exponential backoff schedule for Integrator retries on transient
@@ -213,6 +214,7 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     /// Decomposition knobs (`max_children`). Passed by reference into
     /// `decomposer::decompose` on every `plan.create`.
     pub decomposer_config: decomposer::DecomposerConfig,
+    pub audit_config: AuditSection,
     /// Intra-daemon working-tree serializer. Shared into every
     /// `IntegratorDeps` so two concurrent `integrate` calls on the same
     /// target do not race on `git checkout` / `git merge`. First gate:
@@ -376,6 +378,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         integrator_config: IntegratorConfig,
         director_config: DirectorConfig,
         decomposer_config: decomposer::DecomposerConfig,
+        audit_config: AuditSection,
         worktree_cleanup_policy: AttemptCleanupPolicy,
         snapshot: Arc<StdMutex<ProcessSnapshot>>,
         trace: Arc<Trace>,
@@ -414,6 +417,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             integrator_config,
             director_config,
             decomposer_config,
+            audit_config,
             git_lock: Arc::new(Mutex::new(())),
             worktree_cleanup_policy,
             implementer_tasks: Mutex::new(JoinSet::new()),
@@ -1260,7 +1264,7 @@ mod stages;
 
 mod completion;
 use completion::finish_done_work;
-pub(crate) use completion::{complete_plan_if_finished, follow_override, is_finished};
+pub(crate) use completion::{begin_audit_if_finished, follow_override, is_finished};
 
 #[cfg(test)]
-mod tests;
+pub(in crate::daemon) mod tests;

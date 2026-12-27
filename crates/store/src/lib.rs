@@ -2,6 +2,7 @@
 //! anti-corruption layer between loopr's domain types and taskstore's async
 //! persistence engine.
 
+mod audits;
 mod bundles;
 mod checks;
 mod error;
@@ -13,6 +14,7 @@ mod store;
 mod ticks;
 mod works;
 
+pub use audits::AuditsStore;
 pub use bundles::{BundleUpdateError, BundleUpdateSink, BundlesStore};
 pub use checks::{CheckRunSink, CheckRunsStore};
 pub use error::StoreError;

@@ -1,14 +1,15 @@
-//! One runner per Plan: a decomposition, a Director, or a short job that
-//! completes or stalls the Plan.
+//! One runner per Plan: a decomposition, a Director, the final audit, or a short
+//! job that stalls the Plan.
 //!
 //! [`Runners`] says which Plans have one. A [`start`] while one runs only asks it
 //! to run again. When a job ends, [`next_job`] decides under the same lock what
 //! follows, so a Plan that was revived in the meantime is not left alone.
 //!
-//! No active Plan stays without a runner. The job that ends on one is followed
+//! No live Plan, active or in its audit, stays without a runner. The job that ends on one is followed
 //! by another (with a limit when nothing got better), or the Plan stalls with
 //! the reason, or it waits for the budget, and `budget.reset` starts it.
 
+mod audit;
 mod director;
 
 use std::collections::HashMap;
@@ -24,9 +25,7 @@ use store::StoreError;
 use tracing::{debug, error, info, warn};
 
 use crate::daemon::DaemonContext;
-use crate::daemon::context::{
-    complete_plan_if_finished, is_finished, panic_message, stall_and_persist_plan, start_waiting_works,
-};
+use crate::daemon::context::{is_finished, panic_message, stall_and_persist_plan, start_waiting_works};
 use crate::transport::handler::decompose_and_dispatch;
 
 const WAITS_FOR_THE_BUDGET: &str = "the Plan waits for the budget. Raise `budgets.per-run-cost-usd` and restart the \
@@ -74,7 +73,8 @@ pub(crate) enum Ended {
 enum Job {
     Decompose(Box<Plan>),
     Direct,
-    Complete,
+    /// Also begins it, when that is not done yet.
+    Audit,
     /// Only when the first write of the stall failed.
     Stall(String),
 }
@@ -86,19 +86,19 @@ pub(crate) async fn resume<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<Daemo
     start(ctx, plan_id).await;
 }
 
-pub(crate) async fn resume_active_plans<L: LlmClient + Send + Sync + 'static>(
+pub(crate) async fn resume_live_plans<L: LlmClient + Send + Sync + 'static>(
     ctx: &Arc<DaemonContext<L>>,
 ) -> Result<(), StoreError> {
     let mut plans = ctx.store.plans().list().await?;
-    plans.retain(|p| p.status == PlanStatus::Active);
-    info!(plan_count = plans.len(), "resuming the active Plans");
+    plans.retain(|p| p.status.is_live());
+    info!(plan_count = plans.len(), "resuming the live Plans");
     for plan in plans {
         resume(ctx, &plan.id).await;
     }
     Ok(())
 }
 
-/// Make sure that an active Plan has a runner. The one place that starts any.
+/// Make sure that a live Plan has a runner. The one place that starts any.
 ///
 /// Boxed, because the spawn chain leads back here (E0391).
 pub(crate) fn start<L: LlmClient + Send + Sync + 'static>(
@@ -139,7 +139,7 @@ fn spawn<L: LlmClient + Send + Sync + 'static>(
     Box::pin(async move {
         let mut tasks = match job {
             Job::Decompose(_) => ctx.plan_create_tasks.lock().await,
-            Job::Direct | Job::Complete | Job::Stall(_) => ctx.director_tasks.lock().await,
+            Job::Direct | Job::Audit | Job::Stall(_) => ctx.director_tasks.lock().await,
         };
         // Under the lock: this pool may be drained already.
         if ctx.shutdown().requested() {
@@ -195,12 +195,7 @@ async fn carry_out<L: LlmClient + Send + Sync + 'static>(
     match job {
         Job::Decompose(plan) => decompose_and_dispatch(ctx, *plan).await,
         Job::Direct => director::direct(ctx, plan_id).await,
-        Job::Complete => match complete_plan_if_finished(ctx, plan_id).await {
-            Ok(()) => Ended::Done,
-            Err(e) => Ended::Broke(format!(
-                "every Work is finished, but the Plan could not be completed: {e}"
-            )),
-        },
+        Job::Audit => audit::audit(ctx, plan_id, &audit::NoReviewers).await,
         Job::Stall(reason) => Ended::GaveUp(reason),
     }
 }
@@ -263,16 +258,18 @@ async fn decide<L: LlmClient + Send + Sync + 'static>(
     Some(next)
 }
 
-/// What an active Plan needs now, from the store alone. `None` when it is not
-/// active, or when it waits for the budget.
+/// What a live Plan needs now, from the store alone. `None` when it is not
+/// live, or when it waits for the budget.
 async fn look<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<DaemonContext<L>>, plan_id: &PlanId) -> Option<Job> {
     let plan = match ctx.store.plans().get(plan_id).await {
         Ok(plan) => plan,
         Err(StoreError::RecordNotFound { .. }) => return None,
         Err(e) => return Some(Job::Stall(format!("the Plan could not be read: {e}"))),
     };
-    if plan.status != PlanStatus::Active {
-        return None;
+    match plan.status {
+        PlanStatus::Auditing => return Some(Job::Audit),
+        PlanStatus::Active => {}
+        _ => return None,
     }
     // A failed read is not "no Works": that would decompose the Plan again.
     let works = match ctx.store.works().list_by_parent_id(plan_id).await {
@@ -287,7 +284,7 @@ async fn look<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<DaemonContext<L>>,
         return Some(Job::Decompose(Box::new(plan)));
     }
     if is_finished(&works) {
-        return Some(Job::Complete);
+        return Some(Job::Audit);
     }
     if ctx.budget_blocks_spawn("director", plan_id.as_ref()) {
         warn!(plan_id = %plan_id, "{WAITS_FOR_THE_BUDGET}");
@@ -296,7 +293,7 @@ async fn look<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<DaemonContext<L>>,
     Some(Job::Direct)
 }
 
-/// Stall an active Plan. When that cannot be saved, stalling it is the next job,
+/// Stall a live Plan. When that cannot be saved, stalling it is the next job,
 /// until it is.
 async fn try_to_stall<L: LlmClient + Send + Sync + 'static>(
     ctx: &Arc<DaemonContext<L>>,
@@ -305,7 +302,7 @@ async fn try_to_stall<L: LlmClient + Send + Sync + 'static>(
     failures: &mut u32,
 ) -> Option<Job> {
     let stalled = match ctx.store.plans().get(plan_id).await {
-        Ok(plan) if plan.status != PlanStatus::Active => return None,
+        Ok(plan) if !plan.status.is_live() => return None,
         Err(StoreError::RecordNotFound { .. }) => return None,
         Ok(mut plan) => {
             // Only for the summary.

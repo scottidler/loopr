@@ -4,6 +4,7 @@ use taskstore_async::{AsyncStore, OpenOptions};
 use tokio::sync::Mutex;
 use tracing::{instrument, warn};
 
+use crate::audits::AuditsStore;
 use crate::bundles::BundlesStore;
 use crate::checks::CheckRunsStore;
 use crate::error::StoreError;
@@ -67,6 +68,8 @@ pub struct Store {
     /// lives on `Store`, not inside the `TicksStore<'a>` handle,
     /// because `.ticks()` returns a fresh handle on each call.
     tick_lock: Mutex<()>,
+    /// Serializes the writes of `AuditsStore`, like the locks above.
+    audit_write_lock: Mutex<()>,
 }
 
 /// Close a just-opened `AsyncStore` before surfacing an open-time
@@ -160,6 +163,7 @@ impl Store {
             work_update_lock: Mutex::new(()),
             plan_update_lock: Mutex::new(()),
             tick_lock: Mutex::new(()),
+            audit_write_lock: Mutex::new(()),
         })
     }
 
@@ -216,6 +220,11 @@ impl Store {
     /// serialize.
     pub fn reviews(&self) -> ReviewsStore<'_> {
         ReviewsStore::new(&self.inner)
+    }
+
+    /// Typed accessor for `Audit` records. Borrowed, zero-cost handle.
+    pub fn audits(&self) -> AuditsStore<'_> {
+        AuditsStore::new(&self.inner, &self.audit_write_lock)
     }
 
     /// Install taskstore's git hooks under `.git/hooks/`. Idempotent;

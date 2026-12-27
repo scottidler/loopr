@@ -20,7 +20,7 @@ const REASON_CHARS: usize = 300;
 /// retry-budget exhaustion, NeedsOperator-grace timeout, the
 /// iteration/wall-clock caps, and an LLM-emitted `need_help`. Persisting
 /// `Stalled` BEFORE returning is load-bearing: a daemon restart's
-/// `resume_active_plans` skips a Stalled Plan instead of
+/// `resume_live_plans` skips a Stalled Plan instead of
 /// respawning a Director that would immediately re-trip the same exit
 /// (the invisible-Active-stall bug for `need_help`). A re-fetch +
 /// `Stalled -> Stalled` no-op is benign (idempotent if already Stalled, and

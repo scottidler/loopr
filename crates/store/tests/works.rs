@@ -117,6 +117,7 @@ async fn create_same_id_twice_returns_already_exists() {
         implementer_run: None,
         plan_requirements: vec![1, 3],
         plan_criteria: vec![2],
+        fixes_audit: None,
         rules: vec![domain::PlanRule {
             number: 3,
             text: "walk".to_string(),

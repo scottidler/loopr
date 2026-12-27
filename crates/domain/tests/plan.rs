@@ -83,6 +83,7 @@ fn plan_status_display_lowercase() {
     assert_eq!(format!("{}", PlanStatus::Draft), "draft");
     assert_eq!(format!("{}", PlanStatus::Pending), "pending");
     assert_eq!(format!("{}", PlanStatus::Active), "active");
+    assert_eq!(format!("{}", PlanStatus::Auditing), "auditing");
     assert_eq!(format!("{}", PlanStatus::Complete), "complete");
     assert_eq!(format!("{}", PlanStatus::Superseded), "superseded");
     assert_eq!(format!("{}", PlanStatus::Abandoned), "abandoned");
@@ -125,32 +126,67 @@ fn plan_record_indexed_fields_single_entry() {
 // FSM transitions (normal table)
 // ---------------------------------------------------------------------------
 
+const ROLES: [Role; 7] = [
+    Role::Reactor,
+    Role::Director,
+    Role::Decomposer,
+    Role::Implementer,
+    Role::Reviewer,
+    Role::Integrator,
+    Role::Researcher,
+];
+
+/// A Plan was complete as soon as its Works were. Now its audit is in between.
 #[test]
-fn plan_transition_active_complete_by_decomposer() {
+fn an_active_plan_reaches_complete_only_through_its_audit() {
+    for role in ROLES {
+        let mut plan = Plan::new("g".to_string());
+        plan.override_status(PlanStatus::Complete, role).unwrap_err();
+        assert_eq!(plan.status, PlanStatus::Active, "{role}");
+    }
     let mut plan = Plan::new("g".to_string());
     let before = plan.updated_at;
-    // Sleep one ms to guarantee updated_at advances.
     std::thread::sleep(std::time::Duration::from_millis(2));
-    let result = plan.transition(PlanStatus::Complete, Role::Decomposer).unwrap();
-    assert_eq!(result, Transition::Changed);
-    assert_eq!(plan.status, PlanStatus::Complete);
+    assert_eq!(
+        plan.transition(PlanStatus::Auditing, Role::Reactor).unwrap(),
+        Transition::Changed
+    );
     assert!(plan.updated_at > before);
-}
-
-#[test]
-fn plan_transition_active_complete_by_reactor() {
-    let mut plan = Plan::new("g".to_string());
-    let result = plan.transition(PlanStatus::Complete, Role::Reactor).unwrap();
-    assert_eq!(result, Transition::Changed);
+    plan.transition(PlanStatus::Complete, Role::Reactor).unwrap();
     assert_eq!(plan.status, PlanStatus::Complete);
 }
 
+/// Which roles can take a Plan out of its audit. The operator acts as the
+/// Director, and may stop the Plan but not wave it through.
 #[test]
-fn plan_transition_active_complete_by_director_rejects() {
-    let mut plan = Plan::new("g".to_string());
-    let err = plan.transition(PlanStatus::Complete, Role::Director).unwrap_err();
-    assert_eq!(err.kind, FsmErrorKind::RoleNotAuthorized);
-    assert_eq!(plan.status, PlanStatus::Active, "state must not mutate on Err");
+fn the_ways_out_of_the_audit() {
+    use PlanStatus::*;
+    for (to, allowed) in [
+        (Complete, &[Role::Reactor][..]),
+        (Active, &[Role::Reactor][..]),
+        (Stalled, &[Role::Reactor, Role::Director][..]),
+        (Abandoned, &[Role::Reactor, Role::Director][..]),
+        (Superseded, &[][..]),
+        (Draft, &[][..]),
+    ] {
+        for role in ROLES {
+            let mut plan = Plan::new("g".to_string());
+            plan.status = Auditing;
+            let left = plan.override_status(to, role).is_ok();
+            assert_eq!(left, allowed.contains(&role), "Auditing -> {to} by {role}");
+        }
+    }
+}
+
+#[test]
+fn a_plan_is_live_while_loopr_has_something_to_do_on_it() {
+    use PlanStatus::*;
+    for status in [Active, Auditing] {
+        assert!(status.is_live() && !status.is_terminal(), "{status}");
+    }
+    for status in [Draft, Pending, Complete, Stalled, Superseded, Abandoned] {
+        assert!(!status.is_live(), "{status}");
+    }
 }
 
 #[test]
@@ -207,28 +243,12 @@ fn plan_override_active_draft_by_reactor_rejects() {
 
 #[test]
 fn plan_override_returns_changed_for_normal_edge() {
-    // validate_override falls through to validate_transition first; a valid
-    // normal edge (Active -> Complete by Decomposer) should return Changed
-    // from the override method, not Override. Confirms the override path is
-    // strictly permissive, not exclusive.
+    // validate_override tries validate_transition first: a normal edge returns
+    // Changed from the override method, not Override.
     let mut plan = Plan::new("g".to_string());
-    let result = plan.override_status(PlanStatus::Complete, Role::Decomposer).unwrap();
+    let result = plan.override_status(PlanStatus::Auditing, Role::Reactor).unwrap();
     assert_eq!(result, Transition::Changed);
-    assert_eq!(plan.status, PlanStatus::Complete);
-}
-
-#[test]
-fn plan_override_nonexistent_edge_rejects() {
-    // Active -> Complete is a normal edge but only for Reactor/Decomposer;
-    // there's no override edge for it, so Director (not in the normal 'by' list)
-    // should get NoTransition from the override fallthrough path.
-    let mut plan = Plan::new("g".to_string());
-    let err = plan.override_status(PlanStatus::Complete, Role::Director).unwrap_err();
-    // The exact error kind depends on the derive's fallthrough logic; it
-    // will surface as either NoTransition or RoleNotAuthorized. Either way
-    // the state must not have mutated.
-    assert!(err.kind == FsmErrorKind::NoTransition || err.kind == FsmErrorKind::RoleNotAuthorized);
-    assert_eq!(plan.status, PlanStatus::Active);
+    assert_eq!(plan.status, PlanStatus::Auditing);
 }
 
 #[test]

@@ -4,7 +4,7 @@ use tempfile::TempDir;
 
 use domain::PlanId;
 
-use super::{NewBranch, checked_out, create_integration_branch};
+use super::{NewBranch, checked_out, create_integration_branch, tip_of};
 
 /// Initialize a git repo at `path` with one commit so HEAD exists.
 fn init_repo_with_commit(path: &std::path::Path) {
@@ -99,4 +99,20 @@ async fn checked_out_names_the_branch_and_its_commit() {
     assert!(detach.success());
     let detached = checked_out(dir.path()).await.expect("read");
     assert_eq!((detached.branch, detached.commit), (None, on_main.commit));
+}
+
+#[tokio::test]
+async fn the_tip_is_the_one_of_the_named_branch() {
+    let dir = TempDir::new().expect("tempdir");
+    init_repo_with_commit(dir.path());
+    let first = checked_out(dir.path()).await.expect("main").commit;
+    let run = |args: &[&str]| {
+        let out = SyncCommand::new("git").arg("-C").arg(dir.path()).args(args).output();
+        assert!(out.expect("git").status.success(), "{args:?}");
+    };
+    run(&["branch", "other"]);
+    run(&["commit", "--allow-empty", "-q", "-m", "second"]);
+    assert_eq!(tip_of(dir.path(), "other").await.expect("other"), first);
+    assert_ne!(tip_of(dir.path(), "main").await.expect("main"), first);
+    tip_of(dir.path(), "gone").await.expect_err("no such branch");
 }

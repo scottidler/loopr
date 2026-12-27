@@ -7,6 +7,7 @@
 extern crate self as domain;
 
 mod attempt;
+mod audit;
 mod background;
 mod breaks;
 mod bundle;
@@ -30,6 +31,7 @@ mod work;
 pub use attempt::{
     ChangedFile, ChangedFiles, FailedAttempt, FileState, Guidance, RetryStart, UnfinishedAttempt, UnfinishedChanges,
 };
+pub use audit::{Audit, AuditFinding, AuditOutcome};
 pub use background::BackgroundItem;
 pub use breaks::{BreakCheck, BreakOutcome, BreakResult};
 pub use bundle::{Bundle, BundleStatus, RecordedRun, RecordedRuns};
@@ -39,7 +41,7 @@ pub use criteria::{AcceptanceCriteria, Criterion};
 pub use failure::FailureReason;
 pub use fsm::{FsmError, FsmErrorKind, TargetKind, Transition};
 pub use graph::{GraphError, WorkGraph};
-pub use id::{BundleId, CheckRunId, NoteId, PlanId, ReviewId, TickId, WorkId, generate_id, now_millis};
+pub use id::{AuditId, BundleId, CheckRunId, NoteId, PlanId, ReviewId, TickId, WorkId, generate_id, now_millis};
 pub use note::OperatorNote;
 pub use plan::{PLAN_BRANCH_PREFIX, Plan, PlanStatus, own_plan_branch};
 pub use review::{AcceptDecision, CriterionResult, CriterionStatus, Review, decide_accept, verdict_kind};

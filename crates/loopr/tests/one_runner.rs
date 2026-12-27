@@ -537,7 +537,9 @@ async fn a_complete_that_fails_too_often_stalls_the_plan() {
     let (daemon, _model) = finish_without_plan_writes(0).await;
     let reason = daemon.stalled_reason().await;
     assert!(
-        reason.starts_with("given up after 0 restarts: every Work is finished, but the Plan could not be completed: "),
+        reason.starts_with(
+            "given up after 0 restarts: every Work is finished, but the audit of the Plan could not go on: "
+        ),
         "{reason}"
     );
     daemon.stop().await;

@@ -108,6 +108,42 @@ impl IntegratorSection {
     }
 }
 
+/// The final audit of a Plan (`audit.*`).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
+pub struct AuditSection {
+    /// How many audits a Plan gets, unless somebody else moves its branch.
+    /// A blocking finding that is open after the last one stalls the Plan.
+    pub max_rounds: u32,
+    /// How long one audit may take, in seconds. One that takes longer is ended
+    /// and begins again, as after a restart of the daemon.
+    pub time_limit_secs: u64,
+}
+
+impl Default for AuditSection {
+    fn default() -> Self {
+        Self {
+            max_rounds: 2,
+            time_limit_secs: 7200,
+        }
+    }
+}
+
+impl AuditSection {
+    /// With either at 0, no audit could end well, and every Plan would stall.
+    pub fn validate(&self) -> Result<(), LooprError> {
+        for (key, is_zero) in [
+            ("max-rounds", self.max_rounds == 0),
+            ("time-limit-secs", self.time_limit_secs == 0),
+        ] {
+            if is_zero {
+                return Err(LooprError::DaemonStartup(format!("audit.{key} must be at least 1")));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Default startup budget, in seconds, shared by `daemon-startup-secs`
 /// (how long the grandchild may take to `build_context` + bind) and the
 /// client socket-wait `client-connect-secs`. Tying them means a client
@@ -258,6 +294,9 @@ pub struct Config {
     /// user-facing surface; git_timeout stays internal.
     #[serde(default)]
     pub integrator: IntegratorSection,
+    /// The final audit of a Plan.
+    #[serde(default)]
+    pub audit: AuditSection,
     /// IPC transport timeouts. Bounds dead-daemon, zombie-connection,
     /// and stuck-startup hangs.
     #[serde(default)]

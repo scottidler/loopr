@@ -89,6 +89,7 @@ fn status_str(status: PlanStatus) -> &'static str {
         PlanStatus::Draft => "Draft",
         PlanStatus::Pending => "Pending",
         PlanStatus::Active => "Active",
+        PlanStatus::Auditing => "Auditing",
         PlanStatus::Complete => "Complete",
         PlanStatus::Stalled => "Stalled",
         PlanStatus::Superseded => "Superseded",

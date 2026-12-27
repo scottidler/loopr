@@ -103,7 +103,7 @@ async fn a_review_that_cannot_be_read_does_not_become_a_cause() {
     assert_eq!((after.status, after.failed_attempts.len()), (WorkStatus::InReview, 0));
     let stalled = ctx.store.plans().get(&plan.id).await.unwrap();
     let reason = stalled.stalled_reason.unwrap();
-    assert_eq!(stalled.status, PlanStatus::Stalled);
+    assert_eq!(stalled.status, domain::PlanStatus::Stalled);
     assert!(
         reason.contains(bundle.id.as_ref()) && reason.contains("cannot be read"),
         "{reason}"

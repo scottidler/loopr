@@ -42,7 +42,7 @@ use domain::{Bundle, BundleStatus, FailureReason, PlanStatus, Role, TargetKind, 
 use llm::LlmClient;
 use store::Store;
 
-use crate::daemon::context::{DaemonContext, block_dependent_siblings, complete_plan_if_finished};
+use crate::daemon::context::{DaemonContext, block_dependent_siblings};
 use crate::daemon::runner;
 use crate::error::LooprError;
 
@@ -100,7 +100,8 @@ fn log_corruption(record_kind: &'static str, corruption: &[store::CorruptionEntr
 ///    refuse to proceed (return `CorruptionGate`) unless
 ///    `accept_corruption`.
 /// 3. **Spawn phase**: `repair_ended_attempts`, `requeue_bundles` (consumes
-///    the already-scanned Bundles), `settle_finished_works`, `runner::resume_active_plans`.
+///    the already-scanned Bundles), `block_dependents_of_given_up_works`,
+///    `runner::resume_live_plans`.
 ///    Runs BEFORE `accept_loop` binds, so no handler races the spawns.
 #[tracing::instrument(name = "daemon.reconcile", level = "info", skip_all, fields(target = %ctx.target.display()), err)]
 pub async fn reconcile<L>(ctx: &Arc<DaemonContext<L>>, accept_corruption: bool) -> Result<ReconcileReport, LooprError>
@@ -141,11 +142,11 @@ where
     Box::pin(repair_ended_attempts(ctx)).await;
     requeue_bundles(ctx, bundles, &mut report).await;
 
-    settle_finished_works(ctx).await;
+    block_dependents_of_given_up_works(ctx).await;
 
     // Last, because it starts agents. A Plan that is not listed here would stay
     // active without a runner, so a failed read ends the start.
-    runner::resume_active_plans(ctx)
+    runner::resume_live_plans(ctx)
         .await
         .map_err(|e| LooprError::DaemonStartup(format!("the Plans could not be read: {e}")))?;
 
@@ -375,7 +376,7 @@ where
             BundleStatus::Reviewed => {
                 // Director Phase 3: Reviewed bundles wait for the
                 // per-Plan Director to emit `accept_bundle`. The startup
-                // `runner::resume_active_plans` below starts
+                // `runner::resume_live_plans` below starts
                 // a Director for every Active Plan, so a Bundle stranded
                 // at Reviewed across a daemon restart is picked up on the
                 // Director's first poll. The Stage 8 inline auto-accept
@@ -425,25 +426,25 @@ where
     }
 }
 
-/// Make up for what a crash left undone after a Work ended: block the dependents
-/// of one that was given up, and complete a Plan whose last Work is `Done`.
-/// `runner::resume_active_plans` starts what is left. Best-effort: failures are
-/// logged and skipped.
-async fn settle_finished_works<L>(ctx: &Arc<DaemonContext<L>>)
+/// Make up for what a crash left undone after a Work was given up: block its
+/// dependents. `runner::resume_live_plans` starts what is left, also the audit of
+/// a Plan whose Works have all ended. Best-effort: failures are logged and
+/// skipped.
+async fn block_dependents_of_given_up_works<L>(ctx: &Arc<DaemonContext<L>>)
 where
     L: LlmClient + Send + Sync + 'static,
 {
     let plans = match ctx.store.plans().list().await {
         Ok(p) => p,
         Err(e) => {
-            tracing::warn!(error = %e, "settle_finished_works: plans().list() failed; skipping");
+            tracing::warn!(error = %e, "block_dependents_of_given_up_works: plans().list() failed; skipping");
             return;
         }
     };
     let active_plans: Vec<_> = plans.into_iter().filter(|p| p.status == PlanStatus::Active).collect();
     tracing::debug!(
         plan_count = active_plans.len(),
-        "settle_finished_works: scanning Active Plans"
+        "block_dependents_of_given_up_works: scanning Active Plans"
     );
     for plan in active_plans {
         let plan_id = plan.id.clone();
@@ -458,9 +459,6 @@ where
                     }
                 }
             }
-        }
-        if let Err(e) = complete_plan_if_finished(ctx, &plan_id).await {
-            tracing::warn!(plan_id = %plan_id, error = %e, "the Plan could not be completed; its runner tries again");
         }
     }
 }

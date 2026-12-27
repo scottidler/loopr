@@ -122,7 +122,7 @@ fn panic_message_handles_opaque_payload() {
 // Phase 5: shutdown drain guards + single-span hygiene.
 // ---------------------------------------------------------------------------
 
-pub(super) mod shutdown {
+pub(in crate::daemon) mod shutdown {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
@@ -149,7 +149,37 @@ pub(super) mod shutdown {
         Arc::new(AnthropicClient::new(cfg, "test-key".to_string()).unwrap())
     }
 
-    pub(in crate::daemon::context) async fn ctx_for_test(target: PathBuf) -> Arc<DaemonContext<AnthropicClient>> {
+    /// Make `path` a repo with one commit on `main`, and return the commit.
+    pub(in crate::daemon) fn one_commit_repo(path: &Path) -> String {
+        git(path, &["init", "-q", "-b", "main"]);
+        git(path, &["config", "user.email", "test@example.com"]);
+        git(path, &["config", "user.name", "test"]);
+        git(path, &["config", "commit.gpgsign", "false"]);
+        another_commit(path)
+    }
+
+    /// Add an empty commit to the branch that is checked out, and return it.
+    pub(in crate::daemon) fn another_commit(path: &Path) -> String {
+        git(path, &["commit", "--allow-empty", "-q", "-m", "a commit"]);
+        git(path, &["rev-parse", "HEAD"])
+    }
+
+    pub(in crate::daemon) fn git(path: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    pub(in crate::daemon) async fn ctx_for_test(target: PathBuf) -> Arc<DaemonContext<AnthropicClient>> {
         let store = Store::open(&target).await.unwrap();
         let router = Arc::new(LaneRouter::new(SandboxMode::Off).unwrap());
         let bash_denylist = Arc::new(BashDenylist::with_base());
@@ -175,6 +205,7 @@ pub(super) mod shutdown {
             integrator::IntegratorConfig::default(),
             DirectorConfig::default(),
             decomposer::DecomposerConfig::default(),
+            crate::config::AuditSection::default(),
             AttemptCleanupPolicy::default(),
             snapshot,
             trace,
@@ -358,6 +389,7 @@ mod budget {
             integrator::IntegratorConfig::default(),
             DirectorConfig::default(),
             decomposer::DecomposerConfig::default(),
+            crate::config::AuditSection::default(),
             AttemptCleanupPolicy::default(),
             snapshot,
             trace,

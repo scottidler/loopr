@@ -164,6 +164,15 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #
 #     max-tokens: 20000
 #
+# audit:
+#   When every Work of a Plan has ended, its merged branch is audited before the
+#   Plan is complete. `max-rounds` is the number of audits, with a fix between
+#   two of them. An audit that takes longer than `time-limit-secs` begins again,
+#   at most twice per Plan. 0 is refused at startup:
+#
+#     max-rounds: 2
+#     time-limit-secs: 7200
+#
 # agents:
 #   Per-role model routing (Phase 13). Each of `implementer.model` and
 #   `reviewer.model` accepts a tier name (`primary` / `lightweight` /

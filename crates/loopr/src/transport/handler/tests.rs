@@ -68,6 +68,7 @@ async fn stub_ctx() -> (TempDir, Arc<DaemonContext<AnthropicClient>>) {
         integrator::IntegratorConfig::default(),
         DirectorConfig::default(),
         decomposer::DecomposerConfig::default(),
+        crate::config::AuditSection::default(),
         AttemptCleanupPolicy::default(),
         snapshot,
         trace,
@@ -474,6 +475,7 @@ where
         integrator::IntegratorConfig::default(),
         DirectorConfig::default(),
         decomposer::DecomposerConfig::default(),
+        crate::config::AuditSection::default(),
         AttemptCleanupPolicy::default(),
         snapshot,
         trace,
@@ -907,9 +909,8 @@ async fn plan_override_unknown_target_status_yields_invalid_params() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plan_override_rejected_fsm_edge_yields_invalid_request() {
-    // Active -> Complete is allowed only for `(Reactor, Decomposer)`
-    // per the Plan FSM transition table — `Role::Director` is not in
-    // the role list. The handler must surface the FSM rejection as
+    // Nobody can complete an active Plan: its audit comes first. The
+    // handler must surface the FSM rejection as
     // InvalidRequest, not panic, and must not mutate the Plan.
     let (_td, ctx) = stub_ctx().await;
     let plan = domain::Plan::new("fsm-reject-target".to_string());
@@ -1383,10 +1384,10 @@ async fn work_override_blocked_to_ready_redispatches() {
 }
 
 #[tokio::test]
-async fn work_override_to_done_completes_the_plan() {
+async fn work_override_to_done_leads_to_the_audit() {
     let (_td, ctx) = stub_ctx().await;
     let mut plan = domain::Plan::new("operator-done".to_string());
-    plan.status = domain::PlanStatus::Active;
+    plan.branch = Some("main".to_string());
     let mut work = domain::Work::new(plan.id.clone(), "last".to_string());
     work.status = domain::WorkStatus::Integrated;
     ctx.store.plans().create(plan.clone()).await.unwrap();
@@ -1401,10 +1402,10 @@ async fn work_override_to_done_completes_the_plan() {
     let resp = dispatch(&req, &mut state, &ctx).await;
 
     assert!(resp.error.is_none(), "{:?}", resp.error);
-    assert_eq!(
-        ctx.store.plans().get(&plan.id).await.unwrap().status,
-        domain::PlanStatus::Complete
-    );
+    // The runner of the Plan does the rest, so it can be complete by now.
+    let status = ctx.store.plans().get(&plan.id).await.unwrap().status;
+    let past_its_works = [domain::PlanStatus::Auditing, domain::PlanStatus::Complete];
+    assert!(past_its_works.contains(&status), "{status}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

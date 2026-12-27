@@ -1,0 +1,102 @@
+//! `AuditsStore` through JSONL and SQLite.
+
+#![allow(clippy::unwrap_used)]
+
+use tempfile::TempDir;
+
+use domain::{Audit, AuditFinding, AuditId, AuditOutcome, PlanId, Work};
+use store::{AuditsStore, Store, StoreError, TASKSTORE_SUBPATH};
+
+fn assert_send_sync<T: Send + Sync>() {}
+
+#[test]
+fn audits_store_is_send_sync() {
+    assert_send_sync::<AuditsStore<'static>>();
+}
+
+async fn fresh_store() -> (TempDir, Store) {
+    let dir = TempDir::new().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    (dir, store)
+}
+
+fn audit(plan_id: &PlanId, round: u32) -> Audit {
+    Audit::new(plan_id.clone(), round, Some("c0".to_string()), format!("c{round}"))
+}
+
+#[tokio::test]
+async fn a_finished_audit_survives_a_reopened_store() {
+    let (dir, store) = fresh_store().await;
+    let mut saved = audit(&PlanId::new(), 1);
+    store.audits().create(saved.clone()).await.unwrap();
+    saved.interruptions = vec!["it panicked: no".to_string()];
+    saved.outcome = Some(AuditOutcome::Reviewed);
+    saved.findings = vec![AuditFinding {
+        defect: "it writes outside".to_string(),
+        blocking: true,
+        dismissed: Some("not demanded".to_string()),
+    }];
+    saved.updated_at = store.audits().update(saved.clone(), saved.updated_at).await.unwrap();
+    store.close().await.unwrap();
+
+    let reopened = Store::open(dir.path()).await.unwrap();
+    assert_eq!(reopened.audits().get(&saved.id).await.unwrap(), saved);
+}
+
+#[tokio::test]
+async fn the_audits_of_a_plan_are_listed_by_round() {
+    let (_dir, store) = fresh_store().await;
+    let (plan, other) = (PlanId::new(), PlanId::new());
+    for audit in [audit(&plan, 2), audit(&other, 1), audit(&plan, 1)] {
+        store.audits().create(audit).await.unwrap();
+    }
+    let rounds = store.audits().list_by_plan_id(&plan).await.unwrap();
+    assert_eq!(rounds.iter().map(|a| a.round).collect::<Vec<_>>(), [1, 2]);
+}
+
+#[tokio::test]
+async fn a_round_and_an_id_exist_once() {
+    let (_dir, store) = fresh_store().await;
+    let first = audit(&PlanId::new(), 1);
+    store.audits().create(first.clone()).await.unwrap();
+    let same_round = store.audits().create(audit(&first.plan_id, 1)).await;
+    assert!(
+        matches!(&same_round, Err(StoreError::AlreadyExists { id, .. }) if *id == first.id.to_string()),
+        "{same_round:?}"
+    );
+    let mut same_id = audit(&PlanId::new(), 1);
+    same_id.id = first.id.clone();
+    let same_id = store.audits().create(same_id).await;
+    assert!(matches!(same_id, Err(StoreError::AlreadyExists { .. })), "{same_id:?}");
+    assert_eq!(store.audits().get(&first.id).await.unwrap(), first);
+}
+
+#[tokio::test]
+async fn an_update_names_the_version_that_it_changes() {
+    let (_dir, store) = fresh_store().await;
+    let saved = audit(&PlanId::new(), 1);
+    store.audits().create(saved.clone()).await.unwrap();
+    let now = store.audits().update(saved.clone(), saved.updated_at).await.unwrap();
+    assert!(now > saved.updated_at);
+    let late = store.audits().update(saved.clone(), saved.updated_at).await;
+    assert!(matches!(late, Err(StoreError::Stale { .. })), "{late:?}");
+    let missing = store.audits().update(audit(&PlanId::new(), 1), 0).await;
+    assert!(matches!(missing, Err(StoreError::RecordNotFound { .. })), "{missing:?}");
+    let unknown = store.audits().get(&AuditId::new()).await;
+    assert!(matches!(unknown, Err(StoreError::RecordNotFound { .. })), "{unknown:?}");
+}
+
+/// The field is newer than the Works of a Plan that runs over an update.
+#[tokio::test]
+async fn an_old_work_fixes_no_audit() {
+    let dir = TempDir::new().unwrap();
+    let mut row = serde_json::to_value(Work::new(PlanId::new(), "old".to_string())).unwrap();
+    row.as_object_mut().unwrap().remove("fixes_audit").unwrap();
+    let taskstore = dir.path().join(TASKSTORE_SUBPATH);
+    std::fs::create_dir_all(&taskstore).unwrap();
+    std::fs::write(taskstore.join("works.jsonl"), format!("{row}\n")).unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let works = store.works().list().await.unwrap();
+    assert_eq!(works.len(), 1);
+    assert_eq!(works[0].fixes_audit, None);
+}
