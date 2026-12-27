@@ -56,6 +56,23 @@ async fn a_retry_of_an_attempt_that_failed_during_the_call_is_not_carried_out() 
     }
 }
 
+/// The order names the attempt that was shown, and the Work is past it. Read as an
+/// order for the last attempt, it would stall the Plan.
+#[tokio::test]
+async fn a_retry_of_a_work_that_moved_on_during_the_call_is_not_carried_out() {
+    let mut shown = make_work(PlanId::new(), "mine", WorkStatus::Blocked);
+    shown.attempt_count = 2;
+    for status in [WorkStatus::Blocked, WorkStatus::InProgress] {
+        let mut now = shown.clone();
+        (now.status, now.attempt_count) = (status, 3);
+        let store = store_with(vec![shown.clone()]);
+        store.found_by_id.lock().unwrap().push(now);
+        let (spawner, plan, took_action) = pass(store, retry(&shown)).await;
+        assert!(spawner.retry_work_calls.lock().unwrap().is_empty(), "{status}");
+        assert_eq!((plan, took_action), (Some(PlanStatus::Active), false), "{status}");
+    }
+}
+
 #[tokio::test]
 async fn an_order_names_the_plan_that_it_comes_from() {
     let mut work = make_work(PlanId::new(), "mine", WorkStatus::Blocked);
