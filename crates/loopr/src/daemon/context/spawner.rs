@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use agents::WorkSpawner;
-use domain::{BundleId, BundleStatus, FailureCause, Role, WorkId, WorkStatus, decide_accept};
+use domain::{BundleId, BundleStatus, FailureCause, Guidance, Role, WorkId, WorkStatus, decide_accept};
 use llm::LlmClient;
 use tracing::{debug, info, warn};
 
@@ -207,6 +207,20 @@ where
         });
     }
 
+    fn retry_work(&self, work_id: WorkId, attempt: u32, guidance: Guidance) {
+        let ctx = Arc::clone(&self.0);
+        // Shim: see `accept_bundle` above for the bridging rationale.
+        tokio::spawn(async move {
+            let mut tasks = ctx.work_spawner_tasks.lock().await;
+            // Under the lock: this pool may be drained already.
+            if ctx.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let retrying = Arc::clone(&ctx);
+            tasks.spawn(async move { retrying.order_retry(&work_id, attempt, guidance).await });
+        });
+    }
+
     fn override_work(&self, work_id: WorkId, target_status: WorkStatus, reason: String) {
         let ctx_for_lock = Arc::clone(&self.0);
         let ctx = Arc::clone(&self.0);
@@ -280,10 +294,8 @@ where
                     }
                 };
                 // If the override persisted AND pushed the Work to Ready,
-                // kick the Implementer pipeline. The Director's primary
-                // recovery path is `Blocked -> Ready` to retry a
-                // previously-rejected Bundle; without this spawn, the Work
-                // would sit Ready forever until a sibling completion
+                // kick the Implementer pipeline. Without this spawn, the
+                // Work would sit Ready forever until a sibling completion
                 // triggered `promote_unblocked_siblings`.
                 if persisted
                     && work.status == WorkStatus::Ready
@@ -528,9 +540,8 @@ where
     ///    table allows `InProgress -> Ready` for Reactor only, by design;
     ///    this recovery is mechanical (sidecar map says no live Implementer),
     ///    not LLM judgment, so Reactor is the correct semantic role.
-    /// 2. **No Implementer spawn after persist.** Unlike `override_work` (which
-    ///    re-kicks the Implementer because the Director's primary use is
-    ///    `Blocked -> Ready` retry), this recovery only flips the FSM. The
+    /// 2. **No Implementer spawn after persist.** Unlike `retry_work`
+    ///    (which starts the next attempt), this recovery only flips the FSM. The
     ///    daemon's dep-gate watcher and the Director's next-iteration
     ///    `assign_work` together handle `Ready -> InProgress` re-promotion.
     ///    Per Phase 2 of the design doc, "the recovery does NOT itself spawn

@@ -6,8 +6,6 @@
 //! an invented tool result between two arrays, and the actions after it
 //! rest on output no tool produced.
 
-use serde::de::DeserializeOwned;
-
 /// The accepted actions of a reply, plus what the reply held beyond them.
 #[derive(Debug)]
 pub struct Parsed<A> {
@@ -28,40 +26,30 @@ impl DropReport {
     pub fn is_empty(&self) -> bool {
         self.arrays == 0
     }
+
+    pub(crate) fn count(&mut self, kinds: impl IntoIterator<Item = &'static str>) {
+        let before = self.kinds.len();
+        self.kinds.extend(kinds);
+        self.arrays += 1;
+        self.actions += self.kinds.len() - before;
+    }
 }
 
-pub(crate) fn bracket_start_positions(input: &str) -> impl Iterator<Item = usize> + '_ {
-    input
-        .char_indices()
-        .filter_map(|(i, c)| if c == '[' { Some(i) } else { None })
-}
-
-/// Count the non-empty action arrays that start at or after byte offset
-/// `from`. A counted array is skipped whole, so an array nested inside
-/// one of its actions' input is never counted on its own.
-pub(crate) fn count_later_arrays<A: DeserializeOwned>(
-    input: &str,
-    mut from: usize,
-    decode: impl Fn(&str) -> Option<Vec<A>>,
-    kind: impl Fn(&A) -> &'static str,
-) -> DropReport {
-    let mut report = DropReport::default();
-    for start in bracket_start_positions(input) {
-        if start < from {
+/// The arrays of objects in `input`, in order and none inside another. An array
+/// that never closes runs to the end, so that what stands in it is not taken for
+/// a list of its own.
+pub(crate) fn object_arrays(input: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    for (start, _) in input.match_indices('[') {
+        if start < from || !input[start + 1..].trim_start().starts_with('{') {
             continue;
         }
-        let Some(block) = extract_array_substring_from(input, start) else {
-            continue;
-        };
-        let Some(actions) = decode(block).filter(|a| !a.is_empty()) else {
-            continue;
-        };
+        let block = extract_array_substring_from(input, start).unwrap_or(&input[start..]);
         from = start + block.len();
-        report.arrays += 1;
-        report.actions += actions.len();
-        report.kinds.extend(actions.iter().map(&kind));
+        found.push(block);
     }
-    report
+    found
 }
 
 /// Strip ``` ```json ... ``` ``` and ``` ``` ... ``` ``` fences, if
@@ -88,7 +76,7 @@ pub(crate) fn strip_markdown_fences(raw: &str) -> &str {
 /// byte offset `start`. Scans character-by-character, tracking
 /// bracket depth and ignoring brackets inside string literals.
 /// Returns the substring (including outer brackets) on success.
-pub(crate) fn extract_array_substring_from(input: &str, start: usize) -> Option<&str> {
+fn extract_array_substring_from(input: &str, start: usize) -> Option<&str> {
     let bytes = input.as_bytes();
     if start >= bytes.len() || bytes[start] != b'[' {
         return None;

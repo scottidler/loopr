@@ -154,8 +154,8 @@ async fn cold_boot_skips_stalled_plan() {
 /// the cold-boot death loop.
 ///
 /// Setup: a Plan with one Work pre-seeded as Blocked + attempt_count=99.
-/// The Director's first iteration receives a single `override_work ->
-/// Ready` action; Layer-2's retry-budget cap (default 3, so 99 >= 3)
+/// The Director's first iteration receives a single `retry_work`
+/// action; Layer-2's retry-budget cap (default 3, so 99 >= 3)
 /// transitions the Plan to Stalled and exits with NeedHelp. We then
 /// build a fresh DaemonContext on the same target and assert that the
 /// resume_active_plans filter does NOT respawn a Director —
@@ -185,7 +185,7 @@ async fn convergence_retry_exhaustion_stalls_plan_and_skips_on_restart() {
         store.works().create(work).await.unwrap();
         store.close().await.unwrap();
 
-        // First context: queue a single OverrideWork->Ready action so the
+        // First context: queue a single `retry_work` action so the
         // Director's first iteration trips the cap. NeedHelp doesn't
         // restart, so one response is enough — `repeating` would mask a
         // bug where the cap doesn't fire.
@@ -193,10 +193,11 @@ async fn convergence_retry_exhaustion_stalls_plan_and_skips_on_restart() {
         llm.queue_free_for(
             "claude-opus-4-7",
             Ok(json!([{
-                "action": "override_work",
+                "action": "retry_work",
                 "work_id": work_id_s,
-                "target_status": "Ready",
-                "reason": "retry"
+                "attempt": 99,
+                "start": "continue",
+                "guidance": ""
             }])
             .to_string()),
         );
@@ -415,7 +416,7 @@ async fn build_test_context(target: &Path) -> Arc<DaemonContext<ScriptedLlm>> {
 
 /// Sibling of `build_test_context` that lets a caller pre-seed the
 /// `ScriptedLlm` with a specific Director response. Used by the
-/// convergence test where a single `override_work` action must trip
+/// convergence test where a single `retry_work` action must trip
 /// the Layer-2 retry-budget cap.
 async fn build_test_context_with_llm<L>(target: &Path, llm: L) -> Arc<DaemonContext<L>>
 where

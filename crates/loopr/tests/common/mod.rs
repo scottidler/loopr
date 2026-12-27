@@ -14,6 +14,17 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The Director's order to go on with the Blocked Work `work_id`, after the attempt
+/// that `state` shows for it.
+pub fn retry_order(state: &str, work_id: &str) -> serde_json::Value {
+    let of_work = format!("- **{work_id}** (Blocked, attempt ");
+    let rest = state.split_once(&of_work).expect("the Work is not Blocked").1;
+    let attempt: u32 = rest.split(')').next().unwrap().parse().unwrap();
+    serde_json::json!({
+        "action": "retry_work", "work_id": work_id, "attempt": attempt, "start": "continue", "guidance": ""
+    })
+}
+
 /// RAII guard that SIGTERMs the daemon for `target` on Drop. Construct
 /// this BEFORE any `loopr` CLI invocation that may auto-fork a daemon;
 /// the Drop runs whether the test passes, fails, or panics, so daemons

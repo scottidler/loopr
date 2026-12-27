@@ -232,13 +232,13 @@ async fn an_order_without_effect_still_ends_in_conservative_mode() {
     let mut passes = Passes::done_on(&[WorkStatus::InProgress]);
     let work_id = passes.deps.store.works.lock().unwrap()[0].id.to_string();
     let order = json!([{
-        "action": "override_work", "work_id": work_id, "target_status": "Superseded", "reason": "r"
+        "action": "assign_work", "work_id": work_id
     }]);
     passes.deps.llm = FakeLlm::repeating(order.to_string());
 
     assert_eq!(passes.calls_in(3).await, 3);
     assert_eq!(passes.session.current_mode, DirectorMode::Conservative);
-    assert_eq!(passes.deps.spawner.override_work_calls.lock().unwrap().len(), 3);
+    assert_eq!(passes.deps.spawner.assign_work_calls.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]

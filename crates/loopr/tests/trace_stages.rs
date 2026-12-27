@@ -143,7 +143,7 @@ impl LlmClient for StageLlm {
         let action = if let Some(id) = id_on_line("Reviewed", "bd-") {
             json!({ "action": "accept_bundle", "bundle_id": id })
         } else if let Some(id) = id_on_line("Blocked", "wk-") {
-            json!({ "action": "override_work", "work_id": id, "target_status": "Ready", "reason": "again" })
+            common::retry_order(text, id)
         } else {
             json!({ "action": "done", "summary": "waiting" })
         };

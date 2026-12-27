@@ -254,3 +254,15 @@ fn foreign_text_starts_no_line() {
         }
     }
 }
+
+#[test]
+fn an_order_without_guidance_is_named_as_such() {
+    let mut work = work(1);
+    let mut entry = failed(1, FailureCause::Rejected, "no");
+    entry.guidance = Some(Guidance {
+        start: RetryStart::Clean,
+        text: String::new(),
+    });
+    work.failed_attempts = vec![entry];
+    assert!(section(&work, WHOLE).contains("\nYour order for it (start: clean) had no guidance.\n"));
+}

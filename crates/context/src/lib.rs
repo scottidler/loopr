@@ -64,6 +64,18 @@ pub fn one_line(text: &str) -> String {
     line
 }
 
+const INDENT: &str = "    ";
+
+/// `text` with every line indented, so that none can open a section of the prompt.
+fn indented(text: &str) -> String {
+    let lines = text.trim_end().replace("\r\n", "\n");
+    let lines: Vec<String> = lines
+        .split(['\n', '\r'])
+        .map(|line| format!("{INDENT}{line}"))
+        .collect();
+    lines.join("\n")
+}
+
 fn longest_backtick_run(s: &str) -> usize {
     let mut longest = 0usize;
     let mut current = 0usize;

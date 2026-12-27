@@ -24,7 +24,7 @@ pub enum DirectorMode {
     #[default]
     Normal,
     /// Pattern tracker fired `SameActionTripped` or `NoProgressTripped`.
-    /// Prompt nudges the LLM to prefer `done` over `override_work` and
+    /// Prompt nudges the LLM to prefer `done` over `retry_work` and
     /// to emit `need_help` sooner. The Phase 1 follow-ups'
     /// `max_work_attempts` cap is unchanged — this is a bias, not a
     /// hard limit.

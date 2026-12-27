@@ -1,5 +1,5 @@
 //! What follows a Work reaching `Done`. Three writers can persist that edge
-//! (the integrator, the Director's `override_work`, the operator's
+//! (the integrator, the Director's sweep, the operator's
 //! `work.override`), and OCC lets exactly one of them win. The one that wins
 //! calls `finish_done_work`. What a crash or a failed write leaves undone,
 //! `daemon::runner` makes up for: at the next start, or as soon as the Plan's

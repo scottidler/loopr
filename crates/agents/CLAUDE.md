@@ -231,6 +231,14 @@ Per-area contract tests in `tests/agents_visibility.rs`, `tests/reviewer_ac_visi
 - `compute_state_hash` does not know the failures: a loop of them would look like progress.
 - The limit is `director.max-failure-chars`. `DirectorConfig::validate` refuses less than 4,000, and the daemon calls it at its start.
 
+## What the Director can order
+
+`director/action.rs`: `accept_bundle`, `retry_work`, `assign_work`, `done` and `need_help`. `WorkSpawner::override_work` is no order of the model: the sweep uses it for `Integrated -> Done`.
+
+- `retry_work` names the attempt that the Director has seen fail. When the Work is not `Blocked` on it any more, the order is skipped here, before the retry budget is looked at, and refused once more by the daemon before the write.
+- A missing or unknown field in any order is an error, and the Director is asked again. An empty `guidance` is legal.
+- `parse_director_actions` takes the first list of objects in a reply. It never goes on to another list when one cannot be read, wherever that one stands: `[]` or a `done` in the text would replace the order that was meant. An empty list counts only as the whole reply.
+
 ## Passes of the Director without a call
 
 `director/skip.rs` decides it, in `iterate`, after the state is rendered. The module's `decide` holds the conditions. What to keep when changing it:

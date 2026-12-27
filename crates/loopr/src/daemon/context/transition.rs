@@ -17,11 +17,12 @@ use std::sync::Mutex as StdMutex;
 
 use tracing::{debug, error, info, warn};
 
-use domain::{Bundle, BundleId, BundleStatus, Plan, PlanId, PlanStatus, Role, Work, WorkStatus};
+use domain::{Bundle, BundleId, BundleStatus, Guidance, Plan, PlanId, PlanStatus, RetryStart, Role, Work, WorkStatus};
 use store::Store;
 use telemetry::digest::process::ProcessSnapshot;
 
 use super::Failure;
+use super::failure::capped;
 
 /// Spawner-layer hard cap on `Work.attempt_count` — defense-in-depth
 /// circuit breaker. The Director-layer soft cap
@@ -81,7 +82,38 @@ where
         return Ok(());
     }
     failure.block(work, bundle);
-    write_transition(sink, work, WorkStatus::Blocked, role, true, snapshot).await
+    write_transition(sink, work, WorkStatus::Blocked, role, true, None, snapshot).await
+}
+
+/// `Blocked -> Ready` by an order of the Director. What it says for the attempt is
+/// part of the same write. With `clean`, no code of the attempts so far is carried
+/// again, also not by a later order.
+pub async fn retry_and_persist_work<S>(
+    sink: &S,
+    work: &mut Work,
+    guidance: Guidance,
+    snapshot: &Arc<StdMutex<ProcessSnapshot>>,
+) -> Result<(), TransitionError>
+where
+    S: store::WorkUpdateSink,
+{
+    if guidance.start == RetryStart::Clean {
+        work.carry_after = work.attempt_count;
+    }
+    let guidance = Guidance {
+        text: capped(guidance.text.trim(), "guidance"),
+        ..guidance
+    };
+    write_transition(
+        sink,
+        work,
+        WorkStatus::Ready,
+        Role::Director,
+        true,
+        Some(guidance),
+        snapshot,
+    )
+    .await
 }
 
 /// Transition a Work via the FSM (transition or override) and persist via
@@ -110,7 +142,8 @@ where
 /// own `&self.snapshot` / `&ctx.snapshot`, so the counters stay live
 /// regardless of which caller drives the transition.
 ///
-/// `Blocked` is refused: see `block_and_persist_work`.
+/// `Blocked` is refused: see `block_and_persist_work`. `Blocked -> Ready` is a
+/// retry without the Director, so it clears the guidance.
 pub async fn transition_and_persist_work<S>(
     sink: &S,
     work: &mut Work,
@@ -125,7 +158,7 @@ where
     if target == WorkStatus::Blocked && work.status != WorkStatus::Blocked {
         return Err(TransitionError::NoCause);
     }
-    write_transition(sink, work, target, role, override_, snapshot).await
+    write_transition(sink, work, target, role, override_, None, snapshot).await
 }
 
 async fn write_transition<S>(
@@ -134,12 +167,14 @@ async fn write_transition<S>(
     target: WorkStatus,
     role: Role,
     override_: bool,
+    guidance: Option<Guidance>,
     snapshot: &Arc<StdMutex<ProcessSnapshot>>,
 ) -> Result<(), TransitionError>
 where
     S: store::WorkUpdateSink,
 {
     let expected_updated_at = work.updated_at;
+    let was_blocked = work.status == WorkStatus::Blocked;
     let result = if override_ {
         work.override_status(target, role)
             .map_err(|e| TransitionError::Fsm(format!("override: {e}")))?
@@ -175,6 +210,10 @@ where
     // (first attempt) and Director-issued Blocked->Ready retries.
     if matches!(target, WorkStatus::Ready) {
         work.attempt_count = work.attempt_count.saturating_add(1);
+        // An attempt that a restart cut short is repeated with its guidance.
+        if was_blocked {
+            work.guidance = guidance;
+        }
     }
 
     // Sync the in-memory Work to the persisted (monotonically-floored)

@@ -248,7 +248,7 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     /// `daemon::runner`.
     pub runners: Mutex<Runners>,
     /// In-flight `WorkSpawner`-issued tasks. The Director's
-    /// `accept_bundle`, `override_work`, and `assign_work` calls each
+    /// `accept_bundle`, `retry_work`, `override_work`, and `assign_work` calls each
     /// spawn into this pool so shutdown can drain them deterministically
     /// (vs. v0.7.11's bare `tokio::spawn`, whose handles were never
     /// joined). Drained AFTER `director_tasks` and BEFORE
@@ -1212,7 +1212,7 @@ mod transition;
 pub(crate) use transition::compute_plan_summary_extras;
 pub use transition::{
     BundleTransitionError, MAX_WORK_ATTEMPTS_HARD_CAP, PlanSummaryExtras, TransitionError, block_and_persist_work,
-    discriminate_stale_bundle_write, stall_and_persist_plan, transition_and_persist_bundle,
+    discriminate_stale_bundle_write, retry_and_persist_work, stall_and_persist_plan, transition_and_persist_bundle,
     transition_and_persist_plan, transition_and_persist_work,
 };
 

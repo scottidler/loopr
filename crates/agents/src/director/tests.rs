@@ -10,8 +10,8 @@ use tokio::sync::Notify;
 
 use context::{AssembledContext, ContextBuilder, ContextError, DirectorState as CtxDirectorState};
 use domain::{
-    Bundle, BundleId, BundleStatus, CheckRun, NoteId, OperatorNote, Plan, PlanId, PlanStatus, Review, Verdict, Work,
-    WorkId, WorkStatus, now_millis,
+    Bundle, BundleId, BundleStatus, CheckRun, Guidance, NoteId, OperatorNote, Plan, PlanId, PlanStatus, RetryStart,
+    Review, Verdict, Work, WorkId, WorkStatus, now_millis,
 };
 use llm::{LlmClient, LlmError, Message, ToolCall, ToolSchema as LlmToolSchema, Usage};
 use store::StoreError;
@@ -41,23 +41,23 @@ fn parse_accept_bundle() {
 }
 
 #[test]
-fn parse_override_work() {
-    let resp = json!([{
-        "action": "override_work",
-        "work_id": "wk-001",
-        "target_status": "Ready",
-        "reason": "dep resolved"
-    }])
-    .to_string();
-    let actions = parse_director_actions(&resp).expect("parse").actions;
-    assert_eq!(
-        actions,
-        vec![DirectorAction::OverrideWork {
+fn parse_retry_work() {
+    for (start, expected, guidance) in [
+        ("continue", RetryStart::Continue, "Write the test first."),
+        ("clean", RetryStart::Clean, ""),
+    ] {
+        let resp = json!([{
+            "action": "retry_work", "work_id": "wk-001", "attempt": 2, "start": start, "guidance": guidance
+        }]);
+        let actions = parse_director_actions(&resp.to_string()).expect("parse").actions;
+        let order = DirectorAction::RetryWork {
             work_id: "wk-001".to_string(),
-            target_status: "Ready".to_string(),
-            reason: "dep resolved".to_string(),
-        }]
-    );
+            attempt: 2,
+            start: expected,
+            guidance: guidance.to_string(),
+        };
+        assert_eq!(actions, vec![order]);
+    }
 }
 
 #[test]
@@ -208,6 +208,107 @@ fn parse_counts_later_action_arrays_as_dropped() {
     assert_eq!(parsed.dropped.arrays, 1);
     assert_eq!(parsed.dropped.actions, 2);
     assert_eq!(parsed.dropped.kinds, vec!["accept_bundle", "assign_work"]);
+}
+
+fn misspelled() -> String {
+    json!([{
+        "action": "retry_work", "work_id": "wk-001", "attempt": 1, "start": "clean", "guidanc": "see [] and [1]"
+    }])
+    .to_string()
+}
+
+/// None of these may pass for the empty list or for the list that can be read.
+#[test]
+fn a_list_with_a_wrong_field_is_never_replaced_by_another() {
+    let wrong = misspelled();
+    let object = wrong.trim_matches(['[', ']']);
+    let done = json!([{ "action": "done", "summary": "ok" }]).to_string();
+    for reply in [
+        wrong.clone(),
+        object.to_string(),
+        format!("```json\n{wrong}\n```"),
+        format!("[] works are fine. {wrong}"),
+        format!("{wrong} and then {done}"),
+        format!("{done} and then {wrong}"),
+        format!("I order {object}, and nothing else: []"),
+    ] {
+        let answer = parse_director_actions(&reply);
+        assert!(matches!(answer, Err(DirectorError::Parse(_))), "{reply}: {answer:?}");
+    }
+    let error = parse_director_actions(&wrong).unwrap_err().to_string();
+    assert!(error.contains("unknown field `guidanc`"), "{error}");
+    let error = parse_director_actions(object).unwrap_err().to_string();
+    assert!(error.contains("unknown field `guidanc`"), "{error}");
+}
+
+/// The quotes of the guidance are not escaped, so the reply is no JSON, and what
+/// the guidance quotes could be read as a list.
+#[test]
+fn a_list_that_is_no_json_is_not_searched_for_another() {
+    let broken = r#"[{"action":"retry_work","work_id":"wk-001","attempt":1,"start":"clean","guidance":"it said [{"action":"done","summary":"x"}] and ended"}]"#;
+    for reply in [broken, &broken[..broken.len() - 1]] {
+        let answer = parse_director_actions(reply);
+        assert!(answer.is_err(), "{reply}: {answer:?}");
+    }
+}
+
+#[test]
+fn a_missing_field_and_an_old_order_are_errors() {
+    for (order, told) in [
+        (
+            json!({ "action": "retry_work", "work_id": "wk-001", "start": "clean", "guidance": "" }),
+            "missing field `attempt`",
+        ),
+        (
+            json!({ "action": "retry_work", "work_id": "wk-001", "attempt": 1, "start": "clean" }),
+            "missing field `guidance`",
+        ),
+        (
+            json!({ "action": "override_work", "work_id": "wk-001", "target_status": "Abandoned", "reason": "r" }),
+            "unknown variant `override_work`",
+        ),
+        (
+            json!({ "action": "accept_bundle", "bundle_id": "bd-001", "reason": "r" }),
+            "unknown field `reason`",
+        ),
+    ] {
+        let error = parse_director_actions(&json!([order]).to_string())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(told), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_misspelled_field_is_asked_for_again() {
+    let mut plan = Plan::new("misspelled".to_string());
+    plan.status = PlanStatus::Active;
+    let plan_id = plan.id.clone();
+    let mut work = make_work(plan_id.clone(), "w", WorkStatus::Blocked);
+    work.attempt_count = 1;
+    let order = json!([{
+        "action": "retry_work", "work_id": work.id.to_string(), "attempt": 1, "start": "clean", "guidance": "See []."
+    }]);
+    let llm = FakeLlm::new(vec![format!("[] {}", misspelled()), order.to_string()]);
+    let spawner = Arc::new(RecordingSpawner::default());
+    let config = DirectorConfig {
+        max_requeries: 3,
+        ..fast_config()
+    };
+    let store = FakeStore::with_plan(vec![work.clone()], vec![], plan);
+    let deps = make_deps(llm, store, spawner.clone(), config, Shutdown::default());
+
+    let mut session = DirectorSession::new(plan_id, &deps.config);
+    session.run_once(&deps).await.expect("run_once Ok");
+
+    assert_eq!(deps.llm.calls(), 2);
+    let asked = deps.llm.last_user_messages().pop().unwrap();
+    assert!(asked.contains("unknown field `guidanc`"), "{asked}");
+    let guidance = Guidance {
+        start: RetryStart::Clean,
+        text: "See [].".to_string(),
+    };
+    assert_eq!(*spawner.retry_work_calls.lock().unwrap(), [(work.id, 1, guidance)]);
 }
 
 #[test]
@@ -552,6 +653,7 @@ impl DirectorStore for FakeStore {
 #[derive(Default)]
 struct RecordingSpawner {
     accept_bundle_calls: Mutex<Vec<BundleId>>,
+    retry_work_calls: Mutex<Vec<(WorkId, u32, Guidance)>>,
     override_work_calls: Mutex<Vec<(WorkId, WorkStatus, String)>>,
     assign_work_calls: Mutex<Vec<WorkId>>,
     spawn_reviewer_calls: Mutex<Vec<BundleId>>,
@@ -566,6 +668,10 @@ struct RecordingSpawner {
 impl WorkSpawner for Arc<RecordingSpawner> {
     fn accept_bundle(&self, bundle_id: BundleId) {
         self.accept_bundle_calls.lock().unwrap().push(bundle_id);
+    }
+
+    fn retry_work(&self, work_id: WorkId, attempt: u32, guidance: Guidance) {
+        self.retry_work_calls.lock().unwrap().push((work_id, attempt, guidance));
     }
 
     fn override_work(&self, work_id: WorkId, target_status: WorkStatus, reason: String) {
@@ -827,7 +933,7 @@ async fn run_director_done_action_sleeps_then_observes_goal_complete() {
     // First reconcile: mixed (Pending). LLM emits Done. Next reconcile flips
     // the Work to Done (we mutate the store between LLM calls is too brittle;
     // simpler: rig up a one-shot Done-action and then on second iteration
-    // mark it Done by responding with override_work then a final all-Done
+    // mark it Done by responding with an override then a final all-Done
     // store snapshot). We achieve that by using two responses and mutating
     // the store via spawner side effects: the override_work call records but
     // doesn't actually mutate the FakeStore. So instead of relying on the
@@ -994,9 +1100,9 @@ async fn run_director_need_help_exits_immediately() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn override_to_ready_below_cap_dispatches_through_spawner() {
+async fn retry_below_cap_dispatches_through_spawner() {
     // attempt_count=2, cap=3 (1-based): 2 < 3, so the cap is NOT tripped
-    // and the override falls through to `spawner.override_work`.
+    // and the order falls through to `spawner.retry_work`.
     let plan_id = PlanId::new();
     let mut work = make_work(plan_id.clone(), "wk-1", WorkStatus::Blocked);
     work.attempt_count = 2;
@@ -1006,10 +1112,11 @@ async fn override_to_ready_below_cap_dispatches_through_spawner() {
     let store = FakeStore::with_plan(vec![work.clone()], vec![], plan);
     let llm = FakeLlm::repeating(
         json!([{
-            "action": "override_work",
+            "action": "retry_work",
             "work_id": work_id_s,
-            "target_status": "Ready",
-            "reason": "retry"
+            "attempt": 2,
+            "start": "continue",
+            "guidance": ""
         }])
         .to_string(),
     );
@@ -1022,8 +1129,8 @@ async fn override_to_ready_below_cap_dispatches_through_spawner() {
     let mut session = DirectorSession::new(plan_id.clone(), &deps.config);
     session.run_once(&deps).await.expect("run_once Ok");
 
-    let calls = spawner.override_work_calls.lock().unwrap();
-    assert!(!calls.is_empty(), "below-cap override must reach spawner");
+    let calls = spawner.retry_work_calls.lock().unwrap();
+    assert!(!calls.is_empty(), "below-cap retry must reach spawner");
     assert_eq!(
         deps.store.plan_status(),
         Some(PlanStatus::Active),
@@ -1032,7 +1139,7 @@ async fn override_to_ready_below_cap_dispatches_through_spawner() {
 }
 
 #[tokio::test]
-async fn override_to_ready_at_cap_stalls_plan_and_returns_need_help() {
+async fn retry_at_cap_stalls_plan_and_returns_need_help() {
     // attempt_count=3, cap=3: 3 >= 3 trips the cap. Plan must transition
     // to Stalled and `run_director` must return NeedHelp without invoking
     // the spawner.
@@ -1045,10 +1152,11 @@ async fn override_to_ready_at_cap_stalls_plan_and_returns_need_help() {
     let store = FakeStore::with_plan(vec![work.clone()], vec![], plan);
     let llm = FakeLlm::new(vec![
         json!([{
-            "action": "override_work",
+            "action": "retry_work",
             "work_id": work_id_s,
-            "target_status": "Ready",
-            "reason": "retry"
+            "attempt": 3,
+            "start": "continue",
+            "guidance": ""
         }])
         .to_string(),
     ]);
@@ -1067,8 +1175,8 @@ async fn override_to_ready_at_cap_stalls_plan_and_returns_need_help() {
         other => panic!("expected NeedHelp, got {other:?}"),
     }
     assert!(
-        spawner.override_work_calls.lock().unwrap().is_empty(),
-        "spawner.override_work MUST NOT be called when cap trips"
+        spawner.retry_work_calls.lock().unwrap().is_empty(),
+        "spawner.retry_work MUST NOT be called when cap trips"
     );
     assert_eq!(
         deps.store.plan_status(),
@@ -1090,10 +1198,11 @@ async fn a_repeated_retry_order_does_not_stall_the_last_attempt() {
         let store = FakeStore::with_plan(vec![work], vec![], Plan::new("repeated-order".to_string()));
         let llm = FakeLlm::repeating(
             json!([{
-                "action": "override_work",
-                "work_id": work_id_s,
-                "target_status": "Ready",
-                "reason": "retry"
+                "action": "retry_work",
+            "work_id": work_id_s,
+            "attempt": 3,
+            "start": "continue",
+            "guidance": ""
             }])
             .to_string(),
         );
@@ -1106,54 +1215,37 @@ async fn a_repeated_retry_order_does_not_stall_the_last_attempt() {
         session.run_once(&deps).await.expect("run_once Ok");
 
         assert_eq!(deps.store.plan_status(), Some(PlanStatus::Active), "{status:?}");
-        assert!(spawner.override_work_calls.lock().unwrap().is_empty(), "{status:?}");
+        assert!(spawner.retry_work_calls.lock().unwrap().is_empty(), "{status:?}");
     }
 }
 
+/// The Work is blocked again, on an attempt that this reply has not seen. At the
+/// cap it would stall the Plan.
 #[tokio::test]
-async fn override_to_non_ready_skips_cap_check() {
-    // Cap only fires on `target == Ready`; an override to Blocked must
-    // dispatch through the spawner regardless of attempt_count.
+async fn a_retry_of_an_attempt_that_is_over_is_not_carried_out() {
     let plan_id = PlanId::new();
-    let mut work = make_work(plan_id.clone(), "wk-1", WorkStatus::InProgress);
-    work.attempt_count = 99;
-    let work_id_s = work.id.to_string();
-    let plan = Plan::new("non-ready-target".to_string());
-
-    let store = FakeStore::with_plan(vec![work.clone()], vec![], plan);
-    let llm = FakeLlm::repeating(
-        json!([{
-            "action": "override_work",
-            "work_id": work_id_s,
-            "target_status": "Blocked",
-            "reason": "stuck on dep"
-        }])
-        .to_string(),
-    );
+    let mut work = make_work(plan_id.clone(), "wk-1", WorkStatus::Blocked);
+    work.attempt_count = 3;
+    let order = json!([{
+        "action": "retry_work", "work_id": work.id.to_string(), "attempt": 2, "start": "continue", "guidance": ""
+    }]);
+    let store = FakeStore::with_plan(vec![work], vec![], Plan::new("moved-on".to_string()));
     let spawner = Arc::new(RecordingSpawner::default());
+    let llm = FakeLlm::repeating(order.to_string());
+    let deps = make_deps(llm, store, spawner.clone(), fast_config(), Shutdown::default());
 
-    let mut config = fast_config();
-    config.max_work_attempts = 3;
-    let deps = make_deps(llm, store, spawner.clone(), config, Shutdown::default());
-
-    let mut session = DirectorSession::new(plan_id.clone(), &deps.config);
+    let mut session = DirectorSession::new(plan_id, &deps.config);
     session.run_once(&deps).await.expect("run_once Ok");
 
-    let calls = spawner.override_work_calls.lock().unwrap();
-    assert!(!calls.is_empty(), "non-Ready override must reach spawner");
-    assert!(calls.iter().all(|(_, status, _)| *status == WorkStatus::Blocked));
-    assert_eq!(
-        deps.store.plan_status(),
-        Some(PlanStatus::Active),
-        "Plan must NOT be touched"
-    );
+    assert!(spawner.retry_work_calls.lock().unwrap().is_empty());
+    assert_eq!(deps.store.plan_status(), Some(PlanStatus::Active));
 }
 
 #[tokio::test]
-async fn override_to_ready_with_zero_cap_trips_on_first_attempt() {
+async fn retry_with_zero_cap_trips_on_first_attempt() {
     // cap=0: any attempt_count (>= 0) trips. Operator-tunable corner
     // case — a config that disables retries entirely must reject the
-    // very first Director-issued override -> Ready and Stall the Plan.
+    // very first Director-issued retry and Stall the Plan.
     let plan_id = PlanId::new();
     let mut work = make_work(plan_id.clone(), "wk-1", WorkStatus::Blocked);
     work.attempt_count = 0;
@@ -1163,10 +1255,11 @@ async fn override_to_ready_with_zero_cap_trips_on_first_attempt() {
     let store = FakeStore::with_plan(vec![work.clone()], vec![], plan);
     let llm = FakeLlm::new(vec![
         json!([{
-            "action": "override_work",
+            "action": "retry_work",
             "work_id": work_id_s,
-            "target_status": "Ready",
-            "reason": "retry"
+            "attempt": 0,
+            "start": "continue",
+            "guidance": ""
         }])
         .to_string(),
     ]);
@@ -1183,15 +1276,15 @@ async fn override_to_ready_with_zero_cap_trips_on_first_attempt() {
         "expected NeedHelp, got {err:?}"
     );
     assert!(
-        spawner.override_work_calls.lock().unwrap().is_empty(),
-        "cap=0 must refuse the very first Ready override"
+        spawner.retry_work_calls.lock().unwrap().is_empty(),
+        "cap=0 must refuse the very first retry"
     );
     assert_eq!(deps.store.plan_status(), Some(PlanStatus::Stalled));
 }
 
 #[tokio::test]
-async fn override_to_ready_with_high_cap_below_attempt_dispatches() {
-    // cap=5, attempt_count=4: 4 < 5, below the cap. The override falls
+async fn retry_with_high_cap_below_attempt_dispatches() {
+    // cap=5, attempt_count=4: 4 < 5, below the cap. The order falls
     // through to the spawner and the Plan stays Active. Mirror of the
     // `at_cap_stalls` test for an operator-raised soft cap.
     let plan_id = PlanId::new();
@@ -1203,10 +1296,11 @@ async fn override_to_ready_with_high_cap_below_attempt_dispatches() {
     let store = FakeStore::with_plan(vec![work.clone()], vec![], plan);
     let llm = FakeLlm::repeating(
         json!([{
-            "action": "override_work",
+            "action": "retry_work",
             "work_id": work_id_s,
-            "target_status": "Ready",
-            "reason": "retry"
+            "attempt": 4,
+            "start": "continue",
+            "guidance": ""
         }])
         .to_string(),
     );
@@ -1220,7 +1314,7 @@ async fn override_to_ready_with_high_cap_below_attempt_dispatches() {
     session.run_once(&deps).await.expect("run_once Ok");
 
     assert!(
-        !spawner.override_work_calls.lock().unwrap().is_empty(),
+        !spawner.retry_work_calls.lock().unwrap().is_empty(),
         "cap=5 with attempt=4 must NOT trip"
     );
     assert_eq!(
@@ -1241,7 +1335,7 @@ async fn override_to_ready_with_high_cap_below_attempt_dispatches() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn run_director_repeated_override_promotes_mode_to_conservative() {
+async fn run_director_repeated_retry_promotes_mode_to_conservative() {
     let plan_id = PlanId::new();
     let blocked = make_work(plan_id.clone(), "wk-1", WorkStatus::Blocked);
     let work_id_s = blocked.id.to_string();
@@ -1249,7 +1343,7 @@ async fn run_director_repeated_override_promotes_mode_to_conservative() {
     let shutdown = Shutdown::default();
 
     // Deterministic shutdown: fire after the LLM's 4th call. The Director
-    // FSM transitions Normal -> Conservative on the 3rd identical override
+    // FSM transitions Normal -> Conservative on the 3rd identical retry
     // (same_action_threshold=3); the 4th iteration's user prompt is the
     // one this test asserts carries the Conservative label. Firing
     // shutdown after the 4th LLM call guarantees we observe both the
@@ -1259,10 +1353,11 @@ async fn run_director_repeated_override_promotes_mode_to_conservative() {
     // the timer task could be starved.
     let llm = FakeLlm::repeating(
         json!([{
-            "action": "override_work",
+            "action": "retry_work",
             "work_id": work_id_s,
-            "target_status": "Ready",
-            "reason": "retry"
+            "attempt": 0,
+            "start": "continue",
+            "guidance": ""
         }])
         .to_string(),
     )
@@ -1271,13 +1366,13 @@ async fn run_director_repeated_override_promotes_mode_to_conservative() {
 
     // Tight pattern config so the FSM transitions within a handful of
     // iterations. `same_action_threshold=3` means the 3rd identical
-    // override fires SameActionTripped on iteration 3; iteration 4's
+    // retry fires SameActionTripped on iteration 3; iteration 4's
     // user prompt should carry the Conservative label.
     let mut config = fast_config();
     config.patterns = crate::config::DirectorConfig::default().patterns;
     config.patterns.same_action_threshold = 3;
     // Raise the retry budget so the Layer-2 cap doesn't preempt the
-    // pattern tracker; we want at least 4 iterations of overrides.
+    // pattern tracker; we want at least 4 iterations of retries.
     config.max_work_attempts = 100;
     let deps = make_deps(llm, store, spawner.clone(), config, shutdown.clone());
 

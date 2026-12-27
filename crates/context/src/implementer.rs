@@ -126,6 +126,8 @@ struct ImplementerUserCtx<'a> {
     acceptance_criteria: Vec<AcCtx<'a>>,
     rejected_bundle_reason: Option<&'a str>,
     prior_work: Option<PriorWorkCtx<'a>>,
+    /// What the Director says for this attempt, indented.
+    guidance: Option<String>,
     /// Per-Work allowed-files scope (`work.files`). Rendered as an "Allowed
     /// Files" section so the agent can actually SEE the scope it is told to
     /// respect (Phase-5 finding 10: previously the scope existed on the
@@ -173,6 +175,11 @@ impl ContextBuilder for InlineContextBuilder {
             acceptance_criteria,
             rejected_bundle_reason: state.rejected_bundle_reason.as_deref(),
             prior_work: state.prior_work.as_ref().map(PriorWorkCtx::from),
+            guidance: work
+                .guidance
+                .as_ref()
+                .filter(|guidance| !guidance.text.is_empty())
+                .map(|guidance| crate::indented(&guidance.text)),
             files: work.files.as_slice(),
         };
         let user_message = self.loader.render("agents/implementer/work.pmt", &user_ctx)?;

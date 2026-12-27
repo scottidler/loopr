@@ -41,10 +41,11 @@ async fn operator_note_renders_demotes_conservative_and_marks_read() {
 
     let llm = FakeLlm::repeating(
         json!([{
-            "action": "override_work",
+            "action": "retry_work",
             "work_id": work_id_s,
-            "target_status": "Ready",
-            "reason": "retry"
+            "attempt": 0,
+            "start": "continue",
+            "guidance": ""
         }])
         .to_string(),
     );
@@ -221,10 +222,11 @@ async fn needs_operator_grace_exceeded_stalls_plan_and_returns_need_help() {
 
     let llm = FakeLlm::repeating(
         json!([{
-            "action": "override_work",
+            "action": "retry_work",
             "work_id": work_id_s,
-            "target_status": "Ready",
-            "reason": "retry"
+            "attempt": 0,
+            "start": "continue",
+            "guidance": ""
         }])
         .to_string(),
     );
@@ -270,15 +272,19 @@ async fn needs_operator_grace_stalls_exactly_on_nth_iteration() {
     let store = FakeStore::with_plan(vec![blocked], vec![], plan);
 
     let llm = FakeLlm::repeating(
-        json!([{ "action": "override_work", "work_id": work_id_s, "target_status": "Ready", "reason": "retry" }])
-            .to_string(),
+        json!([{ "action": "retry_work",
+            "work_id": work_id_s,
+            "attempt": 0,
+            "start": "continue",
+            "guidance": "" }])
+        .to_string(),
     );
     let spawner = Arc::new(RecordingSpawner::default());
     let mut config = fast_config();
     config.max_work_attempts = 100;
     // Deterministic escalation: iter 1 NoProgress -> Conservative,
     // iter 2 Escalation -> NeedsOperator. Static store state keeps the
-    // hash constant so every override trips NoProgress.
+    // hash constant so every retry trips NoProgress.
     config.patterns.same_action_threshold = 100; // disable SameAction
     config.patterns.no_progress_threshold = 1;
     config.patterns.escalation_threshold = 2;

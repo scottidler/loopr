@@ -888,7 +888,7 @@ fn director_status_result_round_trip_with_snapshot() {
         no_progress_streak: 3,
         same_action_streak: 2,
         iteration: 14,
-        last_action_kind: Some("override_work".to_string()),
+        last_action_kind: Some("retry_work".to_string()),
         last_action_target_id: Some("wk-xyz".to_string()),
         last_action_ts: Some(1_700_000_000_000),
         unread_note_count: 2,

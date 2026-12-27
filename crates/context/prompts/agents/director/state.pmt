@@ -2,7 +2,7 @@
 
 **Director mode:** {{mode}}
 
-**Retry budget:** {{max_work_attempts}} attempts (retry a Blocked Work via `override_work` only while its `attempt_count` is below this; at or above it, emit `need_help`).
+**Retry budget:** {{max_work_attempts}} attempts (retry a Blocked Work via `retry_work` only while its `attempt_count` is below this; at or above it, emit `need_help`).
 
 ### Works
 
@@ -33,7 +33,7 @@
 {{#if operator_notes}}
 ### Operator Notes
 
-The operator submitted the following note(s) this iteration. Treat them as direct, authoritative guidance; favor `done` or `need_help` over `override_work` retries when a note addresses the current blocker.
+The operator submitted the following note(s) this iteration. Treat them as direct, authoritative guidance; favor `done` or `need_help` over `retry_work` when a note addresses the current blocker.
 
 {{#each operator_notes}}
 - {{this}}

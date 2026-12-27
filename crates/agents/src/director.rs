@@ -48,7 +48,7 @@ use tokio::sync::Notify;
 use tracing::{debug, info, instrument, warn};
 
 use context::{ContextBuilder, ContextError};
-use domain::{BundleId, BundleStatus, NoteId, PlanId, Role, WorkId, WorkStatus};
+use domain::{BundleId, BundleStatus, Guidance, NoteId, PlanId, Role, WorkId, WorkStatus};
 use llm::{LlmClient, Message, StageRun};
 use store::StoreError;
 
@@ -106,7 +106,7 @@ pub struct DirectorStatusSnapshot {
     /// Director iteration counter (1-based after the first reconcile).
     pub iteration: u32,
     /// Kind of the first action emitted this iteration:
-    /// `accept_bundle` / `override_work` / `assign_work` / `done` /
+    /// `accept_bundle` / `retry_work` / `assign_work` / `done` /
     /// `need_help`. `None` when the parse-retry sub-loop exhausted
     /// with no actions.
     pub last_action_kind: Option<String>,
@@ -708,10 +708,11 @@ impl DirectorSession {
                     director_accept_bundle(plan_id, &id, &deps.spawner);
                     took_action = true;
                 }
-                DirectorAction::OverrideWork {
+                DirectorAction::RetryWork {
                     work_id,
-                    target_status,
-                    reason,
+                    attempt,
+                    start,
+                    guidance,
                 } => {
                     let wid = match work_id.parse::<WorkId>() {
                         Ok(wid) => wid,
@@ -720,57 +721,48 @@ impl DirectorSession {
                             continue;
                         }
                     };
-                    let target = match parse_work_status(target_status) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            warn!(plan_id = %plan_id, iteration, target_status, error = %e, "director: invalid target_status; skipping action (no restart)");
-                            continue;
-                        }
-                    };
-                    // Layer 2 retry-budget cap. Only fires when the
-                    // Director is asking to push a Work back to Ready
-                    // (the recovery path); other override targets are
-                    // unrelated to retry semantics. Persist Plan ->
-                    // Stalled BEFORE returning NeedHelp so a daemon
-                    // restart's `resume_active_plans` skips the
-                    // Plan instead of respawning a Director that would
-                    // immediately re-exhaust the same budget. Layer 1
-                    // (in `transition_and_persist_work`) makes
-                    // `attempt_count` 1-based; a Work that has reached
-                    // Ready three times has `attempt_count = 3`, and
-                    // with default `max_work_attempts = 3` the cap
-                    // refuses the 4th retry.
-                    if target == WorkStatus::Ready {
-                        let work = deps.store.get_work(&wid).await?;
-                        // Overrides are fire-and-forget, so an earlier order
-                        // can land after the state this reply was based on.
-                        // The Work's current attempt then already counts, and
-                        // reading it as exhausted would stall a Plan whose last
-                        // allowed attempt is running.
-                        if work.status != WorkStatus::Blocked {
-                            warn!(plan_id = %plan_id, iteration, work_id = %wid, status = ?work.status, "director: Work is not Blocked; skipping retry");
-                            continue;
-                        }
-                        if work.attempt_count >= deps.config.max_work_attempts {
-                            warn!(
-                                plan_id = %plan_id,
-                                work_id = %wid,
-                                attempt_count = work.attempt_count,
-                                max_work_attempts = deps.config.max_work_attempts,
-                                "director: retry budget exhausted; transitioning Plan -> Stalled"
-                            );
-                            return Err(stall_plan_and_need_help(
-                                deps,
-                                plan_id,
-                                format!(
-                                    "retry budget exhausted on work {wid} (attempt_count={} >= max_work_attempts={})",
-                                    work.attempt_count, deps.config.max_work_attempts
-                                ),
-                            )
-                            .await);
-                        }
+                    let work = deps.store.get_work(&wid).await?;
+                    // Orders are fire-and-forget, so an earlier one can land
+                    // after the state this reply was based on. The Work's
+                    // current attempt then already counts, and reading it as
+                    // exhausted would stall a Plan whose last allowed attempt
+                    // is running.
+                    if work.status != WorkStatus::Blocked || work.attempt_count != *attempt {
+                        warn!(plan_id = %plan_id, iteration, work_id = %wid, status = ?work.status, attempt_count = work.attempt_count, attempt, "director: the Work is not blocked on that attempt; skipping retry");
+                        continue;
                     }
-                    deps.spawner.override_work(wid, target, reason.clone());
+                    // Layer 2 retry-budget cap. Persist Plan -> Stalled BEFORE
+                    // returning NeedHelp so a daemon restart's
+                    // `resume_active_plans` skips the Plan instead of
+                    // respawning a Director that would immediately re-exhaust
+                    // the same budget. Layer 1 (in
+                    // `transition_and_persist_work`) makes `attempt_count`
+                    // 1-based; a Work that has reached Ready three times has
+                    // `attempt_count = 3`, and with default
+                    // `max_work_attempts = 3` the cap refuses the 4th retry.
+                    if work.attempt_count >= deps.config.max_work_attempts {
+                        warn!(
+                            plan_id = %plan_id,
+                            work_id = %wid,
+                            attempt_count = work.attempt_count,
+                            max_work_attempts = deps.config.max_work_attempts,
+                            "director: retry budget exhausted; transitioning Plan -> Stalled"
+                        );
+                        return Err(stall_plan_and_need_help(
+                            deps,
+                            plan_id,
+                            format!(
+                                "retry budget exhausted on work {wid} (attempt_count={} >= max_work_attempts={})",
+                                work.attempt_count, deps.config.max_work_attempts
+                            ),
+                        )
+                        .await);
+                    }
+                    let guidance = Guidance {
+                        start: *start,
+                        text: guidance.clone(),
+                    };
+                    deps.spawner.retry_work(wid, *attempt, guidance);
                     took_action = true;
                 }
                 DirectorAction::AssignWork { work_id } => {
@@ -807,7 +799,7 @@ impl DirectorSession {
         //    fire-and-forget) are observed on the NEXT iteration —
         //    correct for cycle detection because consecutive iterations
         //    with the same hash mean "actions had no measurable effect."
-        let last_action_kind = actions.first().map(action_kind_str).map(str::to_string);
+        let last_action_kind = actions.first().map(|action| action.kind().to_string());
         let last_action_target_id = actions.first().and_then(action_target_id);
         let fingerprint = actions
             .first()
@@ -818,7 +810,7 @@ impl DirectorSession {
         let state_hash = compute_state_hash(&works_after, &bundles_after);
         // Director-actionable: a Reviewed bundle (only `accept_bundle`
         // clears it; reconcile never touches Reviewed) or a Blocked Work
-        // (the Director must override/supersede/abandon it; dependency-
+        // (the Director must retry it or ask for help; dependency-
         // waiting Works are Pending, not Blocked). Idling while either
         // sits unaddressed engages the no-progress gate below even when
         // the current action is non-mutating `done`.
@@ -1023,7 +1015,7 @@ mod spawner;
 mod stage;
 mod state;
 pub use action::{DirectorAction, parse_director_actions};
-use action::{action_kind_str, action_target_id, fingerprint_for_action, parse_work_status};
+use action::{action_target_id, fingerprint_for_action};
 use active::plan_is_active;
 pub use mode::{DirectorMode, next_mode};
 pub use pattern::{ActionFingerprint, DirectorPatternTracker, PatternConfig, PatternObservation, compute_state_hash};

@@ -10,7 +10,7 @@
 //! safety net.
 //!
 //! `ActionFingerprint` only fingerprints LLM-emitted actions
-//! (`accept_bundle`, `override_work`, `assign_work`, `done`,
+//! (`accept_bundle`, `retry_work`, `assign_work`, `done`,
 //! `need_help`). The daemon's reconcile-internal `spawn_reviewer` /
 //! `spawn_integrator` / `recover_in_progress_work` calls are reactive
 //! recovery effects, not Director decisions; they would falsely fire
@@ -58,15 +58,14 @@ impl Default for PatternConfig {
 }
 
 /// Canonical fingerprint of a single Director action. Two actions hash
-/// equal when their kind, target id (Bundle / Work id), and target
-/// status (for `OverrideWork`) all match. `Done` and `NeedHelp` are
+/// equal when their kind and target id (Bundle / Work id) match, so a retry
+/// with other guidance is the same action. `Done` and `NeedHelp` are
 /// non-mutating and carry no target id; their fingerprint kind is the
 /// distinguishing field.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ActionFingerprint {
     pub kind: &'static str,
     pub target_id: String,
-    pub target_status: Option<String>,
 }
 
 impl ActionFingerprint {
@@ -74,15 +73,13 @@ impl ActionFingerprint {
         Self {
             kind: "accept_bundle",
             target_id: bundle_id.to_string(),
-            target_status: None,
         }
     }
 
-    pub fn override_work(work_id: &str, target_status: &str) -> Self {
+    pub fn retry_work(work_id: &str) -> Self {
         Self {
-            kind: "override_work",
+            kind: "retry_work",
             target_id: work_id.to_string(),
-            target_status: Some(target_status.to_string()),
         }
     }
 
@@ -90,7 +87,6 @@ impl ActionFingerprint {
         Self {
             kind: "assign_work",
             target_id: work_id.to_string(),
-            target_status: None,
         }
     }
 
@@ -98,7 +94,6 @@ impl ActionFingerprint {
         Self {
             kind: "done",
             target_id: String::new(),
-            target_status: None,
         }
     }
 
@@ -106,7 +101,6 @@ impl ActionFingerprint {
         Self {
             kind: "need_help",
             target_id: String::new(),
-            target_status: None,
         }
     }
 
@@ -118,7 +112,7 @@ impl ActionFingerprint {
     /// state (a Reviewed bundle, a Blocked Work) still trips via the
     /// gate's other clause.
     pub fn is_mutating(&self) -> bool {
-        matches!(self.kind, "accept_bundle" | "override_work" | "assign_work")
+        matches!(self.kind, "accept_bundle" | "retry_work" | "assign_work")
     }
 }
 

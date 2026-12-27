@@ -6,8 +6,8 @@ use domain::{Bundle, BundleStatus, PlanId, Work, WorkStatus};
 
 use super::{ActionFingerprint, DirectorPatternTracker, PatternConfig, PatternObservation, compute_state_hash};
 
-fn override_ready(work_id: &str) -> ActionFingerprint {
-    ActionFingerprint::override_work(work_id, "Ready")
+fn retry(work_id: &str) -> ActionFingerprint {
+    ActionFingerprint::retry_work(work_id)
 }
 
 fn done() -> ActionFingerprint {
@@ -41,16 +41,16 @@ fn make_bundle(work_id: domain::WorkId, status: BundleStatus) -> Bundle {
 #[test]
 fn same_action_three_consecutive_trips() {
     let mut tracker = DirectorPatternTracker::new(PatternConfig::default());
-    // Three identical override_work(wk-x, Ready) calls, mutating, with
+    // Three identical retry_work(wk-x) calls, mutating, with
     // moving state hash so Recovered doesn't preempt SameAction.
-    let r1 = tracker.observe(override_ready("wk-x"), 100, false);
-    let r2 = tracker.observe(override_ready("wk-x"), 100, false);
-    let r3 = tracker.observe(override_ready("wk-x"), 100, false);
+    let r1 = tracker.observe(retry("wk-x"), 100, false);
+    let r2 = tracker.observe(retry("wk-x"), 100, false);
+    let r3 = tracker.observe(retry("wk-x"), 100, false);
     assert!(r1.is_none());
     assert!(r2.is_none());
     match r3 {
         Some(PatternObservation::SameActionTripped { kind, count }) => {
-            assert_eq!(kind, "override_work");
+            assert_eq!(kind, "retry_work");
             assert_eq!(count, 3);
         }
         other => panic!("expected SameActionTripped, got {other:?}"),
@@ -60,12 +60,12 @@ fn same_action_three_consecutive_trips() {
 #[test]
 fn same_action_interrupted_by_done_resets_counter() {
     let mut tracker = DirectorPatternTracker::new(PatternConfig::default());
-    tracker.observe(override_ready("wk-x"), 100, false);
-    tracker.observe(override_ready("wk-x"), 100, false);
+    tracker.observe(retry("wk-x"), 100, false);
+    tracker.observe(retry("wk-x"), 100, false);
     // `done` is a different fingerprint kind; the consecutive run breaks.
     tracker.observe(done(), 100, false);
-    let r = tracker.observe(override_ready("wk-x"), 100, false);
-    // Only 1 consecutive override_ready after the done; below threshold.
+    let r = tracker.observe(retry("wk-x"), 100, false);
+    // Only 1 consecutive retry after the done; below threshold.
     assert!(
         !matches!(r, Some(PatternObservation::SameActionTripped { .. })),
         "consecutive run must reset after a different fingerprint: {r:?}"
@@ -86,7 +86,7 @@ fn sustained_same_action_escalates_instead_of_pinning_conservative() {
     let mut tracker = DirectorPatternTracker::new(cfg);
     let mut observations = Vec::new();
     for _ in 0..12 {
-        observations.push(tracker.observe(override_ready("wk-x"), 100, false));
+        observations.push(tracker.observe(retry("wk-x"), 100, false));
     }
     // First trip (obs 3) is SameActionTripped (Normal -> Conservative).
     assert!(
@@ -182,7 +182,7 @@ fn recovered_does_not_fire_from_normal_mode() {
     // *demotion* from a tripped state; firing it from Normal would be
     // noisy and meaningless to the Phase 5 mode FSM.
     let mut tracker = DirectorPatternTracker::new(PatternConfig::default());
-    tracker.observe(override_ready("wk-x"), 100, false);
+    tracker.observe(retry("wk-x"), 100, false);
     tracker.observe(accept("bd-1"), 100, false);
     let r = tracker.observe(assign("wk-y"), 200, false);
     assert!(
@@ -194,7 +194,7 @@ fn recovered_does_not_fire_from_normal_mode() {
 #[test]
 fn recovered_does_not_fire_when_hash_stays_constant() {
     let mut tracker = DirectorPatternTracker::new(PatternConfig::default());
-    tracker.observe(override_ready("wk-x"), 100, false);
+    tracker.observe(retry("wk-x"), 100, false);
     let r = tracker.observe(accept("bd-1"), 100, false);
     assert!(
         !matches!(r, Some(PatternObservation::Recovered)),
@@ -230,7 +230,7 @@ fn recovered_resets_no_progress_streak() {
     // window=4 and starting history [100,100,100,100], the second
     // recovery observation pushes distinct to 3 and max_rec to 2,
     // clearing both clauses.
-    tracker.observe(override_ready("wk-z"), 200, false);
+    tracker.observe(retry("wk-z"), 200, false);
     let r = tracker.observe(accept("bd-2"), 300, false);
     match r {
         Some(PatternObservation::Recovered) => {}
@@ -502,7 +502,7 @@ fn link4_stale_mutating_fingerprint_idle_done_no_actionable_never_trips() {
     // `any()` gate counted the stale fingerprint for the entire window.
     let mut tracker = DirectorPatternTracker::new(PatternConfig::default());
     // Stale mutating fingerprint, then idle `done` at a static hash.
-    tracker.observe(override_ready("wk-a"), 1, false);
+    tracker.observe(retry("wk-a"), 1, false);
     let mut observations = Vec::new();
     for _ in 0..15 {
         observations.push(tracker.observe(done(), 100, false));
@@ -606,7 +606,7 @@ fn interleaved_mutating_noop_and_done_with_actionable_target_accumulates_streak(
     let mut tracker = DirectorPatternTracker::new(cfg);
     let mut observations = Vec::new();
     for i in 0..8 {
-        let action = if i % 2 == 0 { override_ready("wk-1") } else { done() };
+        let action = if i % 2 == 0 { retry("wk-1") } else { done() };
         observations.push(tracker.observe(action, 7, true));
     }
     // Every trip after warm-up must be a strict streak increase, never a
@@ -649,14 +649,14 @@ fn repeated_identical_mutating_action_same_action_path_unchanged() {
     // trips SameActionTripped exactly as before, with no actionable
     // state present.
     let mut tracker = DirectorPatternTracker::new(PatternConfig::default());
-    let r1 = tracker.observe(override_ready("wk-x"), 100, false);
-    let r2 = tracker.observe(override_ready("wk-x"), 100, false);
-    let r3 = tracker.observe(override_ready("wk-x"), 100, false);
+    let r1 = tracker.observe(retry("wk-x"), 100, false);
+    let r2 = tracker.observe(retry("wk-x"), 100, false);
+    let r3 = tracker.observe(retry("wk-x"), 100, false);
     assert!(r1.is_none());
     assert!(r2.is_none());
     match r3 {
         Some(PatternObservation::SameActionTripped { kind, count }) => {
-            assert_eq!(kind, "override_work");
+            assert_eq!(kind, "retry_work");
             assert_eq!(count, 3);
         }
         other => panic!("expected SameActionTripped, got {other:?}"),

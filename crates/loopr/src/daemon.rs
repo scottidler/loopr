@@ -302,7 +302,7 @@ async fn drain_director_tasks<L: LlmClient + Send + Sync + 'static>(ctx: &Arc<Da
 
 /// Drain `ctx.work_spawner_tasks` with `WORK_SPAWNER_DRAIN_TIMEOUT_SECS`
 /// budget. Runs AFTER `drain_director_tasks` so a Director that
-/// dispatched a final action (`accept_bundle` / `override_work` /
+/// dispatched a final action (`accept_bundle` / `retry_work` /
 /// `assign_work`) has its spawner task land in this pool before the
 /// drain. Runs BEFORE `drain_integrator_tasks` so an
 /// `accept_bundle` that spawns an Integrator can enqueue it before

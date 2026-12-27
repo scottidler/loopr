@@ -1006,7 +1006,7 @@ async fn director_status_plan_with_live_snapshot_returns_fields() {
         no_progress_streak: 3,
         same_action_streak: 2,
         iteration: 14,
-        last_action_kind: Some("override_work".to_string()),
+        last_action_kind: Some("retry_work".to_string()),
         last_action_target_id: Some("wk-xyz".to_string()),
         last_action_ts: Some(1_700_000_000_000),
         unread_note_count: 2,
@@ -1029,7 +1029,7 @@ async fn director_status_plan_with_live_snapshot_returns_fields() {
     assert_eq!(wire.no_progress_streak, 3);
     assert_eq!(wire.same_action_streak, 2);
     assert_eq!(wire.iteration, 14);
-    assert_eq!(wire.last_action_kind.as_deref(), Some("override_work"));
+    assert_eq!(wire.last_action_kind.as_deref(), Some("retry_work"));
     assert_eq!(wire.last_action_target_id.as_deref(), Some("wk-xyz"));
     assert_eq!(wire.last_action_ts, Some(1_700_000_000_000));
     assert_eq!(wire.unread_note_count, 2);

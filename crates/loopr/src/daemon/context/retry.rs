@@ -3,18 +3,20 @@
 //! attempt number. The feedback is chosen on its own: what became of the newest
 //! Bundle, then why a later attempt ended without one.
 
+use std::sync::Arc;
+
 use agents::{THE_STORE, list_paths};
 use context::{PriorWork, PriorWorkSource, PriorWorkState};
 use domain::{
-    Bundle, BundleId, BundleStatus, CheckRun, FailureCause, FailureReason, Review, Role, TargetKind, UnfinishedAttempt,
-    UnfinishedChanges, Verdict, Work,
+    Bundle, BundleId, BundleStatus, CheckRun, FailureCause, FailureReason, Guidance, Review, Role, TargetKind,
+    UnfinishedAttempt, UnfinishedChanges, Verdict, Work, WorkId, WorkStatus,
 };
 use llm::LlmClient;
 use store::{BundleUpdateSink, StoreError};
 use tracing::{debug, info, instrument, warn};
 use worktree::{CarryOutcome, Worktree, WorktreeError, attempt_number, newest_bundle};
 
-use super::{DaemonContext, Failure};
+use super::{DaemonContext, Failure, TransitionError, retry_and_persist_work};
 
 mod unfinished;
 pub(super) use unfinished::unfinished_attempt;
@@ -29,10 +31,12 @@ const INTEGRATION_REASON_BYTES: usize = 2000;
 const NEVER_JUDGED: &str = "This work was never judged: the reviewer reached no verdict on it. \
      Nothing is known to be wrong with it, and nothing is confirmed either.";
 
+const DISCARDED: &str = "The Director ordered a clean start since then, so this attempt starts without them.";
+
 const UNDONE: &str = "That attempt put everything back to the base, so this attempt starts clean.";
 
 /// What the earlier attempts mean for the next one.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RetryPlan {
     /// Whose changes `carry` is about.
     source: PriorWorkSource,
@@ -40,7 +44,7 @@ pub(super) struct RetryPlan {
     carry: CarryPlan,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum CarryPlan {
     Carry {
         base: String,
@@ -54,11 +58,31 @@ enum CarryPlan {
 }
 
 /// Decide the retry. `judged` is what the newest Bundle alone would mean, with
-/// the number of its attempt. `None` when no earlier attempt left anything.
-fn plan_retry(judged: Option<(Option<u32>, RetryPlan)>, unfinished: Option<&UnfinishedAttempt>) -> Option<RetryPlan> {
+/// the number of its attempt. No code of an attempt up to `carry_after` is
+/// carried. `None` when no earlier attempt left anything.
+fn plan_retry(
+    judged: Option<(Option<u32>, RetryPlan)>,
+    unfinished: Option<&UnfinishedAttempt>,
+    carry_after: u32,
+) -> Option<RetryPlan> {
+    let (made_by, mut plan) = newest_changes(judged, unfinished)?;
+    let discarded = carry_after > 0 && made_by.is_none_or(|attempt| attempt <= carry_after);
+    if discarded && matches!(plan.carry, CarryPlan::Carry { .. }) {
+        plan.carry = CarryPlan::StartClean { reason: DISCARDED };
+    }
+    Some(plan)
+}
+
+/// The plan of the newest changes, with the number of the attempt that made them.
+/// That is not always the last one, which can have ended without a change.
+fn newest_changes(
+    judged: Option<(Option<u32>, RetryPlan)>,
+    unfinished: Option<&UnfinishedAttempt>,
+) -> Option<(Option<u32>, RetryPlan)> {
     let Some(unfinished) = unfinished else {
-        return judged.map(|(_, plan)| plan);
+        return judged;
     };
+    let changed_by = unfinished.changes.as_ref().and_then(|c| attempt_number(&c.branch_name));
     let Some((bundle_attempt, mut plan)) = judged else {
         let (source, carry) = match &unfinished.changes {
             Some(changes) => plan_of_changes(unfinished, changes),
@@ -67,22 +91,25 @@ fn plan_retry(judged: Option<(Option<u32>, RetryPlan)>, unfinished: Option<&Unfi
                 CarryPlan::Nothing,
             ),
         };
-        return Some(RetryPlan {
+        let plan = RetryPlan {
             source,
             feedback: Some(unfinished.reason.clone()),
             carry,
-        });
+        };
+        return Some((changed_by, plan));
     };
+    let mut made_by = bundle_attempt;
     if let Some(changes) = &unfinished.changes
-        && attempt_number(&changes.branch_name) > bundle_attempt
+        && changed_by > bundle_attempt
     {
+        made_by = changed_by;
         (plan.source, plan.carry) = plan_of_changes(unfinished, changes);
     }
     if attempt_number(&unfinished.branch_name) > bundle_attempt {
         let feedback = plan.feedback.into_iter().chain([unfinished.reason.clone()]);
         plan.feedback = Some(feedback.collect::<Vec<_>>().join("\n\n"));
     }
-    Some(plan)
+    Some((made_by, plan))
 }
 
 fn plan_of_changes(unfinished: &UnfinishedAttempt, changes: &UnfinishedChanges) -> (PriorWorkSource, CarryPlan) {
@@ -227,6 +254,40 @@ fn prior_work_state(result: Result<CarryOutcome, WorktreeError>) -> Result<Prior
 }
 
 impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
+    /// Carry out a retry that the Director has ordered. `attempt` is the one that
+    /// it saw fail: when the Work is not blocked on it any more, the order is about
+    /// a state that is gone.
+    #[instrument(name = "daemon.order_retry", level = "debug", skip_all, fields(work_id = %work_id, attempt))]
+    pub(super) async fn order_retry(self: &Arc<Self>, work_id: &WorkId, attempt: u32, guidance: Guidance) {
+        let mut work = match self.store.works().get(work_id).await {
+            Ok(work) => work,
+            Err(e) => {
+                warn!(error = %e, "a retry was ordered for a Work that cannot be read");
+                return;
+            }
+        };
+        if work.status != WorkStatus::Blocked || work.attempt_count != attempt {
+            warn!(status = %work.status, attempt_count = work.attempt_count, "retry refused: the Work has moved on");
+            return;
+        }
+        info!(start = ?guidance.start, guidance = %guidance.text, "the Director orders the next attempt");
+        match retry_and_persist_work(&*self.summary_fanout, &mut work, guidance, &self.snapshot).await {
+            Ok(()) => {}
+            Err(e @ TransitionError::Stale { .. }) => {
+                debug!(error = %e, "another writer moved the Work; no attempt started");
+                return;
+            }
+            Err(e) => {
+                warn!(error = %e, "the retry could not be saved; no attempt started");
+                return;
+            }
+        }
+        // Else the next start of the daemon starts it.
+        if !self.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
+            self.spawn_implementer_registered(work).await;
+        }
+    }
+
     /// The plan for the next attempt of `work`, or `None` when no attempt of it
     /// has ended yet. `Err` is the reason the Work must go `Blocked`: when the
     /// Bundles cannot be read, a retry would pass for a first attempt and lose
@@ -246,7 +307,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             Some(bundle) => Some((attempt_number(&bundle.branch_name), self.judge(&bundle).await)),
             None => None,
         };
-        let plan = plan_retry(judged, work.unfinished_attempt.as_ref());
+        let plan = plan_retry(judged, work.unfinished_attempt.as_ref(), work.carry_after);
         if let Some(plan) = &plan {
             info!(source = ?plan.source, carry = ?plan.carry, "retry: planned");
         }

@@ -12,7 +12,7 @@
 //!
 //! The Director is wrapped in `FailureDirectorAwareLlm`, which inspects
 //! its state-summary prompt and emits `accept_bundle` for a Reviewed
-//! Bundle or `override_work {Ready}` for a Blocked Work — the recovery
+//! Bundle or `retry_work` for a Blocked Work — the recovery
 //! action the daemon needs to re-drive a rejected Work. Implementer /
 //! Reviewer calls (model = None) forward to the inner `ScriptedLlm`.
 
@@ -686,7 +686,7 @@ async fn create_plan<L: LlmClient + Send + Sync + 'static>(
 
 /// Wraps a `ScriptedLlm` so Director calls (model =
 /// `Some("claude-opus-4-7")`) emit a recovery-aware action: `accept_bundle`
-/// for a Reviewed Bundle, else `override_work {Ready}` for a Blocked Work,
+/// for a Reviewed Bundle, else `retry_work` for a Blocked Work,
 /// else `done`. Implementer / Reviewer / decomposer calls forward to the
 /// inner stub (which applies prompt-content keying then model-FIFO).
 #[derive(Clone)]
@@ -747,9 +747,7 @@ impl LlmClient for FailureDirectorAwareLlm {
             let body = if let Some(bid) = extract_id_on_status_line(&user_text, "Reviewed", "bd-") {
                 format!(r#"[{{"action":"accept_bundle","bundle_id":"{bid}"}}]"#)
             } else if let Some(wid) = extract_id_on_status_line(&user_text, "Blocked", "wk-") {
-                format!(
-                    r#"[{{"action":"override_work","work_id":"{wid}","target_status":"Ready","reason":"retry after rejection"}}]"#
-                )
+                serde_json::json!([common::retry_order(&user_text, &wid)]).to_string()
             } else {
                 r#"[{"action":"done","summary":"nothing actionable"}]"#.to_string()
             };

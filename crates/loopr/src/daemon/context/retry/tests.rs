@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 
-use domain::{Plan, ReviewIssue, Severity, WorkId, WorkStatus};
+use domain::{Plan, RetryStart, ReviewIssue, Severity, WorkId, WorkStatus};
 
 use super::*;
 use crate::daemon::context::tests::shutdown::ctx_for_test;
@@ -72,6 +72,13 @@ fn carries(plan: &RetryPlan) -> bool {
             base: BASE.to_string(),
             head: HEAD.to_string(),
         }
+}
+
+fn reason_of(plan: &RetryPlan) -> &'static str {
+    match plan.carry {
+        CarryPlan::StartClean { reason } => reason,
+        _ => panic!("{plan:?}"),
+    }
 }
 
 #[test]
@@ -242,7 +249,7 @@ fn unfinished_attempt_and_bundle_are_compared_by_attempt_number() {
         (unfinished(10, Some((10, None))), &last(10), &undone, true),
     ];
     for (record, source, carry, told) in cases {
-        let plan = plan_retry(Some((Some(9), of_bundle())), Some(&record)).unwrap();
+        let plan = plan_retry(Some((Some(9), of_bundle())), Some(&record), 0).unwrap();
         assert_eq!((&plan.source, &plan.carry), (source, carry), "{record:?}");
         let feedback = plan.feedback.unwrap();
         assert!(feedback.contains("nearly right"), "{feedback}");
@@ -253,19 +260,140 @@ fn unfinished_attempt_and_bundle_are_compared_by_attempt_number() {
         );
     }
 
-    let plan = plan_retry(Some((Some(9), of_bundle())), None).unwrap();
+    let plan = plan_retry(Some((Some(9), of_bundle())), None, 0).unwrap();
     assert_eq!(plan, of_bundle());
+}
+
+/// The number that counts is the one of the attempt that made the changes. The
+/// last attempt can be a later one that made none.
+#[test]
+fn a_clean_start_discards_the_changes_up_to_its_attempt() {
+    let mut b = bundle(BundleStatus::Rejected);
+    b.branch_name = "loopr/wk-wk-abcde-2".to_string();
+    let of_bundle = || {
+        Some((
+            Some(2),
+            plan_from_bundle(&b, Some(&[review(&b, 1, change_requested())]), &[]),
+        ))
+    };
+    let head = Some(HEAD);
+    let cases = [
+        (of_bundle(), None, 1, true),
+        (of_bundle(), None, 2, false),
+        (of_bundle(), Some(unfinished(5, None)), 3, false),
+        (of_bundle(), Some(unfinished(5, Some((4, head)))), 3, true),
+        (of_bundle(), Some(unfinished(5, Some((4, head)))), 4, false),
+        (None, Some(unfinished(5, Some((4, head)))), 4, false),
+        (None, Some(unfinished(5, Some((4, head)))), 3, true),
+        (None, Some(unfinished(5, Some((4, head)))), 0, true),
+    ];
+    for (judged, record, carry_after, kept) in cases {
+        let as_told = plan_retry(judged.clone(), record.as_ref(), 0).unwrap();
+        let plan = plan_retry(judged, record.as_ref(), carry_after).unwrap();
+        assert_eq!(carries(&plan), kept, "{carry_after}: {plan:?}");
+        assert_eq!((plan.source, plan.feedback), (as_told.source, as_told.feedback));
+        if !kept {
+            assert_eq!(plan.carry, CarryPlan::StartClean { reason: DISCARDED });
+        }
+    }
+}
+
+/// `continue` does not lift it, and `clean` does not hide the reason.
+#[test]
+fn a_forced_clean_start_keeps_its_reason() {
+    let b = bundle(BundleStatus::Rejected);
+    let reject = Verdict::Reject {
+        reason: "wrong approach".to_string(),
+    };
+    for carry_after in [0, 1] {
+        let judged = plan_from_bundle(&b, Some(&[review(&b, 1, reject.clone())]), &[]);
+        let forced = reason_of(&judged);
+        let plan = plan_retry(Some((Some(1), judged)), None, carry_after).unwrap();
+        assert!(!carries(&plan));
+        assert_eq!(reason_of(&plan), forced);
+    }
+}
+
+fn blocked(attempt_count: u32) -> Work {
+    let mut work = Work::new(Plan::new("p".to_string()).id, "w".to_string());
+    (work.status, work.attempt_count) = (WorkStatus::Blocked, attempt_count);
+    work
+}
+
+fn guidance(start: RetryStart, text: &str) -> Guidance {
+    Guidance {
+        start,
+        text: text.to_string(),
+    }
+}
+
+/// The target is no git repo, so a started attempt ends `Blocked` again.
+#[tokio::test]
+async fn an_order_for_an_attempt_that_is_over_is_refused() {
+    let td = TempDir::new().unwrap();
+    let ctx = ctx_for_test(td.path().to_path_buf()).await;
+    let work = blocked(2);
+    ctx.store.works().create(work.clone()).await.unwrap();
+    for stale in [1, 3] {
+        ctx.order_retry(&work.id, stale, guidance(RetryStart::Clean, "x")).await;
+        let after = ctx.store.works().get(&work.id).await.unwrap();
+        assert_eq!((after.status, after.attempt_count), (WorkStatus::Blocked, 2));
+        assert_eq!((after.guidance, after.carry_after), (None, 0));
+    }
+    ctx.order_retry(&work.id, 2, guidance(RetryStart::Clean, "x")).await;
+    let after = ctx.store.works().get(&work.id).await.unwrap();
+    assert_eq!((after.attempt_count, after.carry_after), (3, 2));
+}
+
+#[tokio::test]
+async fn an_order_replaces_the_guidance_and_only_an_own_retry_clears_it() {
+    let td = TempDir::new().unwrap();
+    let ctx = ctx_for_test(td.path().to_path_buf()).await;
+    let (sink, snapshot) = (&*ctx.summary_fanout, &ctx.snapshot);
+    let mut work = blocked(1);
+    ctx.store.works().create(work.clone()).await.unwrap();
+
+    let long = format!(" {}\n", "é".repeat(1500));
+    let order = guidance(RetryStart::Continue, &long);
+    retry_and_persist_work(sink, &mut work, order, snapshot).await.unwrap();
+    let saved = ctx.store.works().get(&work.id).await.unwrap();
+    assert_eq!((saved.status, saved.attempt_count), (WorkStatus::Ready, 2));
+    let told = saved.guidance.clone().unwrap();
+    assert!(told.text.len() <= 2000 && told.text.starts_with('é'), "{}", told.text);
+    assert!(
+        told.text.ends_with("[cut: the whole guidance has 3000 bytes]"),
+        "{}",
+        told.text
+    );
+
+    // A restart repeats the attempt, and what was said for it still holds.
+    let to = async |work: &mut Work, status, role| {
+        let moved = crate::daemon::context::transition_and_persist_work(sink, work, status, role, true, snapshot);
+        moved.await.unwrap();
+    };
+    to(&mut work, WorkStatus::InProgress, Role::Reactor).await;
+    to(&mut work, WorkStatus::Ready, Role::Reactor).await;
+    assert_eq!(work.guidance, Some(told));
+
+    let stopped = Failure::new(FailureCause::OperatorAbort, "stop");
+    let block = crate::daemon::context::block_and_persist_work;
+    block(sink, &mut work, &stopped, None, Role::Reactor, snapshot)
+        .await
+        .unwrap();
+    to(&mut work, WorkStatus::Ready, Role::Director).await;
+    let saved = ctx.store.works().get(&work.id).await.unwrap();
+    assert_eq!((saved.guidance, saved.attempt_count), (None, 4));
 }
 
 #[test]
 fn unfinished_attempt_without_a_bundle_gets_a_plan_of_its_own() {
-    let plan = plan_retry(None, Some(&unfinished(1, None))).unwrap();
+    let plan = plan_retry(None, Some(&unfinished(1, None)), 0).unwrap();
     assert_eq!(plan.feedback.as_deref(), Some("attempt 1 ended"));
     assert_eq!(plan.carry, CarryPlan::Nothing);
-    let plan = plan_retry(None, Some(&unfinished(2, Some((1, Some(HEAD)))))).unwrap();
+    let plan = plan_retry(None, Some(&unfinished(2, Some((1, Some(HEAD))))), 0).unwrap();
     assert_eq!(plan.feedback.as_deref(), Some("attempt 2 ended"));
     assert!(carries(&plan));
-    assert_eq!(plan_retry(None, None), None);
+    assert_eq!(plan_retry(None, None, 5), None);
 }
 
 #[test]

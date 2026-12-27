@@ -60,7 +60,7 @@ The daemon drains its task pools in reverse-spawn-chain order at the end of `run
 implementer -> reviewer -> director -> work_spawner -> integrator
 ```
 
-The fourth pool (`work_spawner_tasks`) holds Director-issued `accept_bundle` / `override_work` / `assign_work` tasks; it lands between `director_tasks` (its upstream) and `integrator_tasks` (its downstream, which `accept_bundle` spawns into). Reverse-toposort drain guarantees no pool can receive a new spawn after its drain returns. The defensive `shutting_down` check at every spawned task body's entry stays as belt-and-suspenders.
+The fourth pool (`work_spawner_tasks`) holds Director-issued `accept_bundle` / `retry_work` / `assign_work` tasks and the orders of its sweep; it lands between `director_tasks` (its upstream) and `integrator_tasks` (its downstream, which `accept_bundle` spawns into). Reverse-toposort drain guarantees no pool can receive a new spawn after its drain returns. The defensive `shutting_down` check at every spawned task body's entry stays as belt-and-suspenders.
 
 Design doc: [`docs/design/2026-05-09-director-phase-1-followups.md`](../../docs/design/2026-05-09-director-phase-1-followups.md). Drain helpers live in `crates/loopr/src/daemon.rs`; the inline rationale comment at the call site is the canonical short version, and the design doc's "Drain Ordering Rationale" section is the long version.
 
@@ -69,7 +69,7 @@ Design doc: [`docs/design/2026-05-09-director-phase-1-followups.md`](../../docs/
 Three layers gate `Work.attempt_count` so a Plan's retry budget can't loop indefinitely:
 
 1. **Layer 1 — increment.** `transition_and_persist_work` (`crates/loopr/src/daemon/context/transition.rs`) bumps `Work.attempt_count` by 1 on any successful transition into `WorkStatus::Ready`, before the persist write. 1-based: a Work that has run once has `attempt_count == 1`. Fires for both initial `Pending -> Ready` dispatch and Director-issued `Blocked -> Ready` retries.
-2. **Layer 2 — Director-layer soft cap.** `run_director_inner`'s `OverrideWork { target_status: "Ready" }` arm checks `work.attempt_count >= deps.config.max_work_attempts` (default 3, operator-tunable via `agents.director.max-work-attempts`). On exhaustion, the Director transitions the Plan to `PlanStatus::Stalled` and returns `DirectorError::NeedHelp` without dispatching the override. Persist precedes NeedHelp so a daemon restart's `resume_active_plans` skips the Stalled Plan and the cold-boot loop closes.
+2. **Layer 2 — Director-layer soft cap.** The `RetryWork` arm of `DirectorSession::iterate` checks `work.attempt_count >= deps.config.max_work_attempts` (default 3, operator-tunable via `agents.director.max-work-attempts`). On exhaustion, the Director transitions the Plan to `PlanStatus::Stalled` and returns `DirectorError::NeedHelp` without dispatching the retry. Persist precedes NeedHelp so a daemon restart's `resume_active_plans` skips the Stalled Plan and the cold-boot loop closes.
 3. **Layer 3 — spawner-layer hard cap.** `MAX_WORK_ATTEMPTS_HARD_CAP = 100` in `transition_and_persist_work` refuses the persist when `attempt_count >= HARD_CAP`. Defense-in-depth backstop behind Layer 2's soft cap; should never fire in well-behaved deployments.
 
 Operator-recovery path: a `Stalled` Plan transitions back to `Active` via the Director-role override (`Stalled => Active`). The CLI verb is the existing `loopr plan override <plan-id> --to active` (no new verb).
@@ -119,6 +119,13 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - **Orders of the operator.** `work override` and `plan override` read with `get_settled`, and are decided again when loopr wrote the record in between. A read from SQLite can be behind the JSONL file, because taskstore writes the file first.
 - **A new Plan** keeps its branch and its base commit (`transport/handler.rs:save_new_plan`). When its random id is taken, by a branch or by a Plan, it gets another one. Only a branch that this request made is deleted again. `plan create` refuses a target that has a `loopr/plan-*` branch checked out, which is where the integrator leaves it.
 
+## A retry that the Director orders
+
+- `DaemonSpawner::retry_work` runs `daemon/context/retry.rs:order_retry`. It refuses the order when the Work is not `Blocked` on the attempt that the order names.
+- `transition.rs:retry_and_persist_work` writes the guidance, `carry_after` and `Blocked -> Ready` at once. So an attempt that waits for a restart or for the revival of its Plan still has its guidance.
+- Every other `Blocked -> Ready` goes through `transition_and_persist_work` and clears the guidance: `loopr work override` is one. An attempt that a restart cut short goes from `InProgress` to `Ready` and keeps it.
+- `clean` sets `carry_after` to the number of the attempt that failed. Nothing ever lowers it.
+
 ## What a retry starts from
 
 `daemon/context/retry.rs`. The changes come from the Work's newest Bundle or from `Work.unfinished_attempt.changes`, whichever has the higher attempt number in its own `branch_name`:
@@ -128,6 +135,8 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 | the Bundle, with or without a commit | the table of the newest Bundle below |
 | `changes` with a `head_commit` | yes |
 | `changes` without a `head_commit` | no: that attempt put everything back to the base, and the prompt says so |
+
+Whatever the tables say, no code of an attempt up to `Work.carry_after` is carried (`plan_retry`). The number compared is the one of the branch that holds the changes, because an attempt that made none, or lost its edits, leaves the older `changes` in place. The feedback stays in both cases.
 
 The number of `unfinished_attempt.branch_name` never decides the carry. It only says whether the reason of the last attempt without a Bundle is newer than the Bundle. If so, it follows the Bundle's feedback in the prompt. A Work without a Bundle gets that reason alone, also when there are no changes.
 
@@ -152,7 +161,7 @@ The newest Bundle (highest attempt number in `branch_name`):
 
 ## What follows a Work reaching `Done`
 
-`daemon/context/completion.rs:finish_done_work` reaps the worktree, starts the dependents and completes the Plan. The integrator, the Director's `override_work` and the operator's `work.override` can all write `Integrated -> Done`. The one whose write persists must call it; a writer that gets `Stale` must not.
+`daemon/context/completion.rs:finish_done_work` reaps the worktree, starts the dependents and completes the Plan. The integrator, the Director's sweep (`override_work`) and the operator's `work.override` can all write `Integrated -> Done`. The one whose write persists must call it; a writer that gets `Stale` must not.
 
 ## What a person sees of a review
 

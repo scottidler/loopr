@@ -5684,3 +5684,294 @@ By the orchestrator, with these reasons:
   }
 ]
 ```
+
+## Phase 11: Direct the next attempt
+### Design decisions
+- `retry_work` is checked in two places. `agents/src/director.rs` skips it when the Work is not Blocked on the attempt that the order names, before the retry budget is looked at, so that an old order cannot stall a Plan. `loopr/src/daemon/context/retry.rs:order_retry` checks the same again before the write, and the write names the version of the Work.
+- `transition.rs:retry_and_persist_work` writes the guidance, `carry_after` and `Blocked -> Ready` at once. Every other `Blocked -> Ready` goes through `transition_and_persist_work`, which clears the guidance, `loopr work override` included. An attempt that a restart cut short goes from `InProgress` to `Ready` and is repeated with its guidance, because nobody gave a new order.
+- `plan_retry` compares `carry_after` with the attempt that made the changes (`newest_changes`), and only turns a carry into a clean start. A clean start that is forced already keeps its own reason, and the feedback stays the same.
+- The Director's order is saved also when its guidance is empty, because `start` says something too. The next Implementer then gets no section, and the Director reads "Your order for it (start: clean) had no guidance".
+- The Implementer's prompt reads `Work.guidance` itself, so `StateSummary` needs no new field. The text is indented by the same function that indents the Director's section (`context/src/lib.rs:indented`).
+- Every order refuses unknown fields, not only `retry_work`.
+### Deviations
+- The parser goes further than "when the whole reply was a list with a wrong field". A list of objects that cannot be read is an error wherever it stands, also behind one that can. The success criterion asks for that ("also when its text contains `[]` or another list"), and an order would get lost without a word otherwise. An empty list next to a text no longer counts as an answer.
+- Words of the measured orders that differ, for operator step 4:
+  - The example has `"attempt":1`. "Use this and not `override_work` for" is "Use this for". Both are the changes that the plan names.
+  - The section on `override_work` is gone. Its paragraph "Retry budget" is unchanged and stands in the section on `retry_work`, before "Stop early".
+  - `assign_work`: "issue an `override_work` first to drive them to Ready" is "issue a `retry_work` first to drive a Blocked one to Ready". `retry_work` does nothing for a Pending Work.
+  - The composition with `assign_work` has `{"action":"retry_work",...}` without `target_status`. "in a way no `override_work` can fix", "Retry Blocked Works with `override_work`" and "Prefer `done` over `override_work`" name `retry_work`. In `state.pmt` the line on the retry budget does too, and "over `override_work` retries" is "over `retry_work`".
+  - The constraint "Use canonical PascalCase status strings" is gone. No order has a status any more, and the sentence "will fail to parse" would be wrong.
+  - The rule "Offer no fallback that meets less than a criterion says" is in: it is the one that the second and third round measured.
+### Tradeoffs
+- A guidance over 2,000 bytes is cut, and the cut says so, vs. asking the Director again: the longest of the 126 measured ones has 1,821 characters, and an order must not get lost over its length.
+- `WorkSpawner::override_work` keeps its free target status vs. a method for `Integrated -> Done` alone: the plan keeps the internal step, and the tests of the daemon use it to move a Work.
+- `a_dependency_that_gave_up_adds_no_entry` and the harness of `unfinished_attempt.rs` still start attempts with `override_work`, which is now the way of an own retry.
+### Open questions
+- None.
+### For later phases
+- Phase 12: the refusal of a retry belongs next to the budget check in the `RetryWork` arm of `director.rs`. The order for a Work without an attempt (`dependency-gave-up`) is legal today, with `attempt` 0.
+- Phase 13: `open_attempt` is a new variant of `DirectorAction`. `kind`, `action_target_id` and `fingerprint_for_action` do not compile without it. "You have exactly five actions" in `orders.pmt` becomes six, and the measured text of the action is in `ask3.py`. `context/src/director/tests.rs:the_order_of_a_retry_has_the_measured_text` pins the rest.
+- Phase 14: `summary.md` shows neither the guidance nor the attempts yet.
+- Phase 15: `retry_order` in `loopr/tests/common/mod.rs` makes the order for the Work that a state shows.
+- Two breaks of the block of Phase 10 name lines that this phase moved: the indentation is in `context/src/lib.rs` now. That block stays as it was written, for its own commit.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "an empty list counts as a list of orders",
+    "file": "crates/agents/src/parse.rs",
+    "old": "|| !input[start + 1..].trim_start().starts_with('{')",
+    "new": "",
+    "run": "cargo test -p agents --lib parse::tests",
+    "tests": [
+      "object_arrays_are_found_after_other_brackets"
+    ]
+  },
+  {
+    "break": "a list inside another is found on its own",
+    "file": "crates/agents/src/parse.rs",
+    "old": "from = start + block.len();",
+    "new": "from = start + 1;",
+    "run": "cargo test -p agents --lib parse::tests",
+    "tests": [
+      "an_array_inside_another_is_not_found_on_its_own"
+    ]
+  },
+  {
+    "break": "a list that cannot be read is passed over",
+    "file": "crates/agents/src/director/action.rs",
+    "old": "object_arrays(stripped).into_iter().map(read_list);",
+    "new": "stripped.match_indices('[').filter_map(|(at, _)| object_arrays(&stripped[at..]).into_iter().next()).map(read_list).filter(|l| l.is_ok());",
+    "run": "cargo test -p agents --lib director::tests::a_list",
+    "tests": [
+      "a_list_with_a_wrong_field_is_never_replaced_by_another",
+      "a_list_that_is_no_json_is_not_searched_for_another"
+    ]
+  },
+  {
+    "break": "a list that cannot be read is no order at all",
+    "file": "crates/agents/src/director/action.rs",
+    "old": "lists.next().ok_or(error)??",
+    "new": "lists.next().and_then(Result::ok).unwrap_or_default()",
+    "run": "cargo test -p agents --lib director::tests::a_misspelled",
+    "tests": [
+      "a_misspelled_field_is_asked_for_again"
+    ]
+  },
+  {
+    "break": "unknown fields are ignored",
+    "file": "crates/agents/src/director/action.rs",
+    "old": ", deny_unknown_fields",
+    "new": "",
+    "run": "cargo test -p agents --lib director::tests::a_missing",
+    "tests": [
+      "a_missing_field_and_an_old_order_are_errors"
+    ]
+  },
+  {
+    "break": "the field `start` has another name",
+    "file": "crates/agents/src/director/action.rs",
+    "old": "        start: RetryStart,\n        /// For",
+    "new": "        #[serde(rename = \"begin\")]\n        start: RetryStart,\n        /// For",
+    "run": "cargo test -p agents --lib director::tests::parse_retry",
+    "tests": [
+      "parse_retry_work"
+    ]
+  },
+  {
+    "break": "the attempt that the Director has seen does not count",
+    "file": "crates/agents/src/director.rs",
+    "old": "|| work.attempt_count != *attempt {",
+    "new": "{",
+    "run": "cargo test -p agents --lib director::tests::a_retry_of",
+    "tests": [
+      "a_retry_of_an_attempt_that_is_over_is_not_carried_out"
+    ]
+  },
+  {
+    "break": "a retry is not passed on",
+    "file": "crates/agents/src/director.rs",
+    "old": "deps.spawner.retry_work(wid, *attempt, guidance);",
+    "new": "let _ = guidance;",
+    "run": "cargo test -p agents --lib director::tests::retry_",
+    "tests": [
+      "retry_below_cap_dispatches_through_spawner",
+      "retry_with_high_cap_below_attempt_dispatches"
+    ]
+  },
+  {
+    "break": "the retry budget is not checked",
+    "file": "crates/agents/src/director.rs",
+    "old": "if work.attempt_count >= deps.config.max_work_attempts {",
+    "new": "if work.attempt_count >= deps.config.max_work_attempts + 9 {",
+    "run": "cargo test -p agents --lib director::tests::retry_",
+    "tests": [
+      "retry_at_cap_stalls_plan_and_returns_need_help",
+      "retry_with_zero_cap_trips_on_first_attempt"
+    ]
+  },
+  {
+    "break": "a repeated retry is no repeated action",
+    "file": "crates/agents/src/director/pattern.rs",
+    "old": "\"retry_work\" | ",
+    "new": "",
+    "run": "cargo test -p agents --lib director::tests::run_director_repeated",
+    "tests": [
+      "run_director_repeated_retry_promotes_mode_to_conservative"
+    ]
+  },
+  {
+    "break": "the orders allow a fallback",
+    "file": "crates/context/prompts/agents/director/orders.pmt",
+    "old": "- Offer no fallback",
+    "new": "- Offer a fallback",
+    "run": "cargo test -p context --lib director::tests",
+    "tests": [
+      "the_order_of_a_retry_has_the_measured_text"
+    ]
+  },
+  {
+    "break": "an order without guidance is shown as an empty one",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "\"\" => write!",
+    "new": "\"-\" => write!",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "an_order_without_guidance_is_named_as_such"
+    ]
+  },
+  {
+    "break": "the guidance is not indented",
+    "file": "crates/context/src/implementer.rs",
+    "old": "crate::indented(&guidance.text)",
+    "new": "guidance.text.clone()",
+    "run": "cargo test -p context --lib implementer::tests",
+    "tests": [
+      "user_message_has_the_guidance_indented_between_the_task_and_the_failure"
+    ]
+  },
+  {
+    "break": "an empty guidance gets a section",
+    "file": "crates/context/src/implementer.rs",
+    "old": ".filter(|guidance| !guidance.text.is_empty())",
+    "new": "",
+    "run": "cargo test -p context --lib implementer::tests",
+    "tests": [
+      "user_message_without_guidance_has_no_such_section"
+    ]
+  },
+  {
+    "break": "the guidance ranks above the Brief",
+    "file": "crates/context/prompts/agents/implementer/rules.pmt",
+    "old": "the rest of the Brief; the guidance;",
+    "new": "the guidance; the rest of the Brief;",
+    "run": "cargo test -p context --lib implementer::tests",
+    "tests": [
+      "system_prompt_ranks_the_guidance_below_the_task_and_above_the_failures"
+    ]
+  },
+  {
+    "break": "discarded code is carried",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "attempt <= carry_after",
+    "new": "attempt < carry_after",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "a_clean_start_discards_the_changes_up_to_its_attempt"
+    ]
+  },
+  {
+    "break": "a clean start hides the reject",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "if discarded && matches!(plan.carry, CarryPlan::Carry { .. })",
+    "new": "if discarded",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "a_forced_clean_start_keeps_its_reason"
+    ]
+  },
+  {
+    "break": "the daemon takes an order for an attempt that is over",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "|| work.attempt_count != attempt {",
+    "new": "{",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "an_order_for_an_attempt_that_is_over_is_refused"
+    ]
+  },
+  {
+    "break": "a retry without the Director keeps the guidance",
+    "file": "crates/loopr/src/daemon/context/transition.rs",
+    "old": "        if was_blocked {",
+    "new": "        if was_blocked && guidance.is_some() {",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "an_order_replaces_the_guidance_and_only_an_own_retry_clears_it"
+    ]
+  },
+  {
+    "break": "my own retry keeps the guidance",
+    "file": "crates/loopr/src/daemon/context/transition.rs",
+    "old": "        if was_blocked {",
+    "new": "        if was_blocked && guidance.is_some() {",
+    "run": "cargo test -p loopr --test directed_retry my_own_retry",
+    "tests": [
+      "my_own_retry_clears_the_guidance"
+    ]
+  },
+  {
+    "break": "the guidance is not saved",
+    "file": "crates/loopr/src/daemon/context/transition.rs",
+    "old": "            work.guidance = guidance;",
+    "new": "            work.guidance = guidance.filter(|_| false);",
+    "run": "cargo test -p loopr --test directed_retry the_guidance",
+    "tests": [
+      "the_guidance_reaches_the_next_implementer_and_no_reviewer",
+      "the_guidance_survives_a_restart_before_the_attempt_starts"
+    ]
+  },
+  {
+    "break": "the Reviewer is shown the guidance",
+    "file": "crates/context/src/implementer.rs",
+    "old": "let user_ctx = build_reviewer_user_ctx(bundle, work, diff, noop_files);",
+    "new": "let told = work.guidance.as_ref().map(|g| g.text.clone()).unwrap_or_default();\n        let shown = format!(\"{diff}{told}\");\n        let user_ctx = build_reviewer_user_ctx(bundle, work, &shown, noop_files);",
+    "run": "cargo test -p loopr --test directed_retry the_guidance_reaches",
+    "tests": [
+      "the_guidance_reaches_the_next_implementer_and_no_reviewer"
+    ]
+  },
+  {
+    "break": "the last attempt counts, and not the one that made the changes",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "return Some((changed_by, plan));",
+    "new": "return Some((attempt_number(&unfinished.branch_name), plan));",
+    "run": "cargo test -p loopr --test directed_retry discarded_code_stays_away_after_an",
+    "tests": [
+      "discarded_code_stays_away_after_an_attempt_without_an_edit",
+      "discarded_code_stays_away_after_an_attempt_with_lost_edits"
+    ]
+  },
+  {
+    "break": "my own retry brings the discarded code back",
+    "file": "crates/loopr/src/daemon/context/transition.rs",
+    "old": "            work.guidance = guidance;",
+    "new": "            work.carry_after = if guidance.is_some() { work.carry_after } else { 0 };\n            work.guidance = guidance;",
+    "run": "cargo test -p loopr --test directed_retry discarded_code_stays_away_after_my",
+    "tests": [
+      "discarded_code_stays_away_after_my_own_retry"
+    ]
+  },
+  {
+    "break": "a clean start discards what comes after it too",
+    "file": "crates/loopr/src/daemon/context/transition.rs",
+    "old": "work.carry_after = work.attempt_count;",
+    "new": "work.carry_after = work.attempt_count + 1;",
+    "run": "cargo test -p loopr --test directed_retry code_from_after",
+    "tests": [
+      "code_from_after_the_clean_start_is_carried"
+    ]
+  }
+]
+```

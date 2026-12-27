@@ -40,10 +40,11 @@ fn stalled() -> Plan {
 
 fn retry(work: &Work) -> String {
     json!([{
-        "action": "override_work",
+        "action": "retry_work",
         "work_id": work.id.to_string(),
-        "target_status": "Ready",
-        "reason": "retry",
+        "attempt": work.attempt_count,
+        "start": "continue",
+        "guidance": "",
     }])
     .to_string()
 }
@@ -89,7 +90,7 @@ async fn a_reply_to_a_plan_stalled_during_the_call_is_not_carried_out() {
     let outcome = session.run_once(&deps).await.expect("the pass ends");
 
     assert_eq!(outcome, DirectorIterOutcome::PlanInactive);
-    assert!(spawner.override_work_calls.lock().unwrap().is_empty());
+    assert!(spawner.retry_work_calls.lock().unwrap().is_empty());
     assert!(
         deps.store.notes.lock().unwrap()[0].is_unread(),
         "nobody acted on the note"

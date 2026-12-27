@@ -22,6 +22,11 @@ You may only create or modify these repo-relative paths. You may import or call 
 {{/each}}
 
 {{/if}}
+{{#if guidance}}
+## Guidance from the Director
+{{guidance}}
+
+{{/if}}
 {{#if rejected_bundle_reason}}
 ## Why The Last Attempt Did Not Pass
 {{rejected_bundle_reason}}

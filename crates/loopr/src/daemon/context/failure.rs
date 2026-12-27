@@ -7,8 +7,8 @@ use domain::{
 };
 use integrator::{VALIDATION_FAILED, how_it_ended};
 
-/// Bytes of `FailedAttempt.reason`.
-const REASON_BYTES: usize = 2000;
+/// Bytes of `FailedAttempt.reason` and of `Guidance.text`.
+const TEXT_BYTES: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
@@ -63,7 +63,7 @@ impl Failure {
                 .and_then(|b| b.implementer_run.clone())
                 .or_else(|| work.implementer_run.clone()),
             cause: self.cause.clone(),
-            reason: capped(&self.reason),
+            reason: capped(&self.reason, "reason"),
             changed_files: self.changed_files.clone().or_else(of_the_bundle).unwrap_or_default(),
             guidance: work.guidance.clone(),
         });
@@ -113,13 +113,13 @@ impl Failure {
     }
 }
 
-/// The start of `text`, with a word about the rest.
-fn capped(text: &str) -> String {
-    if text.len() <= REASON_BYTES {
+/// The start of `text`, with a word about the rest. `what` names the text there.
+pub(super) fn capped(text: &str, what: &str) -> String {
+    if text.len() <= TEXT_BYTES {
         return text.to_string();
     }
-    let note = format!("\n[cut: the whole reason has {} bytes]", text.len());
-    let mut end = REASON_BYTES - note.len();
+    let note = format!("\n[cut: the whole {what} has {} bytes]", text.len());
+    let mut end = TEXT_BYTES - note.len();
     while !text.is_char_boundary(end) {
         end -= 1;
     }

@@ -9,9 +9,8 @@ use std::fmt::Write;
 use domain::{ChangedFile, ChangedFiles, FailedAttempt, FailureCause, FileState, Work};
 
 use crate::cut::parts;
-use crate::one_line;
+use crate::{INDENT, indented, one_line};
 
-const INDENT: &str = "    ";
 const FILES_CAP: usize = 20;
 const NOT_RECORDED: &str = "not recorded";
 
@@ -140,11 +139,10 @@ fn ended(entry: &FailedAttempt, before: Option<&FailedAttempt>) -> String {
             domain::RetryStart::Continue => "continue",
             domain::RetryStart::Clean => "clean",
         };
-        let _ = write!(
-            out,
-            "\nYour guidance for it (start: {start}):\n{}",
-            indented(&guidance.text)
-        );
+        let _ = match guidance.text.as_str() {
+            "" => write!(out, "\nYour order for it (start: {start}) had no guidance."),
+            text => write!(out, "\nYour guidance for it (start: {start}):\n{}", indented(text)),
+        };
     }
     let _ = write!(out, "\n{}", how_it_ended(&entry.reason));
     out
@@ -200,15 +198,6 @@ fn changed_file(file: &ChangedFile) -> String {
         ", carried into it and not edited"
     });
     out
-}
-
-fn indented(text: &str) -> String {
-    let lines = text.trim_end().replace("\r\n", "\n");
-    let lines: Vec<String> = lines
-        .split(['\n', '\r'])
-        .map(|line| format!("{INDENT}{line}"))
-        .collect();
-    lines.join("\n")
 }
 
 #[cfg(test)]

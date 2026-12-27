@@ -1,26 +1,29 @@
 //! What the Director can order, and how its reply is read.
 
-use domain::WorkStatus;
+use domain::RetryStart;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 use super::{ActionFingerprint, DirectorError};
-use crate::parse::{
-    DropReport, Parsed, bracket_start_positions, count_later_arrays, extract_array_substring_from,
-    strip_markdown_fences,
-};
+use crate::parse::{DropReport, Parsed, object_arrays, strip_markdown_fences};
 
-/// LLM-emitted instruction. Serialized as `{"action": "<kind>", ...}`.
+/// LLM-emitted instruction. Serialized as `{"action": "<kind>", ...}`. A field
+/// that is missing or unknown is an error, so that no order loses its meaning
+/// without a word.
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(tag = "action", rename_all = "snake_case")]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DirectorAction {
     /// Accept a Reviewed Bundle; spawn Integrator.
     AcceptBundle { bundle_id: String },
-    /// FSM override on a Work. Primary Phase 1 recovery path.
-    OverrideWork {
+    /// The next attempt of a Blocked Work.
+    RetryWork {
         work_id: String,
-        target_status: String,
-        reason: String,
+        /// The attempt that the Director has seen fail. The order is refused when
+        /// the Work has moved on.
+        attempt: u32,
+        start: RetryStart,
+        /// For the next Implementer. Can be empty.
+        guidance: String,
     },
     /// Explicit Work assignment. Edge case only: the dep-gate reactive path
     /// (1.1) handles the common case. Director emits this when it observes
@@ -38,11 +41,11 @@ pub enum DirectorAction {
 }
 
 impl DirectorAction {
-    /// The wire tag, for naming dropped actions in logs.
-    fn kind(&self) -> &'static str {
+    /// The wire tag. `loopr director status` and the logs name an action by it.
+    pub(super) fn kind(&self) -> &'static str {
         match self {
             DirectorAction::AcceptBundle { .. } => "accept_bundle",
-            DirectorAction::OverrideWork { .. } => "override_work",
+            DirectorAction::RetryWork { .. } => "retry_work",
             DirectorAction::AssignWork { .. } => "assign_work",
             DirectorAction::Done { .. } => "done",
             DirectorAction::NeedHelp { .. } => "need_help",
@@ -50,88 +53,43 @@ impl DirectorAction {
     }
 }
 
-/// Parse the LLM response into its first array of `DirectorAction`.
+/// Read the orders of a reply: a list, one order without its list, or a list with
+/// prose or a markdown fence around it. The first list counts, and later ones are
+/// counted and not returned.
 ///
-/// Uses the helpers of `crate::parse`: strip markdown
-/// code fences, try direct deserialization (array shape, then single-
-/// object shape), then fall back to balanced-bracket scanning to
-/// locate a JSON array embedded in prose the model added around the
-/// response. Later arrays are counted, not returned.
+/// A list that cannot be read is an error, wherever it stands: the text around it
+/// is never searched for another one, which would replace the order that was
+/// meant.
 #[instrument(level = "debug", skip_all, fields(response_len = response.len()), err)]
 pub fn parse_director_actions(response: &str) -> Result<Parsed<DirectorAction>, DirectorError> {
     let stripped = strip_markdown_fences(response);
     if stripped.is_empty() {
         return Err(DirectorError::Parse("empty response".to_string()));
     }
-    // Capture the FIRST (array-shape) parse error instead of re-parsing a
-    // third time to recover it (bullet 16): the array shape is the
-    // canonical contract, so its error is the most informative to feed
-    // back to the LLM. The single-object fallback is a tolerance, not the
-    // primary shape.
-    let array_err = match serde_json::from_str::<Vec<DirectorAction>>(stripped) {
-        Ok(actions) => {
-            return Ok(Parsed {
-                actions,
-                dropped: DropReport::default(),
-            });
-        }
+    let of_reply = |actions| Parsed {
+        actions,
+        dropped: DropReport::default(),
+    };
+    let error = match read_list(stripped) {
+        Ok(actions) => return Ok(of_reply(actions)),
         Err(e) => e,
     };
-    if let Ok(action) = serde_json::from_str::<DirectorAction>(stripped) {
-        return Ok(Parsed {
-            actions: vec![action],
-            dropped: DropReport::default(),
-        });
+    let is_one_order = serde_json::from_str::<serde_json::Value>(stripped).is_ok_and(|v| v.get("action").is_some());
+    if is_one_order {
+        let order = serde_json::from_str(stripped).map_err(|e| DirectorError::Parse(e.to_string()))?;
+        return Ok(of_reply(vec![order]));
     }
 
-    // Scan every `[` position in order; first that yields a balanced
-    // substring parsing cleanly as `Vec<DirectorAction>` wins.
-    // `rfind(']')` would greedily capture
-    // any trailing `]` in surrounding prose.
-    let decode = |block: &str| serde_json::from_str::<Vec<DirectorAction>>(block).ok();
-    for start in bracket_start_positions(stripped) {
-        if let Some(candidate) = extract_array_substring_from(stripped, start)
-            && let Some(actions) = decode(candidate)
-        {
-            let dropped = count_later_arrays(stripped, start + candidate.len(), decode, DirectorAction::kind);
-            return Ok(Parsed { actions, dropped });
-        }
+    let mut lists = object_arrays(stripped).into_iter().map(read_list);
+    let mut parsed = of_reply(lists.next().ok_or(error)??);
+    for later in lists {
+        parsed.dropped.count(later?.iter().map(DirectorAction::kind));
     }
-
-    Err(DirectorError::Parse(array_err.to_string()))
+    Ok(parsed)
 }
 
-/// Parse a `DirectorAction::OverrideWork.target_status` string back into a
-/// typed `WorkStatus`. Round-trips with `work_status_str`.
-pub(super) fn parse_work_status(s: &str) -> Result<WorkStatus, DirectorError> {
-    use WorkStatus::*;
-    match s {
-        "Draft" => Ok(Draft),
-        "Pending" => Ok(Pending),
-        "Ready" => Ok(Ready),
-        "InProgress" => Ok(InProgress),
-        "Blocked" => Ok(Blocked),
-        "InReview" => Ok(InReview),
-        "Integrated" => Ok(Integrated),
-        "Done" => Ok(Done),
-        "Superseded" => Ok(Superseded),
-        "Abandoned" => Ok(Abandoned),
-        other => Err(DirectorError::Parse(format!("unknown WorkStatus: {other}"))),
-    }
-}
-
-/// Stable `&'static str` for a `DirectorAction` variant. Mirrors the
-/// fingerprint `kind` field; used by `DirectorStatusSnapshot` so the
-/// `loopr director status` verb labels actions by the same vocabulary
-/// log readers see.
-pub(super) fn action_kind_str(action: &DirectorAction) -> &'static str {
-    match action {
-        DirectorAction::AcceptBundle { .. } => "accept_bundle",
-        DirectorAction::OverrideWork { .. } => "override_work",
-        DirectorAction::AssignWork { .. } => "assign_work",
-        DirectorAction::Done { .. } => "done",
-        DirectorAction::NeedHelp { .. } => "need_help",
-    }
+fn read_list(text: &str) -> Result<Vec<DirectorAction>, DirectorError> {
+    serde_json::from_str(text).map_err(|e| DirectorError::Parse(e.to_string()))
 }
 
 /// Target Bundle/Work id for the mutating actions; `None` for
@@ -139,7 +97,7 @@ pub(super) fn action_kind_str(action: &DirectorAction) -> &'static str {
 pub(super) fn action_target_id(action: &DirectorAction) -> Option<String> {
     match action {
         DirectorAction::AcceptBundle { bundle_id } => Some(bundle_id.clone()),
-        DirectorAction::OverrideWork { work_id, .. } => Some(work_id.clone()),
+        DirectorAction::RetryWork { work_id, .. } => Some(work_id.clone()),
         DirectorAction::AssignWork { work_id } => Some(work_id.clone()),
         DirectorAction::Done { .. } | DirectorAction::NeedHelp { .. } => None,
     }
@@ -152,9 +110,7 @@ pub(super) fn action_target_id(action: &DirectorAction) -> Option<String> {
 pub(super) fn fingerprint_for_action(action: &DirectorAction) -> ActionFingerprint {
     match action {
         DirectorAction::AcceptBundle { bundle_id } => ActionFingerprint::accept_bundle(bundle_id),
-        DirectorAction::OverrideWork {
-            work_id, target_status, ..
-        } => ActionFingerprint::override_work(work_id, target_status),
+        DirectorAction::RetryWork { work_id, .. } => ActionFingerprint::retry_work(work_id),
         DirectorAction::AssignWork { work_id } => ActionFingerprint::assign_work(work_id),
         DirectorAction::Done { .. } => ActionFingerprint::done(),
         DirectorAction::NeedHelp { .. } => ActionFingerprint::need_help(),

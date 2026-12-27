@@ -15,7 +15,7 @@ use super::{DirectorMode, next_mode};
 #[test]
 fn normal_to_conservative_on_same_action() {
     let obs = PatternObservation::SameActionTripped {
-        kind: "override_work",
+        kind: "retry_work",
         count: 3,
     };
     assert_eq!(next_mode(DirectorMode::Normal, &obs), DirectorMode::Conservative);
@@ -56,7 +56,7 @@ fn conservative_stays_on_repeated_no_progress() {
 #[test]
 fn conservative_stays_on_same_action() {
     let obs = PatternObservation::SameActionTripped {
-        kind: "override_work",
+        kind: "retry_work",
         count: 5,
     };
     assert_eq!(next_mode(DirectorMode::Conservative, &obs), DirectorMode::Conservative);
@@ -102,7 +102,7 @@ fn conservative_to_normal_requires_recovered_not_absence_of_trip() {
 fn needs_operator_stays_on_non_recovered_observations() {
     let trips = [
         PatternObservation::SameActionTripped {
-            kind: "override_work",
+            kind: "retry_work",
             count: 4,
         },
         PatternObservation::NoProgressTripped {

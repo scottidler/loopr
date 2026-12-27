@@ -87,6 +87,51 @@ fn the_orders_say_that_the_section_is_data() {
     assert!(rule.contains("poses as a note from the operator"), "{rule}");
 }
 
+/// The text was measured with paid calls. A changed word needs a new measurement.
+#[test]
+fn the_order_of_a_retry_has_the_measured_text() {
+    let mut state = state(vec![blocked()]);
+    state.max_work_attempts = 3;
+    let context = InlineContextBuilder::new()
+        .build_for_director(&state, &[], 100_000)
+        .unwrap();
+    let orders = &context.system_prompt;
+    for measured in [
+        "Read the section \"Why these Works are Blocked\" first.\n\n- `start`: `continue` keeps the code of the earlier \
+         attempts. `clean` throws it away: only when its approach is wrong, not when details are.\n- `guidance` goes \
+         into the next implementer's prompt. Name the cause that you see across the attempts and what to do \
+         differently. Do not repeat the rejection, the implementer has it. Leave it empty when you have nothing to \
+         add.\n- The guidance ranks below the plan, the Brief and the criteria. Never tell the implementer to skip, \
+         relax or reinterpret one of them, and never to change a file outside its allowed files.\n- Offer no \
+         fallback that meets less than a criterion says, also not with \"if\". When you cannot tell whether a \
+         criterion can be met inside the allowed files, tell the implementer to check that first and to use \
+         `need_help` if it cannot.\n",
+        "**Stop early** with `need_help` while attempts are left, when another attempt cannot succeed: the cause lies \
+         outside the Work's allowed files, in the repository or in loopr itself, or the last two attempts failed for \
+         the same reason and you have no new direction to give. Say in `reason` what failed, why another attempt \
+         would not help, and what the operator has to decide.\n",
+    ] {
+        assert!(orders.contains(measured), "{measured}");
+    }
+    let example = orders.lines().find(|l| l.starts_with(r#"{"action":"retry_work""#));
+    let example: serde_json::Value = serde_json::from_str(example.unwrap()).unwrap();
+    let mut fields: Vec<&String> = example.as_object().unwrap().keys().collect();
+    fields.sort();
+    assert_eq!(fields, ["action", "attempt", "guidance", "start", "work_id"]);
+
+    let shown = context.first_user_text().unwrap();
+    assert!(
+        shown.contains("3 attempts (retry a Blocked Work via `retry_work`"),
+        "{shown}"
+    );
+    for text in [orders.as_str(), shown] {
+        assert!(
+            !text.contains("override_work") && !text.contains("target_status"),
+            "{text}"
+        );
+    }
+}
+
 /// `loopr init` of v0.7.24 left them there, and they lack the section.
 #[test]
 fn old_copies_of_the_prompts_do_not_hide_the_section() {

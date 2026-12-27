@@ -23,6 +23,7 @@ use llm::{LlmClient, LlmError, Message, MessageContent, ScriptedLlm, ToolCall, T
 use loopr::transport::{ClientTimeouts, IpcClient};
 
 use common::harness::{TestDaemon, spawn_test_daemon};
+use common::retry_order;
 
 const DIRECTOR_MODEL: &str = "claude-opus-4-7";
 const REQUIREMENT: &str = "The number comes from the function in release.py.";
@@ -99,9 +100,7 @@ impl Agents {
             return json!([{"action": "accept_bundle", "bundle_id": bundle}]).to_string();
         }
         match id_on_line(state, "Blocked", "wk-").filter(|_| self.retries) {
-            Some(work) => json!([{
-                "action": "override_work", "work_id": work, "target_status": "Ready", "reason": "try again"
-            }]),
+            Some(work) => json!([retry_order(state, &work)]),
             None => json!([{"action": "done", "summary": "nothing to do"}]),
         }
         .to_string()
