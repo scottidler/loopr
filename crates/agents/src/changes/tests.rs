@@ -256,6 +256,26 @@ async fn trace_files_patch_names_a_file_that_is_not_utf8() {
 }
 
 #[tokio::test]
+async fn an_edit_of_the_same_size_from_the_moment_of_the_index_is_in_the_patch() {
+    let repo = Repo::new();
+    // Git compares size and whole seconds alone then, so the test needs no luck.
+    repo.git(&["config", "core.checkStat", "minimal"]);
+    repo.git(&["config", "core.trustctime", "false"]);
+    let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let set_time = |path: &str| {
+        let file = std::fs::File::options().write(true).open(repo.path().join(path));
+        file.unwrap().set_modified(then).unwrap();
+    };
+    set_time("a.txt");
+    repo.git(&["update-index", "--refresh"]);
+    repo.write("a.txt", "ONE\n");
+    set_time("a.txt");
+    set_time(".git/index");
+    let patch = repo.patch().await;
+    assert!(patch.text.contains("-one\n+ONE\n"), "{:?}", patch.text);
+}
+
+#[tokio::test]
 async fn a_patch_of_some_files_has_no_other_ones_and_names_what_it_lacks() {
     let repo = Repo::new();
     repo.write("a.txt", "ONE\n");

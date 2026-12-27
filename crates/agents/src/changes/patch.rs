@@ -151,11 +151,16 @@ async fn base_sizes(worktree: &Path, snapshot: &Snapshot) -> io::Result<Vec<u64>
         .collect())
 }
 
-/// A copy of the worktree's index, in the same git directory.
+/// A copy of the worktree's index, in the same git directory. It keeps the time of the
+/// index: git reads a file again when it is not older than the index, and with a newer
+/// copy it would miss an edit of the same size from that moment.
 pub(super) async fn index_copy(worktree: &Path) -> io::Result<PathBuf> {
     let index = index_path(worktree).await?;
     let copy = index.with_extension("loopr-patch");
+    let written = tokio::fs::metadata(&index).await?.modified()?;
     tokio::fs::copy(&index, &copy).await?;
+    let file = tokio::fs::File::options().write(true).open(&copy).await?;
+    file.into_std().await.set_modified(written)?;
     Ok(copy)
 }
 

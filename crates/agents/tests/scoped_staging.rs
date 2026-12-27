@@ -25,7 +25,9 @@ impl ToolExecutor for NoopTools {
 
 fn init_repo() -> (TempDir, PathBuf, String) {
     let dir = TempDir::new().unwrap();
-    let path = dir.path().to_path_buf();
+    // The worktrees go beside it, and away with it.
+    let path = dir.path().join("repo");
+    std::fs::create_dir(&path).unwrap();
     git(&path, &["init", "-q", "-b", "main"]);
     git(&path, &["config", "user.email", "test@example.com"]);
     git(&path, &["config", "user.name", "Test"]);

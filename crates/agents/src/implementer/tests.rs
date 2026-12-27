@@ -60,7 +60,9 @@ impl AttemptStore for CollectingSink {
 
 pub(crate) fn init_repo() -> (TempDir, PathBuf, String) {
     let dir = TempDir::new().unwrap();
-    let path = dir.path().to_path_buf();
+    // The worktrees go beside it, and away with it.
+    let path = dir.path().join("repo");
+    std::fs::create_dir(&path).unwrap();
     run(&path, &["init", "-q", "-b", "main"]);
     run(&path, &["config", "user.email", "test@example.com"]);
     run(&path, &["config", "user.name", "Test"]);
