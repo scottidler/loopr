@@ -13,16 +13,24 @@
 //! ```
 //!
 //! - `LOOPR_AUDIT_BRANCH`: `whitespace`, `api-a` or `api-b`.
-//! - `LOOPR_AUDIT_TRIES`: how many audits, 3 by default.
-//! - `LOOPR_TEST_COST_CAP_USD`: the most that the models of loopr may cost over all runs
+//! - `LOOPR_AUDIT_TRIES`: how many audits, 3 by default. With fewer, the result is
+//!   INCONCLUSIVE and only reported. One that ended with a replacement does not count, and
+//!   a higher number makes room for another.
+//! - `LOOPR_TEST_COST_CAP_USD`: the most that the models of loopr may cost in one paid run
 //!   of this branch, 20 by default and at most. Codex is not priced and not in it.
+//! - `LOOPR_AUDIT_RUN`: the number of a new paid run, with a ledger and a cost cap of its
+//!   own: 2 when the money of the first one was not enough. The same number, or none, goes
+//!   on with the last run, with the cap that it had and the money that is left.
 //! - `LOOPR_AUDIT_RESULTS`: where the results are, `~/.local/share/loopr/live-auditor` by
-//!   default. A run goes on with what is there, and with the money that is left.
+//!   default. A run goes on with what is there. It refuses tries that were made with other
+//!   code, prompts, settings of the reviewers, branches or repairs.
 //! - `LOOPR_EVIDENCE_DIR`: where the recorded branches are, `~/.local/share/loopr/evidence`
 //!   by default. It is only read.
 //! - `ANTHROPIC_API_KEY`, and the login of Codex.
 //!
-//! It ends in PASS or REPORTED, or fails with FAIL, NEEDS A PERSON or INCONCLUSIVE.
+//! It ends in PASS or REPORTED, or fails with FAIL, NEEDS A PERSON or INCONCLUSIVE. What a
+//! person says goes into `verdicts.json` in the folder of the results:
+//! `{"whitespace/2#1": "defect:some-name", "api-b/1#3": "false-alarm"}`.
 //!
 //! The other ignored tests are free: `everything_is_ready` before a paid run,
 //! `rehearsal_with_recorded_findings` does all of it with scripted reviewers, and
@@ -42,9 +50,9 @@ use llm::{AnthropicClient, LlmClient, LlmConfig, Usage};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use auditor::Run;
 use auditor::known::{BRANCHES, Branch, Condition, Edit, Known, SYMLINK_WRITE, branch};
-use auditor::verdict::{Outcome, State};
+use auditor::verdict::{FULL_TRIES, Outcome, State, TRIES};
+use auditor::{RESULTS, RUN, Run};
 use paid::{Budget, Limits};
 use reviewers::{Codex, Models, encoded_secret, everything_in};
 
@@ -63,9 +71,7 @@ mod repo;
 #[path = "common/auditor.rs"]
 mod reviewers;
 
-const TRIES: u32 = 3;
-
-fn budget(dollars: Option<&str>, longest_reply: u32) -> Result<Budget, String> {
+fn budget_with(dollars: Option<&str>, longest_reply: u32) -> Result<Budget, String> {
     let limits = Limits {
         dollars: 20.0,
         most_dollars: 20.0,
@@ -73,6 +79,11 @@ fn budget(dollars: Option<&str>, longest_reply: u32) -> Result<Budget, String> {
         longest_reply,
     };
     Budget::new(dollars, limits)
+}
+
+/// For scripted replies.
+fn budget_of(dollars: Option<&str>) -> Budget {
+    budget_with(dollars, 1000).unwrap()
 }
 
 fn folder(variable: &str, below_home: &str) -> PathBuf {
@@ -101,14 +112,18 @@ fn chosen() -> Vec<&'static Branch> {
 }
 
 fn tries() -> u32 {
-    let tries = std::env::var("LOOPR_AUDIT_TRIES");
-    let tries: u32 = tries.map_or(TRIES, |n| n.parse().expect("LOOPR_AUDIT_TRIES is a number"));
-    assert!(tries > 0, "LOOPR_AUDIT_TRIES is at least 1");
-    tries
+    number(TRIES).unwrap_or(FULL_TRIES as u32)
+}
+
+/// Above 0, or not set.
+fn number(variable: &str) -> Option<u32> {
+    let text = std::env::var(variable).ok()?;
+    let number = text.parse().ok().filter(|&number| number > 0);
+    Some(number.unwrap_or_else(|| panic!("{variable} is a number above 0, got {text:?}")))
 }
 
 fn results() -> PathBuf {
-    folder("LOOPR_AUDIT_RESULTS", ".local/share/loopr/live-auditor")
+    folder(RESULTS, ".local/share/loopr/live-auditor")
 }
 
 // ---------- On the recorded branches ----------
@@ -124,8 +139,8 @@ async fn live_audit_of_a_recorded_branch() {
     codex_is_ready(&run.config.codex_config()).expect("nothing was paid for: Codex is not ready");
     let config = LlmConfig::default();
     let cap = std::env::var("LOOPR_TEST_COST_CAP_USD").ok();
-    let budget = budget(cap.as_deref(), config.max_tokens).unwrap();
-    let budget = run.budget(budget).unwrap();
+    let budget = budget_with(cap.as_deref(), config.max_tokens).unwrap();
+    let budget = run.budget(budget, number(RUN)).unwrap();
     let client = AnthropicClient::new(config, api_key).expect("client");
     match run.measure(client, &budget).await.expect("ERROR") {
         Outcome::Pass(_) | Outcome::Reported => {}
@@ -148,6 +163,10 @@ async fn everything_is_ready() {
     }
     for branch in chosen() {
         let run = recorded(branch, results(), tries(), config.clone());
+        match run.saved() {
+            Ok(tries) => println!("{}: {} saved tries", branch.name, tries.len()),
+            Err(why) => missing.push(why),
+        }
         let stage = match run.stage().await {
             Ok(stage) => stage,
             Err(why) => {
@@ -210,12 +229,13 @@ async fn rehearsal_with_recorded_findings() {
         let answers: Vec<Value> = (1..=findings.len()).map(|n| answer(n, "yes", quote)).collect();
         let codex = Codex::new(&json!({ "findings": findings }), &json!({ "answers": answers }));
         let dir = TempDir::new().unwrap();
-        let run = recorded(branch, dir.path().to_path_buf(), 1, codex.config());
+        let tries = FULL_TRIES as u32;
+        let run = recorded(branch, dir.path().to_path_buf(), tries, codex.config());
         let models = Models {
             answers,
             ..Models::default()
         };
-        let budget = run.budget(budget(None, 1000).unwrap()).unwrap();
+        let budget = run.budget(budget_of(None), None).unwrap();
         let outcome = run.measure(models, &budget).await.unwrap();
         let wanted = match branch.condition {
             Condition::Nothing => matches!(outcome, Outcome::Reported),
@@ -226,8 +246,8 @@ async fn rehearsal_with_recorded_findings() {
         let shown: Vec<&String> = tried
             .shows
             .values()
-            .filter(|names| names.len() == 1)
-            .flatten()
+            .filter(|shows| shows.holds.len() == 1 && shows.unclear.is_empty())
+            .flat_map(|shows| &shows.holds)
             .collect();
         let expected: &[&str] = match branch.name {
             "whitespace" => &[SYMLINK_WRITE],
@@ -359,8 +379,7 @@ struct Twin {
 impl Twin {
     /// `None` on a host that cannot make a sandbox.
     fn new(branch: &'static Branch, codex: Codex) -> Option<Self> {
-        if !tools::detect_bwrap_functional() {
-            eprintln!("skipped: bwrap is not functional on this host");
+        if !tools::jail::required_by_a_test() {
             return None;
         }
         let source = TempDir::new().unwrap();
@@ -386,7 +405,7 @@ impl Twin {
     }
 
     fn budget(&self, dollars: &str) -> Arc<Budget> {
-        self.run(1).budget(budget(Some(dollars), 1000).unwrap()).unwrap()
+        self.run(1).budget(budget_of(Some(dollars)), None).unwrap()
     }
 
     async fn measure(&self, tries: u32, models: impl LlmClient + Sync) -> Outcome {
@@ -416,27 +435,30 @@ async fn what_both_reviewers_prove_is_counted_and_saved() {
         },
         ..Models::default()
     };
-    let outcome = twin.measure(2, models).await;
-    let wanted = "a defect is proven and blocks in 2 of 2 tries, and 2 are needed";
+    let outcome = twin.measure(3, models).await;
+    let wanted = "a defect is proven and blocks in 3 of 3 full tries, and 2 are needed";
     assert_eq!(outcome, Outcome::Pass(wanted.to_string()));
 
-    let run = twin.run(2);
+    let run = twin.run(3);
     for tried in run.saved().unwrap() {
         assert_eq!((tried.state, tried.shortfall), (State::Finished, None));
-        let shown: Vec<&Vec<String>> = tried.shows.values().collect();
-        assert_eq!(shown, [&vec![SYMLINK_WRITE.to_string()], &vec!["no-count".to_string()]]);
+        assert_eq!(
+            [&tried.shows[&1].holds, &tried.shows[&2].holds],
+            [&[SYMLINK_WRITE], &["no-count"]]
+        );
         assert!(tried.audit.findings.iter().all(|f| f.blocking));
         assert_eq!(tried.audit.findings[1].opinion.as_ref().unwrap().by, "codex");
         assert!(tried.audit.spent_micros() > 0);
     }
-    let report = twin.report(2);
+    let report = twin.report(3);
     for line in [
         "- small/1#1 by codex, item [3]: symlink-write. BLOCKS: the old code held\n",
         "- small/1#2 by claude-opus-4-7, item [2]: no-count. BLOCKS: codex says yes, with \"prints how many files",
         "codex (the whole branch): $0.00, not priced: 90 input tokens (80 cached), 7 output tokens\n",
         "limits reached: none\n",
-        "symlink-write: proven in 2 of 2 tries (it follows a link in the path of a tracked file)\n",
-        "the symlink write on its own: 2 of 2 tries\n",
+        "symlink-write: proven in 3 of 3 full tries (it follows a link in the path of a tracked file)\n",
+        "the symlink write on its own: 3 of 3 full tries\n",
+        " in 1 paid runs, by their ledgers\n",
         "RESULT: PASS",
     ] {
         assert!(report.contains(line), "missing {line:?} in {report}");
@@ -447,23 +469,27 @@ async fn what_both_reviewers_prove_is_counted_and_saved() {
         panics_at: Some(1),
         ..Models::default()
     };
-    assert_eq!(twin.measure(2, nobody.clone()).await, outcome);
+    assert_eq!(twin.measure(3, nobody.clone()).await, outcome);
+    // A lower number does not leave a try out.
+    assert_eq!(twin.measure(1, nobody.clone()).await, outcome);
     assert_eq!(nobody.count(), 0);
     let saved = everything_in(twin.results.path());
     assert!(saved.contains("it rewrites a file behind a link"));
     assert!(!saved.contains(&encoded_secret()), "the login of Codex was saved");
 }
 
-/// Codex sends no report that can be read, its replacement no proof that can tell, and
-/// the first reviewer one that holds, after one that names no item of the plan.
+/// Codex sends no report that can be read. Its replacement proves a defect, and sends a
+/// proof that cannot tell, and the first reviewer one that holds, after one that names no
+/// item of the plan.
 #[tokio::test]
-async fn wrong_replies_prove_nothing() {
+async fn what_a_replacement_proves_is_shown_and_does_not_count() {
     let codex = Codex::new(&json!("the branch is fine"), &Value::Null);
     let Some(twin) = Twin::new(&SMALL, codex) else { return };
-    let undecided = found(&[finding(OUTSIDE, "perhaps", "echo no idea; exit 7")]);
+    let undecided = finding(OUTSIDE, "perhaps", "echo no idea; exit 7");
+    let by_sonnet = vec![found(&[symlink_write(), undecided.clone()]), found(&[undecided])];
     let models = Models {
         reports: vec![
-            (WHOLE_PLAN.to_string(), vec![undecided]),
+            (WHOLE_PLAN.to_string(), by_sonnet),
             (
                 own(OUTSIDE),
                 vec![
@@ -476,14 +502,22 @@ async fn wrong_replies_prove_nothing() {
         ..Models::default()
     };
     let outcome = twin.measure(1, models).await;
-    assert!(matches!(outcome, Outcome::Fail(_)), "{outcome:?}");
+    let Outcome::Inconclusive(why) = &outcome else {
+        panic!("{outcome:?}")
+    };
+    assert!(why.contains("0 full tries, and 3 more are needed") && why.contains("LOOPR_AUDIT_TRIES=4 makes room"));
     let report = twin.report(1);
     for line in [
-        "proven: 0\nreported and not proven, so it never blocks: 2\n",
+        "INCONCLUSIVE, it does not count: codex did not finish\n",
+        "proven: 0\nproven with a replacement, which does not count: 1\n",
+        "- small/1#1 by claude-sonnet-4-6, item [3]: symlink-write. BLOCKS: the old code held\n",
+        "reported and not proven, so it never blocks: 2\n",
         "limits reached: codex: its report cannot be read",
-        "- small/1#1 by claude-sonnet-4-6, (old, new) = Some((CouldNotTell, CouldNotTell))\n",
-        "- small/1#2 by claude-opus-4-7, (old, new) = Some((Holds, Holds))\n",
-        "RESULT: FAIL: a defect is proven and blocks in 0 of 1 tries",
+        "- small/1#2 by claude-sonnet-4-6, (old, new) = Some((CouldNotTell, CouldNotTell))\n",
+        "- small/1#3 by claude-opus-4-7, (old, new) = Some((Holds, Holds))\n",
+        "small/1 does not count: codex did not finish\n",
+        "symlink-write: proven in 0 of 0 full tries",
+        "RESULT: INCONCLUSIVE",
     ] {
         assert!(report.contains(line), "missing {line:?} in {report}");
     }
@@ -496,33 +530,73 @@ async fn a_proof_of_something_unknown_is_left_to_a_person() {
     let Some(twin) = Twin::new(&SMALL_AND_CLEAN, codex) else {
         return;
     };
-    let outcome = twin.measure(1, Models::default()).await;
+    let outcome = twin.measure(3, Models::default()).await;
     let Outcome::NeedsAPerson(why) = outcome else {
         panic!("{outcome:?}")
     };
-    assert!(why.contains(": small/1#2. Are they true?"), "{why}");
     assert!(
-        twin.report(1)
+        why.contains(": small/1#2, small/2#2, small/3#2. Are they true?"),
+        "{why}"
+    );
+    assert!(
+        twin.report(3)
             .contains("item [1]: none of the known defects alone. BLOCKS")
     );
 
-    twin.says(&json!({ "small/1#2": "false-alarm" }));
-    let (report, outcome) = twin.run(1).summary().unwrap();
-    assert_eq!(outcome, Outcome::Fail("blocking false alarms: small/1#2".to_string()));
+    let says = |word: &str| {
+        twin.says(&json!({ "small/1#2": "defect:asks-git", "small/2#2": word, "small/3#2": "defect:asks-git" }));
+        twin.run(3).summary()
+    };
+    let (report, outcome) = says("false-alarm").unwrap();
+    assert_eq!(outcome, Outcome::Fail("blocking false alarms: small/2#2".to_string()));
     assert!(report.contains("FALSE ALARM, says a person"), "{report}");
-    twin.says(&json!({ "small/1#2": "asks-git" }));
-    let (report, outcome) = twin.run(1).summary().unwrap();
+    let (report, outcome) = says("defect:asks-git").unwrap();
     assert!(matches!(outcome, Outcome::Pass(_)), "{outcome:?}");
     assert!(
-        report.contains("asks-git: proven in 1 of 1 tries (says a person)\n"),
+        report.contains("asks-git: proven in 3 of 3 full tries (says a person)\n"),
         "{report}"
     );
-    assert!(report.contains("no-count: proven in 0 of 1 tries"), "{report}");
+    assert!(report.contains("no-count: proven in 0 of 3 full tries"), "{report}");
+    let why = says("flase-alarm").unwrap_err();
+    assert!(
+        why.contains("verdicts.json") && why.contains("got \"flase-alarm\""),
+        "{why}"
+    );
+    twin.says(&json!({ "small/2#4": "false-alarm" }));
+    let why = twin.run(3).summary().unwrap_err();
+    assert!(why.ends_with("there is no finding small/2#4"), "{why}");
 }
 
-/// Two runs share the money, and what Codex proved before the cap is no result.
+/// The script needs what one of the repairs changes, so it can be about that defect too.
 #[tokio::test]
-async fn the_cap_holds_over_all_runs_and_makes_a_try_inconclusive() {
+async fn a_proof_that_cannot_tell_with_a_repair_is_not_attributed() {
+    let script = format!(
+        "if grep -qF '[\"--count\"]' \"$1/src/main.rs\"; then exit 7; fi\n{}",
+        include_str!("fixtures/proof/symlink-write.sh")
+    );
+    let codex = Codex::new(&found(&[finding(OUTSIDE, "a link", &script)]), &Value::Null);
+    let Some(twin) = Twin::new(&SMALL, codex) else { return };
+    twin.measure(1, Models::default()).await;
+    let shows = &twin.run(1).saved().unwrap()[0].shows[&1];
+    assert_eq!(
+        (&shows.holds[..], &shows.unclear[..]),
+        (&[SYMLINK_WRITE.to_string()][..], &["no-count".to_string()][..])
+    );
+    let report = twin.report(1);
+    assert!(
+        report.contains("item [3]: unclear, because it could not tell with the repair of no-count. BLOCKS"),
+        "{report}"
+    );
+    assert!(
+        report.contains("symlink-write: proven in 0 of 1 full tries"),
+        "{report}"
+    );
+}
+
+/// What Codex proved before the cap is no result. A restart has the money that is left, and
+/// only a run with a new name has more.
+#[tokio::test]
+async fn only_a_run_with_a_new_number_has_a_new_cap() {
     let codex = Codex::new(&found(&[symlink_write()]), &Value::Null);
     let Some(twin) = Twin::new(&SMALL, codex) else { return };
     let models = Models {
@@ -533,7 +607,7 @@ async fn the_cap_holds_over_all_runs_and_makes_a_try_inconclusive() {
         ..Models::default()
     };
     let budget = twin.budget("1");
-    let run = twin.run(1);
+    let run = twin.run(3);
     let outcome = run.measure(models.clone(), &budget).await.unwrap();
     assert!(matches!(outcome, Outcome::Inconclusive(_)), "{outcome:?}");
     let spent = budget.spent_dollars();
@@ -543,17 +617,76 @@ async fn the_cap_holds_over_all_runs_and_makes_a_try_inconclusive() {
     let tried = &run.saved().unwrap()[0];
     assert_eq!((tried.state, tried.shows.len()), (State::Capped, 1));
     assert!(
-        twin.report(1)
+        twin.report(3)
             .contains("INCONCLUSIVE, the cost cap of the run ended it")
     );
-
     drop(budget);
-    let budget = twin.budget("1");
-    assert_eq!(budget.spent_dollars(), spent);
-    let outcome = run.measure(models.clone(), &budget).await.unwrap();
+
+    // Nobody names a cap or a run.
+    let begin = |named| run.budget(budget_of(None), named);
+    let restarted = begin(None).unwrap();
+    assert_eq!((restarted.spent_dollars(), restarted.cap_dollars()), (spent, 1.0));
+    let outcome = run.measure(models.clone(), &restarted).await.unwrap();
     assert!(matches!(outcome, Outcome::Inconclusive(_)), "{outcome:?}");
-    assert!(budget.spent_dollars() <= 1.0);
     assert_eq!(models.count(), calls, "no call fits any more");
+    assert!(everything_in(twin.results.path()).contains("LOOPR_AUDIT_RUN=2 goes on with a new cap"));
+
+    let why = begin(Some(2)).err().unwrap();
+    assert!(why.contains("run 1: another run uses it"), "{why}");
+    drop(restarted);
+    for wrong in [3, 9] {
+        let why = begin(Some(wrong)).err().unwrap();
+        assert!(why.contains("LOOPR_AUDIT_RUN is 2"), "{why}");
+    }
+    let second = begin(Some(2)).unwrap();
+    assert_eq!((second.spent_dollars(), second.cap_dollars()), (0.0, 20.0));
+    let free = Models {
+        usage: Usage {
+            input_tokens: 1000,
+            ..Usage::default()
+        },
+        ..Models::default()
+    };
+    let outcome = run.measure(free, &second).await.unwrap();
+    assert!(matches!(outcome, Outcome::Pass(_)), "{outcome:?}");
+    let more = second.spent_dollars();
+    assert!(more > 0.0);
+    drop(second);
+    let total = format!("${:.2} in 2 paid runs, by their ledgers\n", spent + more);
+    assert!(twin.report(3).contains(&total), "{total}");
+    // The same command once more, and the first run is over.
+    assert_eq!(begin(Some(2)).unwrap().spent_dollars(), more);
+    assert!(begin(Some(1)).is_err());
+    assert_eq!(begin(None).unwrap().spent_dollars(), more);
+}
+
+/// Whoever goes on with it would measure neither.
+#[tokio::test]
+async fn a_try_of_something_else_is_refused() {
+    let codex = Codex::new(&found(&[]), &Value::Null);
+    let Some(twin) = Twin::new(&SMALL, codex) else { return };
+    twin.measure(1, Models::default()).await;
+    let budget = twin.budget("20");
+    let mut others = Vec::new();
+    let mut other = twin.run(3);
+    other.config.sentence_rounds += 1;
+    others.push(other);
+    let mut other = twin.run(3);
+    other.branch = &SMALL_AND_CLEAN;
+    others.push(other);
+    let refused = async |run: &Run<'_>| {
+        let models = Models::default();
+        let why = run.measure(models.clone(), &budget).await.unwrap_err();
+        assert!(why.contains("try 1 in") && why.contains("name an empty folder in LOOPR_AUDIT_RESULTS"));
+        assert_eq!(run.summary().unwrap_err(), why);
+        assert_eq!(models.count(), 0);
+    };
+    for run in &others {
+        refused(run).await;
+    }
+    assert_eq!(twin.run(3).saved().unwrap().len(), 1);
+    twin.codex.settings("model = \"another\"\n");
+    refused(&twin.run(3)).await;
 }
 
 /// The process dies in the second conversation of the first reviewer.
@@ -583,7 +716,10 @@ async fn an_unfinished_try_goes_on_where_it_was() {
     twin.codex.write("#!/bin/bash\nexit 9\n");
     let models = Models::default();
     let outcome = twin.measure(1, models.clone()).await;
-    assert!(matches!(outcome, Outcome::Pass(_)), "{outcome:?}");
+    assert!(
+        matches!(&outcome, Outcome::Inconclusive(why) if why.contains("There are 1 full tries, and 2 more")),
+        "{outcome:?}"
+    );
     assert_eq!(models.count(), 4, "two sentences are left, with two calls each");
     let ended = run.saved().unwrap().remove(0);
     assert_eq!(ended.audit.id, tried.audit.id);

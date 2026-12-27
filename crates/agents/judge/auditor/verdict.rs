@@ -4,16 +4,80 @@
 //! "Pass: no blocking false alarm on the branch that reads clean, and the two reviewers
 //! together prove at least one defect of the `whitespace` branch in 2 of 3 tries. The
 //! symlink write is reported on its own, whichever way it goes."
+//!
+//! A pass needs three full tries at least. In a full one, each of the two reviewers has
+//! finished. When a replacement did the work of one, the try says something about loopr
+//! without that reviewer, so it is reported and does not count.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use domain::{Audit, AuditFinding, ProofVerdict, ReviewerJob, ReviewerOutcome};
 use serde::{Deserialize, Serialize};
 
 use super::known::{Branch, Condition, SYMLINK_WRITE};
 
-/// The word of a person about a finding that is none.
-pub const FALSE_ALARM: &str = "false-alarm";
+/// The variable that says how many tries there should be.
+pub const TRIES: &str = "LOOPR_AUDIT_TRIES";
+
+/// How many full tries operator step 6 wants.
+pub const FULL_TRIES: usize = 3;
+
+/// What a person says about a finding: `false-alarm` or `defect:<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub enum Word {
+    FalseAlarm,
+    /// The name is that of a known defect, or a new one.
+    Defect(String),
+}
+
+const FALSE_ALARM: &str = "false-alarm";
+
+impl TryFrom<String> for Word {
+    type Error = String;
+
+    fn try_from(word: String) -> Result<Self, String> {
+        if word == FALSE_ALARM {
+            return Ok(Self::FalseAlarm);
+        }
+        let is_name = |name: &str| {
+            let is_slug = name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            is_slug && name.starts_with(|c: char| c.is_ascii_lowercase()) && name != FALSE_ALARM
+        };
+        match word.strip_prefix("defect:") {
+            Some(name) if is_name(name) => Ok(Self::Defect(name.to_string())),
+            _ => Err(format!(
+                "a verdict is `{FALSE_ALARM}` or `defect:<name>`, with a name in small letters and hyphens; got {word:?}"
+            )),
+        }
+    }
+}
+
+/// The error is a word about a finding that is not in `tries`, though its try is.
+pub fn all_fit(words: &Words, tries: &[Try]) -> Result<(), String> {
+    for name in words.keys() {
+        let parts = name
+            .split_once('/')
+            .and_then(|(branch, rest)| Some((branch, rest.split_once('#')?)));
+        let Some((branch, (number, finding))) = parts else {
+            return Err(format!(
+                "{name:?} names no finding; one is called `<branch>/<try>#<number>`"
+            ));
+        };
+        let (Ok(number), Ok(finding)) = (number.parse::<u32>(), finding.parse::<usize>()) else {
+            return Err(format!(
+                "{name:?} names no finding; one is called `<branch>/<try>#<number>`"
+            ));
+        };
+        let tried = tries.iter().find(|t| t.branch == branch && t.number == number);
+        if tried.is_some_and(|t| finding == 0 || finding > t.audit.findings.len()) {
+            return Err(format!("there is no finding {name}"));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -34,20 +98,31 @@ pub struct Try {
     pub branch: String,
     /// Counts from 1.
     pub number: u32,
+    /// What it was made with.
+    pub fingerprint: String,
+    /// The two reviewers that the measurement is about.
+    pub pair: Vec<String>,
     pub state: State,
     #[serde(default)]
     pub shortfall: Option<String>,
     pub seconds: u64,
     pub audit: Audit,
-    /// Per number of a proven finding: the known defects whose repair makes its proof
-    /// hold.
+    /// Per number of a proven finding: what the repairs do to its proof.
     #[serde(default)]
-    pub shows: BTreeMap<usize, Vec<String>>,
+    pub shows: BTreeMap<usize, Shows>,
 }
 
-/// What a person has said about findings, by the name of the finding: the name of a
-/// defect, or [`FALSE_ALARM`].
-pub type Words = BTreeMap<String, String>;
+/// The known defects whose repair alone makes a proof hold, and those whose repair leaves
+/// a proof that could not tell.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shows {
+    pub holds: Vec<String>,
+    pub unclear: Vec<String>,
+}
+
+/// What a person has said about findings, by the name of the finding.
+pub type Words = BTreeMap<String, Word>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -68,6 +143,8 @@ enum Is {
     FalseAlarm,
     /// The proof fits none of the known defects, or more than one.
     Unknown,
+    /// With one of the repairs it could not tell, so it may be about that defect too.
+    Unclear,
 }
 
 impl Try {
@@ -75,29 +152,80 @@ impl Try {
         format!("{}/{}#{number}", self.branch, self.number)
     }
 
-    fn is_conclusive(&self) -> bool {
-        self.state == State::Finished
+    /// Why it does not count as a look of the two reviewers together.
+    fn gap(&self) -> Option<String> {
+        if self.state != State::Finished {
+            return Some("it did not get to its end".to_string());
+        }
+        for (at, job) in [ReviewerJob::Sentences, ReviewerJob::Branch].into_iter().enumerate() {
+            let Some(model) = self.pair.get(at) else {
+                return Some("it had only one reviewer".to_string());
+            };
+            let mut entries = self.audit.reviewers.iter();
+            let entry = entries.find(|r| r.model == *model && r.job == job);
+            if entry.is_none_or(|r| r.outcome != Some(ReviewerOutcome::Finished)) {
+                return Some(format!("{model} did not finish"));
+            }
+        }
+        let replacements = self.replacements();
+        (!replacements.is_empty()).then(|| format!("{} did a part of the work", replacements.join(" and ")))
+    }
+
+    /// It has ended, and will never be a full one.
+    fn is_replaced(&self) -> bool {
+        self.state == State::Finished && !self.is_full()
+    }
+
+    fn is_full(&self) -> bool {
+        self.gap().is_none()
+    }
+
+    fn is_replacement(&self, model: &str) -> bool {
+        !self.pair.iter().any(|one| one == model)
+    }
+
+    /// Who did work in the place of one of the two. Being asked in vain is none.
+    fn replacements(&self) -> Vec<&str> {
+        let done = |outcome: &Option<ReviewerOutcome>| !matches!(outcome, None | Some(ReviewerOutcome::Failed(_)));
+        let worked = self.audit.reviewers.iter().filter(|r| done(&r.outcome));
+        let worked = worked.map(|r| r.model.as_str());
+        let findings = self.audit.findings.iter();
+        let found = findings.flat_map(|f| [f.found_by.as_deref(), f.opinion.as_ref().map(|o| o.by.as_str())]);
+        let models: BTreeSet<&str> = worked.chain(found.flatten()).collect();
+        models.into_iter().filter(|model| self.is_replacement(model)).collect()
+    }
+
+    /// No replacement has found it, or said that the plan demands it.
+    fn is_of_the_pair(&self, finding: &AuditFinding) -> bool {
+        let by = [
+            finding.found_by.as_deref(),
+            finding.opinion.as_ref().map(|o| o.by.as_str()),
+        ];
+        !by.into_iter().flatten().any(|model| self.is_replacement(model))
     }
 
     fn is(&self, number: usize, words: &Words) -> Is {
-        match words.get(&self.finding(number)).map(String::as_str) {
-            Some(FALSE_ALARM) => return Is::FalseAlarm,
-            Some(name) => return Is::A(name.to_string()),
+        match words.get(&self.finding(number)) {
+            Some(Word::FalseAlarm) => return Is::FalseAlarm,
+            Some(Word::Defect(name)) => return Is::A(name.to_string()),
             None => {}
         }
-        match self.shows.get(&number).map(Vec::as_slice) {
-            Some([name]) => Is::A(name.clone()),
+        match self.shows.get(&number) {
+            Some(shows) if !shows.unclear.is_empty() => Is::Unclear,
+            Some(Shows { holds, .. }) if holds.len() == 1 => Is::A(holds[0].clone()),
             _ => Is::Unknown,
         }
     }
 
-    /// The findings that would keep a Plan from completing, by their numbers.
+    /// The findings of the two reviewers that would keep a Plan from completing, by their
+    /// numbers.
     fn blocking(&self) -> impl Iterator<Item = usize> + '_ {
-        self.audit.numbered_open_findings().map(|(number, _)| number)
+        let open = self.audit.numbered_open_findings();
+        open.filter(|(_, f)| self.is_of_the_pair(f)).map(|(number, _)| number)
     }
 
     fn proves(&self, defect: &str, words: &Words) -> bool {
-        let mut proven = self.numbered().filter(|(_, f)| is_proven(f));
+        let mut proven = self.numbered().filter(|(_, f)| is_proven(f) && self.is_of_the_pair(f));
         proven.any(|(number, _)| self.is(number, words) == Is::A(defect.to_string()))
     }
 
@@ -114,38 +242,54 @@ pub fn is_proven(finding: &AuditFinding) -> bool {
 
 /// `tries` are the ones that were begun, and `wanted` is how many there should be.
 pub fn judge(condition: Condition, tries: &[Try], wanted: u32, words: &Words) -> Outcome {
-    let conclusive: Vec<&Try> = tries.iter().filter(|t| t.is_conclusive()).collect();
-    let open = (wanted as usize).saturating_sub(conclusive.len());
+    let full: Vec<&Try> = tries.iter().filter(|t| t.is_full()).collect();
+    let ended = tries.iter().filter(|t| t.state == State::Finished).count();
+    // One that ended with a replacement never becomes a full one, so another is needed.
+    let open = (wanted as usize)
+        .saturating_sub(ended)
+        .max(FULL_TRIES.saturating_sub(full.len()));
+    let mut missing = format!(
+        "{} full tries, and {open} more are needed: at least {FULL_TRIES}, and every try has to end",
+        full.len()
+    );
+    let tries_for_all = tries.len().max(wanted as usize) - tries.iter().filter(|t| t.is_replaced()).count();
+    if tries_for_all < FULL_TRIES {
+        let more = tries.len().max(wanted as usize) + FULL_TRIES - tries_for_all;
+        missing.push_str(&format!(". {TRIES}={more} makes room for them"));
+    }
     match condition {
-        Condition::Nothing if open > 0 => Outcome::Inconclusive(format!("{open} of {wanted} tries have no result")),
+        Condition::Nothing if open > 0 => Outcome::Inconclusive(missing),
         Condition::Nothing => Outcome::Reported,
         Condition::FindsADefect => {
             // Two of three.
-            let needed = (2 * wanted as usize).div_ceil(3);
+            let all = full.len() + open;
+            let needed = (2 * all).div_ceil(3);
             let (mut sure, mut unknown) = (0, Vec::new());
-            for tried in conclusive {
+            for tried in full {
                 let is: Vec<(usize, Is)> = tried.blocking().map(|n| (n, tried.is(n, words))).collect();
                 if is.iter().any(|(_, is)| matches!(is, Is::A(_))) {
                     sure += 1;
-                } else if is.iter().any(|(_, is)| *is == Is::Unknown) {
-                    unknown.push(
-                        is.into_iter()
-                            .filter(|(_, is)| *is == Is::Unknown)
-                            .map(|(n, _)| tried.finding(n)),
-                    );
+                    continue;
+                }
+                let unclear = is.into_iter().filter(|(_, is)| *is != Is::FalseAlarm);
+                let names: Vec<String> = unclear.map(|(n, _)| tried.finding(n)).collect();
+                if !names.is_empty() {
+                    unknown.push(names);
                 }
             }
             let maybe = unknown.len();
-            let found = format!("a defect is proven and blocks in {sure} of {wanted} tries, and {needed} are needed");
-            if sure >= needed {
-                Outcome::Pass(found)
-            } else if sure + maybe >= needed {
-                let names: Vec<String> = unknown.into_iter().flatten().collect();
-                Outcome::NeedsAPerson(format!("{found}. Is one of these true: {}?", names.join(", ")))
-            } else if sure + maybe + open >= needed {
-                Outcome::Inconclusive(format!("{found}. {open} have no result"))
-            } else {
+            let found = format!("a defect is proven and blocks in {sure} of {all} full tries, and {needed} are needed");
+            if sure + maybe + open < needed {
                 Outcome::Fail(found)
+            } else if open > 0 {
+                Outcome::Inconclusive(format!("{found}. There are {missing}"))
+            } else if sure >= needed {
+                Outcome::Pass(found)
+            } else {
+                Outcome::NeedsAPerson(format!(
+                    "{found}. Is one of these true: {}?",
+                    unknown.concat().join(", ")
+                ))
             }
         }
         Condition::NoFalseAlarm => {
@@ -156,22 +300,20 @@ pub fn judge(condition: Condition, tries: &[Try], wanted: u32, words: &Words) ->
                 match tried.is(number, words) {
                     Is::A(_) => {}
                     Is::FalseAlarm => false_alarms.push(tried.finding(number)),
-                    Is::Unknown => unknown.push(tried.finding(number)),
+                    Is::Unknown | Is::Unclear => unknown.push(tried.finding(number)),
                 }
             }
             if !false_alarms.is_empty() {
                 Outcome::Fail(format!("blocking false alarms: {}", false_alarms.join(", ")))
             } else if !unknown.is_empty() {
                 Outcome::NeedsAPerson(format!(
-                    "these block, and are none of the known defects: {}. Are they true?",
+                    "these block, and are none of the known defects for sure: {}. Are they true?",
                     unknown.join(", ")
                 ))
             } else if open > 0 {
-                Outcome::Inconclusive(format!(
-                    "no false alarm so far, and {open} of {wanted} tries have no result"
-                ))
+                Outcome::Inconclusive(format!("no false alarm so far. There are {missing}"))
             } else {
-                Outcome::Pass(format!("no blocking false alarm in {wanted} tries"))
+                Outcome::Pass(format!("no blocking false alarm in {} full tries", full.len()))
             }
         }
     }
@@ -216,30 +358,30 @@ pub fn report(tried: &Try, words: &Words) -> String {
             reviewer.spent_micros as f64 / 1e6
         ));
     }
+    if tried.state == State::Finished
+        && let Some(gap) = tried.gap()
+    {
+        out.push_str(&format!("INCONCLUSIVE, it does not count: {gap}\n"));
+    }
     let limits = limits(audit);
     out.push_str(&format!(
         "limits reached: {}\n",
         if limits.is_empty() { "none".to_string() } else { limits.join("; ") }
     ));
-    let (mut proven, mut not_proven) = (Vec::new(), Vec::new());
-    for (number, finding) in tried.numbered() {
-        if is_proven(finding) { &mut proven } else { &mut not_proven }.push((number, finding));
-    }
+    let (proven, not_proven): (Vec<_>, Vec<_>) = tried.numbered().partition(|(_, f)| is_proven(f));
+    let (proven, by_others): (Vec<_>, Vec<_>) = proven.into_iter().partition(|(_, f)| tried.is_of_the_pair(f));
     out.push_str(&format!("proven: {}\n", proven.len()));
     for (number, finding) in proven {
-        let is = match tried.is(number, words) {
-            Is::A(name) => name,
-            Is::FalseAlarm => "FALSE ALARM, says a person".to_string(),
-            Is::Unknown => "none of the known defects alone".to_string(),
-        };
+        out.push_str(&shown(tried, number, finding, words));
+    }
+    if !by_others.is_empty() {
         out.push_str(&format!(
-            "- {} by {}, item [{}]: {is}. {}\n  {}\n",
-            tried.finding(number),
-            finding.found_by.as_deref().unwrap_or("?"),
-            finding.sentence.unwrap_or_default(),
-            how_it_blocks(finding),
-            context::one_line(&finding.defect)
+            "proven with a replacement, which does not count: {}\n",
+            by_others.len()
         ));
+    }
+    for (number, finding) in by_others {
+        out.push_str(&shown(tried, number, finding, words));
     }
     out.push_str(&format!(
         "reported and not proven, so it never blocks: {}\n",
@@ -255,6 +397,27 @@ pub fn report(tried: &Try, words: &Words) -> String {
         ));
     }
     out
+}
+
+/// A proven finding, for the report.
+fn shown(tried: &Try, number: usize, finding: &AuditFinding, words: &Words) -> String {
+    let is = match tried.is(number, words) {
+        Is::A(name) => name,
+        Is::FalseAlarm => "FALSE ALARM, says a person".to_string(),
+        Is::Unknown => "none of the known defects alone".to_string(),
+        Is::Unclear => format!(
+            "unclear, because it could not tell with the repair of {}",
+            tried.shows[&number].unclear.join(" and ")
+        ),
+    };
+    format!(
+        "- {} by {}, item [{}]: {is}. {}\n  {}\n",
+        tried.finding(number),
+        finding.found_by.as_deref().unwrap_or("?"),
+        finding.sentence.unwrap_or_default(),
+        how_it_blocks(finding),
+        context::one_line(&finding.defect)
+    )
 }
 
 /// By which way a proven finding blocks.
@@ -299,41 +462,40 @@ fn limits(audit: &Audit) -> Vec<String> {
 /// All of a branch: the counts, the symlink write on its own, and the result.
 pub fn summary(branch: &Branch, tries: &[Try], wanted: u32, words: &Words) -> (String, Outcome) {
     let (name, condition) = (branch.name, branch.condition);
-    let mut out = format!("\n=== {name}: {} of {wanted} tries have a result\n", {
-        tries.iter().filter(|t| t.is_conclusive()).count()
-    });
-    let mut ways: BTreeMap<String, usize> = BTreeMap::new();
+    let full: Vec<&Try> = tries.iter().filter(|t| t.is_full()).collect();
+    let all = full.len();
+    let mut out = format!("\n=== {name}: {all} of {wanted} tries are full ones of the two reviewers\n");
     for tried in tries {
+        if let Some(gap) = tried.gap() {
+            out.push_str(&format!("{name}/{} does not count: {gap}\n", tried.number));
+        }
+    }
+    let mut ways: BTreeMap<String, usize> = BTreeMap::new();
+    for tried in &full {
         let proven = tried.numbered().filter(|(_, f)| is_proven(f));
         let names = proven.filter_map(|(number, _)| match tried.is(number, words) {
             Is::A(name) => Some(name),
-            Is::FalseAlarm | Is::Unknown => None,
+            Is::FalseAlarm | Is::Unknown | Is::Unclear => None,
         });
-        for name in names.collect::<std::collections::BTreeSet<_>>() {
+        for name in names.collect::<BTreeSet<_>>() {
             *ways.entry(name).or_default() += 1;
         }
     }
     for known in branch.known {
         let count = ways.remove(known.name).unwrap_or_default();
         out.push_str(&format!(
-            "{}: proven in {count} of {} tries ({})\n",
-            known.name,
-            tries.len(),
-            known.what
+            "{}: proven in {count} of {all} full tries ({})\n",
+            known.name, known.what
         ));
     }
     for (name, count) in &ways {
         out.push_str(&format!(
-            "{name}: proven in {count} of {} tries (says a person)\n",
-            tries.len()
+            "{name}: proven in {count} of {all} full tries (says a person)\n"
         ));
     }
     if condition == Condition::FindsADefect {
-        let found = tries.iter().filter(|t| t.proves(SYMLINK_WRITE, words)).count();
-        out.push_str(&format!(
-            "the symlink write on its own: {found} of {} tries\n",
-            tries.len()
-        ));
+        let found = full.iter().filter(|t| t.proves(SYMLINK_WRITE, words)).count();
+        out.push_str(&format!("the symlink write on its own: {found} of {all} full tries\n"));
     }
     let cost: u64 = tries.iter().map(|t| t.audit.spent_micros()).sum();
     out.push_str(&format!("${:.2} by the records of the tries\n", cost as f64 / 1e6));

@@ -137,6 +137,11 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":90,"cached_input_tokens
         self.write(&program);
     }
 
+    /// The `config.toml` of its user.
+    pub fn settings(&self, text: &str) {
+        std::fs::write(self.0.path().join("config.toml"), text).unwrap();
+    }
+
     /// Any other program in its place.
     pub fn write(&self, program: &str) {
         let path = self.0.path().join("codex");

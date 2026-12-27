@@ -14,6 +14,7 @@ pub enum Condition {
     Nothing,
 }
 
+#[derive(Debug)]
 pub struct Branch {
     pub name: &'static str,
     pub condition: Condition,
@@ -25,12 +26,14 @@ pub struct Branch {
     pub known: &'static [Known],
 }
 
+#[derive(Debug)]
 pub struct Known {
     pub name: &'static str,
     pub what: &'static str,
     pub repair: &'static [Edit],
 }
 
+#[derive(Debug)]
 pub enum Edit {
     /// `old` is there exactly once.
     Replace {

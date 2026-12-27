@@ -6,8 +6,8 @@
 //!
 //! In the folder of the results, per branch: `<n>.json` is a try, written after every
 //! model call and whenever the audit is saved, `<n>.trace.jsonl` has its model calls,
-//! `ledger.jsonl` what all runs have spent, and `log.txt` what was printed.
-//! `verdicts.json` beside the branches has the words of a person.
+//! `ledger-<n>.jsonl` what the run with this number has spent, and `log.txt` what was
+//! printed. `verdicts.json` beside the branches has the words of a person.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -25,20 +25,25 @@ use llm::{CallContext, LlmClient};
 use telemetry::Trace;
 use tempfile::TempDir;
 
+use crate::paid::ledger::{Kept, Ledger, kept};
 use crate::paid::{Budget, Calls, Paid};
 use crate::repo::git;
 
 use self::known::{Branch, Edit};
-use self::verdict::{Outcome, State, Try, Words, is_proven, report, summary};
+use self::verdict::{Outcome, Shows, State, Try, Words, all_fit, is_proven, report, summary};
 
+#[path = "auditor/fingerprint.rs"]
+pub mod fingerprint;
 #[path = "auditor/known.rs"]
 pub mod known;
 #[path = "auditor/verdict.rs"]
 pub mod verdict;
 
-/// What the ledger of a branch is called.
-pub const LEDGER: &str = "ledger.jsonl";
 const WORDS: &str = "verdicts.json";
+
+/// The variables of the paid test that a message names.
+pub const RUN: &str = "LOOPR_AUDIT_RUN";
+pub const RESULTS: &str = "LOOPR_AUDIT_RESULTS";
 
 pub struct Run<'a> {
     pub branch: &'a Branch,
@@ -64,11 +69,59 @@ impl Run<'_> {
         self.results.join(self.branch.name)
     }
 
-    /// The folder for the results of this branch, with the money of all its runs.
-    pub fn budget(&self, budget: Budget) -> Result<Arc<Budget>, String> {
+    fn ledger(&self, run: u32) -> PathBuf {
+        self.folder().join(format!("ledger-{run}.jsonl"))
+    }
+
+    /// How many paid runs this branch has had.
+    fn runs(&self) -> u32 {
+        (1..).find(|&run| !self.ledger(run).exists()).unwrap_or(1) - 1
+    }
+
+    /// The folder for the results of this branch, with the money of the run `named`.
+    /// Each run has a ledger and a cap of its own, and a new one has to be named: without
+    /// a name, the last one goes on with what it has left.
+    pub fn budget(&self, budget: Budget, named: Option<u32>) -> Result<Arc<Budget>, String> {
         let folder = self.folder();
+        let last = self.runs();
+        let run = named.unwrap_or(last.max(1));
+        if run != last && run != last + 1 {
+            return Err(format!(
+                "{} has had {last} paid runs, so {RUN} is {} for one with a new cost cap, or not set to go on with \
+                 the last one; got {run}",
+                self.branch.name,
+                last + 1
+            ));
+        }
         std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        budget.kept_in(&folder.join(LEDGER)).map(Arc::new)
+        // Locked until the new one is, or the last run could still go on beside it.
+        let before = match run > last && last > 0 {
+            true => Some(Ledger::open(&self.ledger(last)).map_err(|e| format!("the ledger of run {last}: {e}"))?),
+            false => None,
+        };
+        let budget = budget.kept_in(&self.ledger(run)).map(Arc::new)?;
+        drop(before);
+        self.say(&format!(
+            "run {run} of {}: ${:.2} of ${:.2} spent",
+            self.branch.name,
+            budget.spent_dollars(),
+            budget.cap_dollars()
+        ))?;
+        Ok(budget)
+    }
+
+    /// What all paid runs have spent.
+    fn total(&self) -> Result<String, String> {
+        let mut total = 0;
+        for run in 1..=self.runs() {
+            let Kept { spent, .. } = kept(&self.ledger(run)).map_err(|e| format!("the ledger of run {run}: {e}"))?;
+            total += spent;
+        }
+        Ok(format!(
+            "${:.2} in {} paid runs, by their ledgers\n",
+            total as f64 / 1e6,
+            self.runs()
+        ))
     }
 
     /// Copy the branch and build everything that the tries need. All that can fail
@@ -117,11 +170,31 @@ impl Run<'_> {
         self.folder().join(format!("{number}.json"))
     }
 
-    /// The tries that were begun, also by an earlier run.
+    fn fingerprint(&self) -> Result<String, String> {
+        fingerprint::fingerprint(self.branch, &self.config)
+    }
+
+    /// The tries that were begun, also by an earlier run. An error when one of them was
+    /// made with something else.
     pub fn saved(&self) -> Result<Vec<Try>, String> {
-        let files = (1..=self.tries)
-            .map(|number| self.file_of(number))
-            .filter(|f| f.exists());
+        let now = self.fingerprint()?;
+        let saved = self.read_saved()?;
+        match saved.iter().find(|tried| tried.fingerprint != now) {
+            None => Ok(saved),
+            Some(other) => Err(format!(
+                "try {} in {} was made with other code, prompts or settings of the reviewers, or another branch or \
+                 repair ({}, and now it is {now}), so the two do not count together. Either go back to what it was made \
+                 with, or begin a new measurement: name an empty folder in {RESULTS}",
+                other.number,
+                self.folder().display(),
+                other.fingerprint
+            )),
+        }
+    }
+
+    fn read_saved(&self) -> Result<Vec<Try>, String> {
+        // Also those beyond `tries`: a try that has ended cannot be left out.
+        let files = (1..).map(|number| self.file_of(number)).take_while(|f| f.exists());
         let read = files.map(|file| {
             let text = std::fs::read_to_string(&file).map_err(|e| e.to_string());
             let tried: Result<Try, String> = text.and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()));
@@ -130,25 +203,30 @@ impl Run<'_> {
         read.collect()
     }
 
-    pub fn words(&self) -> Result<Words, String> {
+    fn words(&self, tries: &[Try]) -> Result<Words, String> {
         let file = self.results.join(WORDS);
-        match std::fs::read_to_string(&file) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Words::new()),
-            text => {
-                let text = text.map_err(|e| e.to_string());
-                let words = text.and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()));
-                words.map_err(|e| format!("{}: {e}", file.display()))
-            }
-        }
+        let text = match std::fs::read_to_string(&file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Words::new()),
+            text => text.map_err(|e| e.to_string()),
+        };
+        let words = text.and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()));
+        let words = words.and_then(|words| all_fit(&words, tries).map(|()| words));
+        words.map_err(|e| format!("{}: {e}", file.display()))
     }
 
     /// All saved tries, for a person, and the result. Nothing is run.
     pub fn summary(&self) -> Result<(String, Outcome), String> {
-        let (tries, words) = (self.saved()?, self.words()?);
+        let tries = self.saved()?;
+        let words = self.words(&tries)?;
         let mut out: String = tries.iter().map(|t| report(t, &words) + "\n").collect();
-        let (counted, outcome) = summary(self.branch, &tries, self.tries, &words);
+        let (counted, outcome) = self.counted(&tries, &words);
+        out.push_str(&self.total()?);
         out.push_str(&counted);
         Ok((out, outcome))
+    }
+
+    fn counted(&self, tries: &[Try], words: &Words) -> (String, Outcome) {
+        summary(self.branch, tries, self.tries.max(tries.len() as u32), words)
     }
 
     fn say(&self, text: &str) -> Result<(), String> {
@@ -161,7 +239,7 @@ impl Run<'_> {
 
     /// The tries that have no result yet, one after the other, and then the summary.
     /// `model` is every model of loopr. When the cap of `budget` has refused a call, no
-    /// other try begins.
+    /// other try begins, and the next run goes on with this one.
     pub async fn measure<L>(&self, model: L, budget: &Arc<Budget>) -> Result<Outcome, String>
     where
         L: LlmClient + Send + Sync,
@@ -193,13 +271,16 @@ impl Run<'_> {
             for number in open {
                 if budget.has_refused() {
                     self.say(&format!(
-                        "try {number} does not begin: the cost cap of the run is used up"
+                        "try {number} does not go on: the cost cap of the run is used up. {RUN}={} goes on with a new \
+                         cap",
+                        self.runs() + 1
                     ))?;
                     break;
                 }
                 let tried = self.one(number, &stage, &paid, budget).await?;
                 paid.calls.lock().unwrap().clear();
-                self.say(&report(&tried, &self.words()?))?;
+                let words = self.words(std::slice::from_ref(&tried))?;
+                self.say(&report(&tried, &words))?;
                 self.say(&format!(
                     "${:.2} of ${:.2} spent",
                     budget.spent_dollars(),
@@ -208,8 +289,8 @@ impl Run<'_> {
             }
         }
         let tries = self.saved()?;
-        let (counted, outcome) = summary(self.branch, &tries, self.tries, &self.words()?);
-        self.say(&counted)?;
+        let (counted, outcome) = self.counted(&tries, &self.words(&tries)?);
+        self.say(&(self.total()? + &counted))?;
         Ok(outcome)
     }
 
@@ -220,6 +301,7 @@ impl Run<'_> {
     {
         let plan = self.branch.plan.trim_end();
         let saved = self.saved()?.into_iter().find(|t| t.number == number);
+        let fingerprint = self.fingerprint()?;
         let mut tried = saved.unwrap_or_else(|| {
             let plan = Plan::new(plan.to_string());
             let mut audit = Audit::new(plan.id, 1, Some(stage.base.clone()), stage.head.clone());
@@ -228,6 +310,8 @@ impl Run<'_> {
             Try {
                 branch: self.branch.name.to_string(),
                 number,
+                fingerprint,
+                pair: self.config.reviewers.clone(),
                 state: State::Unfinished,
                 shortfall: None,
                 seconds: 0,
@@ -317,16 +401,18 @@ impl Run<'_> {
 }
 
 impl Stage {
-    /// The defects whose repair makes this proof hold.
-    pub async fn shows(&self, start_command: &str, script: &str) -> Vec<String> {
-        let mut names = Vec::new();
+    /// What each repair does to this proof.
+    pub async fn shows(&self, start_command: &str, script: &str) -> Shows {
+        let mut shows = Shows::default();
         for (name, checkout) in &self.repairs {
             let runs = checkout.prove_on(Version::New, start_command, script).await;
-            if runs.verdict() == ProofVerdict::Holds {
-                names.push(name.to_string());
+            match runs.verdict() {
+                ProofVerdict::Holds => shows.holds.push(name.to_string()),
+                ProofVerdict::Broken => {}
+                ProofVerdict::CouldNotTell => shows.unclear.push(name.to_string()),
             }
         }
-        names
+        shows
     }
 
     pub fn checkouts(&self) -> &Checkouts {
