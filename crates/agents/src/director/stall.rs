@@ -4,7 +4,7 @@
 use std::fmt::Write;
 
 use context::{ContextBuilder, one_line};
-use domain::{PlanId, Role, Work, WorkStatus};
+use domain::{FailureCause, PlanId, Role, Work, WorkStatus};
 use llm::LlmClient;
 use tracing::warn;
 
@@ -48,11 +48,11 @@ where
     let reason = match deps.store.list_works_for_plan(plan_id).await {
         Ok(works) => {
             let phases = if is_a_doc {
-                used_up_phases(&works, deps.config.max_work_attempts)
+                used_up_phases(&works, deps.config.max_work_attempts) + after_a_given_up_phase(&works)
             } else {
                 String::new()
             };
-            format!("{reason}\n\n{}{phases}", how_to_go_on(plan_id, &works))
+            format!("{reason}\n\n{}{phases}", how_to_go_on(plan_id, &works, is_a_doc))
         }
         Err(e) => {
             warn!(plan_id = %plan_id, error = %e, "director: the Works cannot be read for the reason of the stall");
@@ -82,7 +82,7 @@ where
 
 /// The attempts of every Blocked Work with one line each, the commands that go
 /// on, and what becomes of the Works that still run.
-fn how_to_go_on(plan_id: &PlanId, works: &[Work]) -> String {
+fn how_to_go_on(plan_id: &PlanId, works: &[Work], is_a_doc: bool) -> String {
     let mut out = String::new();
     let blocked: Vec<&Work> = works.iter().filter(|w| w.status == WorkStatus::Blocked).collect();
     for work in &blocked {
@@ -108,7 +108,9 @@ fn how_to_go_on(plan_id: &PlanId, works: &[Work]) -> String {
     }
 
     out.push_str("To go on:\n");
-    for work in &blocked {
+    // In a doc, `work override` refuses the phases after one that was given up.
+    let can_go_on = |work: &&&Work| !is_a_doc || work.blocked_cause != Some(FailureCause::DependencyGaveUp);
+    for work in blocked.iter().filter(can_go_on) {
         let _ = writeln!(out, "    loopr work override {} --status ready", work.id);
     }
     let _ = write!(out, "    loopr plan override {plan_id} --to active");
@@ -150,6 +152,18 @@ fn used_up_phases(works: &[Work], max_attempts: u32) -> String {
          and create a new Plan for what is left: loopr does not split a phase, and this Plan keeps the doc as it was.",
         names.join(", ")
     )
+}
+
+/// Each phase needs the one before it.
+fn after_a_given_up_phase(works: &[Work]) -> &'static str {
+    if !works
+        .iter()
+        .any(|w| w.blocked_cause == Some(FailureCause::DependencyGaveUp))
+    {
+        return "";
+    }
+    "\n\nA phase was given up, and nothing after it can be built in this Plan. To go on, create a new Plan with \
+     `loopr plan create --doc` from the phases that are left."
 }
 
 fn ended(attempt: u32, cause: &str, reason: &str) -> String {

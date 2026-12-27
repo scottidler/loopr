@@ -1267,7 +1267,7 @@ fn remint_work_batch_remaps_ids_and_dependency_edges() {
     c.dependencies = vec![a.id.clone(), b.id.clone()];
     let (a_old, b_old, c_old) = (a.id.clone(), b.id.clone(), c.id.clone());
 
-    let reminted = super::remint_work_batch(vec![a, b, c]);
+    let reminted = super::decomposition::remint_work_batch(vec![a, b, c]);
     assert_eq!(reminted.len(), 3);
     let (na, nb, nc) = (reminted[0].id.clone(), reminted[1].id.clone(), reminted[2].id.clone());
 

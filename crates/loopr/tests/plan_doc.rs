@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use domain::{PathUse, PlanId, PlanStatus, Work, WorkStatus};
+use domain::{AcceptanceCriteria, FailureCause, PathUse, Plan, PlanId, PlanStatus, Work, WorkStatus};
 use ipc::{DaemonResponse, MethodName, PlanCreateDocResult};
 use llm::{CallContext, LlmClient, LlmError, Message, MessageContent, ToolCall, ToolSchema, Turn, Usage, asks};
 use loopr::config::Config;
@@ -453,6 +453,162 @@ async fn a_goal_that_two_works_share_without_parts_stalls_the_plan() {
     );
     assert!(reason.contains(&fault), "{reason}");
     assert_eq!(models.fill_calls(), 3);
+    daemon.stop().await;
+}
+
+// ---------- Works that are not the phases ----------
+
+async fn order(daemon: &Daemon<Models>, plan: &PlanId, status: &str) -> DaemonResponse {
+    let params = json!({ "plan_id": plan.to_string(), "target_status": status });
+    ask(daemon, MethodName::PlanOverride, params).await
+}
+
+async fn stalls(daemon: &Daemon<Models>, plan: &PlanId) -> String {
+    wait_until("the Plan is stalled", async || {
+        daemon.plan(plan).await.status == PlanStatus::Stalled
+    })
+    .await;
+    daemon.plan(plan).await.stalled_reason.unwrap()
+}
+
+/// A Plan from [`doc`] that is in the store already, with one Work per status.
+fn stored(text: &str, statuses: &[WorkStatus]) -> (Plan, Vec<Work>) {
+    let mut plan = Plan::new(text.to_string());
+    plan.doc = Some(decomposer::read_doc(text, REPO).unwrap().source(REPO));
+    plan.branch = Some("main".to_string());
+    plan.background = Some(Vec::new());
+    let mut works: Vec<Work> = Vec::new();
+    for (status, phase) in statuses.iter().zip(1..) {
+        let mut work = Work::new(plan.id.clone(), heading(phase));
+        work.acceptance_criteria = AcceptanceCriteria::from_texts(vec!["it is there".to_string()]);
+        work.status = *status;
+        work.blocked_cause = (*status == WorkStatus::Blocked).then_some(FailureCause::Rejected);
+        work.dependencies = works.last().map(|w| w.id.clone()).into_iter().collect();
+        works.push(work);
+    }
+    (plan, works)
+}
+
+async fn save(target: &Target, plan: &Plan, works: &[Work]) {
+    let store = store::Store::open(target.dir.path()).await.unwrap();
+    store.plans().create(plan.clone()).await.unwrap();
+    store.works().create_many(works.to_vec()).await.unwrap();
+    store.close().await.unwrap();
+}
+
+/// The store writes its file first and its index after that. When the second write fails,
+/// a new decomposition would save every phase twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn works_that_were_saved_halfway_are_found_by_a_restart_and_not_made_twice() {
+    let text = doc(3);
+    let models = Models::new(filled(&text, 3));
+    models.paused.store(true, Ordering::Relaxed);
+    let target = target();
+    let daemon = target.start(&models, quick).await;
+    let index = rusqlite::Connection::open(target.dir.path().join(".loopr/taskstore/taskstore.db")).unwrap();
+    let broken = "CREATE TRIGGER no_works BEFORE INSERT ON records WHEN NEW.collection = 'works' \
+                  BEGIN SELECT RAISE(ABORT, 'no'); END";
+    index.execute_batch(broken).unwrap();
+    let plan = create(&daemon, &text).await;
+    let reason = stalls(&daemon, &plan).await;
+    assert!(reason.starts_with("the Works could not be saved: "), "{reason}");
+    index.execute_batch("DROP TRIGGER no_works").unwrap();
+    drop(index);
+
+    order(&daemon, &plan, "active").await;
+    let reason = stalls(&daemon, &plan).await;
+    assert!(
+        reason.starts_with("3 Works of the Plan were saved only halfway"),
+        "{reason}"
+    );
+    daemon.stop().await;
+
+    let daemon = target.start(&models, quick).await;
+    order(&daemon, &plan, "active").await;
+    let works = chain(&daemon, &plan).await;
+    assert_eq!(titles(&works), (1..=3).map(heading).collect::<Vec<_>>());
+    assert_eq!(models.fill_calls(), 1);
+    let kept = daemon.plan(&plan).await;
+    assert_eq!(kept.status, PlanStatus::Active);
+    assert!(kept.background.unwrap().iter().any(|b| b.text == "Two shops use it"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missing_or_double_phase_stalls_the_plan_at_the_start_and_nothing_is_built() {
+    let text = doc(3);
+    for status in [PlanStatus::Active, PlanStatus::Auditing] {
+        let first = if status == PlanStatus::Active {
+            WorkStatus::Pending
+        } else {
+            WorkStatus::Done
+        };
+        for is_double in [true, false] {
+            let (mut plan, mut works) = stored(&text, &[first; 3]);
+            plan.status = status;
+            let told = if is_double {
+                let mut twin = Work::new(plan.id.clone(), heading(1));
+                twin.status = first;
+                works.push(twin);
+                format!("{:?} has 2 Works: ", heading(1))
+            } else {
+                works.pop();
+                format!("{:?} has no Work", heading(3))
+            };
+            let target = target();
+            save(&target, &plan, &works).await;
+            let models = Models::new(json!({}));
+            let daemon = target.start(&models, quick).await;
+            let reason = stalls(&daemon, &plan.id).await;
+            assert!(reason.contains(&told), "{reason}");
+
+            // A revival changes nothing about it.
+            order(&daemon, &plan.id, "active").await;
+            assert_eq!(stalls(&daemon, &plan.id).await, reason);
+            wait_until("no Implementer is left", async || {
+                let mut tasks = daemon.ctx.implementer_tasks.lock().await;
+                while tasks.try_join_next().is_some() {}
+                tasks.is_empty()
+            })
+            .await;
+            assert!(models.built.lock().unwrap().is_empty());
+            let after = daemon.ctx.store.works().list().await.unwrap();
+            assert!(after.iter().all(|w| w.status == first), "{after:?}");
+            daemon.stop().await;
+        }
+    }
+}
+
+// ---------- The orders of the operator ----------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn my_order_for_a_phase_is_refused_until_the_one_before_is_done() {
+    let (mut plan, works) = stored(&doc(3), &[WorkStatus::Blocked; 3]);
+    plan.stall("it stalled".to_string(), domain::Role::Director).unwrap();
+    let target = target();
+    save(&target, &plan, &works).await;
+    let models = Models::new(json!({}));
+    models.paused.store(true, Ordering::Relaxed);
+    let daemon = target.start(&models, quick).await;
+    let to = async |work: &Work, status: &str| {
+        let params = json!({ "work_id": work.id.to_string(), "target_status": status });
+        ask(&daemon, MethodName::WorkOverride, params).await.error
+    };
+
+    let error = to(&works[2], "ready").await.expect("refused").to_string();
+    let next = format!("`loopr work override {} --status ready`", works[0].id);
+    assert!(
+        error.contains("work override refused: ") && error.contains(&next),
+        "{error}"
+    );
+
+    assert!(to(&works[0], "abandoned").await.is_none());
+    for work in &works[1..] {
+        let error = to(work, "ready").await.expect("refused").to_string();
+        assert!(error.contains("was given up"), "{error}");
+        assert!(error.contains("loopr plan create --doc"), "{error}");
+        let after = daemon.ctx.store.works().get(&work.id).await.unwrap();
+        assert_eq!((after.status, after.attempt_count), (WorkStatus::Blocked, 0));
+    }
     daemon.stop().await;
 }
 

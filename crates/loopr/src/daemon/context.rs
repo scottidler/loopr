@@ -653,6 +653,17 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         if !self.plan_is_active(&work).await {
             return;
         }
+        match self.why_it_waits(&work).await {
+            Ok(None) => {}
+            Ok(Some(why)) => {
+                warn!(work_id = %work.id, %why, "the Work does not start");
+                return;
+            }
+            Err(e) => {
+                error!(work_id = %work.id, error = %e, "the phases before the Work could not be read; it does not start");
+                return;
+            }
+        }
 
         // Advance Work through the pipeline-start transitions via the FSM.
         // Guarded: reconcile or a prior call may have advanced us already.
@@ -1257,6 +1268,9 @@ mod proofs;
 pub(crate) use proofs::proof_name;
 
 mod owner;
+
+mod phases;
+pub(crate) use phases::fault_of;
 
 pub(crate) mod calls;
 

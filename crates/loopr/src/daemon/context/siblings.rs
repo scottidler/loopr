@@ -43,7 +43,8 @@ pub(crate) fn promote_unblocked_siblings<L: LlmClient + Send + Sync + 'static>(
 /// Start everything that waits for an Implementer: what
 /// [`promote_unblocked_siblings`] starts, and every `Ready` Work. A `Ready` Work
 /// has no attempt when the daemon ended before it began, or when it was marked
-/// on a stalled Plan. Its dependencies are not asked for again.
+/// on a stalled Plan. Its dependencies are not asked for here,
+/// and the start of an Implementer asks again for a phase of a planning doc.
 ///
 /// A Work that is started twice begins once: the second one finds a newer
 /// version in the store.

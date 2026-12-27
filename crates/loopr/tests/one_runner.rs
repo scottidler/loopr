@@ -419,8 +419,9 @@ async fn a_revival_between_the_directors_stall_and_its_end_is_not_lost() {
     daemon.stop().await;
 }
 
-/// Without the registry, the revival starts a second decomposition, and each
-/// reply saves its own Works. Then the order of the replies does not matter.
+/// Without the registry, the revival starts a second decomposition beside the first, and
+/// each reply saves its own Works. With it, the first one ends, its result is thrown away,
+/// and another one follows. Then the order of the replies does not matter.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_revival_during_a_decomposition_leaves_one_set_of_works() {
     for order in [[0, 1], [1, 0]] {
@@ -439,6 +440,7 @@ async fn a_revival_during_a_decomposition_leaves_one_set_of_works() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         wait_until("the decomposition has ended", async || {
+            // Between two of them, the pool is not empty.
             let mut tasks = daemon.ctx.plan_create_tasks.lock().await;
             while tasks.try_join_next().is_some() {}
             tasks.is_empty()
@@ -447,7 +449,7 @@ async fn a_revival_during_a_decomposition_leaves_one_set_of_works() {
 
         let works = daemon.ctx.store.works().list().await.unwrap();
         assert_eq!(works.len(), 1, "replies in the order {order:?}");
-        assert_eq!((decompositions, model.decomposer.begun()), (1, 1));
+        assert_eq!((decompositions, model.decomposer.begun()), (1, 2));
         assert_eq!(daemon.directors().await, 1);
         daemon.stop().await;
     }
