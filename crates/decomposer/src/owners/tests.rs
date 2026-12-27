@@ -439,6 +439,18 @@ fn plan_items_of_a_phase_that_has_only_criteria_can_be_split() {
 
 /// Every phase of a `/plan:create` doc has such a line, and nobody can build it.
 #[test]
+fn plan_items_of_a_phase_that_say_what_was_observed_can_be_background() {
+    let plan = "## Phase 1\n\n- add the flag\n  Observed on main: there is none\n- **Success criteria:** it is there";
+    let response = serde_json::from_value(json!({
+        "children": [child("A", json!([{"items": ["1"]}]), json!(["3"]))],
+        "background": [{"items": ["2"], "reason": "what was seen before"}],
+    }))
+    .expect("reply");
+    let owners = assign_items(&plan_items(plan), &response).expect("nobody builds what was observed");
+    assert!(owners.background.contains_key(&2));
+}
+
+#[test]
 fn plan_items_that_are_metadata_of_a_phase_do_not_make_a_builder() {
     let faults_with = |metadata: &str| {
         let plan =
@@ -457,6 +469,7 @@ fn plan_items_that_are_metadata_of_a_phase_do_not_make_a_builder() {
         "**Model:** opus",
         "**Model**: opus",
         "**Model:** opus\n**Depends on:** Phases 1, 2",
+        "**Model:** opus\n**Part:** Part 5: A planning doc as input",
     ] {
         assert_eq!(
             faults_with(metadata),

@@ -12,8 +12,9 @@ use std::ops::RangeInclusive;
 use crate::copy::headings_below_title;
 use crate::error::DecomposerError;
 use crate::items::{Heading, ItemKind, PlanItem};
+use crate::label::is_about_the_phase;
 use crate::prompt::RETRY_ERROR_MAX_BYTES;
-use crate::section::{Section, is_beyond_a_work, section_of};
+use crate::section::{Section, is_beyond_a_work, is_observed, section_of};
 use crate::tool::DecomposeResponse;
 
 /// How much of a missing item the error quotes.
@@ -228,7 +229,9 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
 fn faults_of_phases(items: &[PlanItem], response: &DecomposeResponse, owners: &Owners) -> Vec<String> {
     let mut phases: Vec<(&[Heading], Vec<&PlanItem>)> = Vec::new();
     for item in items {
-        let Some(phase) = phase_of(item, items) else { continue };
+        let Some(phase) = phase_of(item, items).filter(|_| !is_observed(item)) else {
+            continue;
+        };
         match phases.iter_mut().find(|(known, _)| *known == phase) {
             Some((_, members)) => members.push(item),
             None => phases.push((phase, vec![item])),
@@ -317,7 +320,7 @@ fn phase_of<'a>(item: &'a PlanItem, items: &[PlanItem]) -> Option<&'a [Heading]>
 /// Whether "Success criteria" or "Acceptance criteria" begins a heading below
 /// the phase, a lead-in, or the item itself, as in "**Success criteria:**
 /// `otto ci` exits 0".
-fn is_success_criterion(item: &PlanItem, phase_depth: usize) -> bool {
+pub(crate) fn is_success_criterion(item: &PlanItem, phase_depth: usize) -> bool {
     let headings = item.headings[phase_depth..].iter().map(|h| &h.text);
     headings.chain(&item.context).chain([&item.text]).any(|text| {
         let text = text.trim_start_matches(|c: char| !c.is_alphabetic()).to_lowercase();
@@ -329,7 +332,7 @@ fn is_success_criterion(item: &PlanItem, phase_depth: usize) -> bool {
 
 /// Whether `item` is a paragraph of nothing but lines such as "**Model:** opus",
 /// which nobody can build. A bullet of that form counts as a task.
-fn is_metadata(item: &PlanItem) -> bool {
+pub(crate) fn is_metadata(item: &PlanItem) -> bool {
     let is_label_with_value = |line: &str| {
         let Some((label, value)) = line.trim().strip_prefix("**").and_then(|l| l.split_once("**")) else {
             return false;
@@ -338,7 +341,7 @@ fn is_metadata(item: &PlanItem) -> bool {
             true => Some(value),
             false => value.strip_prefix(':'),
         };
-        value.is_some_and(|v| v.split_whitespace().count() <= METADATA_MAX_WORDS)
+        is_about_the_phase(line) || value.is_some_and(|v| v.split_whitespace().count() <= METADATA_MAX_WORDS)
     };
     item.kind == ItemKind::Paragraph && item.text.lines().all(is_label_with_value)
 }

@@ -12624,3 +12624,391 @@ Both tests also passed with empty caches (`CARGO_HOME` and `UV_CACHE_DIR` set to
   }
 ]
 ```
+
+## Phase 22: Read a planning doc
+
+### Design decisions
+
+- `decomposer/src/doc.rs:read_doc(text, target)` is the reader, with no model and no I/O. It gives a `PlanDoc` or a `Refused`. It is built on `plan_items` and keeps its numbers, so Phase 23 can hand a phase's items to `owners` and `copy` as they are.
+- Each item of a phase is in exactly one of three lists: `tasks`, `criteria`, `notes`. Notes are the `Model:` line and the like, an approval on record, and what was observed. A test checks this on the whole of this plan.
+- **All reasons at once.** `Refused` has every `Refusal`, and each names the phase and says what to do about it.
+- **The key of a phase is its heading.** Two can share a number. Two with the same heading are refused.
+- **What begins a phase:** "Phase", a number or a letter ("0b", "5.1", "9c-image", "B2"), and then a mark such as ":" or the end. "Phase 0 results" begins none. Phases under alternatives, risks, a list of criteria or an appendix are only talked about.
+- **Where an operator step belongs:** the words of its heading count more than its place in the doc, because in this plan all of them stand behind Phase 24 and say "(after Phase 8)". "after step 2" is followed to where step 2 is. A place that the doc does not have is refused.
+- A phase can be marked as an operator step in its heading, "(operator step)", or in its `Model:` line, "n/a (operator)". A bullet "Operator step: ..." inside a phase is one too: in the last phase it is kept apart from the tasks, and in an earlier one the doc is refused.
+- "Builds nothing" is read from fixed words, "zero code" and a few like it. "Waits for an approval" is read as `plan-gate` does it, with a few more forms, and with the first name from the `Author:` line.
+- `label.rs` reads lines such as "**Model:** opus". `owners.rs:is_metadata` uses its list too, so "**Part:** Part 5: A planning doc as input" makes nobody a builder.
+
+### Deviations
+
+- `items.rs` changed, and with it the decomposition of a plain goal. An "Observed on main: ..." line right under its criterion, without a blank line, was part of the criterion. Now it is an item of its own. About 470 lines in the docs that I read are written so. `owners.rs` lets such an item of a phase be background. The numbers of the items shift for such a plan. `items.rs` is newer than v0.7.24, so no released loopr has saved any.
+- `is_observation` accepts another place or a date before the colon: "Observed on main (2026-12-26): ...", "Observed after Phase 3: ...". About a third of these lines have such words.
+- More refusals than Part 5 lists: two phases with the same heading, a heading for several phases ("Phase 5 + Phase 6: ..."), and an operator step at a place that the doc does not have. Without them something would be lost or merged without a word.
+- `read_doc` takes the name of the target repo. "Another repo" cannot be known from the doc, and all four recorded docs whose phases have `Repo:` lines for two repos name their own one too.
+
+### Tradeoffs
+
+- `None.` with more words behind it ("None. All findings are closed.") is refused as an open question vs read as none: Part 5 names three forms, `plan-gate` refuses the same docs, and code cannot tell whether the further words hold a question. 97 of the 577 docs have such words.
+- "No code" alone does not count as "builds nothing": it also stands in phases that change a config file. So a spike that only says "no code" is not noticed.
+- The words for an approval also match a phase whose product asks a person for one. The way out is the `Approved by author` line, as with `plan-gate`.
+
+### Checked by hand
+
+- **577 planning docs, each name once,** from `docs/plan` and `docs/design` of my personal and work repos, 12 from `docs/plan` of this repo among them, plus the two recorded goals. The harness was a throwaway example and is not committed. For each doc, the repo it lies in was the target.
+- As they are, 3 of the 577 are read: `2026-10-02-riki-learnings-fixes.md` (the first milestone, 12 phases), `2026-07-04-report-aggregates-outcomes.md` (6) and `2026-07-31-close-the-open-register.md` (6). Without the rule about the status, 99 are read.
+- Refused, by reason. A doc can have several:
+
+  | Reason | Docs |
+  |---|---|
+  | The status is implemented or superseded | 462 |
+  | Open Questions is not empty | 337 |
+  | A phase without a success criterion, nearly all from before mid-July 2026 | 216 |
+  | No phase heading. Many have "**Phase 1: ...**" as a bold line, others are no plans | 108 |
+  | A phase that builds nothing | 99 |
+  | An operator step between two phases | 15 |
+  | A phase that waits for an approval | 11 |
+  | A phase for another repo | 6 |
+  | A phase without a task | 5 |
+  | Two phases with the same heading | 4 |
+  | A heading for several phases | 2 |
+
+- I read all refusals of the last six reasons and samples of the others. What was wrong led to a changed rule: a path behind a repo's name, a wrapped sentence with "repo:" in it, a heading "Phase 0 results" that quotes criteria, and a paragraph with an observation that swallowed the list after it.
+- In this repo, 9 of the 10 plans of Phase shape besides this one are read once the status is left out. `2026-12-25-whitespace-comparison-run.md` is refused, because its second phase runs "on the author's yes". `2026-12-25-tool-loop-versus-typed-actions.md` has no phase.
+- This plan is refused for the operator steps 2, 3, 4, 5, 5b and 6, and for nothing else. Without its operator steps it has 24 phases and 64 criteria.
+
+### Open questions
+
+- **This plan's criterion "Two of my own repos have a merged branch from loopr"** does not stop the reader, which leaves the criteria of the whole doc to Phase 23. `is_beyond_a_work` still says that a Work has to own it, and no Work can. I added no words for it: they would fit this one sentence. Phase 23 can let such a criterion be background with the model's reason, and show it as "checked by no Work".
+- A phase that is marked as done, dropped or parked in its heading is built like any other, because Part 5 has no rule for it. In the docs that I read, most of them are refused for another reason.
+- A repo that is named only in the title of a phase, "(slack-cli)", or in a heading above several phases, is not noticed.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "\"after Phase 8\" is read as a step",
+    "file": "crates/decomposer/src/doc/step.rs",
+    "old": "\"phase\" | \"phases\" => kind = Some(true),",
+    "new": "\"phase\" | \"phases\" => kind = Some(false),",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::this_plan_is_refused_for_the_operator_steps_between_its_phases",
+      "doc::tests::an_operator_step_before_or_after_all_phases_is_kept_apart",
+      "doc::tests::an_operator_step_between_two_phases_is_refused",
+      "doc::tests::an_operator_step_at_an_unknown_place_is_refused"
+    ]
+  },
+  {
+    "break": "any words after the number make a phase",
+    "file": "crates/decomposer/src/doc/heading.rs",
+    "old": "    rest.is_empty() || rest.starts_with([':'",
+    "new": "    rest.is_empty() || !rest.is_empty() || rest.starts_with([':'",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::a_heading_about_a_phase_is_none",
+      "doc::heading::tests::a_phase_is_a_number_and_a_mark_after_it",
+      "doc::heading::tests::an_operator_step_is_told_from_a_sentence_about_them"
+    ]
+  },
+  {
+    "break": "the model is read from another line",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "value_of(&i.text, &[\"model\"])",
+    "new": "value_of(&i.text, &[\"part\"])",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::this_plan_is_read_once_its_operator_steps_are_taken_out",
+      "doc::tests::a_phase_keeps_its_items_and_its_model_line"
+    ]
+  },
+  {
+    "break": "a criterion in the label's own line counts as a task",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "} else if is_criterion || continues_label {",
+    "new": "} else if continues_label {",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::recorded_plans_of_another_shape_are_read",
+      "doc::tests::success_criteria_are_found_in_each_form"
+    ]
+  },
+  {
+    "break": "an item is listed twice",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "        list.push(item.number);",
+    "new": "        list.push(item.number);\n        list.push(item.number);",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::each_item_of_a_phase_is_in_exactly_one_list"
+    ]
+  },
+  {
+    "break": "the other repos are forgotten",
+    "file": "crates/decomposer/src/doc/repo.rs",
+    "old": "    names.retain(|name| !is_same(name, &target));",
+    "new": "    names.retain(|name| is_same(name, &target) && name.is_empty());",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::recorded_docs_with_phases_for_two_repos_are_refused",
+      "doc::tests::a_phase_for_another_repo_is_refused",
+      "doc::repo::tests::every_other_repo_is_named"
+    ]
+  },
+  {
+    "break": "the own repo counts as another one",
+    "file": "crates/decomposer/src/doc/repo.rs",
+    "old": "    names.retain(|name| !is_same(name, &target));",
+    "new": "    names.retain(|name| name != &target || is_same(name, &target));",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::a_phase_for_another_repo_is_refused",
+      "doc::repo::tests::the_same_repo_has_many_spellings"
+    ]
+  },
+  {
+    "break": "the number is the key of a phase",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "known.insert(p.heading.to_lowercase())",
+    "new": "known.insert(p.heading.chars().take(7).collect::<String>())",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::two_phases_with_the_same_number_stay_apart"
+    ]
+  },
+  {
+    "break": "two phases can share a heading",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "!known.insert(p.heading.to_lowercase())",
+    "new": "!known.insert(format!(\"{}{}\", p.line, p.heading))",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::two_phases_with_the_same_heading_are_refused"
+    ]
+  },
+  {
+    "break": "what was observed is a task",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "let list = if is_observed(item) {",
+    "new": "let list = if is_observed(item) && item.number == 0 {",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::what_was_observed_on_main_is_never_a_requirement"
+    ]
+  },
+  {
+    "break": "the title over several phases is a phase",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "if !has_tasks && has_nested(",
+    "new": "if !has_tasks && own.len() > 99 && has_nested(",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::a_heading_over_several_phases_is_only_their_title"
+    ]
+  },
+  {
+    "break": "\"None.\" is an open question",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "&& !wording::is_none(&item.text)",
+    "new": "&& !item.text.is_empty()",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::open_questions_are_refused"
+    ]
+  },
+  {
+    "break": "\"on the author's yes\" is not noticed",
+    "file": "crates/decomposer/src/doc/wording.rs",
+    "old": "\"yes\" | \"ok\" => of_person,",
+    "new": "\"yes\" | \"ok\" => false && of_person,",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::a_phase_that_waits_for_an_approval_is_refused",
+      "doc::wording::tests::a_phase_that_waits_for_a_person_is_found"
+    ]
+  },
+  {
+    "break": "an approval needs no date",
+    "file": "crates/decomposer/src/doc/wording.rs",
+    "old": ".any(is_date)",
+    "new": ".any(|part| is_date(part) || true)",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::wording::tests::an_approval_needs_the_action_and_a_date"
+    ]
+  },
+  {
+    "break": "\"zero code\" is not noticed",
+    "file": "crates/decomposer/src/doc/wording.rs",
+    "old": "    \"zero code\",\n",
+    "new": "",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::a_phase_that_builds_nothing_is_refused",
+      "doc::wording::tests::a_phase_without_code_says_so_in_a_statement"
+    ]
+  },
+  {
+    "break": "\"Implemented\" is no finished status",
+    "file": "crates/decomposer/src/doc/wording.rs",
+    "old": "w == \"implemented\" || w == \"superseded\"",
+    "new": "w == \"superseded\"",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::a_finished_doc_is_refused",
+      "doc::wording::tests::a_finished_status_is_not_a_status_that_mentions_it"
+    ]
+  },
+  {
+    "break": "\"n/a\" is an open question",
+    "file": "crates/decomposer/src/doc/wording.rs",
+    "old": "\"\" | \"none\" | \"n a\"",
+    "new": "\"\" | \"none\"",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::wording::tests::no_open_question_can_be_written_in_a_few_ways"
+    ]
+  },
+  {
+    "break": "a doc without a phase is read",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "refusals.insert(0, Refusal::NoPhase);",
+    "new": "refusals.clear();",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::a_doc_without_phases_is_refused"
+    ]
+  },
+  {
+    "break": "a phase without a task is read",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "faults.push(Refusal::NoTask { phase: name() });",
+    "new": "drop(name());",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::a_phase_without_a_task_is_refused"
+    ]
+  },
+  {
+    "break": "a phase without a criterion is read",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "faults.push(Refusal::NoCriterion { phase: name() });",
+    "new": "drop(name());",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::a_phase_without_a_success_criterion_is_refused"
+    ]
+  },
+  {
+    "break": "an operator step in a phase is a task",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "} else if is_step(&item.text) {",
+    "new": "} else if is_step(&item.text) && item.number == 0 {",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::an_operator_step_inside_the_last_phase_is_no_task_of_it"
+    ]
+  },
+  {
+    "break": "a heading for several phases is skipped",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "        if has_criterion {",
+    "new": "        if has_criterion && *line == 0 {",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::a_heading_for_several_phases_is_refused"
+    ]
+  },
+  {
+    "break": "only the first reason is shown",
+    "file": "crates/decomposer/src/doc/refusal.rs",
+    "old": "self.0.iter().try_for_each",
+    "new": "self.0.iter().take(1).try_for_each",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::tests::a_refusal_names_every_reason_and_what_to_do"
+    ]
+  },
+  {
+    "break": "\"Phase 1 and 2\" is one phase",
+    "file": "crates/decomposer/src/doc/heading.rs",
+    "old": "\"&\" | \"+\" | \"/\" | \"and\" | \"to\"",
+    "new": "\"&\"",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::heading::tests::one_heading_can_name_several_phases"
+    ]
+  },
+  {
+    "break": "the outermost heading decides",
+    "file": "crates/decomposer/src/doc/heading.rs",
+    "old": "headings.rev().find_map(says)",
+    "new": "headings.into_iter().find_map(says)",
+    "run": "cargo test -p decomposer --lib doc::",
+    "tests": [
+      "doc::heading::tests::some_sections_only_talk_about_phases"
+    ]
+  },
+  {
+    "break": "a second label belongs to the value",
+    "file": "crates/decomposer/src/label.rs",
+    "old": "value.split(\" **\")",
+    "new": "value.split(\"****\")",
+    "run": "cargo test -p decomposer --lib label::",
+    "tests": [
+      "label::tests::a_label_is_read_with_and_without_bold"
+    ]
+  },
+  {
+    "break": "each line can have a label",
+    "file": "crates/decomposer/src/label.rs",
+    "old": "*at == 0 || line.starts_with(\"**\")",
+    "new": "*at == 0 || !line.is_empty()",
+    "run": "cargo test -p decomposer --lib label::",
+    "tests": [
+      "label::tests::a_colon_in_a_wrapped_sentence_is_no_label"
+    ]
+  },
+  {
+    "break": "\"Part:\" is a task",
+    "file": "crates/decomposer/src/label.rs",
+    "old": "\"model\", \"part\",",
+    "new": "\"model\",",
+    "run": "cargo test -p decomposer --lib",
+    "tests": [
+      "label::tests::only_known_labels_are_about_the_phase",
+      "owners::tests::plan_items_that_are_metadata_of_a_phase_do_not_make_a_builder"
+    ]
+  },
+  {
+    "break": "an observation below a criterion is a part of it",
+    "file": "crates/decomposer/src/items.rs",
+    "old": "            && !starts_an_observation(content)\n",
+    "new": "",
+    "run": "cargo test -p decomposer --lib items::",
+    "tests": [
+      "items::tests::what_was_observed_is_an_item_of_its_own"
+    ]
+  },
+  {
+    "break": "only \"Observed on\" is an observation",
+    "file": "crates/decomposer/src/section.rs",
+    "old": "\"after\" | \"at\" | \"before\" | \"in\" | \"live\" | \"now\" | \"on\"",
+    "new": "\"on\"",
+    "run": "cargo test -p decomposer --lib section::",
+    "tests": [
+      "section::tests::an_observation_can_say_where_and_when"
+    ]
+  },
+  {
+    "break": "what was observed needs a Work",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": ".filter(|_| !is_observed(item))",
+    "new": ".filter(|_| !is_observed(item) || item.number > 0)",
+    "run": "cargo test -p decomposer --lib owners::",
+    "tests": [
+      "owners::tests::plan_items_of_a_phase_that_say_what_was_observed_can_be_background"
+    ]
+  }
+]
+```
