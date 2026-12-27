@@ -153,7 +153,10 @@ fn an_abort_and_a_dependency_are_shown_without_an_entry() {
     let shown = section(&aborted, WHOLE);
     assert!(shown.contains("which lock?"), "{shown}");
     assert!(
-        shown.ends_with("Attempt 2: operator-abort\nHow it ended:\n    Scott stopped it\n"),
+        shown.ends_with(
+            "Attempt 2: operator-abort\nHow it ended:\n    Scott stopped it\n\n\
+             No further attempt: the operator stopped this Work\n"
+        ),
         "{shown}"
     );
 
@@ -162,9 +165,31 @@ fn an_abort_and_a_dependency_are_shown_without_an_entry() {
     dependent.blocked_reason = Some("dep wk-1 is gone".to_string());
     let shown = section(&dependent, WHOLE);
     assert!(
-        shown.ends_with("Blocked without an attempt: dependency-gave-up\nHow it ended:\n    dep wk-1 is gone\n"),
+        shown.ends_with(
+            "Blocked without an attempt: dependency-gave-up\nHow it ended:\n    dep wk-1 is gone\n\n\
+             No further attempt: a Work that this one needs was given up\n"
+        ),
         "{shown}"
     );
+}
+
+/// Also when nothing of the attempts themselves fits.
+#[test]
+fn the_same_failure_twice_is_named_last() {
+    let mut same = work(2);
+    same.failed_attempts = vec![
+        failed(1, FailureCause::AskedForHelp, "which lock?"),
+        failed(2, FailureCause::AskedForHelp, "which lock, please?"),
+    ];
+    let last = "\n\nNo further attempt: attempts 1 and 2 failed the same way\n";
+    for limit in [WHOLE, 10] {
+        let shown = section(&same, limit);
+        assert!(shown.ends_with(last), "{shown}");
+    }
+
+    same.failed_attempts[1].changed_files = known(vec![file("src/lock.rs", "a", true)]);
+    let shown = section(&same, WHOLE);
+    assert!(!shown.contains("No further attempt"), "{shown}");
 }
 
 /// 1,000 characters per text. The room shrinks, and the newest attempt is the

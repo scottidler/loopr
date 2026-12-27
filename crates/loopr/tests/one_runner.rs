@@ -403,7 +403,9 @@ async fn a_revival_between_the_directors_stall_and_its_end_is_not_lost() {
     let revival = tokio::spawn(request(socket, MethodName::PlanOverride, daemon.plan_to("active")));
     tokio::time::sleep(Duration::from_millis(100)).await;
     model.director.answer(0, NEED_HELP);
-    assert_eq!(daemon.stalled_reason().await, "the Director stopped: stuck");
+    let reason = daemon.stalled_reason().await;
+    assert!(reason.starts_with("the Director stopped: stuck\n"), "{reason}");
+    assert!(reason.contains("    loopr plan override "), "{reason}");
     drop(registry);
 
     let revived = revival.await.unwrap();
@@ -496,7 +498,9 @@ async fn a_stall_that_cannot_be_saved_is_saved_later() {
 
     daemon.repair_plan_writes();
 
-    assert_eq!(daemon.stalled_reason().await, "the Director stopped: stuck");
+    let reason = daemon.stalled_reason().await;
+    assert!(reason.starts_with("the Director stopped: stuck\n"), "{reason}");
+    assert!(reason.contains("    loopr plan override "), "{reason}");
     assert_eq!(model.director.begun(), 1, "no second Director for a stall");
     daemon.stop().await;
 }

@@ -45,6 +45,9 @@ pub(super) fn section(work: &Work, limit: usize) -> String {
             let _ = writeln!(out, "{text}");
         }
     }
+    if let Some(why) = work.no_retry() {
+        let _ = writeln!(out, "\nNo further attempt: {why}");
+    }
     out
 }
 

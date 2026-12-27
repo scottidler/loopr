@@ -439,3 +439,51 @@ async fn code_from_after_the_clean_start_is_carried() {
     assert_eq!(third.a.as_deref(), Some("two\n"), "{}", third.prompt);
     daemon.stop().await;
 }
+
+// ---------- The same failure twice ----------
+
+fn asks_for_help() -> Reply {
+    Ok(asks([("need_help", json!({ "reason": "which lock?" }))]))
+}
+
+/// The Director orders a third attempt. The Plan stalls instead, and the commands
+/// in its reason start that attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_same_failure_twice_stalls_the_plan_and_my_own_retry_goes_on() {
+    let daemon = Daemon::after_a_first_attempt(vec![asks_for_help()], None).await;
+    daemon
+        .directed(RetryStart::Continue, "Look again.", vec![asks_for_help()])
+        .await;
+    daemon
+        .model
+        .orders
+        .lock()
+        .unwrap()
+        .push_back(guidance(RetryStart::Clean, "Once more."));
+    let plan_id = daemon.work().await.parent_id;
+    let plan = async || daemon.ctx.store.plans().get(&plan_id).await.unwrap();
+    wait_until("the Plan is stalled", async || {
+        plan().await.status == PlanStatus::Stalled
+    })
+    .await;
+
+    let reason = plan().await.stalled_reason.unwrap();
+    for part in [
+        "attempts 1 and 2 failed the same way\n",
+        "- attempt 2: asked-for-help: which lock?\n",
+        &format!("loopr work override {} --status ready\n", daemon.work_id),
+        &format!("loopr plan override {plan_id} --to active\n"),
+    ] {
+        assert!(reason.contains(part), "{reason}");
+    }
+    let work = daemon.work().await;
+    assert_eq!((work.status, work.attempt_count), (WorkStatus::Blocked, 2));
+
+    daemon.model.implementer.lock().unwrap().push_back(Err("third end"));
+    let params = json!({ "work_id": daemon.work_id.to_string(), "target_status": "ready" });
+    daemon.ask(MethodName::WorkOverride, params).await;
+    daemon.override_plan("active").await;
+    let third = daemon.ended(3).await;
+    assert!(!third.prompt.contains("Once more."), "{}", third.prompt);
+    daemon.stop().await;
+}

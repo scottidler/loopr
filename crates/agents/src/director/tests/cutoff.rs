@@ -21,7 +21,7 @@ async fn cut_off_reply_makes_the_director_ask_again_without_a_restart() {
 
     let err = run_director(&plan_id, &deps).await.unwrap_err();
     assert!(
-        matches!(&err, DirectorError::NeedHelp(reason) if reason == "whole"),
+        matches!(&err, DirectorError::NeedHelp(reason) if reason.starts_with("whole\n")),
         "{err}"
     );
     let asked = deps.llm.asked(2);
@@ -49,7 +49,7 @@ async fn cut_off_reply_stays_out_of_the_history_of_the_director() {
 
     let err = run_director(&plan_id, &deps).await.unwrap_err();
     assert!(
-        matches!(&err, DirectorError::NeedHelp(reason) if reason == "stop"),
+        matches!(&err, DirectorError::NeedHelp(reason) if reason.starts_with("stop\n")),
         "{err}"
     );
     assert_eq!(deps.llm.asked(2), deps.llm.asked(1));

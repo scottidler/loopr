@@ -165,7 +165,10 @@ async fn the_operator_reads_why_a_plan_stalled_and_what_is_background() {
 
     let shown = show_stalled(&mut client, &id).await;
     let reason = "the Director stopped: the Work cannot be built";
-    assert!(shown.contains(&format!("stalled_reason: '{reason}'")), "{shown}");
+    assert!(
+        shown.contains(&format!("stalled_reason: |-\n    {reason}\n")),
+        "{shown}"
+    );
     assert!(!shown.contains(missing), "{shown}");
     for part in ["number: 3", "text: Call git", "- Alternatives", "reason: not chosen"] {
         assert!(shown.contains(part), "no {part:?} in {shown}");

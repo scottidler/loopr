@@ -72,7 +72,9 @@ Three layers gate `Work.attempt_count` so a Plan's retry budget can't loop indef
 2. **Layer 2 — Director-layer soft cap.** The `RetryWork` arm of `DirectorSession::iterate` checks `work.attempt_count >= deps.config.max_work_attempts` (default 3, operator-tunable via `agents.director.max-work-attempts`). On exhaustion, the Director transitions the Plan to `PlanStatus::Stalled` and returns `DirectorError::NeedHelp` without dispatching the retry. Persist precedes NeedHelp so a daemon restart's `resume_active_plans` skips the Stalled Plan and the cold-boot loop closes.
 3. **Layer 3 — spawner-layer hard cap.** `MAX_WORK_ATTEMPTS_HARD_CAP = 100` in `transition_and_persist_work` refuses the persist when `attempt_count >= HARD_CAP`. Defense-in-depth backstop behind Layer 2's soft cap; should never fire in well-behaved deployments.
 
-Operator-recovery path: a `Stalled` Plan transitions back to `Active` via the Director-role override (`Stalled => Active`). The CLI verb is the existing `loopr plan override <plan-id> --to active` (no new verb).
+Operator-recovery path: a `Stalled` Plan transitions back to `Active` via the Director-role override (`Stalled => Active`). The CLI verb is the existing `loopr plan override <plan-id> --to active` (no new verb). A Blocked Work needs `loopr work override <work-id> --status ready` first, or the Plan can stop again at once. The reason of a stall by the Director names both commands.
+
+Apart from the budget, the Director refuses a retry after the same failure twice (`Work::no_retry`). `loopr work override` is never refused for that.
 
 Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.rs` (Layer 2), `tests/director_reconcile.rs::convergence_retry_exhaustion_stalls_plan_and_skips_on_restart` (end-to-end).
 

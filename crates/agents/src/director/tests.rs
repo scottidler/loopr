@@ -1077,7 +1077,7 @@ async fn run_director_need_help_exits_immediately() {
     let deps = make_deps(llm, store, spawner, config, shutdown);
     let err = run_director(&plan_id, &deps).await.expect_err("must exit NeedHelp");
     match err {
-        DirectorError::NeedHelp(reason) => assert_eq!(reason, "stuck plan"),
+        DirectorError::NeedHelp(reason) => assert!(reason.starts_with("stuck plan\n"), "{reason}"),
         other => panic!("expected NeedHelp, got {other:?}"),
     }
     // Exactly one LLM call: no restart, no retry on NeedHelp.
@@ -1089,9 +1089,10 @@ async fn run_director_need_help_exits_immediately() {
         Some(PlanStatus::Stalled),
         "need_help must stall the Plan before exiting"
     );
-    assert_eq!(
-        deps.store.stalled_reason().as_deref(),
-        Some("the Director stopped: stuck plan")
+    let reason = deps.store.stalled_reason().unwrap();
+    assert!(
+        reason.starts_with("the Director stopped: stuck plan\n\nTo go on:\n"),
+        "{reason}"
     );
 }
 
@@ -1409,6 +1410,7 @@ mod cutoff;
 mod failures;
 mod restart;
 mod skip;
+mod stall;
 
 // `reconcile_director` sweep tests (goal-complete detection + Phase 3
 // stuck-state recovery), same reason (keeps this file under the

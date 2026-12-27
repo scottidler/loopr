@@ -5975,3 +5975,140 @@ By the orchestrator, with these reasons:
   }
 ]
 ```
+
+## Phase 12: Stop early
+### Design decisions
+- `domain/src/stop.rs:Work::no_retry` is the one place that decides. `context/src/director/blocked.rs:section` shows its text as "No further attempt: ...", and the `RetryWork` arm of `agents/src/director.rs` stalls the Plan with the same text. So the state and the refusal cannot say different things.
+- The match over `FailureCause` has no wildcard: a new cause does not compile until it says whether two of them are the same failure.
+- The two attempts are the newest two entries that are not `interrupted`, also when an aborted or an interrupted attempt is between them. The text names their real numbers.
+- The refusal is behind the check for an order that is over, so that an old order cannot stall a Plan, and before the retry budget, because its reason says more.
+- Every stop of the Director goes through `agents/src/director/stall.rs`: `need_help`, a refused retry, the retry budget and the other limits. The text has one line per attempt of each Blocked Work, the commands, and the Works that are not finished. A plain `need_help` with several Blocked Works names all of them.
+- `DirectorError::NeedHelp` has the whole text. `loopr`'s runner saves the reason again when the Director could not, and that text would be the short one otherwise.
+### Deviations
+- "No further attempt" also stands in the state of a Work that the operator stopped or whose dependency gave up. The plan has the line for the same failure and the refusal for all three. Without it, the Director would learn of the refusal only when the Plan stalls.
+- "Works that run at that moment end their attempt" is in the text only when a Work is `InProgress` or `InReview`. One in `InReview` can also wait for an accept, so the text calls them "not finished".
+- The plan says that the Plan "would stop again at once" without the first command. The text says "can": a Blocked Work with attempts left is only shown to the Director again.
+- Six older tests compared the whole reason and compare its start now: `run_director_need_help_exits_immediately`, two of `cutoff.rs`, two of `one_runner.rs` and `the_operator_reads_why_a_plan_stalled_and_what_is_background`.
+### Tradeoffs
+- `orders.pmt` does not explain "No further attempt" vs. a sentence about it: the text of the orders stays as measured, and code refuses the retry anyway.
+- The first line of a reason, up to 300 characters, vs. the whole one: the whole reason is on the Work. The text of a stall is for the decision, and three long reasons would hide the commands.
+- The recorded Works are fixtures in today's causes vs. their rows: the stores of these runs have no causes and no changed files. Reasons, numbers and files are the recorded ones. The store of `wk-ipkza` is gone, so its shape comes from `docs/design/2026-07-12-failure-paths-recovery-chain.md` and the cases of the measurement.
+### Open questions
+- None.
+### For later phases
+- Phase 13: a Work with `no_retry` is still Blocked, so `open_attempt` has nothing to except.
+- Phase 14: `Plan.stalled_reason` has several lines now, and `summary.md` prints it under "Stalled". The `plan.stalled` event does not have it yet. `docs/telemetry-grep-cookbook.md` has nothing about the refusal: its log line is "director: no further attempt; transitioning Plan -> Stalled".
+- Phase 15: the points `rounds-2`, `cutoff-2` and `dirty-2` have the new line in their state, which the measurement did not have. A `retry_work` there stalls the Plan, but a test of the Director's own choice has to look at its reply and not at the Plan.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the limit or tool of a cause does not count",
+    "file": "crates/domain/src/stop.rs",
+    "old": "self.cause == other.cause\n",
+    "new": "std::mem::discriminant(&self.cause) == std::mem::discriminant(&other.cause)\n",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "an_end_without_an_edit_twice_is_the_same_failure",
+      "an_integration_that_failed_before_the_validation_compares_by_its_kind",
+      "a_check_that_could_not_run_compares_by_its_name"
+    ]
+  },
+  {
+    "break": "an unknown edit is no edit",
+    "file": "crates/domain/src/stop.rs",
+    "old": "a.changed_files.own_edit() == Some(false)",
+    "new": "a.changed_files.own_edit() != Some(true)",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "an_edit_or_an_unknown_one_is_a_difference"
+    ]
+  },
+  {
+    "break": "an unknown kind and a run validation count too",
+    "file": "crates/domain/src/stop.rs",
+    "old": "kind.is_some() && *validated == Some(false)",
+    "new": "kind.is_some() || validated.is_some()",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "an_integration_with_a_validation_or_an_unknown_kind_is_not_known_to_be_the_same"
+    ]
+  },
+  {
+    "break": "the other causes stop too",
+    "file": "crates/domain/src/stop.rs",
+    "old": "FailureCause::DependencyGaveUp => false,",
+    "new": "FailureCause::DependencyGaveUp => true,",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "the_other_causes_are_left_to_the_director"
+    ]
+  },
+  {
+    "break": "an interrupted attempt counts",
+    "file": "crates/domain/src/stop.rs",
+    "old": ".filter(|a| a.cause != FailureCause::Interrupted)",
+    "new": ".filter(|_| true)",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "only_the_last_two_attempts_count_and_interrupted_ones_do_not"
+    ]
+  },
+  {
+    "break": "a dependency that gave up does not count",
+    "file": "crates/domain/src/stop.rs",
+    "old": "return Some(NoRetry::DependencyGaveUp),",
+    "new": "return None,",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "a_work_that_was_stopped_from_outside_gets_no_attempt"
+    ]
+  },
+  {
+    "break": "the state does not say it",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "if let Some(why) = work.no_retry() {",
+    "new": "if let Some(why) = work.no_retry().filter(|_| limit == 0) {",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "the_same_failure_twice_is_named_last",
+      "an_abort_and_a_dependency_are_shown_without_an_entry"
+    ]
+  },
+  {
+    "break": "the Director's retry is not refused",
+    "file": "crates/agents/src/director.rs",
+    "old": "if let Some(why) = work.no_retry() {",
+    "new": "if let Some(why) = work.no_retry().filter(|_| *attempt > 99) {",
+    "run": "cargo test -p agents --lib director::tests::stall",
+    "tests": [
+      "an_end_without_an_edit_twice_stops_before_the_third_attempt",
+      "the_same_integration_error_twice_stops_before_the_third_attempt",
+      "the_same_check_that_cannot_run_twice_stops_before_the_third_attempt",
+      "the_recorded_works_stop_where_another_attempt_did_not_help",
+      "a_work_that_was_stopped_from_outside_is_not_retried"
+    ]
+  },
+  {
+    "break": "the stall names a finished Work as Blocked",
+    "file": "crates/agents/src/director/stall.rs",
+    "old": "w.status == WorkStatus::Blocked)",
+    "new": "matches!(w.status, WorkStatus::Blocked | WorkStatus::Done))",
+    "run": "cargo test -p agents --lib director::tests::stall::a_stall",
+    "tests": [
+      "a_stall_says_what_failed_and_how_to_go_on"
+    ]
+  },
+  {
+    "break": "the stall does not name the command for the Work",
+    "file": "crates/agents/src/director/stall.rs",
+    "old": "\"    loopr work override {} --status ready\"",
+    "new": "\"    {}\"",
+    "run": "cargo test -p loopr --test directed_retry the_same_failure",
+    "tests": [
+      "the_same_failure_twice_stalls_the_plan_and_my_own_retry_goes_on"
+    ]
+  }
+]
+```

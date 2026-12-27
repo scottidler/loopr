@@ -48,7 +48,7 @@ use tokio::sync::Notify;
 use tracing::{debug, info, instrument, warn};
 
 use context::{ContextBuilder, ContextError};
-use domain::{BundleId, BundleStatus, Guidance, NoteId, PlanId, Role, WorkId, WorkStatus};
+use domain::{BundleId, BundleStatus, Guidance, NoteId, PlanId, WorkId, WorkStatus};
 use llm::{LlmClient, Message, StageRun};
 use store::StoreError;
 
@@ -294,56 +294,6 @@ fn restart_reason_for(err: &DirectorError) -> &'static str {
         DirectorError::NeedHelp(_) => "need_help",
         DirectorError::Fsm(_) => "fsm_failure",
     }
-}
-
-/// Persist the Plan to `Stalled` (Director role, OCC), then return the
-/// `NeedHelp` error carrying `reason`. The single owner of the
-/// "stall-then-NeedHelp" exit shared by every terminal Director path:
-/// retry-budget exhaustion, NeedsOperator-grace timeout, the
-/// iteration/wall-clock caps, and an LLM-emitted `need_help`. Persisting
-/// `Stalled` BEFORE returning is load-bearing: a daemon restart's
-/// `resume_active_plans` skips a Stalled Plan instead of
-/// respawning a Director that would immediately re-trip the same exit
-/// (the invisible-Active-stall bug for `need_help`). A re-fetch +
-/// `Stalled -> Stalled` no-op is benign (idempotent if already Stalled, and
-/// the first reason stays).
-/// The stall is BEST-EFFORT: a budget/need_help exit must TERMINATE the
-/// Director, never restart-loop on a failed write. A get/transition/persist
-/// failure is logged (`warn!`) and `NeedHelp` is returned regardless, so
-/// the Director task exits cleanly; the Plan then stays Active and a
-/// daemon-restart reconcile re-attempts. Returning the store error
-/// instead would re-enter the restart dispatcher and re-exhaust the same
-/// budget immediately.
-async fn stall_plan_and_need_help<L, S, C, P>(
-    deps: &DirectorDeps<L, S, C, P>,
-    plan_id: &PlanId,
-    reason: String,
-) -> DirectorError
-where
-    L: LlmClient,
-    S: DirectorStore,
-    C: ContextBuilder,
-    P: WorkSpawner,
-{
-    match deps.store.get_plan(plan_id).await {
-        Ok(mut plan) => {
-            let expected_updated_at = plan.updated_at;
-            match plan.stall(format!("the Director stopped: {reason}"), Role::Director) {
-                Ok(_) => {
-                    if let Err(e) = deps.store.update_plan(plan, expected_updated_at).await {
-                        warn!(plan_id = %plan_id, error = %e, "director: stall persist failed; exiting NeedHelp with Plan still Active");
-                    }
-                }
-                Err(e) => {
-                    warn!(plan_id = %plan_id, error = %e, "director: stall FSM transition rejected; exiting NeedHelp");
-                }
-            }
-        }
-        Err(e) => {
-            warn!(plan_id = %plan_id, error = %e, "director: stall get_plan failed; exiting NeedHelp");
-        }
-    }
-    DirectorError::NeedHelp(reason)
 }
 
 /// Phase 7: routing event emitted when the Director's LLM-emitted
@@ -731,6 +681,11 @@ impl DirectorSession {
                         warn!(plan_id = %plan_id, iteration, work_id = %wid, status = ?work.status, attempt_count = work.attempt_count, attempt, "director: the Work is not blocked on that attempt; skipping retry");
                         continue;
                     }
+                    if let Some(why) = work.no_retry() {
+                        warn!(plan_id = %plan_id, iteration, work_id = %wid, %why, "director: no further attempt; transitioning Plan -> Stalled");
+                        let reason = format!("no further attempt of work {wid}: {why}");
+                        return Err(stall_plan_and_need_help(deps, plan_id, reason).await);
+                    }
                     // Layer 2 retry-budget cap. Persist Plan -> Stalled BEFORE
                     // returning NeedHelp so a daemon restart's
                     // `resume_active_plans` skips the Plan instead of
@@ -1013,6 +968,7 @@ mod records;
 mod skip;
 mod spawner;
 mod stage;
+mod stall;
 mod state;
 pub use action::{DirectorAction, parse_director_actions};
 use action::{action_target_id, fingerprint_for_action};
@@ -1023,6 +979,7 @@ pub use reconcile::reconcile_director;
 pub use records::DirectorStore;
 use skip::CallSkip;
 pub use spawner::WorkSpawner;
+use stall::stall_plan_and_need_help;
 pub use state::build_director_state;
 use state::{bundle_status_str, state_to_keep, work_status_str};
 

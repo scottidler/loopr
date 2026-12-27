@@ -1,0 +1,249 @@
+//! When code stops the Plan instead of another attempt, and what the operator
+//! reads then.
+
+use super::*;
+use domain::{ChangedFile, ChangedFiles, FailedAttempt, FailureCause, FileState};
+
+type Deps = DirectorDeps<FakeLlm, FakeStore, StubContextBuilder, Arc<RecordingSpawner>>;
+
+fn edits(own_edit: bool) -> ChangedFiles {
+    ChangedFiles::Known {
+        files: vec![ChangedFile {
+            path: "src/main.rs".to_string(),
+            added: Some(18),
+            removed: Some(1),
+            state: FileState::Content("1".to_string()),
+            own_edit,
+        }],
+        more: 0,
+    }
+}
+
+/// A Work that is Blocked after these attempts, numbered from 1.
+fn after(entries: Vec<(FailureCause, ChangedFiles, &str)>) -> Work {
+    let mut work = make_work(PlanId::new(), "the lock file", WorkStatus::Blocked);
+    for (attempt, (cause, changed_files, reason)) in (1..).zip(entries) {
+        work.attempt_count = attempt;
+        work.blocked_cause = Some(cause.clone());
+        work.blocked_reason = Some(reason.to_string());
+        work.failed_attempts.push(FailedAttempt {
+            attempt,
+            bundle_id: None,
+            implementer_run: None,
+            cause,
+            reason: reason.to_string(),
+            changed_files,
+            guidance: None,
+        });
+    }
+    work
+}
+
+fn retry_of(work: &Work) -> serde_json::Value {
+    json!({
+        "action": "retry_work",
+        "work_id": work.id.to_string(),
+        "attempt": work.attempt_count,
+        "start": "clean",
+        "guidance": "Try harder.",
+    })
+}
+
+/// One pass in which the Director answers with `order`.
+async fn one_pass(works: Vec<Work>, order: serde_json::Value) -> (Deps, Result<DirectorIterOutcome, DirectorError>) {
+    let store = FakeStore::with_plan(works, vec![], Plan::new("goal".to_string()));
+    let llm = FakeLlm::new(vec![json!([order]).to_string()]);
+    let deps = make_deps(
+        llm,
+        store,
+        Arc::new(RecordingSpawner::default()),
+        fast_config(),
+        Shutdown::default(),
+    );
+    let outcome = DirectorSession::new(PlanId::new(), &deps.config).run_once(&deps).await;
+    (deps, outcome)
+}
+
+/// The Director orders another attempt. Why the Plan stalled instead, or `None`
+/// when the order went out.
+async fn retried(work: Work) -> Option<String> {
+    let order = retry_of(&work);
+    let (deps, outcome) = one_pass(vec![work], order).await;
+    let orders = deps.spawner.retry_work_calls.lock().unwrap().len();
+    let reason = deps.store.stalled_reason();
+    match &reason {
+        Some(_) => assert!(matches!(outcome, Err(DirectorError::NeedHelp(_))) && orders == 0),
+        None => assert!(outcome.is_ok() && orders == 1, "{outcome:?}"),
+    }
+    reason
+}
+
+fn stops_after_two(work_id: &WorkId, reason: Option<String>) {
+    let start =
+        format!("the Director stopped: no further attempt of work {work_id}: attempts 1 and 2 failed the same way\n");
+    assert!(reason.as_ref().is_some_and(|r| r.starts_with(&start)), "{reason:?}");
+}
+
+#[tokio::test]
+async fn an_end_without_an_edit_twice_stops_before_the_third_attempt() {
+    let ended = |changed| (FailureCause::NoToolUsed, changed, "no tool");
+    let work = after(vec![ended(ChangedFiles::none()), ended(edits(false))]);
+    stops_after_two(&work.id.clone(), retried(work).await);
+
+    for progress in [edits(true), ChangedFiles::Unknown] {
+        let work = after(vec![ended(ChangedFiles::none()), ended(progress)]);
+        assert_eq!(retried(work).await, None);
+    }
+}
+
+#[tokio::test]
+async fn the_same_integration_error_twice_stops_before_the_third_attempt() {
+    let failed = |kind: &str, validated| {
+        let kind = Some(kind.to_string());
+        let cause = FailureCause::IntegrationFailed {
+            kind,
+            validated: Some(validated),
+        };
+        (cause, edits(true), "not merged")
+    };
+    let work = after(vec![failed("branch-moved", false), failed("branch-moved", false)]);
+    stops_after_two(&work.id.clone(), retried(work).await);
+
+    let kinds = vec![failed("branch-moved", false), failed("conflict-structural", false)];
+    assert_eq!(retried(after(kinds)).await, None);
+    let red = vec![failed("validation-failed", true), failed("validation-failed", true)];
+    assert_eq!(retried(after(red)).await, None);
+}
+
+#[tokio::test]
+async fn the_same_check_that_cannot_run_twice_stops_before_the_third_attempt() {
+    let failed = |check: &str| (FailureCause::environment(check), edits(true), "it cannot run");
+    let work = after(vec![failed("make"), failed("make")]);
+    stops_after_two(&work.id.clone(), retried(work).await);
+    assert_eq!(retried(after(vec![failed("make"), failed("cargo test")])).await, None);
+}
+
+/// The attempts of four Works of recorded runs, in today's causes.
+#[tokio::test]
+async fn the_recorded_works_stop_where_another_attempt_did_not_help() {
+    let rounds = || {
+        let reason =
+            "iteration cap reached with no in-scope change against the base (out-of-scope paths left behind: [])";
+        (FailureCause::RoundsUsedUp { limit: 20 }, ChangedFiles::none(), reason)
+    };
+    let cut_off = || {
+        let limit = "llm.max-tokens".to_string();
+        let reason = "llm error: fatal LLM call failure: ContextExhausted { used: 8192, limit: 8192 }";
+        (FailureCause::RepliesCutOff { limit }, ChangedFiles::none(), reason)
+    };
+    let dirty = || {
+        let cause = FailureCause::IntegrationFailed {
+            kind: Some("dirty-working-tree".to_string()),
+            validated: Some(false),
+        };
+        let reason = "working tree is dirty; refusing to integrate onto loopr/plan-pl-loyo6";
+        (cause, edits(true), reason)
+    };
+    for (id, attempts) in [
+        ("wk-g1le4", vec![rounds(), rounds()]),
+        ("wk-o30nz", vec![cut_off(), cut_off()]),
+        ("wk-ipkza", vec![dirty(), dirty()]),
+    ] {
+        let mut work = after(attempts);
+        work.id = id.parse().unwrap();
+        stops_after_two(&work.id.clone(), retried(work).await);
+    }
+
+    // Here only the Director could see that a third attempt does not help.
+    let mut asked = after(vec![
+        (
+            FailureCause::ChangesRequested,
+            edits(true),
+            "the database is not isolated",
+        ),
+        (
+            FailureCause::AskedForHelp,
+            edits(true),
+            "Criterion 13 requires each test to run against an isolated SQLite database",
+        ),
+    ]);
+    asked.id = "wk-mre5i".parse().unwrap();
+    assert_eq!(retried(asked).await, None);
+}
+
+#[tokio::test]
+async fn a_work_that_was_stopped_from_outside_is_not_retried() {
+    let mut aborted = after(vec![(FailureCause::Rejected, edits(true), "wrong")]);
+    aborted.attempt_count = 2;
+    aborted.blocked_cause = Some(FailureCause::OperatorAbort);
+    aborted.blocked_reason = Some("operator abort via work.override".to_string());
+    let reason = retried(aborted).await.unwrap();
+    assert!(reason.contains(": the operator stopped this Work\n"), "{reason}");
+    assert!(
+        reason.contains(
+            "\n- attempt 1: rejected: wrong\n- attempt 2: operator-abort: operator abort via work.override\n"
+        ),
+        "{reason}"
+    );
+
+    let mut dependent = after(Vec::new());
+    dependent.blocked_cause = Some(FailureCause::DependencyGaveUp);
+    dependent.blocked_reason = Some("dep wk-1 is gone".to_string());
+    let reason = retried(dependent).await.unwrap();
+    assert!(
+        reason.contains(": a Work that this one needs was given up\n"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("\n- without an attempt: dependency-gave-up: dep wk-1 is gone\n"),
+        "{reason}"
+    );
+}
+
+/// The whole text, for the Works that are Blocked and not for the finished one.
+#[tokio::test]
+async fn a_stall_says_what_failed_and_how_to_go_on() {
+    let long = "é".repeat(400);
+    let first = after(vec![
+        (
+            FailureCause::ChangesRequested,
+            edits(true),
+            "nearly right\n  [error] src/lock.rs:3: untested",
+        ),
+        (FailureCause::AskedForHelp, edits(true), &long),
+    ]);
+    let mut old = after(Vec::new());
+    old.attempt_count = 1;
+    old.title = "old\ntitle".to_string();
+    let running = make_work(PlanId::new(), "r", WorkStatus::InProgress);
+    let in_review = make_work(PlanId::new(), "v", WorkStatus::InReview);
+    let done = make_work(PlanId::new(), "d", WorkStatus::Done);
+    let ids = [&first, &old, &running, &in_review].map(|w| w.id.to_string());
+    let [first_id, old_id, running_id, review_id] = &ids;
+
+    let order = json!({ "action": "need_help", "reason": "main.rs is out of scope" });
+    let (deps, outcome) = one_pass(vec![first, old, running, in_review, done], order).await;
+
+    let reason = deps.store.stalled_reason().unwrap();
+    let plan_id = reason.split_whitespace().find(|w| w.starts_with("pl-")).unwrap();
+    let expected = format!(
+        "main.rs is out of scope\n\n\
+         {first_id} is Blocked: the lock file\n\
+         - attempt 1: changes-requested: nearly right\n\
+         - attempt 2: asked-for-help: {} [...]\n\n\
+         {old_id} is Blocked: old\\ntitle\n\
+         - attempt 1: not recorded\n\n\
+         To go on:\n    \
+             loopr work override {first_id} --status ready\n    \
+             loopr work override {old_id} --status ready\n    \
+             loopr plan override {plan_id} --to active\n\
+         The order for a Work only marks it, and the one for the Plan starts it. With a Work that is still Blocked, \
+         the Plan can stop again at once.\n\n\
+         Not finished: {running_id}, {review_id}. An attempt that runs now goes on to its end. What the Reviewer \
+         accepts then waits until the Plan is active again.",
+        "é".repeat(300)
+    );
+    assert_eq!(reason, format!("the Director stopped: {expected}"));
+    // The runner saves this one when the Director could not.
+    assert!(matches!(outcome, Err(DirectorError::NeedHelp(told)) if told == expected));
+}

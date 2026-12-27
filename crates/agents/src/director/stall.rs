@@ -1,0 +1,143 @@
+//! How the Director stops: the Plan stalls, and the reason says what failed and
+//! how the operator goes on.
+
+use std::fmt::Write;
+
+use context::{ContextBuilder, one_line};
+use domain::{PlanId, Role, Work, WorkStatus};
+use llm::LlmClient;
+use tracing::warn;
+
+use super::{DirectorDeps, DirectorError, DirectorStore, WorkSpawner};
+
+/// Characters of the reason of one attempt.
+const REASON_CHARS: usize = 300;
+
+/// Persist the Plan to `Stalled` (Director role, OCC), then return the
+/// `NeedHelp` error with the text that was saved: `reason`, and [`how_to_go_on`].
+/// The runner saves it again when this write fails. The single owner of the
+/// "stall-then-NeedHelp" exit shared by every terminal Director path:
+/// retry-budget exhaustion, NeedsOperator-grace timeout, the
+/// iteration/wall-clock caps, and an LLM-emitted `need_help`. Persisting
+/// `Stalled` BEFORE returning is load-bearing: a daemon restart's
+/// `resume_active_plans` skips a Stalled Plan instead of
+/// respawning a Director that would immediately re-trip the same exit
+/// (the invisible-Active-stall bug for `need_help`). A re-fetch +
+/// `Stalled -> Stalled` no-op is benign (idempotent if already Stalled, and
+/// the first reason stays).
+/// The stall is BEST-EFFORT: a budget/need_help exit must TERMINATE the
+/// Director, never restart-loop on a failed write. A get/transition/persist
+/// failure is logged (`warn!`) and `NeedHelp` is returned regardless, so
+/// the Director task exits cleanly; the Plan then stays Active and a
+/// daemon-restart reconcile re-attempts. Returning the store error
+/// instead would re-enter the restart dispatcher and re-exhaust the same
+/// budget immediately.
+pub(super) async fn stall_plan_and_need_help<L, S, C, P>(
+    deps: &DirectorDeps<L, S, C, P>,
+    plan_id: &PlanId,
+    reason: String,
+) -> DirectorError
+where
+    L: LlmClient,
+    S: DirectorStore,
+    C: ContextBuilder,
+    P: WorkSpawner,
+{
+    let reason = match deps.store.list_works_for_plan(plan_id).await {
+        Ok(works) => format!("{reason}\n\n{}", how_to_go_on(plan_id, &works)),
+        Err(e) => {
+            warn!(plan_id = %plan_id, error = %e, "director: the Works cannot be read for the reason of the stall");
+            format!("{reason}\n\nThe Works could not be read, so this text does not say which are Blocked: {e}")
+        }
+    };
+    match deps.store.get_plan(plan_id).await {
+        Ok(mut plan) => {
+            let expected_updated_at = plan.updated_at;
+            match plan.stall(format!("the Director stopped: {reason}"), Role::Director) {
+                Ok(_) => {
+                    if let Err(e) = deps.store.update_plan(plan, expected_updated_at).await {
+                        warn!(plan_id = %plan_id, error = %e, "director: stall persist failed; exiting NeedHelp with Plan still Active");
+                    }
+                }
+                Err(e) => {
+                    warn!(plan_id = %plan_id, error = %e, "director: stall FSM transition rejected; exiting NeedHelp");
+                }
+            }
+        }
+        Err(e) => {
+            warn!(plan_id = %plan_id, error = %e, "director: stall get_plan failed; exiting NeedHelp");
+        }
+    }
+    DirectorError::NeedHelp(reason)
+}
+
+/// The attempts of every Blocked Work with one line each, the commands that go
+/// on, and what becomes of the Works that still run.
+fn how_to_go_on(plan_id: &PlanId, works: &[Work]) -> String {
+    let mut out = String::new();
+    let blocked: Vec<&Work> = works.iter().filter(|w| w.status == WorkStatus::Blocked).collect();
+    for work in &blocked {
+        let _ = writeln!(out, "{} is Blocked: {}", work.id, one_line(&work.title));
+        for entry in &work.failed_attempts {
+            let cause = entry.cause.to_string();
+            let _ = writeln!(out, "{}", ended(entry.attempt, &cause, &entry.reason));
+        }
+        // An abort, a dependency that gave up, and a row from before the list.
+        if work
+            .failed_attempts
+            .last()
+            .is_none_or(|e| e.attempt != work.attempt_count)
+        {
+            let cause = work
+                .blocked_cause
+                .as_ref()
+                .map_or("not recorded".to_string(), ToString::to_string);
+            let reason = work.blocked_reason.as_deref().unwrap_or_default();
+            let _ = writeln!(out, "{}", ended(work.attempt_count, &cause, reason));
+        }
+        out.push('\n');
+    }
+
+    out.push_str("To go on:\n");
+    for work in &blocked {
+        let _ = writeln!(out, "    loopr work override {} --status ready", work.id);
+    }
+    let _ = write!(out, "    loopr plan override {plan_id} --to active");
+    if !blocked.is_empty() {
+        out.push_str(
+            "\nThe order for a Work only marks it, and the one for the Plan starts it. With a Work that is still \
+             Blocked, the Plan can stop again at once.",
+        );
+    }
+
+    let unfinished: Vec<String> = works
+        .iter()
+        .filter(|w| matches!(w.status, WorkStatus::InProgress | WorkStatus::InReview))
+        .map(|w| w.id.to_string())
+        .collect();
+    if !unfinished.is_empty() {
+        let _ = write!(
+            out,
+            "\n\nNot finished: {}. An attempt that runs now goes on to its end. What the Reviewer accepts then waits \
+             until the Plan is active again.",
+            unfinished.join(", ")
+        );
+    }
+    out
+}
+
+fn ended(attempt: u32, cause: &str, reason: &str) -> String {
+    let mut line = match attempt {
+        0 => format!("- without an attempt: {cause}"),
+        _ => format!("- attempt {attempt}: {cause}"),
+    };
+    if let Some(reason) = reason.lines().map(str::trim).find(|l| !l.is_empty()) {
+        line.push_str(": ");
+        let reason = one_line(reason);
+        line.extend(reason.chars().take(REASON_CHARS));
+        if reason.chars().count() > REASON_CHARS {
+            line.push_str(" [...]");
+        }
+    }
+    line
+}

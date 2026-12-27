@@ -1,0 +1,178 @@
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use crate::attempt::{ChangedFile, ChangedFiles, FileState};
+use crate::id::PlanId;
+
+fn edited(own_edit: bool) -> ChangedFiles {
+    ChangedFiles::Known {
+        files: vec![ChangedFile {
+            path: "a".to_string(),
+            added: Some(1),
+            removed: None,
+            state: FileState::Content("1".to_string()),
+            own_edit,
+        }],
+        more: 0,
+    }
+}
+
+fn failed(cause: FailureCause, changed_files: ChangedFiles) -> FailedAttempt {
+    FailedAttempt {
+        attempt: 0,
+        bundle_id: None,
+        implementer_run: None,
+        cause,
+        reason: String::new(),
+        changed_files,
+        guidance: None,
+    }
+}
+
+fn idle(cause: FailureCause) -> FailedAttempt {
+    failed(cause, ChangedFiles::none())
+}
+
+/// A Work after these attempts, numbered from 1.
+fn after(entries: Vec<FailedAttempt>) -> Work {
+    let mut work = Work::new(PlanId::new(), "w".to_string());
+    work.attempt_count = entries.len() as u32;
+    work.blocked_cause = entries.last().map(|e| e.cause.clone());
+    work.failed_attempts = entries;
+    for (entry, number) in work.failed_attempts.iter_mut().zip(1..) {
+        entry.attempt = number;
+    }
+    work
+}
+
+fn same(first: u32, second: u32) -> Option<NoRetry> {
+    Some(NoRetry::SameFailure { first, second })
+}
+
+fn tool(name: &str) -> String {
+    name.to_string()
+}
+
+/// The ways to end without an edit, each with one that differs in its limit or
+/// tool, or in its cause.
+fn without_an_edit() -> Vec<(FailureCause, FailureCause)> {
+    use FailureCause::*;
+    vec![
+        (AskedForHelp, NoToolUsed),
+        (RoundsUsedUp { limit: 20 }, RoundsUsedUp { limit: 100 }),
+        (NoToolUsed, ModelRefused),
+        (
+            ActionRepeated { tool: tool("read") },
+            ActionRepeated { tool: tool("bash") },
+        ),
+        (
+            RepliesCutOff {
+                limit: tool("llm.max-tokens"),
+            },
+            RepliesCutOff {
+                limit: tool("the context window"),
+            },
+        ),
+        (ToolsFailed { tool: tool("read") }, ToolsFailed { tool: tool("bash") }),
+        (ModelRefused, NothingToPropose),
+        (NothingToPropose, AskedForHelp),
+    ]
+}
+
+#[test]
+fn an_end_without_an_edit_twice_is_the_same_failure() {
+    for (cause, other) in without_an_edit() {
+        let twice = after(vec![idle(cause.clone()), idle(cause.clone())]);
+        assert_eq!(twice.no_retry(), same(1, 2), "{cause:?}");
+        let differs = after(vec![idle(cause.clone()), idle(other)]);
+        assert_eq!(differs.no_retry(), None, "{cause:?}");
+    }
+}
+
+/// Code that was only carried into an attempt is no edit of its own.
+#[test]
+fn an_edit_or_an_unknown_one_is_a_difference() {
+    for (cause, _) in without_an_edit() {
+        let with = |first, second| after(vec![failed(cause.clone(), first), failed(cause.clone(), second)]).no_retry();
+        assert_eq!(with(edited(false), edited(false)), same(1, 2), "{cause:?}");
+        for progress in [edited(true), ChangedFiles::Unknown] {
+            assert_eq!(with(progress.clone(), ChangedFiles::none()), None, "{cause:?}");
+            assert_eq!(with(ChangedFiles::none(), progress), None, "{cause:?}");
+        }
+    }
+}
+
+fn integration(kind: Option<&str>, validated: Option<bool>) -> FailedAttempt {
+    let kind = kind.map(str::to_string);
+    failed(FailureCause::IntegrationFailed { kind, validated }, edited(true))
+}
+
+#[test]
+fn an_integration_that_failed_before_the_validation_compares_by_its_kind() {
+    let dirty = || integration(Some("dirty-working-tree"), Some(false));
+    assert_eq!(after(vec![dirty(), dirty()]).no_retry(), same(1, 2));
+
+    let branch = integration(Some("branch-moved"), Some(false));
+    assert_eq!(after(vec![dirty(), branch]).no_retry(), None);
+}
+
+#[test]
+fn an_integration_with_a_validation_or_an_unknown_kind_is_not_known_to_be_the_same() {
+    for (kind, validated) in [
+        (Some("validation-failed"), Some(true)),
+        (Some("git"), None),
+        (None, Some(false)),
+    ] {
+        let twice = after(vec![integration(kind, validated), integration(kind, validated)]);
+        assert_eq!(twice.no_retry(), None, "{kind:?} {validated:?}");
+    }
+}
+
+#[test]
+fn a_check_that_could_not_run_compares_by_its_name() {
+    let check = |name: &str| failed(FailureCause::environment(name), edited(true));
+    assert_eq!(after(vec![check("make"), check("make")]).no_retry(), same(1, 2));
+    assert_eq!(after(vec![check("make"), check("cargo test")]).no_retry(), None);
+}
+
+#[test]
+fn the_other_causes_are_left_to_the_director() {
+    use FailureCause::*;
+    for cause in [
+        ChangesRequested,
+        Rejected,
+        ReviewerGaveUp,
+        OutOfScope,
+        CostCap,
+        LlmError,
+        GitError,
+        Crashed,
+        Interrupted,
+    ] {
+        let twice = after(vec![idle(cause.clone()), idle(cause.clone())]);
+        assert_eq!(twice.no_retry(), None, "{cause:?}");
+    }
+}
+
+#[test]
+fn only_the_last_two_attempts_count_and_interrupted_ones_do_not() {
+    use FailureCause::*;
+    let ended = |causes: &[FailureCause]| after(causes.iter().cloned().map(idle).collect()).no_retry();
+    assert_eq!(ended(&[AskedForHelp]), None);
+    assert_eq!(ended(&[AskedForHelp, AskedForHelp, Rejected]), None);
+    assert_eq!(ended(&[Rejected, AskedForHelp, AskedForHelp]), same(2, 3));
+    assert_eq!(ended(&[AskedForHelp, Interrupted, AskedForHelp]), same(1, 3));
+    assert_eq!(ended(&[AskedForHelp, Interrupted]), None);
+}
+
+#[test]
+fn a_work_that_was_stopped_from_outside_gets_no_attempt() {
+    let mut work = after(vec![idle(FailureCause::Rejected)]);
+    work.blocked_cause = Some(FailureCause::OperatorAbort);
+    assert_eq!(work.no_retry(), Some(NoRetry::OperatorAbort));
+
+    let mut unstarted = after(Vec::new());
+    assert_eq!(unstarted.no_retry(), None);
+    unstarted.blocked_cause = Some(FailureCause::DependencyGaveUp);
+    assert_eq!(unstarted.no_retry(), Some(NoRetry::DependencyGaveUp));
+}
