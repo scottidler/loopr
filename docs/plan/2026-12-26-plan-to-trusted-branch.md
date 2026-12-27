@@ -907,6 +907,17 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - Approved by author: standing approval in CLAUDE.md, three docs, three calls each, capped at $5 (2026-12-26)
 - "Three calls" means three complete splits of each doc. A split can need up to two retries of loopr's own, and they count against the same $5. The standing approval sets the limit in dollars and not in calls (2026-12-27).
 - Pass: every expected file is allowed in its Work, and every shared goal has the expected Works.
+- **First run (2026-12-27, $4.33, at `0fc2dd7d`): FAIL.** Loopr refused all nine splits, each three times.
+  - It did not recognise a short file name such as `SKILL.md` that the reply had sorted correctly. That was a bug.
+  - It refused every goal, non-goal and decision in the background, also those that ask for no work. In one split, a retry left out an item that the reply before had assigned.
+  - Fixed in `ee0d3a81` and `fe90df50`. The rule is in Part 5.
+- **Second run (2026-12-27, $3.67, at `22dc6a79`): FAIL.** One of nine splits passes, seven are accepted with wrong files or goals, and one is refused.
+  - In five splits a phase may not change a file that it needs: 6, 2, 1, 15 and 2 files. The model picks the files from the doc and a list of file names, and never sees the code.
+  - In five splits a shared goal is missing at one of its phases.
+  - The longest reply of both runs had 10,539 of the 20,000 tokens, so the length is no problem.
+- **Four docs that the fix had not seen ($1.86): all accepted.** They are from `eratosthenes`, `scan`, `lokr` and `tiler`. In the `lokr` doc the model gave nine goals to no phase, although its reasons name the phases that build them.
+- Open: what a phase may do when it needs a file that is not on its list.
+- Evidence: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step7/`.
 
 #### Operator step 8: `python-api` once more, then the milestone
 - Approved by author: standing approval in CLAUDE.md, one `python-api` run and one run per repo of Part 6, each capped at $20 (2026-12-26)
