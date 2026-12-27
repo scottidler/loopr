@@ -26,8 +26,8 @@ type RequiredTemplate = (&'static str, fn() -> serde_json::Value);
 /// here so this canary catches a missing baked file at CI time
 /// rather than at first runtime invocation.
 const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
-    ("agents/implementer/rules.pmt", || json!({})),
-    ("agents/implementer/work.pmt", || {
+    ("agents/implementer/instructions.pmt", || json!({})),
+    ("agents/implementer/assignment.pmt", || {
         json!({
             "work_id": "wk-test",
             "work_title": "test",

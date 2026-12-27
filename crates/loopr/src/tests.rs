@@ -29,7 +29,7 @@ fn run_init_seeds_prompts_into_target() {
         parse_cmd(&["loopr", "init"]),
     )
     .unwrap();
-    let seeded = td.path().join(".loopr/prompts/agents/implementer/rules.pmt");
+    let seeded = td.path().join(".loopr/prompts/agents/implementer/instructions.pmt");
     assert!(seeded.exists(), "init should have seeded {seeded:?}");
 }
 

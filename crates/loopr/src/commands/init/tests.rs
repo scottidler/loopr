@@ -12,7 +12,7 @@ fn seed_into_empty_target_writes_all_files() {
     assert!(outcome.written > 0, "expected to write at least one file");
     assert_eq!(outcome.preserved, 0);
     // The implementer system prompt is the load-bearing file: assert it landed.
-    let implementer = dest.path().join("agents/implementer/rules.pmt");
+    let implementer = dest.path().join("agents/implementer/instructions.pmt");
     assert!(implementer.exists(), "expected {implementer:?}");
     let content = fs::read_to_string(&implementer).unwrap();
     assert!(content.contains("You are an Implementer agent"));
@@ -38,7 +38,7 @@ fn seed_preserves_existing_edits_under_default_merge() {
     // First seed populates everything.
     seed_prompts(dest.path(), baked, false).unwrap();
     // User edits one file.
-    let target_file = dest.path().join("agents/implementer/rules.pmt");
+    let target_file = dest.path().join("agents/implementer/instructions.pmt");
     fs::write(&target_file, "USER EDITED CONTENT").unwrap();
     // Re-seed without force.
     let outcome = seed_prompts(dest.path(), baked, false).unwrap();
@@ -53,7 +53,7 @@ fn seed_force_overwrites_existing_edits() {
     let dest = tempfile::tempdir().unwrap();
     let baked = ::context::baked_prompts();
     seed_prompts(dest.path(), baked, false).unwrap();
-    let target_file = dest.path().join("agents/implementer/rules.pmt");
+    let target_file = dest.path().join("agents/implementer/instructions.pmt");
     fs::write(&target_file, "USER EDITED CONTENT").unwrap();
     let outcome = seed_prompts(dest.path(), baked, true).unwrap();
     assert!(
@@ -99,7 +99,11 @@ fn run_creates_loopr_dir_taskstore_excludes_and_prompts_on_fresh_target() {
     assert!(td.path().join(".loopr").is_dir());
     assert!(td.path().join(".loopr/taskstore").is_dir());
     assert!(td.path().join(".loopr/prompts").is_dir());
-    assert!(td.path().join(".loopr/prompts/agents/implementer/rules.pmt").exists());
+    assert!(
+        td.path()
+            .join(".loopr/prompts/agents/implementer/instructions.pmt")
+            .exists()
+    );
     assert!(td.path().join(".git/info/exclude").exists());
 }
 

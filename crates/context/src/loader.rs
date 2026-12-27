@@ -13,7 +13,7 @@
 //! name = filename stem (e.g. `partials/scope.pmt` -> partial
 //! `scope`). Files elsewhere are registered as templates with
 //! name = relative path from the prompts/ root (e.g.
-//! `agents/implementer/rules.pmt`). `.gitkeep` files are skipped, and so are
+//! `agents/implementer/instructions.pmt`). `.gitkeep` files are skipped, and so are
 //! `RETIRED_PROMPTS`.
 
 use std::path::{Path, PathBuf};
@@ -39,9 +39,17 @@ pub fn baked_prompts() -> &'static Dir<'static> {
 /// with the file that took its place. `loopr init` copies prompts into the
 /// target and that copy wins, so the new ones got new names. A copy of an old
 /// one is not read.
-const RETIRED_PROMPTS: [(&str, Option<&str>); 9] = [
-    ("agents/implementer/system.pmt", Some("agents/implementer/rules.pmt")),
-    ("agents/implementer/user.pmt", Some("agents/implementer/work.pmt")),
+const RETIRED_PROMPTS: [(&str, Option<&str>); 11] = [
+    (
+        "agents/implementer/system.pmt",
+        Some("agents/implementer/instructions.pmt"),
+    ),
+    ("agents/implementer/user.pmt", Some("agents/implementer/assignment.pmt")),
+    (
+        "agents/implementer/rules.pmt",
+        Some("agents/implementer/instructions.pmt"),
+    ),
+    ("agents/implementer/work.pmt", Some("agents/implementer/assignment.pmt")),
     ("partials/tools-list.pmt", None),
     ("agents/director/system.pmt", Some("agents/director/orders.pmt")),
     ("agents/director/user.pmt", Some("agents/director/state.pmt")),
@@ -158,7 +166,7 @@ impl PromptLoader {
 
     /// Render a `.pmt` template by name with the given context. The
     /// name is the relative path under `prompts/` (e.g.
-    /// `"agents/implementer/rules.pmt"`). Lookup uses the highest-
+    /// `"agents/implementer/instructions.pmt"`). Lookup uses the highest-
     /// priority registration: target > user > baked.
     #[instrument(level = "debug", skip_all, fields(template = name, rendered_chars = tracing::field::Empty), err)]
     pub fn render<C: Serialize>(&self, name: &str, ctx: &C) -> Result<String, PromptError> {

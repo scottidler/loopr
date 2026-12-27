@@ -157,7 +157,7 @@ impl ContextBuilder for InlineContextBuilder {
     ) -> Result<AssembledContext, ContextError> {
         let system_prompt = self
             .loader
-            .render("agents/implementer/rules.pmt", &serde_json::json!({}))?;
+            .render("agents/implementer/instructions.pmt", &serde_json::json!({}))?;
 
         let acceptance_criteria: Vec<AcCtx> = work
             .acceptance_criteria
@@ -182,7 +182,7 @@ impl ContextBuilder for InlineContextBuilder {
                 .map(|guidance| crate::indented(&guidance.text)),
             files: work.files.as_slice(),
         };
-        let user_message = self.loader.render("agents/implementer/work.pmt", &user_ctx)?;
+        let user_message = self.loader.render("agents/implementer/assignment.pmt", &user_ctx)?;
 
         let token_estimate = (system_prompt.len() + user_message.len()) / CHARS_PER_TOKEN;
         let span = tracing::Span::current();

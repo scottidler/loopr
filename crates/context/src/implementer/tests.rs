@@ -486,7 +486,7 @@ fn overridden_user_prompt_without_the_new_fields_still_renders() {
     let dir = root.path().join("agents/implementer");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
-        dir.join("work.pmt"),
+        dir.join("assignment.pmt"),
         "OLD {{#if rejected_bundle_reason}}{{rejected_bundle_reason}}{{/if}}",
     )
     .unwrap();
@@ -506,6 +506,54 @@ fn overridden_user_prompt_without_the_new_fields_still_renders() {
         .build_for_implementer(&work, Path::new("/tmp/wt"), &state)
         .unwrap();
     assert_eq!(out.first_user_text(), Some("OLD why it failed"));
+}
+
+/// Builds of `main` from before the guidance were installed, and their `loopr
+/// init` put these two files into a target. They read like this then.
+#[test]
+fn copies_from_before_the_guidance_do_not_hide_it() {
+    let target = tempfile::tempdir().unwrap();
+    let dir = target.path().join(".loopr/prompts/agents/implementer");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old_rules = "You are an Implementer agent in the Loopr development orchestrator.\n\nOLD COPY\n";
+    let old_work = "# Work: {{work_title}}\nWork ID: {{work_id}}\nWorktree: {{worktree_path}}\n\nOLD COPY\n\
+                    {{#if rejected_bundle_reason}}\n## Why The Last Attempt Did Not Pass\n\
+                    {{rejected_bundle_reason}}\n\n{{/if}}\n";
+    std::fs::write(dir.join("rules.pmt"), old_rules).unwrap();
+    std::fs::write(dir.join("work.pmt"), old_work).unwrap();
+
+    let mut work = sample_work();
+    work.guidance = Some(Guidance {
+        start: RetryStart::Continue,
+        text: "Look at the lock first.".to_string(),
+    });
+    let loader = crate::PromptLoader::for_target(target.path()).unwrap();
+    let built = InlineContextBuilder::with_loader(std::sync::Arc::new(loader))
+        .build_for_implementer(&work, Path::new("/tmp/wt"), &StateSummary::default())
+        .unwrap();
+    let message = built.first_user_text().unwrap();
+    assert!(
+        message.contains("\n## Guidance from the Director\n    Look at the lock first.\n"),
+        "{message}"
+    );
+    assert_states(&built.system_prompt, &["The ranks, highest first: this system prompt;"]);
+    for prompt in [message, &built.system_prompt] {
+        assert!(!prompt.contains("OLD COPY"), "{prompt}");
+    }
+
+    let retired = crate::retired_prompts(target.path());
+    let named: Vec<_> = retired
+        .iter()
+        .filter(|prompt| prompt.path.starts_with(&dir))
+        .map(|prompt| (prompt.path.file_name().unwrap().to_str().unwrap(), prompt.replaced_by))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("rules.pmt", Some("agents/implementer/instructions.pmt")),
+            ("work.pmt", Some("agents/implementer/assignment.pmt")),
+        ]
+    );
 }
 
 #[test]

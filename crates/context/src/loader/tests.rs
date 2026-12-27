@@ -19,7 +19,9 @@ struct EmptyCtx {}
 #[test]
 fn baked_only_renders_implementer_system_prompt() {
     let loader = PromptLoader::new(None, None).unwrap();
-    let out = loader.render("agents/implementer/rules.pmt", &EmptyCtx {}).unwrap();
+    let out = loader
+        .render("agents/implementer/instructions.pmt", &EmptyCtx {})
+        .unwrap();
     assert!(out.contains("You are an Implementer agent"));
 }
 
@@ -46,12 +48,12 @@ fn user_layer_overrides_baked() {
     let user = tempfile::tempdir().unwrap();
     write_pmt(
         user.path(),
-        "agents/implementer/rules.pmt",
+        "agents/implementer/instructions.pmt",
         "USER LAYER VERSION {{tag}}",
     );
     let loader = PromptLoader::new(None, Some(user.path().to_path_buf())).unwrap();
     let out = loader
-        .render("agents/implementer/rules.pmt", &json!({"tag": "abc"}))
+        .render("agents/implementer/instructions.pmt", &json!({"tag": "abc"}))
         .unwrap();
     assert_eq!(out, "USER LAYER VERSION abc");
 }
@@ -60,10 +62,12 @@ fn user_layer_overrides_baked() {
 fn target_layer_overrides_user_overrides_baked() {
     let user = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir().unwrap();
-    write_pmt(user.path(), "agents/implementer/rules.pmt", "FROM USER");
-    write_pmt(target.path(), "agents/implementer/rules.pmt", "FROM TARGET");
+    write_pmt(user.path(), "agents/implementer/instructions.pmt", "FROM USER");
+    write_pmt(target.path(), "agents/implementer/instructions.pmt", "FROM TARGET");
     let loader = PromptLoader::new(Some(target.path().to_path_buf()), Some(user.path().to_path_buf())).unwrap();
-    let out = loader.render("agents/implementer/rules.pmt", &EmptyCtx {}).unwrap();
+    let out = loader
+        .render("agents/implementer/instructions.pmt", &EmptyCtx {})
+        .unwrap();
     assert_eq!(out, "FROM TARGET");
 }
 
@@ -127,7 +131,7 @@ fn retired_prompt_is_reported_and_not_read() {
         // Broken, so reading one would fail.
         write_pmt(&root, name, "{{#if unclosed");
     }
-    write_pmt(&root, "agents/implementer/rules.pmt", "mine");
+    write_pmt(&root, "agents/implementer/instructions.pmt", "mine");
 
     let expected = RETIRED_PROMPTS.map(|(name, replaced_by)| RetiredPrompt {
         path: root.join(name),
@@ -136,7 +140,9 @@ fn retired_prompt_is_reported_and_not_read() {
     assert_eq!(retired_prompts(target.path()), expected);
     let loader = PromptLoader::new(Some(root), None).unwrap();
     assert_eq!(
-        loader.render("agents/implementer/rules.pmt", &EmptyCtx {}).unwrap(),
+        loader
+            .render("agents/implementer/instructions.pmt", &EmptyCtx {})
+            .unwrap(),
         "mine"
     );
     for (name, replaced_by) in RETIRED_PROMPTS {

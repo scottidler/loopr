@@ -643,8 +643,17 @@ fn daemon_logged_debug(target: &Path) -> bool {
 #[test]
 fn old_prompt_files_are_named_in_a_warning_at_daemon_start() {
     for (name, replaced_by) in [
-        ("agents/implementer/system.pmt", Some("agents/implementer/rules.pmt")),
-        ("agents/implementer/rules.pmt", None),
+        (
+            "agents/implementer/system.pmt",
+            Some("agents/implementer/instructions.pmt"),
+        ),
+        ("agents/implementer/user.pmt", Some("agents/implementer/assignment.pmt")),
+        (
+            "agents/implementer/rules.pmt",
+            Some("agents/implementer/instructions.pmt"),
+        ),
+        ("agents/implementer/work.pmt", Some("agents/implementer/assignment.pmt")),
+        ("agents/implementer/instructions.pmt", None),
         ("agents/reviewer/system.pmt", Some("agents/reviewer/rules.pmt")),
         ("agents/reviewer/user.pmt", Some("agents/reviewer/bundle.pmt")),
         ("agents/director/system.pmt", Some("agents/director/orders.pmt")),
