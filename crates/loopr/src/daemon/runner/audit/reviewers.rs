@@ -47,21 +47,23 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
             Permit::PlanLeft => return Err(Seen::PlanLeft),
             Permit::Refused(why) => return Err(stall(why)),
         }
-        if audit.checks.is_empty() {
-            audit.checks = checks::run(ctx, audit).await.map_err(|why| {
+        if !checks::are_current(ctx, audit) {
+            let ran = checks::run(ctx, audit).await.map_err(|why| {
                 stall(format!(
                     "a configured check could not run on the merged branch, so nobody knows what it says about it. \
                      {why}\nRepair what it needs. Then `loopr plan override {} --to active` goes on with the audit",
                     plan.id
                 ))
             })?;
+            checks::replace(audit, ran);
             save(ctx, audit).await.map_err(stall)?;
         }
 
         let others = earlier.iter().map(Audit::spent_micros).sum();
         let due = Due::of(audit, config, others);
         let repeat_is_due = repeat::is_due(audit, last);
-        if due.is_open(audit) || repeat_is_due {
+        let has_moved = repeat::has_moved(audit);
+        if due.is_open(audit) || repeat_is_due || has_moved {
             let checkouts = Checkouts::make(&ctx.target, audit, config.proof_config())
                 .await
                 .map_err(|e| stall(format!("the final audit cannot run: {e}")))?;
@@ -70,6 +72,10 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
                     "the final audit can prove nothing, because loopr could not build the merged branch. \
                      `audit.build-commands` says how to build it. {why}"
                 )));
+            }
+            if has_moved {
+                repeat::run_due(audit, &checkouts).await;
+                save(ctx, audit).await.map_err(stall)?;
             }
             if let Some(last) = last.filter(|_| repeat_is_due) {
                 repeat::run(audit, last, &checkouts).await;

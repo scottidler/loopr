@@ -100,6 +100,7 @@ fn without_an_owner_the_files_of_all_works_count() {
     assert_eq!(files_of(&audit(vec![finding("no remark", 3, &[])])), all);
     let mut red = audit(vec![finding("no list", 1, &[])]);
     red.checks = vec![AuditCheck {
+        kind: Default::default(),
         command: "make test".to_string(),
         exit_code: 2,
         output: "one is red".to_string(),

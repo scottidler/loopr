@@ -64,6 +64,8 @@ fn a_finding_gets_one_fix_and_then_another_round() {
     let first = found(1, &["it writes outside"]);
     let audits = [first.clone()];
     assert_eq!(next(&audits, &[], TIP), Step::Fix(first.clone()));
+    // Somebody has changed the branch, and can have repaired it.
+    assert_eq!(next(&audits, &[], "c10"), Step::Begin { round: 2 });
     let open = work(WorkStatus::Pending, Some(&first));
     assert_eq!(next(&audits, &[open], TIP), Step::Build);
     // Also a fix that was given up: the next audit says what is left.
@@ -119,6 +121,7 @@ fn a_red_check_gets_a_fix_and_stalls_the_last_round() {
     let red = |round| {
         let mut audit = found(round, &[]);
         audit.checks = vec![domain::AuditCheck {
+            kind: Default::default(),
             command: "make test".to_string(),
             exit_code: 2,
             output: String::new(),

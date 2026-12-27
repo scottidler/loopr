@@ -47,7 +47,9 @@ fn a_row_with_the_required_fields_alone_loads() {
     assert_eq!((audit.base_commit, audit.outcome), (None, None));
     assert!(audit.interruptions.is_empty() && audit.findings.is_empty());
     assert!(audit.reviewers.is_empty() && audit.sentences.is_empty() && audit.degraded.is_empty());
-    assert!(audit.follows.is_none() && audit.checks.is_empty());
+    assert!(audit.follows.is_none() && audit.checks.is_empty() && audit.earlier_checks.is_empty());
+    let check: AuditCheck = serde_json::from_str(r#"{"command": "make", "exit_code": 0, "output": ""}"#).unwrap();
+    assert_eq!(check.kind, CheckKind::Review);
 }
 
 #[test]
@@ -57,6 +59,7 @@ fn an_old_finding_has_no_proof() {
     assert_eq!((finding.dismissed, finding.proof), (None, None));
     assert_eq!((finding.sentence, finding.found_by), (None, None));
     assert_eq!((finding.opinion, finding.repeats), (None, None));
+    assert_eq!((finding.repeats_finding, finding.broken_on), (None, None));
     assert!(finding.files.is_empty());
 }
 
@@ -95,7 +98,8 @@ fn an_audit_that_goes_on_keeps_what_it_saw_of_the_same_commit() {
     assert_eq!(audit.reviewer("codex", ReviewerJob::Branch).outcome, finished);
     audit.go_on_at("c2".to_string());
     assert_eq!(audit.head_commit, "c2");
-    assert!(audit.sentences.is_empty() && audit.findings.is_empty());
+    assert!(audit.sentences.is_empty());
+    assert_eq!(audit.findings.len(), 1, "it can be dismissed, or have a proof");
     assert_eq!(audit.spent_micros(), 8, "it is paid for");
     assert!(audit.reviewers.iter().all(|r| r.outcome.is_none()));
 }
@@ -246,9 +250,46 @@ fn a_finding_that_blocked_is_gone_only_when_its_proof_holds() {
     assert!(!blocks(again(false, 97)));
 }
 
+/// The branch moves while an audit is not finished. What was proven has to be shown to be
+/// gone, and `loopr audit dismiss` takes the numbers from before.
+#[test]
+fn a_finding_survives_a_moved_branch_with_its_number() {
+    let dismissed = AuditFinding {
+        dismissed: Some("not demanded".to_string()),
+        ..proven(0, 10)
+    };
+    let mut audit = finished(vec![proven(0, 10), dismissed, proven(10, 10), proven(0, 0)]);
+    audit.outcome = None;
+    audit.go_on_at("c2".to_string());
+    let is_due = |f: &AuditFinding| f.proof.as_ref().unwrap().new.is_due();
+    assert!(audit.findings.iter().all(is_due), "they ran on another commit");
+    assert_eq!(audit.findings[1].dismissed.as_deref(), Some("not demanded"));
+    let broken_on = |audit: &Audit| audit.findings.iter().map(|f| f.broken_on.clone()).collect::<Vec<_>>();
+    let c1 = Some("c1".to_string());
+    assert_eq!(broken_on(&audit), [c1.clone(), c1.clone(), c1.clone(), None]);
+
+    // Its script cannot tell any more, which shows no repair.
+    let ran = |finding: &AuditFinding, new: i32| {
+        let mut finding = finding.clone();
+        finding.proof.as_mut().unwrap().new = runs(new);
+        finding
+    };
+    assert!(blocks(ran(&audit.findings[0], 97)) && !blocks(ran(&audit.findings[0], 0)));
+    assert!(ran(&audit.findings[2], 97).needs_opinion() && !ran(&audit.findings[2], 0).needs_opinion());
+    assert!(!blocks(ran(&audit.findings[3], 97)), "it was never broken");
+
+    // Another commit before the proofs ran, and one after they held.
+    audit.go_on_at("c3".to_string());
+    assert_eq!(broken_on(&audit)[0], c1);
+    audit.findings[0] = ran(&audit.findings[0], 0);
+    audit.go_on_at("c4".to_string());
+    assert_eq!(broken_on(&audit)[0], None);
+}
+
 #[test]
 fn a_red_check_blocks_and_a_green_one_does_not() {
     let check = |exit_code| AuditCheck {
+        kind: Default::default(),
         command: "make test".to_string(),
         exit_code,
         output: String::new(),
@@ -260,6 +301,10 @@ fn a_red_check_blocks_and_a_green_one_does_not() {
     assert!(audit.is_blocked() && !audit.allows_completion_at("c1"));
     audit.go_on_at("c2".to_string());
     assert!(audit.checks.is_empty(), "they ran on another commit");
+    assert!(
+        audit.earlier_checks.is_empty(),
+        "and they are no earlier results on this one"
+    );
 }
 
 #[test]

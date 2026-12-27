@@ -63,6 +63,8 @@ async fn a_finished_audit_survives_a_reopened_store() {
             why: "it says so".to_string(),
         }),
         repeats: Some(AuditId::new()),
+        repeats_finding: Some(4),
+        broken_on: Some("c0".to_string()),
     }];
     saved.reviewer("opus", ReviewerJob::Sentences).spent_micros = 120;
     saved.reviewer("opus", ReviewerJob::Sentences).outcome = Some(ReviewerOutcome::Failed("no answer".to_string()));
@@ -88,10 +90,12 @@ async fn a_finished_audit_survives_a_reopened_store() {
     }];
     saved.follows = Some("c0".to_string());
     saved.checks = vec![AuditCheck {
+        kind: Default::default(),
         command: "make test".to_string(),
         exit_code: 2,
         output: "red".to_string(),
     }];
+    saved.earlier_checks = saved.checks.clone();
     saved.degraded = vec!["the money ran out".to_string()];
     saved.updated_at = store.audits().update(saved.clone(), saved.updated_at).await.unwrap();
     store.close().await.unwrap();

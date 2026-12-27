@@ -27,6 +27,7 @@ async fn audited(ctx: &DaemonContext<AnthropicClient>) -> Audit {
         finding("it hangs", true),
     ];
     audit.checks = vec![AuditCheck {
+        kind: Default::default(),
         command: "make test".to_string(),
         exit_code: 2,
         output: String::new(),

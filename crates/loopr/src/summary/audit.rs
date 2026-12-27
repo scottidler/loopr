@@ -60,6 +60,11 @@ fn shown_one(audit: &Audit, earlier: &[Audit], later: &[Audit], works: &[Work]) 
             .filter(|check| !check.is_red())
             .map(|check| one_line(&check.command))
             .collect(),
+        earlier_checks: audit
+            .earlier_checks
+            .iter()
+            .map(|check| format!("`{}`: exit {}", one_line(&check.command), check.exit_code))
+            .collect(),
         interruptions: audit.interruptions.iter().map(|why| text(why)).collect(),
     };
     for check in &mut shown.red_checks {
@@ -69,11 +74,14 @@ fn shown_one(audit: &Audit, earlier: &[Audit], later: &[Audit], works: &[Work]) 
     for (at, finding) in judged.iter().enumerate() {
         let before = finding.repeats.as_ref().and_then(|id| {
             let audit = earlier.iter().find(|a| a.id == *id)?;
-            audit.findings.iter().find(|f| is_the_same(f, finding))
+            let mut numbered = (1..).zip(&audit.findings);
+            numbered
+                .find(|(number, f)| is_repeated_by(*number, f, finding))
+                .map(|(_, f)| f)
         });
         let (kind, mut why) = classed(finding, before);
         let decides = matches!(kind, Kind::Blocks | Kind::Unanswered);
-        if decides && let Some(next) = in_the_next_round(audit, finding, later) {
+        if decides && let Some(next) = in_the_next_round(audit, at + 1, finding, later) {
             why.push_str(&format!(". {next}"));
         }
         // Loopr overrules only what is stored as open, and only in the last round.
@@ -147,6 +155,9 @@ fn classed(finding: &AuditFinding, before: Option<&AuditFinding>) -> (Kind, Stri
             (Some((ProofVerdict::Holds, ProofVerdict::Broken)), _) => {
                 "the sentence held before the Plan, and the merged branch breaks it".to_string()
             }
+            (Some((_, ProofVerdict::CouldNotTell)), _) if finding.broken_on.is_some() => {
+                "it was proven before the branch moved, and its script cannot tell any more".to_string()
+            }
             (Some((_, ProofVerdict::CouldNotTell)), _) => {
                 "it blocked in the round before, and its script cannot tell any more".to_string()
             }
@@ -190,24 +201,36 @@ fn classed(finding: &AuditFinding, before: Option<&AuditFinding>) -> (Kind, Stri
     }
 }
 
-/// A later round copies the finding, and only runs its proof again.
-fn is_the_same(one: &AuditFinding, other: &AuditFinding) -> bool {
+/// Whether `later`, which repeats a finding of the round before, repeats finding `number`
+/// of it. A row from before `repeats_finding` is told by its text.
+fn is_repeated_by(number: usize, one: &AuditFinding, later: &AuditFinding) -> bool {
+    match later.repeats_finding {
+        Some(repeated) => repeated == number,
+        None => has_the_same_text(one, later),
+    }
+}
+
+fn has_the_same_text(one: &AuditFinding, other: &AuditFinding) -> bool {
     let script = |f: &AuditFinding| f.proof.as_ref().map(|p| (p.start_command.clone(), p.script.clone()));
     one.defect == other.defect && one.sentence == other.sentence && script(one) == script(other)
 }
 
-/// What became of an open finding.
-fn in_the_next_round(audit: &Audit, finding: &AuditFinding, later: &[Audit]) -> Option<String> {
+/// What became of an open finding with this number.
+fn in_the_next_round(audit: &Audit, number: usize, finding: &AuditFinding, later: &[Audit]) -> Option<String> {
     let next = later.first()?;
     let again = (1..)
         .zip(&next.findings)
-        .find(|(_, f)| f.repeats.as_ref() == Some(&audit.id) && is_the_same(f, finding));
+        .find(|(_, f)| f.repeats.as_ref() == Some(&audit.id) && is_repeated_by(number, finding, f));
     let (number, again) = again?;
     let holds = again
         .proof
         .as_ref()
         .is_some_and(|p| p.new.verdict() == ProofVerdict::Holds);
-    let now = if holds { "it is repaired" } else { "it is still there" };
+    let now = match (&again.dismissed, holds) {
+        (_, true) => "it is repaired",
+        (Some(_), false) => "it is still there, and the operator has overruled it",
+        (None, false) => "it is still there",
+    };
     Some(format!(
         "In round {}, {now}, as finding {number} of {}",
         next.round, next.id
@@ -363,6 +386,11 @@ fn one(s: &mut String, audit: &ShownAudit) {
         }
         s.push('\n');
     }
+    items(
+        s,
+        "Earlier results of the checks, which do not count any more",
+        &audit.earlier_checks,
+    );
     items(s, "It was cut short", &audit.interruptions);
 }
 

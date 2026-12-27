@@ -1,5 +1,6 @@
 //! What a round of the audit takes over from the one before: its sentences that were
-//! broken, and all its findings with their proofs, which run again without a model.
+//! broken, and all its findings with their proofs, which run again without a model. They
+//! also run again in the same round, when the branch has moved.
 
 use agents::proof::{Checkouts, Version};
 use decomposer::{binding_sentences, sentences_named};
@@ -39,7 +40,7 @@ pub(super) fn is_due(audit: &Audit, last: Option<&Audit>) -> bool {
 /// it is still there, and it never blocks.
 pub(super) async fn run(audit: &mut Audit, last: &Audit, checkouts: &Checkouts) {
     let mut repeated = Vec::new();
-    for finding in &last.findings {
+    for (number, finding) in (1..).zip(&last.findings) {
         let Some(proof) = &finding.proof else { continue };
         let mut finding = finding.clone();
         let mut proof = proof.clone();
@@ -48,6 +49,9 @@ pub(super) async fn run(audit: &mut Audit, last: &Audit, checkouts: &Checkouts) 
             .await;
         finding.proof = Some(proof);
         finding.repeats = Some(last.id.clone());
+        finding.repeats_finding = Some(number);
+        // What blocked stays open until its proof holds, and the rest was judged.
+        finding.broken_on = None;
         finding.judge();
         repeated.push(finding);
     }
@@ -57,7 +61,25 @@ pub(super) async fn run(audit: &mut Audit, last: &Audit, checkouts: &Checkouts) 
         still_blocking = repeated.iter().filter(|f| f.blocking && f.dismissed.is_none()).count(),
         "audit: the proofs of the round before ran again"
     );
-    audit.findings.splice(0..0, repeated);
+    audit.findings.extend(repeated);
+}
+
+/// Whether the branch has moved since a proof of `audit` ran.
+pub(super) fn has_moved(audit: &Audit) -> bool {
+    let mut proofs = audit.findings.iter().filter_map(|f| f.proof.as_ref());
+    proofs.any(|proof| proof.new.is_due())
+}
+
+/// Run the proofs of `audit` that have not run on its commit. Every finding stays where
+/// it is.
+pub(super) async fn run_due(audit: &mut Audit, checkouts: &Checkouts) {
+    let proofs = audit.findings.iter_mut().filter_map(|f| f.proof.as_mut());
+    for proof in proofs.filter(|proof| proof.new.is_due()) {
+        proof.new = checkouts
+            .prove_on(Version::New, &proof.start_command, &proof.script)
+            .await;
+    }
+    info!(audit_id = %audit.id, head_commit = %audit.head_commit, "audit: the proofs ran again on the moved branch");
 }
 
 #[cfg(test)]

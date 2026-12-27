@@ -54,6 +54,11 @@ pub struct Audit {
     /// not run stalls the Plan and leaves the audit unfinished.
     #[serde(default)]
     pub checks: Vec<AuditCheck>,
+    /// The results that `checks` replaced. Those on the same commit are from before a
+    /// revival by the operator, which runs the checks once more. The others are from
+    /// before a change of the config.
+    #[serde(default)]
+    pub earlier_checks: Vec<AuditCheck>,
 }
 
 /// One configured check on the merged branch. Nobody can dismiss a red one.
@@ -61,6 +66,8 @@ pub struct Audit {
 #[serde(deny_unknown_fields)]
 pub struct AuditCheck {
     pub command: String,
+    #[serde(default)]
+    pub kind: CheckKind,
     pub exit_code: i32,
     /// The end of what it printed.
     pub output: String,
@@ -70,6 +77,18 @@ impl AuditCheck {
     pub fn is_red(&self) -> bool {
         self.exit_code != 0
     }
+}
+
+/// The same command can end in another way in each of them, because only the second one
+/// has a shell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckKind {
+    /// As in a review: `reviewer.check-commands`.
+    #[default]
+    Review,
+    /// As after a merge: `integrator.validation-commands`.
+    Merge,
 }
 
 /// One reviewer of an audit, and what it cost.
@@ -232,6 +251,13 @@ pub struct AuditFinding {
     /// The audit of the round before, which had this finding too. Its proof ran again.
     #[serde(default)]
     pub repeats: Option<AuditId>,
+    /// Its number in that audit. `None` on a row from before this field.
+    #[serde(default)]
+    pub repeats_finding: Option<usize>,
+    /// The branch has moved since its proof showed the defect on this commit. Until the
+    /// proof has run on the new one, [`ProofRuns::is_due`] says so.
+    #[serde(default)]
+    pub broken_on: Option<String>,
 }
 
 /// What another reviewer says about a finding.
@@ -249,7 +275,12 @@ pub struct Opinion {
 impl AuditFinding {
     fn verdicts(&self) -> Option<(ProofVerdict, ProofVerdict)> {
         let proof = self.proof.as_ref()?;
-        Some((proof.old.verdict(), proof.new.verdict()))
+        // A script that cannot tell any more does not show a repair.
+        let new = match proof.new.verdict() {
+            ProofVerdict::CouldNotTell if self.broken_on.is_some() => ProofVerdict::Broken,
+            verdict => verdict,
+        };
+        Some((proof.old.verdict(), new))
     }
 
     /// It is proven on the new code, but the old code did not hold either, and nobody
@@ -260,8 +291,7 @@ impl AuditFinding {
     }
 
     /// Set `blocking` from the proof and the opinion. One that blocked in the round
-    /// before is gone only when its proof holds: a script that cannot tell any more
-    /// does not show a repair.
+    /// before is gone only when its proof holds.
     pub fn judge(&mut self) {
         let blocked_before = self.blocking && self.repeats.is_some();
         self.blocking = match self.verdicts() {
@@ -272,6 +302,24 @@ impl AuditFinding {
             Some((_, ProofVerdict::Broken)) => self.opinion.as_ref().is_some_and(|o| o.demanded),
             Some((_, ProofVerdict::CouldNotTell)) => false,
         };
+    }
+
+    /// Whether its proof has shown the defect on the merged branch.
+    pub fn is_broken(&self) -> bool {
+        matches!(self.verdicts(), Some((_, ProofVerdict::Broken)))
+    }
+
+    /// The branch has moved away from `commit`. What the proof did there does not count
+    /// for the new one.
+    fn forget_runs_on(&mut self, commit: &str) {
+        if !self.is_broken() {
+            self.broken_on = None;
+        } else if self.broken_on.is_none() {
+            self.broken_on = Some(commit.to_string());
+        }
+        if let Some(proof) = &mut self.proof {
+            proof.new = ProofRuns::default();
+        }
     }
 }
 
@@ -317,6 +365,11 @@ pub enum ProofVerdict {
 }
 
 impl ProofRuns {
+    /// Nobody has tried to run it yet.
+    pub fn is_due(&self) -> bool {
+        self.not_run.is_none() && self.runs.is_empty()
+    }
+
     /// Two runs have to agree. Any other exit code than 0 and 10 says nothing:
     /// `cargo test`, for one, exits 101 for a build error and for a red test.
     pub fn verdict(&self) -> ProofVerdict {
@@ -348,17 +401,20 @@ impl Audit {
             degraded: Vec::new(),
             follows: None,
             checks: Vec::new(),
+            earlier_checks: Vec::new(),
         }
     }
 
     /// Look at `head_commit` when this audit goes on. What was seen of another
-    /// commit does not count any more, but its cost does.
+    /// commit does not count any more, but its cost does. The findings stay with their
+    /// numbers and dismissals, and their proofs have to run again.
     pub fn go_on_at(&mut self, head_commit: String) {
         if self.head_commit != head_commit {
-            self.head_commit = head_commit;
+            let before = std::mem::replace(&mut self.head_commit, head_commit);
             self.sentences.clear();
-            self.findings.clear();
+            self.findings.iter_mut().for_each(|f| f.forget_runs_on(&before));
             self.checks.clear();
+            self.earlier_checks.clear();
             self.reviewers.iter_mut().for_each(|r| r.outcome = None);
         }
     }

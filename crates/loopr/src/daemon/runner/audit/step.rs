@@ -35,16 +35,13 @@ pub(super) fn next_step(audits: &[Audit], works: &[Work], tip: &str, max_rounds:
     if last.allows_completion_at(tip) {
         return Step::Complete;
     }
-    // Nothing is open, but the branch has moved, or a fix is there to look at.
-    if !last.is_blocked() || is_fixed_by_any(last, works) {
+    // The branch has moved, so nobody knows whether a finding is still there. Or a fix is
+    // there to look at, also one that was given up.
+    if last.head_commit != tip || is_fixed_by_any(last, works) {
         return next_round;
     }
     if last.round < max_rounds {
         return Step::Fix(last.clone());
-    }
-    // Loopr orders no fix after the last round, so somebody else changed the branch.
-    if last.head_commit != tip {
-        return next_round;
     }
     Step::Stall(why_it_stalls(audits, last, works))
 }

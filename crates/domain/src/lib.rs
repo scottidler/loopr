@@ -32,8 +32,8 @@ pub use attempt::{
     ChangedFile, ChangedFiles, FailedAttempt, FileState, Guidance, RetryStart, UnfinishedAttempt, UnfinishedChanges,
 };
 pub use audit::{
-    Audit, AuditCheck, AuditFinding, AuditLook, AuditOutcome, AuditReviewer, AuditSentence, Opinion, Proof, ProofRun,
-    ProofRuns, ProofVerdict, ReviewerJob, ReviewerOutcome, SentenceKind, TokenCount,
+    Audit, AuditCheck, AuditFinding, AuditLook, AuditOutcome, AuditReviewer, AuditSentence, CheckKind, Opinion, Proof,
+    ProofRun, ProofRuns, ProofVerdict, ReviewerJob, ReviewerOutcome, SentenceKind, TokenCount,
 };
 pub use background::BackgroundItem;
 pub use breaks::{BreakCheck, BreakOutcome, BreakResult};

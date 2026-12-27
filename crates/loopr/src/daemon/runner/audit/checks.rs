@@ -1,5 +1,6 @@
 //! The configured checks on the merged branch: the ones of the reviews and the ones
-//! after a merge, each run in the way that it runs there.
+//! after a merge, each run in the way that it runs there and in a new checkout. The same
+//! command can be in both lists, and only one of them has a shell.
 //!
 //! A red one is a result, and blocks. One that could not run says nothing about the
 //! code, so nobody could repair it: the audit stays unfinished, the Plan stalls with
@@ -10,7 +11,7 @@ use std::time::Instant;
 
 use agents::{CheckOutcome, CheckRunner, ProductionCheckRunner, record_check};
 use context::cut::cut;
-use domain::{Audit, AuditCheck};
+use domain::{Audit, AuditCheck, CheckKind};
 use llm::{CallContext, LlmClient};
 use tracing::{info, warn};
 
@@ -27,32 +28,54 @@ const TRIES: u32 = 2;
 /// The shell could not run the command.
 const NOT_RUNNABLE: [i32; 2] = [126, 127];
 
+fn commands<L: LlmClient + Send + Sync + 'static>(ctx: &DaemonContext<L>) -> impl Iterator<Item = (CheckKind, &str)> {
+    let of_reviews = ctx.reviewer_config.check_commands.iter();
+    let after_merges = ctx.integrator_config.validation_commands.iter();
+    let of_reviews = of_reviews.map(|command| (CheckKind::Review, command.as_str()));
+    of_reviews.chain(after_merges.map(|command| (CheckKind::Merge, command.as_str())))
+}
+
+/// Whether the results in `audit` are those of the commands that are configured now. They
+/// are of its commit: `Audit::go_on_at` drops them.
+pub(super) fn are_current<L: LlmClient + Send + Sync + 'static>(ctx: &DaemonContext<L>, audit: &Audit) -> bool {
+    commands(ctx).eq(audit.checks.iter().map(|check| (check.kind, check.command.as_str())))
+}
+
+/// Write new results into `audit`. A check that was red on the same commit and is green
+/// now makes the audit a degraded one.
+pub(super) fn replace(audit: &mut Audit, checks: Vec<AuditCheck>) {
+    let before = std::mem::replace(&mut audit.checks, checks);
+    for red in before.iter().filter(|check| check.is_red()) {
+        let again = audit
+            .checks
+            .iter()
+            .find(|c| (c.kind, &c.command) == (red.kind, &red.command));
+        if again.is_some_and(|again| !again.is_red()) {
+            audit.degraded.push(format!(
+                "the configured check `{}` ended with exit {}, and it passed when it ran again on the same commit",
+                red.command, red.exit_code
+            ));
+        }
+    }
+    audit.earlier_checks.extend(before);
+}
+
 /// Run all of them on `audit.head_commit`. The error is why one of them could not run.
 pub(super) async fn run<L>(ctx: &Arc<DaemonContext<L>>, audit: &Audit) -> Result<Vec<AuditCheck>, String>
 where
     L: LlmClient + Send + Sync + 'static,
 {
-    let of_reviews = &ctx.reviewer_config.check_commands;
-    let after_merges = &ctx.integrator_config.validation_commands;
-    let after_merges = after_merges.iter().filter(|command| !of_reviews.contains(command));
-    let commands: Vec<(&String, bool)> = of_reviews
-        .iter()
-        .map(|command| (command, true))
-        .chain(after_merges.map(|command| (command, false)))
-        .collect();
-    if commands.is_empty() {
-        return Ok(Vec::new());
-    }
-    let checkout = checkout_for_audit(&ctx.target, audit).await;
-    let checkout = checkout.map_err(|e| format!("the checkout of commit {} for them: {e}", audit.head_commit))?;
     let runner = ProductionCheckRunner::new(ctx.router.clone(), None);
     let mut checks = Vec::new();
-    for (command, is_of_reviews) in commands {
+    for (kind, command) in commands(ctx) {
+        // A command can change the code that the next one is about.
+        let checkout = checkout_for_audit(&ctx.target, audit).await;
+        let checkout = checkout.map_err(|e| format!("the checkout of commit {} for it: {e}", audit.head_commit))?;
         let mut ran = Err(String::new());
         for number in 1..=TRIES {
-            ran = if is_of_reviews {
-                let only = std::slice::from_ref(command);
-                let running = runner.run(checkout.path(), only);
+            ran = if kind == CheckKind::Review {
+                let only = [command.to_string()];
+                let running = runner.run(checkout.path(), &only);
                 let outcomes = CallContext::scope(ctx.auditor_call(&audit.plan_id), running).await;
                 match outcomes.into_iter().next() {
                     Some(outcome) => match outcome.environment_error {
@@ -71,7 +94,7 @@ where
                 };
                 // The other checks write this line themselves.
                 let traced = CheckOutcome {
-                    command: command.clone(),
+                    command: command.to_string(),
                     exit_code: validated.exit_code.unwrap_or(-1),
                     combined_output: ran.as_ref().map_or_else(String::clone, |(_, output)| output.clone()),
                     persisted_output_path: None,
@@ -92,10 +115,14 @@ where
             ran.map_err(|why| format!("`{command}`: {}", cut(why.trim_end(), OUTPUT_CHARS, "")))?;
         info!(audit_id = %audit.id, %command, exit_code, "audit: a configured check ran on the merged branch");
         checks.push(AuditCheck {
-            command: command.clone(),
+            command: command.to_string(),
+            kind,
             exit_code,
             output: cut(&output, OUTPUT_CHARS, ""),
         });
     }
     Ok(checks)
 }
+
+#[cfg(test)]
+mod tests;

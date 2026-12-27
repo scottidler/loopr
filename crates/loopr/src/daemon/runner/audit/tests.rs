@@ -245,6 +245,65 @@ async fn without_the_audit_nothing_is_cut_short() {
     );
 }
 
+/// The operator can switch the audit off, but not what it has found.
+#[tokio::test]
+async fn switching_the_audit_off_skips_no_finding_and_no_repair() {
+    // Proven, and the daemon ended before anybody said that it blocks.
+    let left = Left::new().await;
+    let mut proven = blocking("it deletes");
+    proven.blocking = false;
+    left.audited(1, None, vec![proven]).await;
+    let reviewers = Unreliable::new(0, false);
+    left.look_with(&reviewers).await;
+    assert_eq!(reviewers.asked.load(Ordering::SeqCst), 1);
+    let audits = left.audits().await;
+    assert_eq!(
+        (audits[0].outcome, audits[0].interruptions.len()),
+        (Some(AuditOutcome::Reviewed), 1)
+    );
+
+    // The round that follows a repair, or a commit after a clean audit.
+    for (findings, outcome) in [
+        (vec![blocking("it deletes")], AuditOutcome::Reviewed),
+        (Vec::new(), AuditOutcome::Skipped),
+    ] {
+        let left = Left::new().await;
+        let first = left.audited(1, Some(AuditOutcome::Reviewed), findings).await;
+        let mut repair = Work::new(left.plan.id.clone(), "Repair it".to_string());
+        repair.fixes_audit = Some(first.id);
+        repair.status = WorkStatus::Done;
+        left.ctx.store.works().create(repair).await.unwrap();
+        another_commit(left.dir.path());
+        assert_eq!(left.look_with(&Unreliable::new(0, false)).await, Ended::Done);
+        assert_eq!(left.audits().await[1].outcome, Some(outcome));
+    }
+}
+
+/// `audit.dismiss` holds the registry, too.
+#[tokio::test]
+async fn a_finding_that_is_dismissed_meanwhile_gets_no_criterion() {
+    let left = Left::new().await;
+    let findings = vec![blocking("it deletes"), blocking("it hangs")];
+    let mut audit = left.audited(1, Some(AuditOutcome::Reviewed), findings).await;
+    let dismissing = left.ctx.runners.lock().await;
+    let nobody = Unreliable::new(0, false);
+    let mut looking = Box::pin(left.look_with(&nobody));
+    let waits = tokio::time::timeout(Duration::from_millis(300), &mut looking).await;
+    assert!(waits.is_err(), "the Work was ordered during a dismissal: {waits:?}");
+    audit.findings[0].dismissed = Some("not demanded".to_string());
+    let version = audit.updated_at;
+    left.ctx.store.audits().update(audit, version).await.unwrap();
+    drop(dismissing);
+    looking.await;
+    left.ctx.shutdown().request();
+    let [fix] = &left.fixes().await[..] else {
+        panic!("one Work is ordered")
+    };
+    let criteria: Vec<_> = fix.acceptance_criteria.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(criteria[0], "Finding 2 is repaired: it hangs");
+    assert_eq!(criteria.len(), 2);
+}
+
 #[tokio::test]
 async fn row_2_findings_without_a_fix_get_one_work() {
     let left = Left::new().await;
@@ -489,6 +548,25 @@ async fn a_branch_that_moves_during_the_audit_is_audited_again() {
     assert_eq!(left.plan().await.status, PlanStatus::Complete);
     let audits = left.audits().await;
     let tip = git(left.dir.path(), &["rev-parse", "main"]);
+    let heads: Vec<_> = audits.iter().map(|a| a.head_commit.clone()).collect();
+    assert_eq!(heads, [left.tip.clone(), tip]);
+}
+
+/// Another Plan merges into the same branch after the last look at its tip.
+#[tokio::test]
+async fn a_merge_right_before_the_end_is_audited() {
+    let left = Left::with(audit_without_codex()).await;
+    left.audited(1, Some(AuditOutcome::Reviewed), Vec::new()).await;
+    let merging = left.ctx.git_lock.lock().await;
+    let nobody = Unreliable::new(0, false);
+    let mut looking = Box::pin(left.look_with(&nobody));
+    let waits = tokio::time::timeout(Duration::from_millis(300), &mut looking).await;
+    assert!(waits.is_err(), "the Plan ended during a merge: {waits:?}");
+    let tip = another_commit(left.dir.path());
+    drop(merging);
+    assert_eq!(looking.await, Ended::Done);
+    assert_eq!(left.plan().await.status, PlanStatus::Complete);
+    let audits = left.audits().await;
     let heads: Vec<_> = audits.iter().map(|a| a.head_commit.clone()).collect();
     assert_eq!(heads, [left.tip.clone(), tip]);
 }

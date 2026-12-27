@@ -47,6 +47,9 @@ pub struct ShownAudit {
     /// The configured checks that passed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub green_checks: Vec<String>,
+    /// What a configured check said before it ran again, or before the config changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_checks: Vec<String>,
     /// Why it was cut short, once per time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interruptions: Vec<String>,

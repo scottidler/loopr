@@ -51,7 +51,8 @@ where
     let Ok(id) = AuditId::from_str(&audit_id);
     let plan_id = ctx.store.audits().get(&id).await.map_err(map_store_error)?.plan_id;
 
-    // While it is locked, no audit of a Plan without a runner begins or goes on.
+    // While it is locked, no audit of a Plan without a runner begins or goes on, and no Work
+    // is ordered from the findings.
     let runners = ctx.runners.lock().await;
     let audits = ctx.store.audits().list_by_plan_id(&plan_id).await;
     let audits = audits.map_err(map_store_error)?;

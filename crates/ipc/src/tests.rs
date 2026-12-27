@@ -646,6 +646,7 @@ fn record_result_plan_roundtrip() {
         not_looked_at: Vec::new(),
         reviewers: Vec::new(),
         green_checks: Vec::new(),
+        earlier_checks: Vec::new(),
         interruptions: Vec::new(),
     };
     let before = RecordResult::Plan(ShownPlan {

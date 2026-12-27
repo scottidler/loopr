@@ -14,6 +14,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use agents::auditor::AuditConfig;
 use domain::{Audit, AuditOutcome, Plan, PlanId, PlanStatus, Role, Work, WorkId};
 use llm::{LlmClient, StageRun};
 use store::StoreError;
@@ -117,12 +118,13 @@ where
         }
         Step::Begin { round } => {
             let audit = begin(ctx, &plan, &audits, round, tip).await?;
-            look(ctx, &plan, &works, audit, reviewers, cut_short).await
+            look(ctx, &plan, &works, audit, audits.last(), reviewers, cut_short).await
         }
         Step::BeginAgain(mut audit) => {
             let why = cut_short.take();
+            let last = audits.iter().rfind(|a| a.id != audit.id);
             // Without a look, nothing can be cut short.
-            let counts = ctx.audit_config.enabled;
+            let counts = !is_skipped(&ctx.audit_config, &audit, last);
             if counts && (why.is_some() || !is_revived) {
                 audit
                     .interruptions
@@ -146,31 +148,76 @@ where
                 ))));
             }
             info!(audit_id = %audit.id, interruptions = ?all, is_revived, "the audit goes on");
-            look(ctx, &plan, &works, audit, reviewers, cut_short).await
+            look(ctx, &plan, &works, audit, last, reviewers, cut_short).await
         }
         Step::Fix(audit) => {
             let files = git::files_of(&ctx.target, &audit.head_commit).await;
             let files = files.map_err(|e| format!("the files of the audited commit could not be listed: {e}"))?;
             let fix = match fix_for(&audit, &plan.goal, &works, &files) {
                 Ok(fix) => fix,
-                // Somebody changed the branch, so it may be repaired.
-                Err(_) if audit.head_commit != tip => {
-                    let next = begin(ctx, &plan, &audits, audit.round + 1, tip).await?;
-                    return look(ctx, &plan, &works, next, reviewers, cut_short).await;
-                }
                 Err(why) => return Ok(Some(Ended::GaveUp(why))),
             };
+            let _git = ctx.git_lock.lock().await;
+            // `audit.dismiss` holds it too, so nothing is dismissed while the Work is made.
+            let _dismissals = ctx.runners.lock().await;
+            let stored = ctx.store.audits().get(&audit.id).await.map_err(unreadable)?;
+            if stored.updated_at != audit.updated_at || tip_of(ctx, &plan).await? != tip {
+                return Ok(None);
+            }
             let id = order_fix(ctx, fix).await?;
             info!(audit_id = %audit.id, work_id = %id, "the audit has blocking findings; a new Work fixes them");
             Ok(None)
         }
         Step::Complete => {
             let extras = compute_plan_summary_extras(&ctx.store, plan_id, &works).await;
+            // Another Plan can merge into the same branch. A commit by hand in this instant
+            // is possible, and the audit names the commit that it looked at.
+            let _git = ctx.git_lock.lock().await;
+            if tip_of(ctx, &plan).await? != tip {
+                return Ok(None);
+            }
             leave(ctx, &mut plan, works, PlanStatus::Complete, extras).await?;
+            info!(audited_commit = %tip, "the Plan is complete with the commit that was audited");
             Ok(Some(Ended::Done))
         }
-        Step::Stall(reason) => Ok(Some(Ended::GaveUp(reason))),
+        Step::Stall(reason) => match audits.last() {
+            Some(last) if is_revived && last.red_checks().next().is_some() => check_again(ctx, last).await,
+            _ => Ok(Some(Ended::GaveUp(reason))),
+        },
     }
+}
+
+/// Run the configured checks of a finished audit once more, on the same commit: a red one
+/// can have been an accident, and nobody can overrule it. Only a revival by the operator
+/// leads here, and no model is asked. What they say now decides, and the results from
+/// before are kept.
+async fn check_again<L: LlmClient + Send + Sync + 'static>(
+    ctx: &Arc<DaemonContext<L>>,
+    audit: &Audit,
+) -> Result<Option<Ended>, String> {
+    let limit = ctx.audit_config.time_limit_secs;
+    let shutdown = ctx.shutdown();
+    let running = tokio::time::timeout(Duration::from_secs(limit), checks::run(ctx, audit));
+    let ran = tokio::select! {
+        _ = shutdown.wait() => return Ok(Some(Ended::Done)),
+        ran = running => ran,
+    };
+    let why = match ran {
+        Ok(Ok(checks)) => {
+            // Something can have been dismissed meanwhile.
+            let _dismissals = ctx.runners.lock().await;
+            let mut audit = ctx.store.audits().get(&audit.id).await.map_err(unreadable)?;
+            checks::replace(&mut audit, checks);
+            save(ctx, &mut audit).await?;
+            info!(audit_id = %audit.id, red = audit.red_checks().count(), "the configured checks ran again after a revival");
+            return Ok(None);
+        }
+        Ok(Err(why)) => why,
+        Err(_) => format!("they took longer than `audit.time-limit-secs`, which is {limit}"),
+    };
+    Ok(Some(Ended::GaveUp(format!(
+        "the configured checks were red on the merged branch, and they could not run again: {why}"
+    ))))
 }
 
 /// Save a new audit of `tip`. After a round that reviewers have finished, it only looks
@@ -191,12 +238,13 @@ async fn begin<L: LlmClient + Send + Sync + 'static>(
 
 /// Run the reviewers on `audit`, which is saved, and save what they found. The
 /// result is saved also when the operator stalled the Plan meanwhile: the revival
-/// then needs no other audit.
+/// then needs no other audit. `last` is the round before.
 async fn look<L, R>(
     ctx: &DaemonContext<L>,
     plan: &Plan,
     works: &[Work],
     mut audit: Audit,
+    last: Option<&Audit>,
     reviewers: &R,
     cut_short: &mut Option<String>,
 ) -> Result<Option<Ended>, String>
@@ -214,7 +262,10 @@ where
     if let Some(shown) = ctx.summary_fanout.refresh_audit(&plan.id).await {
         ctx.summary_fanout.emit_audit_event("audit.started", &plan.id, &shown);
     }
-    let looked = look_within(ctx, plan, works, &mut audit, reviewers).await;
+    let looked = match is_skipped(&ctx.audit_config, &audit, last) {
+        true => Ok(AuditOutcome::Skipped),
+        false => look_within(ctx, plan, works, &mut audit, reviewers).await,
+    };
     let ended = match looked {
         Ok(outcome) => {
             audit.outcome = Some(outcome);
@@ -256,6 +307,12 @@ where
     }
 }
 
+/// Whether nobody looks at the branch. Switching the audit off does not take back what it
+/// has found: such an audit goes on, and so does the one after a repair.
+fn is_skipped(config: &AuditConfig, audit: &Audit, last: Option<&Audit>) -> bool {
+    !config.enabled && audit.findings.is_empty() && !last.is_some_and(Audit::is_blocked)
+}
+
 /// Why an audit is not finished.
 enum NoResult {
     /// The daemon ends.
@@ -278,9 +335,6 @@ where
     L: LlmClient + Send + Sync + 'static,
     R: Reviewers,
 {
-    if !ctx.audit_config.enabled {
-        return Ok(AuditOutcome::Skipped);
-    }
     let limit = ctx.audit_config.time_limit_secs;
     let shutdown = ctx.shutdown();
     let looking = llm::catch_panic(Box::pin(reviewers.look(plan, works, audit)));

@@ -149,11 +149,13 @@ fn a_full_audit_a_skipped_one_and_a_running_one_have_their_own_words() {
 fn a_red_check_blocks_and_has_no_command_to_overrule_it() {
     let mut audit = audit("ad-one", 1, Vec::new());
     let check = |command: &str, exit_code| AuditCheck {
+        kind: Default::default(),
         command: command.to_string(),
         exit_code,
         output: "2 failed\n## no heading".to_string(),
     };
     audit.checks = vec![check("make test", 2), check("make lint", 0)];
+    audit.earlier_checks = vec![check("make test", 5)];
     let shown = only(audit);
     assert_eq!(shown.verdict, "BLOCKED by 1 red check");
     let out = section(&[shown]);
@@ -162,6 +164,8 @@ fn a_red_check_blocks_and_has_no_command_to_overrule_it() {
         "{out}"
     );
     assert!(out.contains("### Green checks\n- `make lint`\n"), "{out}");
+    let earlier = "### Earlier results of the checks, which do not count any more\n- \\`make test\\`: exit 5\n";
+    assert!(out.contains(earlier), "{out}");
     assert!(!out.contains("audit dismiss"), "{out}");
 }
 
@@ -274,6 +278,47 @@ fn a_repair_is_shown_in_both_rounds_and_a_harmless_finding_is_none() {
     );
 }
 
+/// Both reviewers can send the same words and the same script.
+#[test]
+fn each_of_two_equal_findings_has_its_own_end_in_the_next_round() {
+    let same = || finding("it leaves a file", HOLDS, BROKEN);
+    let first = audit("ad-one", 1, vec![same(), same()]);
+    let mut second = audit("ad-two", 2, vec![same(), same()]);
+    // In another order, so that a guess by the text is wrong.
+    for (finding, (number, new)) in second.findings.iter_mut().zip([(2, HOLDS), (1, BROKEN)]) {
+        finding.repeats = Some(first.id.clone());
+        finding.repeats_finding = Some(number);
+        finding.proof.as_mut().unwrap().new = runs_with(new);
+        finding.judge();
+    }
+    second.findings[1].dismissed = Some("the plan allows it".to_string());
+    let all = shown(&[first, second], &[]);
+    let ends = |at: usize| all[1].blocking[at].why.as_str();
+    assert!(
+        ends(0).ends_with("it is still there, and the operator has overruled it, as finding 2 of ad-two"),
+        "{}",
+        ends(0)
+    );
+    assert!(
+        ends(1).ends_with("it is repaired, as finding 1 of ad-two"),
+        "{}",
+        ends(1)
+    );
+    assert_eq!(
+        (numbers(&all[0].repaired), numbers(&all[0].dismissed)),
+        (vec![1], vec![2])
+    );
+}
+
+#[test]
+fn a_defect_from_before_the_branch_moved_says_so() {
+    let mut found = finding("it leaves a file", HOLDS, NO_ANSWER);
+    found.broken_on = Some("c0".to_string());
+    found.judge();
+    let shown = only(audit("ad-one", 1, vec![found]));
+    assert!(shown.blocking[0].why.contains("before the branch moved"), "{shown:?}");
+}
+
 #[test]
 fn a_dismissal_shows_its_reason_and_lets_the_audit_pass() {
     let mut found = finding("it leaves a file", HOLDS, BROKEN);
@@ -326,6 +371,7 @@ fn foreign_text_opens_no_section_and_drives_no_terminal() {
     audit.degraded = vec![evil.to_string()];
     audit.sentences[0].text = evil.to_string();
     audit.checks = vec![AuditCheck {
+        kind: Default::default(),
         command: evil.to_string(),
         exit_code: 1,
         output: format!("```\n{evil}"),
