@@ -164,6 +164,10 @@ impl<'a> Citable<'a> {
                 let Some(check) = nth(self.checks, n) else {
                     return Some(Gap::UnknownSource(criterion, source));
                 };
+                // Nobody demands any more what the criterion asks for.
+                if check.overruled.is_some() {
+                    return None;
+                }
                 let no_verdict = check
                     .environment_error
                     .as_ref()

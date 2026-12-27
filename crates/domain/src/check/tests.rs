@@ -40,6 +40,18 @@ fn passed_is_false_for_nonzero_exit() {
 }
 
 #[test]
+fn an_overruled_check_passes_and_an_old_row_has_none() {
+    let mut cr = sample();
+    cr.exit_code = -1;
+    assert!(!cr.passed());
+    cr.overruled = Some("the plan allows it".to_string());
+    assert!(cr.passed());
+    let mut row = serde_json::to_value(sample()).unwrap();
+    row.as_object_mut().unwrap().remove("overruled").unwrap();
+    assert_eq!(serde_json::from_value::<CheckRun>(row).unwrap().overruled, None);
+}
+
+#[test]
 fn serde_round_trip_preserves_fields() {
     let cr = sample();
     let json = serde_json::to_string(&cr).expect("serialize");

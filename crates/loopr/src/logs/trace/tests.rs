@@ -289,6 +289,14 @@ fn full_reads_as_the_conversation_when_each_call_holds_its_new_messages() {
 }
 
 #[test]
+fn a_check_that_the_operator_has_overruled_neither_failed_nor_passed() {
+    let data = json!({ "command": "proof", "exit_code": -1, "duration_ms": 0, "overruled": "the plan\nallows it" });
+    let shown = render(&entries(&[line(1, "check", Some("wk-1"), 1, data)]), false, utc());
+    let expected = "check `proof`: not run, overruled by the operator: the plan allows it\n";
+    assert!(shown.contains(expected), "{shown}");
+}
+
+#[test]
 fn a_break_line_is_no_failed_check_and_a_weak_test_stands_out() {
     let broken = |second, outcome: &str, code: i32, reason: Value| {
         let data = json!({

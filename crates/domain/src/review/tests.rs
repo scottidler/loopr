@@ -330,6 +330,16 @@ fn decide_accept_accept_over_red_referenced_check_refused() {
     assert!(!d.is_accept());
 }
 
+/// The operator has said that nobody has to repair it.
+#[test]
+fn decide_accept_accept_over_an_overruled_check_accepts() {
+    let b = BundleId::new();
+    let mut overruled = check_run(b.clone(), -1);
+    overruled.overruled = Some("the plan allows it".to_string());
+    let reviews = vec![accept_review(b, 1, vec![overruled.id.clone()])];
+    assert!(decide_accept(&reviews, &[overruled]).is_accept());
+}
+
 #[test]
 fn decide_accept_accept_over_green_referenced_check_accepts() {
     let b = BundleId::new();

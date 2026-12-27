@@ -65,12 +65,15 @@ pub struct CheckOutcome {
     /// `Some(detail)` iff the check gave no verdict: the spawn failed, or the
     /// process timed out. Environment problem -> Blocked, no LLM turn.
     pub environment_error: Option<String>,
+    /// It did not run, because the operator has overruled what it is about, for this
+    /// reason. `exit_code` is `-1` then.
+    pub overruled: Option<String>,
 }
 
 impl CheckOutcome {
     /// The command ran to exit with a nonzero exit code: a code signal the deterministic accept gate acts on.
     pub fn is_red(&self) -> bool {
-        self.environment_error.is_none() && self.exit_code != 0
+        self.environment_error.is_none() && self.overruled.is_none() && self.exit_code != 0
     }
 }
 
@@ -144,6 +147,7 @@ pub(crate) fn trace_data(outcome: &CheckOutcome) -> Value {
         "output": outcome.combined_output,
         "output_file": outcome.persisted_output_path.as_ref().map(|p| p.display().to_string()),
         "environment_error": outcome.environment_error,
+        "overruled": outcome.overruled,
     })
 }
 
@@ -173,6 +177,7 @@ impl ProductionCheckRunner {
                 persisted_output_path: None,
                 duration_ms: 0,
                 environment_error: Some("empty check command".to_string()),
+                overruled: None,
             };
         };
 
@@ -200,6 +205,7 @@ impl ProductionCheckRunner {
                     persisted_output_path: result.persisted_output_path,
                     duration_ms: result.duration_ms,
                     environment_error,
+                    overruled: None,
                 }
             }
             Err(e) => {
@@ -214,6 +220,7 @@ impl ProductionCheckRunner {
                     persisted_output_path: None,
                     duration_ms: 0,
                     environment_error: Some(format!("could not be spawned: {e}")),
+                    overruled: None,
                 }
             }
         }

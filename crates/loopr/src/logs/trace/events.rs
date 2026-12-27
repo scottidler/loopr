@@ -143,6 +143,12 @@ pub(super) fn check(data: &Value) -> String {
         let error = text_of(&data["environment_error"]);
         return format!("CHECK GAVE NO VERDICT `{command}`: {error}  ({took}{file})");
     }
+    if let Some(why) = data["overruled"].as_str() {
+        return format!(
+            "check `{command}`: not run, overruled by the operator: {}",
+            one_line(why)
+        );
+    }
     match data["exit_code"].as_i64() {
         Some(0) => format!("check `{command}`: ok  ({took}{file})"),
         code => {

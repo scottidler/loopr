@@ -49,7 +49,7 @@ pub struct CheckRun {
     /// e.g. `cargo test --workspace`.
     pub command: String,
     /// Process exit code. `0` is success; nonzero is a code signal the
-    /// deterministic accept gate (Phase 10/11) acts on.
+    /// deterministic accept gate (Phase 10/11) acts on. `-1` when `overruled` is set.
     pub exit_code: i32,
     /// sha256 hex digest of the combined stdout+stderr output — the
     /// tamper-evident fingerprint of the full result.
@@ -62,6 +62,10 @@ pub struct CheckRun {
     pub executor: Role,
     /// Wall-clock duration of the command in milliseconds.
     pub duration_ms: u64,
+    /// It did not run, because the operator has overruled what it is about, for this
+    /// reason.
+    #[serde(default)]
+    pub overruled: Option<String>,
 }
 
 impl CheckRun {
@@ -93,13 +97,14 @@ impl CheckRun {
             output_excerpt,
             executor,
             duration_ms,
+            overruled: None,
         }
     }
 
-    /// A check succeeded iff its process exited `0`. Sugar for the
-    /// deterministic accept gate's red/green partition.
+    /// Whether it lets the accept gate pass: its process exited `0`, or nobody demands
+    /// that any more.
     pub fn passed(&self) -> bool {
-        self.exit_code == 0
+        self.exit_code == 0 || self.overruled.is_some()
     }
 }
 

@@ -17,6 +17,9 @@ use crate::check::{CheckOutcome, CheckRunner, record};
 /// The exit code of a proof that could not run, because the code does not build.
 const DID_NOT_RUN: i32 = 1;
 
+/// The exit code of a proof that nobody asked for any more. It is no result.
+const NOT_ASKED_FOR: i32 = -1;
+
 /// One proof, for the Work that has to make it hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixProof {
@@ -24,8 +27,8 @@ pub struct FixProof {
     pub name: String,
     pub start_command: String,
     pub script: String,
-    /// Why the operator overruled the finding meanwhile. Then the proof does not run,
-    /// and passes.
+    /// Why the operator overruled the finding meanwhile. Then the proof does not run, and
+    /// nothing says that it holds.
     pub overruled: Option<String>,
 }
 
@@ -71,7 +74,9 @@ impl WithProofs {
     #[instrument(name = "proof.checks", level = "info", skip_all, fields(audit_id = %self.audit, commit = %self.commit, proofs = self.proofs.len()))]
     async fn prove(&self) -> Vec<CheckOutcome> {
         if self.proofs.iter().all(|p| p.overruled.is_some()) {
-            return self.proofs.iter().map(|p| outcome(p, None, 0)).collect();
+            let outcomes: Vec<CheckOutcome> = self.proofs.iter().map(|p| outcome(p, None, 0)).collect();
+            outcomes.iter().for_each(record);
+            return outcomes;
         }
         let checkouts = Checkouts::of_head(&self.target, &self.audit, &self.commit, self.config.clone()).await;
         let checkouts = match checkouts {
@@ -102,13 +107,16 @@ impl WithProofs {
     }
 }
 
-/// Green only when the proof holds. `runs` is `None` for one that did not have to run.
+/// Green only when the proof holds, and never when it did not run. `runs` is `None` for one that did not have to run.
 fn outcome(proof: &FixProof, runs: Option<&ProofRuns>, duration_ms: u64) -> CheckOutcome {
     let (exit_code, combined_output) = match (runs, &proof.overruled) {
         (Some(runs), _) => (exit_code(runs), output(runs)),
         (None, Some(why)) => (
-            0,
-            format!("This proof did not run: the operator has overruled its finding. The reason: {why}"),
+            NOT_ASKED_FOR,
+            format!(
+                "This proof did not run, and does not have to hold: the operator has overruled its finding. Cite \
+                 this check for the criterion that names it. The reason: {why}"
+            ),
         ),
         (None, None) => (DID_NOT_RUN, String::new()),
     };
@@ -119,6 +127,7 @@ fn outcome(proof: &FixProof, runs: Option<&ProofRuns>, duration_ms: u64) -> Chec
         persisted_output_path: None,
         duration_ms,
         environment_error: None,
+        overruled: runs.is_none().then(|| proof.overruled.clone()).flatten(),
     }
 }
 

@@ -77,6 +77,7 @@ where
                     persisted_output_path: None,
                     duration_ms: begun.elapsed().as_millis() as u64,
                     environment_error: ran.as_ref().err().cloned(),
+                    overruled: None,
                 };
                 let record = async { record_check(&traced) };
                 CallContext::scope(ctx.auditor_call(&audit.plan_id), record).await;

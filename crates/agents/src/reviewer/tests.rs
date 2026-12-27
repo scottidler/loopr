@@ -1176,11 +1176,16 @@ fn check_evidence_numbers_every_check_and_names_a_missing_verdict() {
         persisted_output_path: None,
         duration_ms: 1,
         environment_error: environment_error.map(str::to_string),
+        overruled: None,
     };
     let outcomes = [
         outcome("cargo test", 0, None),
         outcome("cargo test", 101, None),
         outcome("sleep 9", -1, Some("timed out; killed after 5ms")),
+        CheckOutcome {
+            overruled: Some("the plan allows it".to_string()),
+            ..outcome("proof", -1, None)
+        },
     ];
     let text = super::render_check_evidence(&outcomes, false);
     assert!(text.contains("### Check 1 (exit 0): `cargo test`"), "{text}");
@@ -1189,5 +1194,7 @@ fn check_evidence_numbers_every_check_and_names_a_missing_verdict() {
         text.contains("### Check 3 (no verdict: timed out; killed after 5ms): `sleep 9`"),
         "{text}"
     );
+    let overruled = "### Check 4 (overruled by the operator, did not run): `proof`";
+    assert!(text.contains(overruled), "{text}");
     assert_eq!(super::render_check_evidence(&[], false), "");
 }

@@ -2,6 +2,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use domain::ProofRun;
+
 use super::*;
 use crate::proof::tests::{Target, quick};
 
@@ -15,7 +17,15 @@ struct Configured {
 impl CheckRunner for Configured {
     fn run<'a>(&'a self, _: &'a Path, _: &'a [String]) -> Pin<Box<dyn Future<Output = Vec<CheckOutcome>> + Send + 'a>> {
         self.runs.fetch_add(1, Ordering::SeqCst);
-        let mut green = outcome(&proof("make test", "", Some("green")), None, 0);
+        let run = ProofRun {
+            exit_code: 0,
+            output: String::new(),
+        };
+        let holds = ProofRuns {
+            not_run: None,
+            runs: vec![run.clone(), run],
+        };
+        let mut green = outcome(&proof("make test", "", None), Some(&holds), 0);
         green.environment_error = self.cannot_run.then(|| "no make".to_string());
         Box::pin(async { vec![green] })
     }
@@ -67,9 +77,12 @@ async fn a_proof_is_green_only_when_it_holds_on_the_commit_of_the_bundle() {
             green(),
             ended("no feature", 10),
             ended("no answer", 7),
-            ended("overruled", 0)
+            ended("overruled", -1)
         ]
     );
+    let overruled = checks.run(Path::new("/"), &[]).await.pop().unwrap();
+    assert_eq!(overruled.overruled.as_deref(), Some("the plan allows it"));
+    assert!(!overruled.is_red(), "nobody has to repair it");
     // The commit of the repair, and not the one that the audit looked at.
     let old = target.audit.base_commit.clone().unwrap();
     assert_eq!(run(&with(&target, &old, proofs)).await[1], ended("no feature", 0));

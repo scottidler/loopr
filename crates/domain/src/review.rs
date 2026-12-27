@@ -274,7 +274,7 @@ pub fn decide_accept(reviews: &[Review], check_runs: &[CheckRun]) -> AcceptDecis
     let red = latest
         .check_run_ids
         .iter()
-        .filter(|id| check_runs.iter().any(|c| c.id == **id && c.exit_code != 0))
+        .filter(|id| check_runs.iter().any(|c| c.id == **id && !c.passed()))
         .count() as u32;
     match &latest.verdict {
         Verdict::Accept { .. } if red == 0 => AcceptDecision::Accept { round: latest.round },

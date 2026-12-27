@@ -506,7 +506,7 @@ where
             tail
         };
         let digest = hex_encode(&Sha256::digest(outcome.combined_output.as_bytes()));
-        let record = CheckRun::new(
+        let mut record = CheckRun::new(
             bundle.id.clone(),
             work.id.clone(),
             outcome.command.clone(),
@@ -516,6 +516,7 @@ where
             Role::Reviewer,
             outcome.duration_ms,
         );
+        record.overruled = outcome.overruled.clone();
         let check_run_id = deps
             .store
             .create_check_run(record)
@@ -636,9 +637,10 @@ fn render_check_evidence(outcomes: &[CheckOutcome], ephemeral: bool) -> String {
     for (i, outcome) in outcomes.iter().enumerate() {
         // A check without a verdict (timeout, spawn failure) has no real exit
         // code. The environment gate stops the review before this today.
-        let status = match &outcome.environment_error {
-            Some(detail) => format!("no verdict: {detail}"),
-            None => format!("exit {}", outcome.exit_code),
+        let status = match (&outcome.environment_error, &outcome.overruled) {
+            (Some(detail), _) => format!("no verdict: {detail}"),
+            (None, Some(_)) => "overruled by the operator, did not run".to_string(),
+            (None, None) => format!("exit {}", outcome.exit_code),
         };
         let _ = write!(out, "\n### Check {} ({status}): `{}`\n", i + 1, outcome.command);
         let tail = tail_capped(&outcome.combined_output, CHECK_EXCERPT_CAP);

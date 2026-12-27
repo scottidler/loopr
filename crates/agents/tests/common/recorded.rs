@@ -85,6 +85,7 @@ impl CheckRunner for Replay {
                 persisted_output_path: None,
                 duration_ms: 1,
                 environment_error: None,
+                overruled: None,
             });
         let outcomes = outcomes.collect();
         Box::pin(async move { outcomes })

@@ -69,6 +69,7 @@ impl CheckRunner for Suite {
                 persisted_output_path: None,
                 duration_ms: 1,
                 environment_error: None,
+                overruled: None,
             }]
         })
     }

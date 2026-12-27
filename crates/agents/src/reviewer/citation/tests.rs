@@ -25,6 +25,7 @@ fn check(command: &str, exit_code: i32, environment_error: Option<&str>) -> Chec
         persisted_output_path: None,
         duration_ms: 1,
         environment_error: environment_error.map(str::to_string),
+        overruled: None,
     }
 }
 
@@ -126,6 +127,14 @@ fn an_unknown_run_or_check_is_a_gap() {
             "criterion 1 cites Run 4294967295, which does not exist",
         ]
     );
+}
+
+/// Nobody demands any more what the criterion asks for.
+#[test]
+fn an_overruled_check_carries_its_criterion() {
+    let mut fixture = Fixture::new();
+    fixture.checks[1].overruled = Some("the plan allows it".to_string());
+    assert_eq!(fixture.gaps(&[entry(1, &[Check(2)])]), Vec::<String>::new());
 }
 
 /// One red source spoils the entry, also next to a green one.

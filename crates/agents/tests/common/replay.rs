@@ -36,6 +36,7 @@ impl CheckRunner for StoredChecks {
             persisted_output_path: None,
             duration_ms: check.duration_ms,
             environment_error: None,
+            overruled: None,
         });
         let outcomes = outcomes.collect();
         Box::pin(async move { outcomes })
