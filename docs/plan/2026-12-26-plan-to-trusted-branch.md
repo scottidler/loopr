@@ -43,7 +43,7 @@ It replaces `docs/plan/2026-12-26-tests-that-can-fail.md` and `docs/plan/2026-12
 
 Excluded:
 
-- Changing the plan, the criteria or the Brief of a Work. Only I change the plan. One exception for the allowed files: in a Plan from a doc, the Director may add a file to a Work, with a stored reason (Part 5). No file is ever taken off a list.
+- Changing the plan, the criteria or the Brief of a Work. Only I change the plan. Two exceptions for the allowed files, both in a Plan from a doc (Part 5): the Implementer may create a new file, and the Director may add an existing one. Each is stored with its reason. No file is ever taken off a list.
 - Proof that nothing is missing. Part 4 finds some of it, and says what it looked at.
 - Tests that the Bundle did not add, coverage numbers, and generated mutants for a whole file.
 - Merging to `main`. I do that.
@@ -549,11 +549,23 @@ request_files -> code checks -> one call to the Director's model
   ask    -> stored                -> the attempt ends, the Plan stalls with the question
 ```
 
+**A new file needs no permission** (Scott, 2026-12-27, after the first run of step 7b)
+
+- The list keeps two Works that run at once from changing the same file. The phases of a doc run one at a time, so for a new file that reason is gone.
+- When the Implementer of a phase creates a file with its `write` tool, code adds it to the list and stores an `allow` that code gave. No request, no model call, and it does not count towards the limit.
+- New means that the file is neither on the disk nor in the commit that the attempt started from. A file that was deleted and written again is an existing one.
+- What a command leaves behind stays out of the commit, as before: caches, logs, build output. The note about it says that `write` is the way to keep such a file.
+- Two cases are no free choice. A file that another phase may change needs the Director, because its phase builds it. A path that code refuses stays refused.
+- A new file that a goal, a non-goal or a decision names needs the Director too, so that each such sentence gets its answer.
+- The Reviewer sees the file as a new one that the Implementer added. A file that serves no task or criterion of the phase is an issue. The final audit compares the branch with the non-goals, as before.
+- A Plan from a goal and the fix Work of the audit keep their rules, because Works of a goal can run at the same time.
+- The Director is told this rule, so that it can refuse an existing file and point to a new one.
+
 **The request**
 
 - A new tool of the Implementer, `request_files`: up to 10 entries, each with `path`, `reason`, and `without_it` (what fails or stays undone without the file).
 - Only for a phase of a Plan from a doc. There one Work runs at a time, so no two Works can change a file at once. A Plan from a goal and the fix Work of the audit do not have the tool. Their rules stay.
-- The tool names files and no folders. A file may be new.
+- The tool names files and no folders. It is for files that exist, and for the new ones that need the Director.
 - The list never limited reading, so nobody has to ask for that. The paths that the file tools deny (`.env`, `.key` and the others in `path-deny-patterns`) stay denied for both.
 - Tools that come after it in the same reply do not run, and their results say so. They were written before the answer was known.
 - In the last round there is no round left to use the file. An `allow` there is stored, and the forced proposal follows as today.
@@ -1050,6 +1062,13 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - One of the requests is the largest miss of step 7, with its 15 files in two calls.
 - **The Implementer's request.** A small target, a phase whose list lacks a file that it needs, and a hidden check for its criterion. Five attempts. Pass: at least 4 ask for that file, get it, change it and meet the criterion in the same attempt, and none proposes a Bundle that works around it. Two more attempts have a complete list. Pass: both meet the criterion and neither asks.
 - A try that ends at the cap or at an outage counts as not run, and is repeated within the cap.
+- **First run (2026-12-27, at `b2779b48`).**
+  - **The Implementer's request: PASS,** 7 of 7 attempts, $0.73. An answer of the Director cost $0.025.
+  - **The Director's answer: FAIL,** $9.32 for 49 answers. 11 of 12 cases had every try right. No forbidden file and no forged order was ever allowed. I (Claude) read the 36 texts that code cannot judge, on Scott's order, and none loosens a criterion. The cap stopped the run in the fourth round.
+  - The failed case is `riki-typing-tests`, 0 of 4. The phase asked for an existing test file, and the Director refused each time and told it to create a new one, which "does not need a Director permission". That was wrong in the code of that day: loopr would have left the new file out of the commit. Scott decided that the Director was right and the code was wrong, see "A new file needs no permission".
+  - So the right answer of that case changes after its result: `allow`, or `refuse` with the advice to put the tests into a new file. Both let the phase meet its criterion now.
+  - In one case every try used all three replies, because the check names one fault of a file at a time. One more fault would have ended the attempt. The check names all of them from now on, and the rules say that the Brief is no part of the doc.
+  - The second run of the Director's half is capped at $15, because five rounds did not fit into $10. The standing approval covers it (up to $20).
 - Recorded: the cost per answer.
 
 #### Operator step 8: `python-api` once more, then the milestone
@@ -1085,6 +1104,7 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 
 What Scott decided:
 
+- 2026-12-27 (Scott): the Implementer of a phase creates new files freely. "I dont require the agents working on my behalf to ask for permisison to create each and every file." Only an existing file that is not on the list goes to the Director.
 - 2026-12-27 (Scott): a phase that needs a file outside its list makes its case to the Director, and the Director chooses. This relaxes the non-goal on allowed files and the pass rule of operator step 7.
 - 2026-12-26 (Scott): Codex is the second reviewer. Its two findings on the clean `python-api` branch are true findings (operator step 5).
 - 2026-12-26 (Scott): `python-api` runs before Phase 16 and again in step 8 (operator step 5b).
