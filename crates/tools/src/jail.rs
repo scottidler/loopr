@@ -5,6 +5,8 @@
 //! socket of the host and no variable of the daemon in it, and no network unless
 //! the caller asks for one. It needs `bwrap` 0.11 for the overlays.
 
+mod packages;
+mod required;
 mod session;
 
 use std::ffi::OsString;
@@ -15,6 +17,8 @@ use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tracing::{debug, instrument};
 
+pub use self::packages::Packages;
+pub use self::required::{WITHOUT_JAIL, required_by_a_test};
 pub use self::session::{SecretFile, Session};
 use crate::env::scrubbed;
 use crate::spawn::{KillStrategy, PersistConfig, spawn_with_process_group};
@@ -76,53 +80,6 @@ else
 fi
 exit $code
 "#;
-
-/// Folders for the packages that a build downloads, below one folder of the
-/// caller. They lie on top of the caches of the user, which stay as they are.
-#[derive(Debug, Clone)]
-pub struct Packages {
-    folder: PathBuf,
-}
-
-/// One cache: where the user has it, its name in `Packages`, and its path in the jail.
-struct Cache {
-    host: Option<PathBuf>,
-    name: &'static str,
-    inside: String,
-}
-
-impl Packages {
-    pub fn new(folder: PathBuf) -> std::io::Result<Self> {
-        for cache in caches() {
-            std::fs::create_dir_all(folder.join(cache.name).join("new"))?;
-            std::fs::create_dir_all(folder.join(cache.name).join("work"))?;
-        }
-        Ok(Self { folder })
-    }
-}
-
-fn caches() -> [Cache; 3] {
-    let cargo = home_of("CARGO_HOME", ".cargo");
-    let uv = home_of("UV_CACHE_DIR", ".cache/uv");
-    let existing = |path: Option<PathBuf>| path.filter(|p| p.is_dir());
-    [
-        Cache {
-            host: existing(cargo.as_ref().map(|c| c.join("registry"))),
-            name: "registry",
-            inside: format!("{CARGO_HOME}/registry"),
-        },
-        Cache {
-            host: existing(cargo.map(|c| c.join("git"))),
-            name: "git",
-            inside: format!("{CARGO_HOME}/git"),
-        },
-        Cache {
-            host: existing(uv),
-            name: "uv",
-            inside: UV_CACHE.to_string(),
-        },
-    ]
-}
 
 /// The value of `variable`, or `below_home` in the home folder.
 fn home_of(variable: &str, below_home: &str) -> Option<PathBuf> {
@@ -192,20 +149,20 @@ impl Jail {
             tail_bytes: TAIL_BYTES,
         };
         jail.mount(&["--bind".as_ref(), checkout.as_os_str(), CHECKOUT.as_ref()]);
-        for cache in caches() {
-            let folder = packages.folder.join(cache.name);
-            let (new, work) = (folder.join("new"), folder.join("work"));
-            match &cache.host {
-                Some(host) => jail.mount(&[
-                    "--overlay-src".as_ref(),
-                    host.as_os_str(),
-                    "--overlay".as_ref(),
-                    new.as_os_str(),
-                    work.as_os_str(),
-                    cache.inside.as_ref(),
-                ]),
-                None => jail.mount(&["--bind".as_ref(), new.as_os_str(), cache.inside.as_ref()]),
+        for cache in &packages.caches {
+            if cache.below.is_empty() {
+                jail.mount(&["--bind".as_ref(), cache.new.as_os_str(), cache.inside.as_ref()]);
+                continue;
             }
+            for layer in &cache.below {
+                jail.mount(&["--overlay-src".as_ref(), layer.as_os_str()]);
+            }
+            jail.mount(&[
+                "--overlay".as_ref(),
+                cache.new.as_os_str(),
+                cache.work.as_os_str(),
+                cache.inside.as_ref(),
+            ]);
         }
         jail
     }
@@ -273,11 +230,10 @@ impl Jail {
     }
 
     fn discard_packages(&mut self, packages: &Packages) {
-        for cache in caches() {
-            let new = packages.folder.join(cache.name).join("new");
-            let host = cache.host.as_deref();
-            let below: Vec<&Path> = host.into_iter().chain([new.as_path()]).collect();
-            self.discard(&below, &cache.inside);
+        for cache in &packages.caches {
+            let layers = cache.below.iter().chain([&cache.new]);
+            let layers: Vec<&Path> = layers.map(PathBuf::as_path).collect();
+            self.discard(&layers, &cache.inside);
         }
     }
 

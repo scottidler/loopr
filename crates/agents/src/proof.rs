@@ -7,6 +7,7 @@
 
 mod checks;
 mod folder;
+mod records;
 mod workshop;
 
 use std::path::{Path, PathBuf};
@@ -279,6 +280,10 @@ async fn build(
             commit: commit.to_string(),
             why,
         })?;
+    // Now, because a build can write lock files.
+    let (lending, from) = (packages.clone(), checkout.clone());
+    let lent = tokio::task::spawn_blocking(move || lending.lend_repositories(&from)).await;
+    lent.map_err(std::io::Error::other)??;
     let jail = Jail::to_build(&checkout, packages);
     for command in build_commands(&checkout, &config.build_commands) {
         debug!(commit, command, "proof: building");
@@ -322,41 +327,47 @@ fn build_commands(checkout: &Path, configured: &[String]) -> Vec<String> {
 async fn check_out(target: &Path, commit: &str, checkout: &Path) -> Result<(), String> {
     std::fs::create_dir(checkout).map_err(|e| e.to_string())?;
     // Without `--template=`, hooks of the user could be copied and run.
-    git(checkout, &["init", "-q", "--template="]).await?;
+    command(checkout, "git", &["init", "-q", "--template="]).await?;
     let target = target.to_str().ok_or("the path of the target is not UTF-8")?;
     let any_commit = "git -c uploadpack.allowAnySHA1InWant=true upload-pack";
-    git(
+    command(
         checkout,
+        "git",
         &["fetch", "-q", "--no-tags", "--upload-pack", any_commit, target, commit],
     )
     .await?;
-    git(checkout, &["checkout", "-q", "--detach", commit]).await?;
+    records::check_out(checkout, commit).await?;
     // It names the path of the target.
     std::fs::remove_file(checkout.join(".git/FETCH_HEAD")).map_err(|e| e.to_string())
 }
 
-/// Dies with this future, and its children too.
-async fn git(repo: &Path, args: &[&str]) -> Result<(), String> {
-    let mut cmd = scrubbed(Command::new("git"));
-    cmd.current_dir(repo).env("LC_ALL", "C");
-    // The settings keep the user's hooks and git's own background jobs away.
-    cmd.args([
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "gc.auto=0",
-        "-c",
-        "maintenance.auto=false",
-    ]);
-    cmd.args(["-c", "core.logAllRefUpdates=false"]).args(args);
+/// Git's settings for a checkout: they keep the hooks of the user and its own jobs in the
+/// background away.
+const GIT_SETTINGS: [(&str, &str); 4] = [
+    ("core.hooksPath", "/dev/null"),
+    ("gc.auto", "0"),
+    ("maintenance.auto", "false"),
+    ("core.logAllRefUpdates", "false"),
+];
+
+/// Run git, or a script that does, and return the start of its stdout. It dies with this
+/// future, and its children too.
+async fn command(repo: &Path, program: &str, args: &[&str]) -> Result<String, String> {
+    let mut cmd = scrubbed(Command::new(program));
+    cmd.current_dir(repo).env("LC_ALL", "C").args(args);
+    cmd.env("GIT_CONFIG_COUNT", GIT_SETTINGS.len().to_string());
+    for (number, (key, value)) in GIT_SETTINGS.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{number}"), key);
+        cmd.env(format!("GIT_CONFIG_VALUE_{number}"), value);
+    }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let run = spawn_with_process_group(cmd, GIT_TIMEOUT_SECS, KillStrategy::Pgid, PersistConfig::default())
         .await
-        .map_err(|e| format!("git could not be started: {e}"))?;
+        .map_err(|e| format!("{program} could not be started: {e}"))?;
     if run.exit_code != 0 {
-        return Err(format!("git {} failed: {}", args[0], run.stderr.trim()));
+        return Err(format!("{program} {} failed: {}", args[0], run.stderr.trim()));
     }
-    Ok(())
+    Ok(run.stdout)
 }
 
 #[cfg(test)]

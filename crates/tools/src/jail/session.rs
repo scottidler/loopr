@@ -1,8 +1,9 @@
 //! A jail that goes on between two questions, for a program that keeps a
 //! conversation. What it prints is read line by line and never written to a file.
 
-use std::io::{Error, Result, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::fs::File;
+use std::io::{Error, Result, Seek, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::process::Stdio;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -15,11 +16,8 @@ use super::Jail;
 /// A program that never ends its line must not fill the memory.
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 
-/// What a pipe holds before anybody reads it.
-const MAX_SECRET_BYTES: usize = 60_000;
-
-/// A file that only this jail sees. It goes through a pipe and is never on the
-/// disk, not in an argument and not in a variable.
+/// A file that only this jail sees. It is in memory and never on the disk, not in an
+/// argument and not in a variable.
 #[derive(Clone, Copy)]
 pub struct SecretFile<'a> {
     pub inside: &'a str,
@@ -42,14 +40,8 @@ impl Jail {
     /// with `read -r -d ''`.
     #[instrument(name = "jail.start", level = "debug", skip_all, err)]
     pub fn start(&self, script: &str, args: &[&str], secret: SecretFile<'_>) -> Result<Session> {
-        if secret.content.len() > MAX_SECRET_BYTES {
-            return Err(Error::other(format!("{} is too long", secret.inside)));
-        }
-        let (secret_end, mut writer) = std::io::pipe()?;
-        writer.write_all(secret.content)?;
-        drop(writer);
-        let secret_end = OwnedFd::from(secret_end);
-        let fd = secret_end.as_raw_fd();
+        let in_memory = in_memory(secret.content)?;
+        let fd = in_memory.as_raw_fd();
 
         let mut cmd = self.command();
         cmd.args(["--perms", "0600", "--ro-bind-data", &fd.to_string(), secret.inside]);
@@ -63,7 +55,7 @@ impl Jail {
         // SAFETY: both calls are async-signal-safe.
         unsafe {
             cmd.pre_exec(move || {
-                // Only this child gets the pipe with the secret.
+                // Only this child gets the file with the secret.
                 if libc::setsid() == -1 || libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
                     return Err(Error::last_os_error());
                 }
@@ -80,6 +72,22 @@ impl Jail {
             line: Vec::new(),
         })
     }
+}
+
+/// A file without a name, at its start. A pipe would hold only so much before somebody
+/// reads it, and nobody does before the jail runs.
+fn in_memory(content: &[u8]) -> Result<File> {
+    // SAFETY: the name is a string that ends with 0, and the new descriptor has no other
+    // owner.
+    let mut file = unsafe {
+        match libc::memfd_create(c"secret".as_ptr(), libc::MFD_CLOEXEC) {
+            -1 => return Err(Error::last_os_error()),
+            fd => File::from_raw_fd(fd),
+        }
+    };
+    file.write_all(content)?;
+    file.rewind()?;
+    Ok(file)
 }
 
 impl Session {
