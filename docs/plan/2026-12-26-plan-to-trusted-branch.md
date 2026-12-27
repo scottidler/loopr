@@ -525,7 +525,7 @@ So code can read phases, order and criteria. It cannot read which files a phase 
 
 - **Who owns a goal** (2026-12-27, after the third run of operator step 7). One small call decides it for all goals and non-goals together, after the reply about the phases is accepted.
   - Why: asked inside the large reply, the model either names one phase or, once other phases are suggested, says yes to nearly all of them. It never has to prove that a phase does something for the goal. And each question made it write all phases again.
-  - The call gets the goals, the non-goals, and the numbered tasks and success criteria of each phase. For each goal it names the phases that own it. For each phase it gives the numbers of the tasks or criteria that do something for the goal, or, for a non-goal, that could break it. And it writes the `part`.
+  - The call gets the whole doc, the goals, the non-goals, and the numbered tasks and success criteria of each phase. Without the doc it cannot see why a phase exists. Only the numbered items count as proof. For each goal it names the phases that own it. For each phase it gives the numbers of the tasks or criteria that do something for the goal, or, for a non-goal, that could break it. And it writes the `part`.
   - Code checks that each number is an item of that phase. A phase without such an item does not own the goal. Code cannot check whether the item fits the goal: the final audit compares every goal with the branch anyway.
   - `loopr show` prints the items beside each owner, so that I can see why a phase has a goal.
   - A goal without any owner is background with the reason that the call gives, and is asked about once, as before. Without the final audit it is refused.
@@ -1064,11 +1064,12 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - The longest reply of both runs had 10,539 of the 20,000 tokens, so the length is no problem.
 - **Four docs that the fix had not seen ($1.86): all accepted.** They are from `eratosthenes`, `scan`, `lokr` and `tiler`. In the `lokr` doc the model gave nine goals to no phase, although its reasons name the phases that build them.
 - What a phase may do when it needs a file that is not on its list: ask the Director (Phases 25 and 26).
-- **Third run (2026-12-27, at `b2779b48`): FAIL.** No split was refused, and no shared goal was missing in the failed ones that I read. But in most of them a goal is at phases that have nothing to do with it.
+- **Third run (2026-12-27, at `b2779b48`): FAIL,** 3 of 9, for $4.26. That is the same score as the second run under the same rule. No split was refused, and every phase has a Work. Five splits fail because a goal is at phases that have nothing to do with it, and one because a shared non-goal is missing at two phases.
   - In `claude` and `second-brain`, the first reply gave each goal to one phase. After the new question of Phase 27, the model said yes to nearly every phase that the question named.
   - In `riki`, the model gave "Fix B1-B6" to up to twelve phases without any question.
   - The fix is "Who owns a goal" in Part 5.
 - Before the fourth run, the small call is tried on saved replies of the first three runs. At most $5, under the standing approval. The four unseen docs stay out of that and are run once at the end, so that they can show overfitting.
+- **The small call on saved replies ($1.91):** three versions of its prompt gave the right owners in 2, 8 and 6 of 9 tries. The second one is built. It is the best of three and was tuned on these three docs, so 8 of 9 is no proof for other docs. The first replies of the four unseen docs show that at the end. One split pays about $0.07 for it, and a full repetition of the phases costs about $0.16.
 - **Rules of the fourth run, fixed before it:** the same docs, tries, cap and pass rule as the third. Nobody changes the expected goals in `known.rs` after a result, unless the doc itself shows that an answer was wrong. Then the result says so.
 - Evidence: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step7/`.
 
