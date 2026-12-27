@@ -126,3 +126,11 @@ fn hides_the_files_of_the_taskstore_hook_and_no_others() {
     let status = git(&["status", "--porcelain", "--untracked-files=all"]);
     assert_eq!(status, "?? .taskstore/works.jsonl");
 }
+
+#[test]
+fn the_checkouts_of_an_audit_are_hidden() {
+    let tmp = set_up();
+    ensure_loopr_excludes(tmp.path()).unwrap();
+    let body = std::fs::read_to_string(exclude_path(&tmp)).unwrap();
+    assert!(body.lines().any(|line| line == ".loopr/audits/"), "{body}");
+}

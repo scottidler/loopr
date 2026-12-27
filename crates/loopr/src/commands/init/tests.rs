@@ -273,5 +273,10 @@ fn the_audit_is_in_the_template_with_its_defaults() {
         defaults.max_rounds, defaults.time_limit_secs
     );
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
+    let lines = format!(
+        "#     build-timeout-secs: {}\n#     proof-timeout-secs: {}\n",
+        defaults.build_timeout_secs, defaults.proof_timeout_secs
+    );
+    assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     assert!(super::CONFIG_TEMPLATE.contains("\n# audit:\n"));
 }

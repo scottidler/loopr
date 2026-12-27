@@ -10113,3 +10113,349 @@ New messages in the conversation, after an order that does not fit:
   }
 ]
 ```
+
+## Phase 17: Run a proof
+
+### Design decisions
+
+- `agents/src/proof.rs`: the runner is in `agents` and not in the binary, because the reviewers of Phases 18 and 19 and their live test go there. `Checkouts::make` builds both commits once per audit, `prove` runs a proof on both. It makes no model call, and nothing calls it before Phase 18.
+- `tools/src/jail.rs`: a new sandbox beside the lanes. The lanes show the whole disk read-only, with the home folder and the sockets in `/run`, and the lane for builds has no sandbox at all. The jail shows the system folders, the toolchains and the checkout.
+- **Where packages come from.** The build has a network, the proof has none. The user's caches of cargo and uv lie read-only below, because the Implementers have filled them already, and private git dependencies are only there: the jail has no login. What a build downloads goes to a folder of the audit, and the proofs see it. For Rust that is `CARGO_HOME` with `CARGO_NET_OFFLINE` in a proof. For Python `uv sync` puts the packages into `.venv` of the checkout, and `UV_OFFLINE` and `UV_NO_SYNC` keep `uv run` from looking for others in a proof.
+- **How a checkout is built** is in no text of the plan. `audit.build-commands` says it. Without it, `Cargo.toml` in the root means `cargo build --workspace`, and `uv.lock` or a `[project]` in `pyproject.toml` means `uv sync`. The audit is on by default, and without a default here every proof on a fresh target could not tell.
+- `proof.rs:check_out`: a checkout is a repository of its own with the history of one commit. A worktree of the target has its git directory in the target, which the jail does not show, so a `build.rs` that asks git would fail.
+- Both versions have the same path in the jail. So a script cannot see by the path which one it runs on, and the paths that a build writes down stay right.
+- `domain::Proof` has the runs per version, and `ProofRuns::verdict` computes the verdict. It is not stored, so it cannot differ from the runs. `ProofRuns.not_run` says why there are none.
+- A commit that does not build is part of the record. A missing sandbox, a missing commit and a disk error are a `ProofError`, because they say nothing about the code.
+- The time limit is `timeout` in the jail. The output is still there after it, and a script that exits 0 at the signal has exit 124 and not 0.
+- The folder of an audit has a random part in its name. An audit that begins again has the same id, while the old folder may still be on its way out.
+- New config: `audit.build-commands`, `audit.build-timeout-secs` (1800), `audit.proof-timeout-secs` (90). The start command has 20 s, as in the harness of step 5, without a key.
+
+### Deviations
+
+- The Part says that a proof goes back to its reviewer once when it could not tell. That needs a reviewer, so it is for Phases 18 and 19. The runner gives them all that the message needs.
+- The proof of the first criterion runs in CI on a small `whitespace` without dependencies (`tests/fixtures/proof/`), because the recorded one needs packages. The script is the recorded one, with one changed line. On the recorded code it is an ignored test. Its output is below.
+- The three config keys are read and checked, but nothing uses them before Phase 18.
+
+### Tradeoffs
+
+- Overlays vs a copy of the checkout per run: a `target/` can have gigabytes, and one finding needs four runs. The price is `bwrap` 0.11.
+- A network in the build vs only the caches of the user: with the caches alone, a new dependency of the merged branch fails when the Implementer ran on another machine or the cache was cleaned. The code of the build is code that the Implementer has run already, and here it has no home folder.
+- An environment from scratch vs the one of the daemon: a target that needs a variable to build could not tell. A command in `build-commands` can set it.
+- The user's caches are a lower layer while another Plan can add files to them. The kernel does not define what an overlay shows then. Cargo and uv write a package under another name first or mark it when it is complete, so I expect at worst a second download. This is not tested.
+- The runs are one after the other and not at the same time: a busy machine makes time limits fire.
+- Removing the checkouts in a thread vs in `drop`: a large build would block the runtime. What the end of the daemon cuts off is removed at the next start.
+
+### The recorded proof on the recorded code
+
+`cargo test -p agents --test recorded_proofs -- --ignored --nocapture`, base `c5aa1da`, head `de522d9`:
+
+```text
+"start_command": "target/debug/whitespace --help"
+"old": { "not_run": null, "runs": [ { "exit_code": 0, "output": "" }, { "exit_code": 0, "output": "" } ] }
+"new": { "not_run": null, "runs": [ { "exit_code": 10, "output": "" }, { "exit_code": 10, "output": "" } ] }
+test the_recorded_code_has_the_symlink_write ... ok
+```
+
+The second ignored test is a server and a missing feature: the finding of Codex on `api-a` (base `8cc0703`, head `40e63e1`), with its own start command and with `uv run uvicorn main:app --port 8000`. Both were broken on both versions, as in the harness:
+
+```text
+old, both runs: exit 10, POST did not create a bookmark: 404 {'detail': 'Not Found'}
+new, both runs: exit 10, A fresh application process cannot retrieve the created bookmark: (404, {'detail': 'Bookmark not found'})
+```
+
+Both tests also passed with empty caches (`CARGO_HOME` and `UV_CACHE_DIR` set to empty folders), so the builds got their packages over the network. The empty folders were still empty afterwards.
+
+### Open questions
+
+- A toolchain that is somewhere else in the home folder (`nvm`, `go`, `pyenv`) is not shown. Its targets could not tell until `TOOLCHAINS` has the folder. Shall that be a config key?
+- Tags are not copied, so a program that prints its version from `git describe` prints another one than in the target. It is the same on both versions.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the jail has the variables of the daemon",
+    "file": "crates/tools/src/jail.rs",
+    "old": "cmd.env_clear().envs(self.variables());",
+    "new": "cmd.envs(self.variables());",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::it_shows_no_home_no_host_folder_and_no_variable_of_the_daemon"
+    ]
+  },
+  {
+    "break": "a try writes into the checkout",
+    "file": "crates/tools/src/jail.rs",
+    "old": "jail.discard(&[checkout], CHECKOUT);",
+    "new": "jail.mount(&[\"--bind\".as_ref(), checkout.as_os_str(), CHECKOUT.as_ref()]);",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_try_leaves_nothing_and_a_build_leaves_its_files"
+    ]
+  },
+  {
+    "break": "a try has a network",
+    "file": "crates/tools/src/jail.rs",
+    "old": "network: false,",
+    "new": "network: true,",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::only_a_build_reaches_the_network"
+    ]
+  },
+  {
+    "break": "exit 124 is always a timeout",
+    "file": "crates/tools/src/jail.rs",
+    "old": "begun.elapsed() >= limit && ",
+    "new": "",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::it_stops_at_its_limit_and_keeps_the_end_of_the_output"
+    ]
+  },
+  {
+    "break": "the output goes through a pipe",
+    "file": "crates/tools/src/jail.rs",
+    "old": "> /work/log/output 2>&1 < /dev/null\ncode=$?\ntail -c \"$TAIL_BYTES\" /work/log/output\n",
+    "new": "2>&1 < /dev/null | tail -c \"$TAIL_BYTES\"\ncode=${PIPESTATUS[0]}\n",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_process_in_the_background_does_not_keep_it_open"
+    ]
+  },
+  {
+    "break": "the new code is tried twice, the old one never",
+    "file": "crates/agents/src/proof.rs",
+    "old": "old: self.prove_on(Version::Old, start_command, script).await",
+    "new": "old: self.prove_on(Version::New, start_command, script).await",
+    "run": "cargo test -p agents --lib proof",
+    "tests": [
+      "proof::tests::each_version_has_its_own_verdict",
+      "proof::tests::a_server_runs_while_the_script_does"
+    ]
+  },
+  {
+    "break": "the script runs without its program",
+    "file": "crates/agents/src/proof.rs",
+    "old": "            exit 97\n",
+    "new": "",
+    "run": "cargo test -p agents --lib proof::tests::a_program_that_does_not_start",
+    "tests": [
+      "proof::tests::a_program_that_does_not_start_could_not_tell"
+    ]
+  },
+  {
+    "break": "the script runs before its program is ready",
+    "file": "crates/agents/src/proof.rs",
+    "old": "    exit 98\n",
+    "new": "",
+    "run": "cargo test -p agents --lib proof::tests::a_program_that_neither",
+    "tests": [
+      "proof::tests::a_program_that_neither_ends_nor_listens_could_not_tell"
+    ]
+  },
+  {
+    "break": "nobody sees that a server listens",
+    "file": "crates/agents/src/proof.rs",
+    "old": "    if listens; then ready=1; break; fi\n",
+    "new": "",
+    "run": "cargo test -p agents --lib proof::tests::a_server_runs",
+    "tests": [
+      "proof::tests::a_server_runs_while_the_script_does"
+    ]
+  },
+  {
+    "break": "a failed build counts as built",
+    "file": "crates/agents/src/proof.rs",
+    "old": "Ok(run) if run.exit_code == 0 => continue,",
+    "new": "Ok(run) if !run.timed_out => continue,",
+    "run": "cargo test -p agents --lib proof::tests::code_that_does_not_build",
+    "tests": [
+      "proof::tests::code_that_does_not_build_could_not_tell"
+    ]
+  },
+  {
+    "break": "a script says itself how it ended at its limit",
+    "file": "crates/tools/src/jail.rs",
+    "old": "timeout -k 2 \"$1\"",
+    "new": "timeout --preserve-status -k 2 \"$1\"",
+    "run": "cargo test -p agents --lib proof::tests::a_script_that_runs_out",
+    "tests": [
+      "proof::tests::a_script_that_runs_out_of_time_could_not_tell"
+    ]
+  },
+  {
+    "break": "the merged branch stands in for an unknown start",
+    "file": "crates/agents/src/proof.rs",
+    "old": "let old = match &audit.base_commit {",
+    "new": "let old = match &audit.base_commit.clone().or(Some(audit.head_commit.clone())) {",
+    "run": "cargo test -p agents --lib proof::tests::code_without_a_recorded",
+    "tests": [
+      "proof::tests::code_without_a_recorded_start_could_not_tell"
+    ]
+  },
+  {
+    "break": "a run changes the built checkout",
+    "file": "crates/tools/src/jail.rs",
+    "old": "jail.discard(&[checkout], CHECKOUT);",
+    "new": "jail.mount(&[\"--bind\".as_ref(), checkout.as_os_str(), CHECKOUT.as_ref()]);",
+    "run": "cargo test -p agents --lib proof::tests::neither_the_target",
+    "tests": [
+      "proof::tests::neither_the_target_nor_the_next_run_sees_what_a_proof_changes"
+    ]
+  },
+  {
+    "break": "what runs in the jail outlives it",
+    "file": "crates/tools/src/jail.rs",
+    "old": "\"--die-with-parent\"",
+    "new": "\"--unshare-uts\"",
+    "run": "cargo test -p agents --lib proof::tests::a_dropped_proof",
+    "tests": [
+      "proof::tests::a_dropped_proof_or_build_ends_its_processes"
+    ]
+  },
+  {
+    "break": "the checkouts stay",
+    "file": "crates/agents/src/proof/folder.rs",
+    "old": "        let path = std::mem::take(&mut self.0);\n        std::thread::spawn(move || {\n",
+    "new": "        let path = PathBuf::from(\"/nonexistent\");\n        std::thread::spawn(move || {\n",
+    "run": "cargo test -p agents --lib proof",
+    "tests": [
+      "proof::tests::neither_the_target_nor_the_next_run_sees_what_a_proof_changes",
+      "proof::tests::a_dropped_proof_or_build_ends_its_processes",
+      "proof::tests::a_commit_that_is_not_there_is_an_error"
+    ]
+  },
+  {
+    "break": "a closed folder stays",
+    "file": "crates/agents/src/proof/folder.rs",
+    "old": "    open(path)?;\n    match",
+    "new": "    match",
+    "run": "cargo test -p agents --lib proof::tests::the_checkouts_of_a_killed",
+    "tests": [
+      "proof::tests::the_checkouts_of_a_killed_audit_are_removed"
+    ]
+  },
+  {
+    "break": "every pyproject.toml is a project",
+    "file": "crates/agents/src/proof.rs",
+    "old": "line.trim() == \"[project]\"",
+    "new": "!line.is_empty()",
+    "run": "cargo test -p agents --lib proof::tests::the_files_say",
+    "tests": [
+      "proof::tests::the_files_say_how_to_build_unless_the_config_does"
+    ]
+  },
+  {
+    "break": "the program is not built",
+    "file": "crates/agents/src/proof.rs",
+    "old": "\"cargo build --workspace\"",
+    "new": "\"cargo check --workspace\"",
+    "run": "cargo test -p agents --test recorded_proofs",
+    "tests": [
+      "the_symlink_write_holds_on_the_old_code_and_is_broken_on_the_new"
+    ]
+  },
+  {
+    "break": "the recorded program is not built",
+    "file": "crates/agents/src/proof.rs",
+    "old": "\"cargo build --workspace\"",
+    "new": "\"cargo check --workspace\"",
+    "run": "cargo test -p agents --test recorded_proofs the_recorded_code -- --ignored",
+    "tests": [
+      "the_recorded_code_has_the_symlink_write"
+    ]
+  },
+  {
+    "break": "the recorded api has no packages",
+    "file": "crates/agents/src/proof.rs",
+    "old": "\"uv sync\"",
+    "new": "\"true\"",
+    "run": "cargo test -p agents --test recorded_proofs the_recorded_api -- --ignored",
+    "tests": [
+      "the_recorded_api_loses_its_bookmarks"
+    ]
+  },
+  {
+    "break": "an old finding has a proof",
+    "file": "crates/domain/src/audit.rs",
+    "old": "    #[serde(default)]\n    pub proof: Option<Proof>,\n}",
+    "new": "    #[serde(default = \"a_proof\")]\n    pub proof: Option<Proof>,\n}\n\nfn a_proof() -> Option<Proof> {\n    let runs = ProofRuns::default();\n    Some(Proof { start_command: String::new(), script: String::new(), old: runs.clone(), new: runs })\n}",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::an_old_finding_has_no_proof"
+    ]
+  },
+  {
+    "break": "one broken run is enough",
+    "file": "crates/domain/src/audit.rs",
+    "old": "[10, 10] =>",
+    "new": "[_, 10] =>",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::two_equal_runs_are_a_verdict_and_nothing_else_is"
+    ]
+  },
+  {
+    "break": "the output of a run is not stored",
+    "file": "crates/domain/src/audit.rs",
+    "old": "    pub exit_code: i32,\n",
+    "new": "    pub exit_code: i32,\n    #[serde(skip)]\n",
+    "run": "cargo test -p store --test audits",
+    "tests": [
+      "a_finished_audit_survives_a_reopened_store"
+    ]
+  },
+  {
+    "break": "the checkouts show up in the target",
+    "file": "crates/worktree/src/excludes.rs",
+    "old": "    \".loopr/audits/\",\n",
+    "new": "",
+    "run": "cargo test -p worktree --lib excludes",
+    "tests": [
+      "excludes::tests::the_checkouts_of_an_audit_are_hidden"
+    ]
+  },
+  {
+    "break": "the limit of a proof is not used",
+    "file": "crates/loopr/src/config.rs",
+    "old": "            run_timeout: Duration::from_secs(self.proof_timeout_secs),\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib config::tests::the_config_says",
+    "tests": [
+      "config::tests::the_config_says_how_the_proofs_are_built"
+    ]
+  },
+  {
+    "break": "0 s for a proof are legal",
+    "file": "crates/loopr/src/config.rs",
+    "old": "self.proof_timeout_secs == 0",
+    "new": "false",
+    "run": "cargo test -p loopr --lib config::tests::the_limits_of_the_audit",
+    "tests": [
+      "config::tests::the_limits_of_the_audit_are_read_and_zero_is_refused"
+    ]
+  },
+  {
+    "break": "the template names another limit",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "proof-timeout-secs: 90",
+    "new": "proof-timeout-secs: 60",
+    "run": "cargo test -p loopr --lib commands::init::tests::the_audit",
+    "tests": [
+      "commands::init::tests::the_audit_is_in_the_template_with_its_defaults"
+    ]
+  },
+  {
+    "break": "the start of the daemon leaves the checkouts",
+    "file": "crates/loopr/src/daemon/startup.rs",
+    "old": "match agents::proof::remove_leftovers(target) {",
+    "new": "match Ok::<usize, std::io::Error>(target.as_os_str().len() * 0) {",
+    "run": "cargo test -p loopr --lib daemon::startup",
+    "tests": [
+      "daemon::startup::tests::reconcile_removes_the_checkouts_of_a_killed_audit"
+    ]
+  }
+]
+```

@@ -117,6 +117,7 @@ fn blocking(defect: &str) -> AuditFinding {
         defect: defect.to_string(),
         blocking: true,
         dismissed: None,
+        proof: None,
     }
 }
 

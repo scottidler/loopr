@@ -4,7 +4,7 @@
 
 use tempfile::TempDir;
 
-use domain::{Audit, AuditFinding, AuditId, AuditOutcome, PlanId, Work};
+use domain::{Audit, AuditFinding, AuditId, AuditOutcome, PlanId, Proof, ProofRun, ProofRuns, Work};
 use store::{AuditsStore, Store, StoreError, TASKSTORE_SUBPATH};
 
 fn assert_send_sync<T: Send + Sync>() {}
@@ -35,6 +35,21 @@ async fn a_finished_audit_survives_a_reopened_store() {
         defect: "it writes outside".to_string(),
         blocking: true,
         dismissed: Some("not demanded".to_string()),
+        proof: Some(Proof {
+            start_command: "true".to_string(),
+            script: "exit 10".to_string(),
+            old: ProofRuns {
+                not_run: Some("it does not build".to_string()),
+                runs: Vec::new(),
+            },
+            new: ProofRuns {
+                not_run: None,
+                runs: vec![ProofRun {
+                    exit_code: 10,
+                    output: "written".to_string(),
+                }],
+            },
+        }),
     }];
     saved.updated_at = store.audits().update(saved.clone(), saved.updated_at).await.unwrap();
     store.close().await.unwrap();

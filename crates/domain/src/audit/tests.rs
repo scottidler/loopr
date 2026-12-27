@@ -14,6 +14,7 @@ fn finding(blocking: bool, dismissed: Option<&str>) -> AuditFinding {
         defect: "it writes outside of its folder".to_string(),
         blocking,
         dismissed: dismissed.map(str::to_string),
+        proof: None,
     }
 }
 
@@ -42,4 +43,28 @@ fn a_row_with_the_required_fields_alone_loads() {
     let audit: Audit = serde_json::from_str(row).unwrap();
     assert_eq!((audit.base_commit, audit.outcome), (None, None));
     assert!(audit.interruptions.is_empty() && audit.findings.is_empty());
+}
+
+#[test]
+fn an_old_finding_has_no_proof() {
+    let row = r#"{"defect": "it writes outside of its folder", "blocking": true}"#;
+    let finding: AuditFinding = serde_json::from_str(row).unwrap();
+    assert_eq!((finding.dismissed, finding.proof), (None, None));
+}
+
+#[test]
+fn two_equal_runs_are_a_verdict_and_nothing_else_is() {
+    let verdict = |exits: &[i32]| {
+        let run = |&exit_code: &i32| ProofRun {
+            exit_code,
+            output: String::new(),
+        };
+        let runs = exits.iter().map(run).collect();
+        ProofRuns { not_run: None, runs }.verdict()
+    };
+    assert_eq!(verdict(&[0, 0]), ProofVerdict::Holds);
+    assert_eq!(verdict(&[10, 10]), ProofVerdict::Broken);
+    for exits in [&[0, 10][..], &[10, 0], &[1, 1], &[101, 101], &[0], &[10], &[]] {
+        assert_eq!(verdict(exits), ProofVerdict::CouldNotTell, "{exits:?}");
+    }
 }

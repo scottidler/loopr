@@ -137,6 +137,16 @@ async fn reconcile_removes_the_checkout_of_a_killed_review() {
     assert!(mine.exists(), "it does not belong to an attempt");
 }
 
+/// Also in a target that has no worktree.
+#[tokio::test]
+async fn reconcile_removes_the_checkouts_of_a_killed_audit() {
+    let (_tmp, repo, store) = setup().await;
+    let left = repo.join(".loopr/audits/ad-abc12-0123/new");
+    std::fs::create_dir_all(&left).unwrap();
+    sweep_worktrees(&repo, &store).await.unwrap();
+    assert!(!repo.join(".loopr/audits/ad-abc12-0123").exists());
+}
+
 /// Phase 19 (`docs/design/2026-07-11-verified-swarm.md`): break-to-prove
 /// the "not only Done" extension. Before this phase, `sweep_worktrees`
 /// removed the worktree dir for ANY terminal status but only deleted the

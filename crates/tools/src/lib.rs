@@ -3,6 +3,7 @@ pub mod config;
 pub mod denylist;
 pub mod env;
 pub mod error;
+pub mod jail;
 pub mod lane;
 pub mod router;
 pub mod sandbox;

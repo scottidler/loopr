@@ -23,7 +23,8 @@
 //!    `Abandoned` — Phase 19 of `docs/design/2026-07-11-verified-swarm.md`
 //!    extended this off the `Done`-only gate), as belt-and-suspenders
 //!    behind the live reap in `daemon::context::reap`.
-//!    Before that, remove every checkout that a killed review made for itself.
+//!    Before that, remove every checkout that a killed review or a killed audit
+//!    made for itself.
 //! 5. Otherwise: log "surviving attempt" and leave alone — the next reactor
 //!    session (Stage 7) will deal with it.
 //!
@@ -212,6 +213,13 @@ pub async fn sweep_worktrees(target: &Path, store: &Store) -> Result<ReconcileRe
         Err(e) => {
             tracing::warn!(error = %e, "sweep_worktrees: works().list_tolerant failed; corruption gate may be undercounted");
         }
+    }
+
+    // The next audit makes its own, so one that is left only costs space.
+    match agents::proof::remove_leftovers(target) {
+        Ok(0) => {}
+        Ok(audits) => tracing::warn!(audits, "removed the checkouts that a killed audit left"),
+        Err(e) => tracing::warn!(error = %e, "the checkouts of a killed audit could not be removed"),
     }
 
     let worktree_root = target.join(".loopr").join("worktrees");

@@ -12,6 +12,7 @@
 //!   .loopr/prompts/
 //!   .loopr/validating
 //!   .loopr/leftovers/
+//!   .loopr/audits/
 //!   .taskstore/.gitignore
 //!   .taskstore/.version
 //!
@@ -58,6 +59,8 @@ const LOOPR_EXCLUDES: &[&str] = &[
     // that was cut off had left in the target.
     ".loopr/validating",
     ".loopr/leftovers/",
+    // `agents::proof`: the checkouts of a running audit.
+    ".loopr/audits/",
     // The hooks of `loopr init` run `taskstore sync`, which makes a store in
     // every new worktree. Exact paths: a target can keep a store of its own
     // there, and the store's `.gitignore` already hides the database.

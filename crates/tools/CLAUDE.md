@@ -13,11 +13,30 @@ The subprocess-execution and capability-exposure layer. Owns the `Tool` trait, b
 - Lane policy: `LanePolicy` with slot limits, timeouts, sandbox-net flag
 - `LaneRouter`: enforces per-lane concurrency caps via tokio semaphores
 - Sandbox integration: `bwrap --unshare-net` wrapping for `Local` lane; slot limit for `Heavy` lane
+- `jail.rs`: a stricter sandbox for code that nobody has reviewed, for the final audit. See "The jail" below.
 - Sandbox detection + the `required|preferred|off` posture logic (per vision.md "Security" section)
 - Bash denylist (rm -rf /, sudo *, curl | sh, git push, gh repo delete) + target-level extensions
 - Tool schema export: tools can produce their schema for prompt rendering (consumed by `agents::ContextBuilder`)
 - The environment rule (`env.rs`) for every subprocess of loopr. `env::scrubbed` strips a command, std or tokio, of the variables whose name looks like a secret. `LaneRouter::spawn` applies it to agent commands and reviewer checks; every other crate that starts a process calls it itself. `env::register_secret` adds a name for the whole process: the daemon registers `llm.api-key-env` at startup, because that name can be anything
 - Config: `ToolsConfig` composed into the top-level `Config` by `loopr`. Includes per-lane **tighten-only** overrides (`lane-overrides.{local,net,heavy}.{slots,default-timeout-secs,max-timeout-secs}`): a target's `.loopr/config.yml` may REDUCE a lane's slots/timeouts below the built-in `LanePolicy` defaults but never raise them — `LaneRouter::with_config` clamps each value with `min(default)` (slots floor at 1). Honors the vision's "tighten-only target overrides" rule.
+
+## The jail
+
+`Jail::to_build` and `Jail::to_try` run one bash script on a checkout. A lane is for a tool of an agent; the jail is for the builds and the proofs of an audit.
+
+| | a build | a try |
+|---|---|---|
+| The checkout, at `/work/checkout` | writes stay | an overlay, writes are gone after the run |
+| Package caches (cargo, uv) | the user's caches below, new packages go to `Packages` | both below, writes are gone |
+| Network | yes, to get packages | no |
+
+- **Both show** the system folders, the toolchains of the home folder (`TOOLCHAINS`), and nothing else: no home folder, no `/run` with its sockets, and an environment that is written from scratch. A toolchain in another place of the home folder needs an entry in `TOOLCHAINS`.
+- The user's cargo config is not there either, so a compiler wrapper or a private registry that is set in it does not count.
+- A lower layer must not change while it is mounted. So no two builds share one `Packages` at the same time, and no try runs during a build.
+- It has a process namespace of its own. The end of the script, a dropped future and the end of the daemon kill everything in it.
+- The output is the end of stdout and stderr, through a file: it is there after a timeout, and a process in the background cannot hold it open.
+- `timed_out` needs the exit code of `timeout` and the time. A script can exit with 124 by itself.
+- It ignores the `sandbox` setting. Without `bwrap` 0.11 (overlays) it is an error and never runs unsandboxed.
 
 ## Timeout is an output flag, not an error
 

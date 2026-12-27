@@ -14,6 +14,7 @@ mod evidence;
 mod implementer;
 mod lifeguard;
 mod parse;
+pub mod proof;
 mod reply;
 mod retry;
 mod reviewer;

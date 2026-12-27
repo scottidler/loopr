@@ -1,0 +1,38 @@
+//! `whitespace -r <folder>`: strip the white space at the end of each line.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["--help"] => println!("whitespace -r <folder>"),
+        ["-r", root] => files(Path::new(root)).iter().for_each(|file| strip(file)),
+        _ => std::process::exit(2),
+    }
+}
+
+fn files(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    walk(root, &mut found);
+    found
+}
+
+/// Without `.git`, and without following a link.
+fn walk(folder: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() && entry.file_name() != ".git" {
+            walk(&entry.path(), found);
+        } else if kind.is_file() {
+            found.push(entry.path());
+        }
+    }
+}
+
+fn strip(file: &Path) {
+    let text = fs::read_to_string(file).unwrap();
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    fs::write(file, lines.join("\n") + "\n").unwrap();
+}

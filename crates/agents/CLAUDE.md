@@ -100,6 +100,20 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 - `decide_accept` (`domain`) does not repeat this check. Never add a bypass for a test: give the fixture a recorded run or a configured check.
 - **Limit:** this proves that a cited run exists and passed, not that it is relevant to the criterion. A fake test suite is a green run too. Relevance is the reviewer's judgment.
 
+## The proof of a finding
+
+`proof.rs` runs what a finding of the final audit gives as its proof, a start command and a script, on the code from before the Plan (`Old`) and on the merged branch (`New`). No model is involved.
+
+- `Checkouts::make` checks out and builds both commits once per audit, in `<target>/.loopr/audits/<audit-id>-<unique>`. `prove` then runs a proof twice on each. Dropping the `Checkouts` removes the folder, in a thread.
+- **An error is only what loopr cannot do** (`ProofError`: folder, commit, sandbox). Everything about the code or the script is part of the record: a commit that does not build is `ProofRuns.not_run`, with the end of the output.
+- **The verdict is computed** (`ProofRuns::verdict`) and not stored. Two runs with 0 hold, two with 10 are broken, all else could not tell. Never add a case that guesses. The verdicts of the two versions stay apart: which of them block is decided elsewhere.
+- **The start command comes first,** in every run: it has to end with 0, or listen on a TCP port within `start_timeout`. Else the script does not run, and the run exits 97 or 98. The program goes on while the script runs.
+- **A checkout is a repository of its own,** with the history of its commit and no remote. A worktree of the target would have its git directory outside of the jail, and a build that asks git would fail. Tags are not copied.
+- **Packages:** the build has a network and writes what it downloads next to the checkouts, on top of the user's caches. A proof has no network and sees both.
+- `build_commands`: the config, or else `cargo build --workspace` and `uv sync` by the files in the root.
+- `remove_leftovers` runs at the start of the daemon. A build can close folders even for their owner, so removing opens them first, and never through a link.
+- `tests/recorded_proofs.rs` has the recorded symlink write on a small program, and two ignored tests on the recorded repositories.
+
 ## Can a test fail
 
 `reviewer/breaks.rs` applies one edit that removes a test's behaviour to the checkout, runs the checks and puts the file back. `run_reviewer` does it for every accept that is left after the citations and the red checks (`reviewer/challenge.rs`).

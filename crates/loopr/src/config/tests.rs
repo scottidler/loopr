@@ -860,8 +860,33 @@ fn the_limits_of_the_audit_are_read_and_zero_is_refused() {
     let audit = load("audit:\n  max-rounds: 3\n");
     assert_eq!((audit.max_rounds, audit.time_limit_secs), (3, 7200));
     audit.validate().expect("legal");
-    for key in ["max-rounds", "time-limit-secs"] {
+    let keys = [
+        "max-rounds",
+        "time-limit-secs",
+        "build-timeout-secs",
+        "proof-timeout-secs",
+    ];
+    for key in keys {
         let refused = load(&format!("audit:\n  {key}: 0\n")).validate().expect_err(key);
         assert!(refused.to_string().contains(&format!("audit.{key}")), "{refused}");
     }
+}
+
+#[test]
+fn the_config_says_how_the_proofs_are_built() {
+    let _g = load_guard();
+    let load = |body: &str| Config::load(target_with(body).path()).expect("load").audit;
+    let default = agents::proof::ProofConfig::default();
+    assert_eq!(load("audit: {}\n").proof_config(), default);
+
+    let audit = load("audit:\n  build-commands: [make]\n  build-timeout-secs: 5\n  proof-timeout-secs: 6\n");
+    audit.validate().expect("legal");
+    let config = audit.proof_config();
+    assert_eq!(config.build_commands, ["make"]);
+    assert_eq!((config.build_timeout.as_secs(), config.run_timeout.as_secs()), (5, 6));
+
+    let refused = load("audit:\n  build-commands: [make, \" \"]\n")
+        .validate()
+        .expect_err("empty");
+    assert!(refused.to_string().contains("audit.build-commands"), "{refused}");
 }

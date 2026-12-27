@@ -113,6 +113,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - The result of an audit is saved also when the operator stalled the Plan meanwhile. The revival then completes with it.
 - The branch can be where it started, when no Work needed a change. Then `head_commit` is `base_commit`. `base_commit` is `None` for a Plan from before the field.
 - The audit does not ask the budget gate, because it makes no model call yet.
+- **Proofs** run in `agents::proof`, with `AuditSection::proof_config`. Nothing calls it before there is a reviewer. The start of the daemon removes the checkouts that a killed audit left in `.loopr/audits`.
 
 ## Background and stalled reason of a Plan
 

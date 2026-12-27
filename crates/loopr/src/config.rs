@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use agents::AgentsConfig;
+use agents::proof::ProofConfig;
 use llm::{LlmConfig, ModelTiers};
 use tools::ToolsConfig;
 use worktree::WorktreeConfig;
@@ -118,6 +119,13 @@ pub struct AuditSection {
     /// How long one audit may take, in seconds. One that takes longer is ended
     /// and begins again, as after a restart of the daemon.
     pub time_limit_secs: u64,
+    /// How to build a checkout of the target for the proofs of the findings. Each
+    /// string is a bash command. Default `[]`: `Cargo.toml` and `uv.lock` say it.
+    pub build_commands: Vec<String>,
+    /// How long one of them may take, in seconds.
+    pub build_timeout_secs: u64,
+    /// How long one run of a proof may take, in seconds.
+    pub proof_timeout_secs: u64,
 }
 
 impl Default for AuditSection {
@@ -125,22 +133,42 @@ impl Default for AuditSection {
         Self {
             max_rounds: 2,
             time_limit_secs: 7200,
+            build_commands: Vec::new(),
+            build_timeout_secs: 1800,
+            proof_timeout_secs: 90,
         }
     }
 }
 
 impl AuditSection {
-    /// With either at 0, no audit could end well, and every Plan would stall.
+    /// With one of them at 0, no audit could end well. With an empty command, a
+    /// target that needs a build would pass for one that has none.
     pub fn validate(&self) -> Result<(), LooprError> {
         for (key, is_zero) in [
             ("max-rounds", self.max_rounds == 0),
             ("time-limit-secs", self.time_limit_secs == 0),
+            ("build-timeout-secs", self.build_timeout_secs == 0),
+            ("proof-timeout-secs", self.proof_timeout_secs == 0),
         ] {
             if is_zero {
                 return Err(LooprError::DaemonStartup(format!("audit.{key} must be at least 1")));
             }
         }
+        if self.build_commands.iter().any(|command| command.trim().is_empty()) {
+            return Err(LooprError::DaemonStartup(
+                "audit.build-commands has an empty command".to_string(),
+            ));
+        }
         Ok(())
+    }
+
+    pub fn proof_config(&self) -> ProofConfig {
+        ProofConfig {
+            build_commands: self.build_commands.clone(),
+            build_timeout: Duration::from_secs(self.build_timeout_secs),
+            run_timeout: Duration::from_secs(self.proof_timeout_secs),
+            ..ProofConfig::default()
+        }
     }
 }
 

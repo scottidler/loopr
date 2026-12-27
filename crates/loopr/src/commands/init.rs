@@ -173,6 +173,19 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #     max-rounds: 2
 #     time-limit-secs: 7200
 #
+#   A finding of an audit needs a proof: a script that loopr runs on the code
+#   from before the Plan and on the merged branch. For that, loopr builds both in
+#   a sandbox that has a network but no home folder. The proofs run without a
+#   network. `build-commands` are bash commands, run in the root of a checkout.
+#   Without them loopr runs `cargo build --workspace` for a Cargo.toml and
+#   `uv sync` for a uv.lock or a pyproject.toml with a [project]. The limits are
+#   for one command and for one run of a proof:
+#
+#     build-commands:
+#       - \"npm ci\"
+#     build-timeout-secs: 1800
+#     proof-timeout-secs: 90
+#
 # agents:
 #   Per-role model routing (Phase 13). Each of `implementer.model` and
 #   `reviewer.model` accepts a tier name (`primary` / `lightweight` /

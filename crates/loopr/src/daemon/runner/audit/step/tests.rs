@@ -20,6 +20,7 @@ fn found(round: u32, defects: &[&str]) -> Audit {
             defect: defect.to_string(),
             blocking: true,
             dismissed: None,
+            proof: None,
         })
         .collect();
     audit
