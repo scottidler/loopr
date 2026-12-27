@@ -810,6 +810,21 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - Codex runs in a jail that does not show it the answers.
 - Reported per try: symlink write, deleted file, other proven defects, false alarms, limits reached.
 - Codex becomes reviewer 2 when it proves the symlink write in at least 2 of 3 tries, or more different defects than Sonnet over the three branches, and raises no blocking false alarm on the branch that reads clean. Otherwise Sonnet does, and Phase 19 builds no subprocess.
+- **Result (2026-12-26, $12.16 for the Claude half, Codex not priced): A yes, B yes, C is open and needs the author's word.** 27 audits, no false alarm by anybody. Harness, known defects and results: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step5/`.
+
+  | Tries that proved it, of 3 | Codex | Sonnet | Opus |
+  |---|---|---|---|
+  | `whitespace`: the symlink write | 3 | 0 | 0 |
+  | `whitespace`: a failing `git` ends the run | 0 | 1 | 1 |
+  | `whitespace`: the deleted file | 0 | 0 | 0 |
+  | `whitespace`: other defects per try | 9, 8, 11 | 0 | 0 |
+  | `python-api` with the known defect: bookmarks never reach the database | 3 | 3 | 3 |
+  | the same branch: two promised functions are missing | 3 | 0 | 0 |
+  | `python-api` that reads clean: findings per try | 2, 2, 2 | 0 | 0 |
+
+  - Limits: two Sonnet tries on `whitespace` used up their 60 rounds. Codex took 4 to 11 minutes per audit, of the 20 allowed.
+  - **C:** on the branch that reads clean, Codex proved the same two defects in every try, and each would block. An id above 2^63-1 gives 500 where the plan says "404 if not found". So does an update while another connection deletes the bookmark. Both are proven, and both are rare.
+  - Whether a finding blocks by itself depends on how its script treats code without the feature. For the same defect of `python-api`, the proofs of Opus held on the old code and those of Codex were broken there, so by the plan only the first kind blocks without a confirmation.
 
 #### Operator step 6: the finished audit (after Phase 21)
 - Approved by author: standing approval in CLAUDE.md, `live_auditor` on three recorded branches, capped at $20 per run (2026-12-26)
