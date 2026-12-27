@@ -918,7 +918,7 @@ fn priced() -> ScriptedLlm {
 
 fn order(work: &str, guidance: &str) -> Value {
     json!([{
-        "action": "retry_work", "work_id": work, "attempt": 1, "start": "continue", "guidance": guidance
+        "action": "retry_work", "work_id": work, "failed_attempt": 1, "start": "continue", "guidance": guidance
     }])
 }
 

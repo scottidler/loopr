@@ -40,7 +40,7 @@ pub fn decision(work: &Work, replies: &[Result<String, String>], broke_off: Opti
     for action in &actions {
         if let DirectorAction::RetryWork {
             work_id,
-            attempt,
+            failed_attempt: attempt,
             start,
             guidance,
         } = action

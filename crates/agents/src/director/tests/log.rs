@@ -74,7 +74,7 @@ impl Rig {
 
     fn retry(&self) -> serde_json::Value {
         json!({
-            "action": "retry_work", "work_id": self.work.id.to_string(), "attempt": 2, "start": "continue",
+            "action": "retry_work", "work_id": self.work.id.to_string(), "failed_attempt": 2, "start": "continue",
             "guidance": "Read the file in parts."
         })
     }

@@ -43,7 +43,7 @@ fn retry_of(work: &Work) -> serde_json::Value {
     json!({
         "action": "retry_work",
         "work_id": work.id.to_string(),
-        "attempt": work.attempt_count,
+        "failed_attempt": work.attempt_count,
         "start": "clean",
         "guidance": "Try harder.",
     })

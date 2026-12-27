@@ -47,12 +47,12 @@ fn parse_retry_work() {
         ("clean", RetryStart::Clean, ""),
     ] {
         let resp = json!([{
-            "action": "retry_work", "work_id": "wk-001", "attempt": 2, "start": start, "guidance": guidance
+            "action": "retry_work", "work_id": "wk-001", "failed_attempt": 2, "start": start, "guidance": guidance
         }]);
         let actions = parse_director_actions(&resp.to_string()).expect("parse").actions;
         let order = DirectorAction::RetryWork {
             work_id: "wk-001".to_string(),
-            attempt: 2,
+            failed_attempt: 2,
             start: expected,
             guidance: guidance.to_string(),
         };
@@ -212,7 +212,7 @@ fn parse_counts_later_action_arrays_as_dropped() {
 
 fn misspelled() -> String {
     json!([{
-        "action": "retry_work", "work_id": "wk-001", "attempt": 1, "start": "clean", "guidanc": "see [] and [1]"
+        "action": "retry_work", "work_id": "wk-001", "failed_attempt": 1, "start": "clean", "guidanc": "see [] and [1]"
     }])
     .to_string()
 }
@@ -245,7 +245,7 @@ fn a_list_with_a_wrong_field_is_never_replaced_by_another() {
 /// the guidance quotes could be read as a list.
 #[test]
 fn a_list_that_is_no_json_is_not_searched_for_another() {
-    let broken = r#"[{"action":"retry_work","work_id":"wk-001","attempt":1,"start":"clean","guidance":"it said [{"action":"done","summary":"x"}] and ended"}]"#;
+    let broken = r#"[{"action":"retry_work","work_id":"wk-001","failed_attempt":1,"start":"clean","guidance":"it said [{"action":"done","summary":"x"}] and ended"}]"#;
     for reply in [broken, &broken[..broken.len() - 1]] {
         let answer = parse_director_actions(reply);
         assert!(answer.is_err(), "{reply}: {answer:?}");
@@ -257,10 +257,15 @@ fn a_missing_field_and_an_old_order_are_errors() {
     for (order, told) in [
         (
             json!({ "action": "retry_work", "work_id": "wk-001", "start": "clean", "guidance": "" }),
-            "missing field `attempt`",
+            "missing field `failed_attempt`",
+        ),
+        // The name that was read as the number of the attempt that is ordered.
+        (
+            json!({ "action": "retry_work", "work_id": "wk-001", "attempt": 1, "start": "clean", "guidance": "" }),
+            "unknown field `attempt`",
         ),
         (
-            json!({ "action": "retry_work", "work_id": "wk-001", "attempt": 1, "start": "clean" }),
+            json!({ "action": "retry_work", "work_id": "wk-001", "failed_attempt": 1, "start": "clean" }),
             "missing field `guidance`",
         ),
         (
@@ -287,7 +292,7 @@ async fn a_misspelled_field_is_asked_for_again() {
     let mut work = make_work(plan_id.clone(), "w", WorkStatus::Blocked);
     work.attempt_count = 1;
     let order = json!([{
-        "action": "retry_work", "work_id": work.id.to_string(), "attempt": 1, "start": "clean", "guidance": "See []."
+        "action": "retry_work", "work_id": work.id.to_string(), "failed_attempt": 1, "start": "clean", "guidance": "See []."
     }]);
     let llm = FakeLlm::new(vec![format!("[] {}", misspelled()), order.to_string()]);
     let spawner = Arc::new(RecordingSpawner::default());
@@ -1136,7 +1141,7 @@ async fn retry_below_cap_dispatches_through_spawner() {
         json!([{
             "action": "retry_work",
             "work_id": work_id_s,
-            "attempt": 2,
+            "failed_attempt": 2,
             "start": "continue",
             "guidance": ""
         }])
@@ -1176,7 +1181,7 @@ async fn retry_at_cap_stalls_plan_and_returns_need_help() {
         json!([{
             "action": "retry_work",
             "work_id": work_id_s,
-            "attempt": 3,
+            "failed_attempt": 3,
             "start": "continue",
             "guidance": ""
         }])
@@ -1222,7 +1227,7 @@ async fn a_repeated_retry_order_does_not_stall_the_last_attempt() {
             json!([{
                 "action": "retry_work",
             "work_id": work_id_s,
-            "attempt": 3,
+            "failed_attempt": 3,
             "start": "continue",
             "guidance": ""
             }])
@@ -1249,7 +1254,7 @@ async fn a_retry_of_an_attempt_that_is_over_is_not_carried_out() {
     let mut work = make_work(plan_id.clone(), "wk-1", WorkStatus::Blocked);
     work.attempt_count = 3;
     let order = json!([{
-        "action": "retry_work", "work_id": work.id.to_string(), "attempt": 2, "start": "continue", "guidance": ""
+        "action": "retry_work", "work_id": work.id.to_string(), "failed_attempt": 2, "start": "continue", "guidance": ""
     }]);
     let store = FakeStore::with_plan(vec![work], vec![], Plan::new("moved-on".to_string()));
     let spawner = Arc::new(RecordingSpawner::default());
@@ -1279,7 +1284,7 @@ async fn retry_with_zero_cap_trips_on_first_attempt() {
         json!([{
             "action": "retry_work",
             "work_id": work_id_s,
-            "attempt": 0,
+            "failed_attempt": 0,
             "start": "continue",
             "guidance": ""
         }])
@@ -1320,7 +1325,7 @@ async fn retry_with_high_cap_below_attempt_dispatches() {
         json!([{
             "action": "retry_work",
             "work_id": work_id_s,
-            "attempt": 4,
+            "failed_attempt": 4,
             "start": "continue",
             "guidance": ""
         }])
@@ -1377,7 +1382,7 @@ async fn run_director_repeated_retry_promotes_mode_to_conservative() {
         json!([{
             "action": "retry_work",
             "work_id": work_id_s,
-            "attempt": 0,
+            "failed_attempt": 0,
             "start": "continue",
             "guidance": ""
         }])

@@ -523,7 +523,7 @@ fn measured_texts(tells_to_ask: bool) -> Vec<String> {
 fn retry(point: &str, guidance: &str) -> Value {
     let work = blocked(point, RUN).work;
     json!([{
-        "action": "retry_work", "work_id": work.id, "attempt": work.attempt_count, "start": "continue",
+        "action": "retry_work", "work_id": work.id, "failed_attempt": work.attempt_count, "start": "continue",
         "guidance": guidance
     }])
 }
@@ -998,9 +998,9 @@ fn an_order_that_loopr_skips_is_no_retry() {
     let decide = |reply: Value| order::decision(&work, &[Ok(reply.to_string())], None);
     let mut order = retry("scope-2", "");
     assert!(matches!(decide(order.clone()), Decision::Retry(_)));
-    order[0]["attempt"] = json!(1);
+    order[0]["failed_attempt"] = json!(1);
     assert!(matches!(decide(order.clone()), Decision::Neither(why) if why.contains("after attempt 1")));
-    order[0]["attempt"] = json!(2);
+    order[0]["failed_attempt"] = json!(2);
     order[0]["work_id"] = json!("wk-other");
     assert!(matches!(decide(order.clone()), Decision::Neither(_)));
 

@@ -195,7 +195,7 @@ async fn convergence_retry_exhaustion_stalls_plan_and_skips_on_restart() {
             Ok(json!([{
                 "action": "retry_work",
                 "work_id": work_id_s,
-                "attempt": 99,
+                "failed_attempt": 99,
                 "start": "continue",
                 "guidance": ""
             }])

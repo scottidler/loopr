@@ -18,9 +18,9 @@ pub enum DirectorAction {
     /// The next attempt of a Blocked Work.
     RetryWork {
         work_id: String,
-        /// The attempt that the Director has seen fail. The order is refused when
-        /// the Work has moved on.
-        attempt: u32,
+        /// The attempt that the Director has seen fail, and not the one that it
+        /// orders. The order is refused when the Work has moved on.
+        failed_attempt: u32,
         start: RetryStart,
         /// For the next Implementer. Can be empty.
         guidance: String,

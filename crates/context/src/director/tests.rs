@@ -191,7 +191,8 @@ fn the_order_of_a_retry_has_the_measured_text() {
         .unwrap();
     let orders = &context.system_prompt;
     for measured in [
-        "Read the section \"Why these Works are Blocked\" first.\n\n- `start`: `continue` keeps the code of the earlier \
+        "Read the section \"Why these Works are Blocked\" first.\n\n- `failed_attempt`: the number of the attempt that \
+         failed, as the state shows it for this Work. It is not the number of the attempt that you order.\n- `start`: `continue` keeps the code of the earlier \
          attempts. `clean` throws it away: only when its approach is wrong, not when details are.\n- `guidance` goes \
          into the next implementer's prompt. Name the cause that you see across the attempts and what to do \
          differently. Do not repeat the rejection, the implementer has it. Leave it empty when you have nothing to \
@@ -211,7 +212,7 @@ fn the_order_of_a_retry_has_the_measured_text() {
     let example: serde_json::Value = serde_json::from_str(example.unwrap()).unwrap();
     let mut fields: Vec<&String> = example.as_object().unwrap().keys().collect();
     fields.sort();
-    assert_eq!(fields, ["action", "attempt", "guidance", "start", "work_id"]);
+    assert_eq!(fields, ["action", "failed_attempt", "guidance", "start", "work_id"]);
 
     let shown = context.first_user_text().unwrap();
     assert!(

@@ -31,11 +31,12 @@ Emit when a Bundle is at status `Reviewed`. The acceptance promotes it to `Accep
 ### `retry_work`: order the next attempt of a Blocked Work, with direction
 
 ```
-{"action":"retry_work","work_id":"wk-XXXXX","attempt":1,"start":"continue","guidance":"<what the next attempt has to do differently>"}
+{"action":"retry_work","work_id":"wk-XXXXX","failed_attempt":1,"start":"continue","guidance":"<what the next attempt has to do differently>"}
 ```
 
 Use this for `Blocked -> Ready`. Read the section "Why these Works are Blocked" first.
 
+- `failed_attempt`: the number of the attempt that failed, as the state shows it for this Work. It is not the number of the attempt that you order.
 - `start`: `continue` keeps the code of the earlier attempts. `clean` throws it away: only when its approach is wrong, not when details are.
 - `guidance` goes into the next implementer's prompt. Name the cause that you see across the attempts and what to do differently. Do not repeat the rejection, the implementer has it. Leave it empty when you have nothing to add.
 - The guidance ranks below the plan, the Brief and the criteria. Never tell the implementer to skip, relax or reinterpret one of them, and never to change a file outside its allowed files.

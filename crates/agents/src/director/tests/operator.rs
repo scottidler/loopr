@@ -43,7 +43,7 @@ async fn operator_note_renders_demotes_conservative_and_marks_read() {
         json!([{
             "action": "retry_work",
             "work_id": work_id_s,
-            "attempt": 0,
+            "failed_attempt": 0,
             "start": "continue",
             "guidance": ""
         }])
@@ -224,7 +224,7 @@ async fn needs_operator_grace_exceeded_stalls_plan_and_returns_need_help() {
         json!([{
             "action": "retry_work",
             "work_id": work_id_s,
-            "attempt": 0,
+            "failed_attempt": 0,
             "start": "continue",
             "guidance": ""
         }])
@@ -274,7 +274,7 @@ async fn needs_operator_grace_stalls_exactly_on_nth_iteration() {
     let llm = FakeLlm::repeating(
         json!([{ "action": "retry_work",
             "work_id": work_id_s,
-            "attempt": 0,
+            "failed_attempt": 0,
             "start": "continue",
             "guidance": "" }])
         .to_string(),

@@ -21,7 +21,7 @@ pub fn retry_order(state: &str, work_id: &str) -> serde_json::Value {
     let rest = state.split_once(&of_work).expect("the Work is not Blocked").1;
     let attempt: u32 = rest.split(')').next().unwrap().parse().unwrap();
     serde_json::json!({
-        "action": "retry_work", "work_id": work_id, "attempt": attempt, "start": "continue", "guidance": ""
+        "action": "retry_work", "work_id": work_id, "failed_attempt": attempt, "start": "continue", "guidance": ""
     })
 }
 

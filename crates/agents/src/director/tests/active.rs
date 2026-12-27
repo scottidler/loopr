@@ -42,7 +42,7 @@ fn retry(work: &Work) -> String {
     json!([{
         "action": "retry_work",
         "work_id": work.id.to_string(),
-        "attempt": work.attempt_count,
+        "failed_attempt": work.attempt_count,
         "start": "continue",
         "guidance": "",
     }])

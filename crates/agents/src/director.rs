@@ -687,7 +687,7 @@ impl DirectorSession {
                 }
                 DirectorAction::RetryWork {
                     work_id,
-                    attempt,
+                    failed_attempt: attempt,
                     start,
                     guidance,
                 } => {
