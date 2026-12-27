@@ -158,12 +158,17 @@ enum MergeOutcome {
     /// Bundle's `head_commit`; the ancestry check found the existing
     /// merge commit and the Integrator adopts its SHA.
     AdoptedExisting { sha: String },
+    /// The Bundle declares that its Work needs no change. `sha` is the commit
+    /// of the branch that holds what it describes, and that gets validated.
+    NothingToMerge { sha: String },
 }
 
 impl MergeOutcome {
     fn sha(&self) -> String {
         match self {
-            MergeOutcome::NewMerge { sha } | MergeOutcome::AdoptedExisting { sha } => sha.clone(),
+            MergeOutcome::NewMerge { sha }
+            | MergeOutcome::AdoptedExisting { sha }
+            | MergeOutcome::NothingToMerge { sha } => sha.clone(),
         }
     }
 }
@@ -337,6 +342,12 @@ where
     for (b_original, b) in bundles.iter().zip(bundle_states.iter()) {
         let head_commit = match b.head_commit.as_deref() {
             Some(sha) => sha,
+            None if b.noop_reason.is_some() => {
+                let sha = git::rev_parse_head(&deps.target, deps.config.git_timeout).await?;
+                info!(bundle_id = %b.id, %sha, "integrator: the Bundle has no change, so nothing is merged");
+                outcomes.push((b.id.clone(), MergeOutcome::NothingToMerge { sha }));
+                continue;
+            }
             None => {
                 return fail_all(
                     &bundle_states,
@@ -526,8 +537,9 @@ where
             });
         }
 
-        // At least one fresh NewMerge: roll back to pre_merge (which
+        // Something here is not adopted: roll back to pre_merge (which
         // precedes this call's merges) and fail the Bundles terminally.
+        // Without a merge the reset changes nothing.
         git::reset_hard(&deps.target, &pre_merge, deps.config.git_timeout).await?;
         leftovers::clean(&deps.target, &before, git_timeout).await;
         return fail_all_without_reset(

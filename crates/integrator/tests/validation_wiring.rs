@@ -316,3 +316,74 @@ async fn validation_env_lacks_the_removed_variables_and_keeps_the_others() {
     assert!(names.contains(&"PATH"), "{names:?}");
     assert!(!names.contains(&"ANTHROPIC_API_KEY"), "{names:?}");
 }
+
+// ---------------------------------------------------------------------------
+// A Bundle that declares that no change is needed
+// ---------------------------------------------------------------------------
+
+/// Store an accepted Bundle without a commit, as `done` makes it.
+async fn accepted_without_a_commit(store: &Store, plan: &Plan, reason: Option<&str>, status: BundleStatus) -> Bundle {
+    store.plans().create(plan.clone()).await.unwrap();
+    let work = sample_work(plan);
+    store.works().create(work.clone()).await.unwrap();
+    let mut bundle = Bundle::new(work.id.clone(), format!("loopr/wk-{}-1", work.id), Vec::new());
+    bundle.noop_reason = reason.map(str::to_string);
+    bundle.status = status;
+    store.bundles().create(bundle.clone()).await.unwrap();
+    bundle
+}
+
+#[tokio::test]
+async fn a_bundle_without_a_change_is_validated_and_gets_a_tick_without_a_merge() {
+    // `Integrating` is what a crash leaves behind.
+    for status in [BundleStatus::Accepted, BundleStatus::Integrating] {
+        let plan = Plan::new("ship".to_string());
+        let (_dir, store, repo) = setup(&plan).await;
+        let bundle = accepted_without_a_commit(&store, &plan, Some("it is there"), status).await;
+        let integ = format!("loopr/plan-{}", plan.id);
+        let before = git_capture(&repo, &["rev-parse", &integ]);
+
+        let deps = deps_with_validation(&store, &repo, vec!["true".to_string()]);
+        let tick = integrate(std::slice::from_ref(&bundle), &plan, &deps).await.unwrap();
+
+        assert_eq!((&tick.sha, &tick.merge_commits), (&before, &vec![before.clone()]));
+        assert_eq!(git_capture(&repo, &["rev-parse", &integ]), before);
+        assert_eq!(
+            store.bundles().get(&bundle.id).await.unwrap().status,
+            BundleStatus::Merged
+        );
+        let runs = store.check_runs().list_by_bundle(&bundle.id).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        store.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_bundle_without_a_change_fails_with_its_validation() {
+    let plan = Plan::new("ship".to_string());
+    let (_dir, store, repo) = setup(&plan).await;
+    let bundle = accepted_without_a_commit(&store, &plan, Some("it is there"), BundleStatus::Accepted).await;
+    let deps = deps_with_validation(&store, &repo, vec!["false".to_string()]);
+    let error = integrate(std::slice::from_ref(&bundle), &plan, &deps)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, IntegrationError::ValidationFailed { .. }), "{error}");
+    let status = store.bundles().get(&bundle.id).await.unwrap().status;
+    assert_eq!(status, BundleStatus::IntegrationFailed);
+    assert!(store.ticks().list_by_plan_id(&plan.id).await.unwrap().is_empty());
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_bundle_that_lost_its_commit_is_refused() {
+    let plan = Plan::new("ship".to_string());
+    let (_dir, store, repo) = setup(&plan).await;
+    let bundle = accepted_without_a_commit(&store, &plan, None, BundleStatus::Accepted).await;
+    let deps = deps_with_validation(&store, &repo, vec!["true".to_string()]);
+    let error = integrate(std::slice::from_ref(&bundle), &plan, &deps)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("has no head_commit"), "{error}");
+    assert!(store.ticks().list_by_plan_id(&plan.id).await.unwrap().is_empty());
+    store.close().await.unwrap();
+}

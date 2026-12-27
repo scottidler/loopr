@@ -44,6 +44,8 @@ const ACCEPT: &str = r#"{"kind":"accept","summary":"fine","evidence":[{"criterio
 enum Does {
     /// Write `work.txt` with this text and propose it.
     Propose(&'static str),
+    /// Declare that no change is needed.
+    Nothing,
     Fail,
 }
 
@@ -125,6 +127,13 @@ impl LlmClient for Model {
                         ("write", json!({"path": "work.txt", "content": text})),
                         ("bash", json!({"command": "test -f work.txt"})),
                         ("propose_bundle", json!({"claims": ["wrote work.txt"]})),
+                    ]);
+                    return Ok((turn, Usage::default()));
+                }
+                Some(Does::Nothing) => {
+                    let turn = asks([
+                        ("bash", json!({"command": "test -f README"})),
+                        ("done", json!({"message": "it is there already"})),
                     ]);
                     return Ok((turn, Usage::default()));
                 }
@@ -405,6 +414,42 @@ async fn wait_until(what: &str, done: impl AsyncFn() -> bool) {
         assert!(start.elapsed() < LONG_ENOUGH, "timed out waiting until {what}");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+// ---------- A Work that needs no change ----------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_work_that_needs_no_change_is_done_and_completes_the_plan() {
+    let model = Model::default();
+    let left = Left::new(WorkStatus::Ready, 1);
+    let (branch, before) = (left.branch.clone(), git(left.repo(), &["rev-parse", &left.branch]));
+    let daemon = left.serve(&model, validated).await;
+    model.order(Does::Nothing);
+    let work = daemon.is(WorkStatus::Done).await;
+    assert_eq!((work.attempt_count, work.failed_attempts.len()), (1, 0));
+    let bundles = daemon.bundles().await;
+    assert_eq!(bundles.len(), 1);
+    assert_eq!(
+        (bundles[0].status, &bundles[0].head_commit),
+        (BundleStatus::Merged, &None)
+    );
+    let plan_id = daemon.plan().await.id;
+    let ticks = daemon.ctx.store.ticks().list_by_plan_id(&plan_id).await.unwrap();
+    assert_eq!(ticks.len(), 1);
+    let runs = daemon
+        .ctx
+        .store
+        .check_runs()
+        .list_by_bundle(&bundles[0].id)
+        .await
+        .unwrap();
+    assert!(runs.iter().any(|r| r.executor == Role::Integrator && r.passed()));
+    wait_until("the Plan is complete", async || {
+        daemon.plan().await.status == PlanStatus::Complete
+    })
+    .await;
+    assert_eq!(git(daemon.repo(), &["rev-parse", &branch]), before);
+    daemon.stop().await;
 }
 
 // ---------- A crash between the two writes ----------

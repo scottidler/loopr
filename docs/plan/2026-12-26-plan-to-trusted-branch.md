@@ -843,6 +843,13 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - The `whitespace` and `eratosthenes` plans have their criteria as bullets, so neither showed it. This is the overfitting that I asked about, in a check and not in a prompt.
   - Fixed: such a block becomes a requirement of the Work that lists it. The prompt is unchanged. The second reply of this run, saved in the evidence folder, passes now. The first one is still refused, because it leaves items out.
   - Evidence: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step5b/`.
+- **Second run (2026-12-26, $1.19, at `374d91a0`): the Plan stalled again, on another fault in loopr.** Rule 2 applies.
+  - The split was accepted at the third reply, with four Works. The first one, "Project dependencies and packaging", needed no change: `pyproject.toml` of the target had everything.
+  - The Implementer said so with `done`, and the Reviewer accepted it, twice. The integrator refused such a Bundle both times: "has no head_commit". In between, the Director ordered a commit without effect, and the Reviewer sent that back.
+  - So no Work without a change could ever finish. No earlier run in this doc had such a Work.
+  - Fixed: the integrator merges nothing for such a Bundle, validates the branch as it is, and writes the Tick.
+  - The rest worked: one Work was merged, one was accepted at its first review, and the Director named the fault in loopr and stopped.
+  - Evidence: the folder `second` beside the first one.
 
 #### Operator step 6: the finished audit (after Phase 21)
 - Approved by author: standing approval in CLAUDE.md, `live_auditor` on three recorded branches, capped at $20 per run (2026-12-26)

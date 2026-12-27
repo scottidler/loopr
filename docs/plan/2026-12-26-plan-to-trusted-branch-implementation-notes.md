@@ -9707,3 +9707,12 @@ New messages in the conversation, after an order that does not fit:
 - A Work whose only criterion is a block still fails with "no acceptance criteria", and gets a retry.
 - Different from `docs/plan/2026-12-25-every-plan-item-gets-an-owner.md`, which lists such a block among the reasons to reject a reply.
 - Three breaks by hand, each caught: a table stays a criterion, a moved block has no part, a moved block is lost. No bite block, because no phase of this plan built the check.
+
+## Fix after the second run of operator step 5b
+
+- `integrator/src/lib.rs:integrate`: a Bundle without a commit that has a `noop_reason` is not merged. The validation runs on the Plan's branch as it is, its runs are stored, and the Tick names the current commit in `sha` and `merge_commits`.
+- A red validation fails the Bundle, as after a merge. The branch stays where it was.
+- After a crash the Bundle is `Integrating`, and the same path is taken again. A Tick that is there already is adopted, as before.
+- A Bundle without a commit and without a reason is still refused: there something got lost.
+- Turned down: `Done` for the Work without the integrator. Then a Work could be finished without a validation run, and Part 6 counts on one per Tick.
+- Tests: three in `validation_wiring.rs`, and `a_work_that_needs_no_change_is_done_and_completes_the_plan` through the daemon. Two breaks by hand, both caught: such a Bundle is refused, and a lost commit passes.
