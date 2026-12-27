@@ -125,9 +125,9 @@ fn expected_reply(case: &Case, user: &str) -> Value {
     let asked = asked_items(user);
     let mut phases = Vec::new();
     for ((heading, named), phase) in asked_phases(user).into_iter().zip(case.phases) {
-        let folders = phase.some_in.iter().map(|(folder, _)| format!("{folder}new.test"));
+        let one_each = phase.one_of.iter().map(|one| one.files[0].to_string());
         let mut paths: Vec<String> = phase.change.iter().map(|(path, _)| path.to_string()).collect();
-        paths.extend(folders);
+        paths.extend(one_each);
         // The doc can leave out the first folders, and a reply cannot.
         let in_full = |path: &String| -> String {
             let end = format!("/{path}");
@@ -174,7 +174,7 @@ fn expected_reply(case: &Case, user: &str) -> Value {
 
 fn state() -> State {
     let config = LlmConfig::default();
-    State::now(&config.model, config.max_tokens).unwrap()
+    State::now(&config.model, config.max_tokens, Path::new("/no/such/folder")).unwrap()
 }
 
 /// A run in a folder of its own, and `dollars` for it.
@@ -248,7 +248,7 @@ fn the_expected_files_fit_the_docs() {
     for case in CASES {
         assert_eq!(faults_of(case), Vec::<String>::new(), "{}", case.name);
         let phases = case.phases.iter();
-        let expected: usize = phases.map(|phase| phase.change.len() + phase.some_in.len()).sum();
+        let expected: usize = phases.map(|phase| phase.change.len() + phase.one_of.len()).sum();
         println!("{}: {} phases, {expected} expected files", case.name, case.phases.len());
         assert!(case.goals.iter().any(|goal| goal.is_shared()), "{}", case.name);
     }
@@ -339,13 +339,13 @@ async fn a_folder_allows_what_is_in_it_only_with_a_slash_at_its_end() {
 #[tokio::test]
 async fn a_phase_that_can_write_no_test_fails() {
     let score = scored(RIKI, |mut reply| {
-        sort(phase(&mut reply, 5), "editor/test/new.test", "example");
+        sort(phase(&mut reply, 5), "editor/test/typing.test.ts", "example");
         reply
     });
     let failures = score.await.not_allowed;
     assert_eq!(failures.len(), 1, "{failures:#?}");
     assert!(
-        failures[0].starts_with("Phase 6: any file in editor/test/ ("),
+        failures[0].starts_with("Phase 6: one of editor/test/typing.test.ts, editor/test/serialize.test.ts ("),
         "{failures:?}"
     );
 }
@@ -414,6 +414,96 @@ async fn a_criterion_that_no_work_checks_is_reported() {
     assert_eq!(score.checked_by_no_work.len(), 5, "{:#?}", score.checked_by_no_work);
     assert!(score.checked_by_no_work[0].contains("--test force_updates_in_place` exits 0"));
     assert!(score.checked_by_no_work[0].ends_with("(it needs several phases)"));
+}
+
+/// What a try of `case` made, with the files of the phase `number` as `files`.
+async fn with_files(case: usize, number: usize, files: &[&str]) -> Score {
+    let tried = first_try(case, |reply| reply).await;
+    let Ended::Made(mut made) = tried.ended else {
+        panic!("{tried:?}");
+    };
+    made.works[number].files = files.iter().map(ToString::to_string).collect();
+    score(&CASES[case], &made)
+}
+
+/// The help text and the label are in two files, and no other file below `sb/src/` has them.
+#[tokio::test]
+async fn an_unrelated_file_in_the_same_folder_is_not_enough() {
+    let others = [
+        "borg/tests/force_updates_in_place.rs",
+        "borg/AGENTS.md",
+        "docs/design/2026-08-15-harvest-note-identity-trace-keyed-replace.md",
+    ];
+    let unrelated = [&others[..], &["sb/src/cli/checks/cpu.rs"]].concat();
+    let failures = with_files(SECOND_BRAIN, 3, &unrelated).await.failures();
+    assert_eq!(failures.len(), 2, "{failures:#?}");
+    assert!(
+        failures[0].starts_with("Phase 4: sb/src/cli/borg/args.rs ("),
+        "{failures:?}"
+    );
+    assert!(
+        failures[1].starts_with("Phase 4: sb/src/cli/borg/render.rs ("),
+        "{failures:?}"
+    );
+    let folder = [&others[..], &["sb/src/cli/borg/"]].concat();
+    assert_eq!(
+        with_files(SECOND_BRAIN, 3, &folder).await.failures(),
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn a_test_that_can_be_written_is_a_known_one_or_a_new_one_in_its_folder() {
+    let sources = ["editor/src/setup.ts", "server/assets/editor.js"];
+    for (file, is_enough) in [
+        ("editor/test/typing.test.ts", true),
+        ("editor/test/serialize.test.ts", true),
+        ("editor/test/heading.test.ts", true),
+        ("editor/test/", true),
+        // It is there, and is about something else.
+        ("editor/test/api.test.ts", false),
+        // The runner takes no such file, and a file has nothing in it.
+        ("editor/test/new.md", false),
+        ("editor/test/dom.ts/new.test.ts", false),
+        ("editor/src/new.test.ts", false),
+    ] {
+        let files = [&sources[..], &[file]].concat();
+        let failures = with_files(RIKI, 5, &files).await.failures();
+        assert_eq!(failures.is_empty(), is_enough, "{file}: {failures:#?}");
+    }
+}
+
+/// As criteria the goal has no parts, so each phase would have to build all of it.
+#[tokio::test]
+async fn a_shared_goal_as_a_criterion_fails() {
+    let doubled = goal(CLAUDE, 30);
+    let number: usize = doubled.parse().unwrap();
+    let as_criterion = move |mut reply: Value| {
+        for at in [1, 5] {
+            let phase = phase(&mut reply, at);
+            take(phase, &doubled);
+            phase["plan_criteria"] = json!([doubled]);
+        }
+        reply
+    };
+    let tried = first_try(CLAUDE, as_criterion).await;
+    assert!(
+        matches!(&tried.ended, Ended::Rejected(why) if why.contains("with a `part` for each")),
+        "{:?}",
+        tried.ended
+    );
+
+    // The judge does not count it either, whatever the product lets through.
+    let Ended::Made(mut made) = first_try(CLAUDE, |reply| reply).await.ended else {
+        panic!("a good reply");
+    };
+    for at in [1, 5] {
+        made.works[at].plan_requirements.retain(|item| *item != number);
+        made.works[at].plan_criteria.push(number);
+    }
+    let failures = score(&CASES[CLAUDE], &made).failures();
+    assert_eq!(failures.len(), 1, "{failures:#?}");
+    assert!(failures[0].contains("is not at Phase 1, Phase 5 ("), "{failures:?}");
 }
 
 /// The first reply leaves out a file that the phase names, and the second one repairs it.
@@ -599,7 +689,7 @@ async fn tries_of_another_state_are_refused_before_any_call() {
     let (mut run, budget) = begin(results.path(), cases, None);
     run.go(good_model(), &budget, |_, _| {}).await.unwrap();
     assert!(run.check_state().unwrap());
-    let state = &mut run.state.product;
+    let state = &run.state.product;
     for part in [
         "src/frame.rs",
         "../context/prompts/decompose/doc/rules.pmt",
@@ -611,9 +701,11 @@ async fn tries_of_another_state_are_refused_before_any_call() {
     }
     assert!(!state.contains_key("src/frame/tests.rs"));
 
-    run.state.expected = "another list".to_string();
-    assert!(run.check_state().unwrap(), "another list needs no new tries");
-    assert!(run.list_has_changed().unwrap());
+    let list = "judge/doc/known.rs".to_string();
+    let was = run.state.expected.insert(list.clone(), "another list".to_string());
+    let refused = run.check_state().unwrap_err();
+    assert!(refused.contains(&format!("Different: {list}.")), "{refused}");
+    run.state.expected.insert(list, was.unwrap());
 
     let rules = "../context/prompts/decompose/doc/rules.pmt".to_string();
     run.state.product.insert(rules.clone(), "another prompt".to_string());
@@ -622,6 +714,39 @@ async fn tries_of_another_state_are_refused_before_any_call() {
     let refused = run.go(model, &budget, |_, _| {}).await.unwrap_err();
     assert!(refused.contains(&format!("Different: {rules}.")), "{refused}");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// Nobody knows which code they are of, so they cannot be counted with new ones.
+#[tokio::test]
+async fn tries_without_their_state_are_refused_before_any_call() {
+    let results = TempDir::new().unwrap();
+    let cases = &CASES[CLAUDE..=CLAUDE];
+    let (run, budget) = begin(results.path(), cases, None);
+    assert!(!run.check_state().unwrap(), "nothing is there yet");
+    run.go(good_model(), &budget, |_, _| {}).await.unwrap();
+    std::fs::remove_file(results.path().join("state.json")).unwrap();
+    let model = good_model();
+    let calls = Arc::clone(&model.calls);
+    let refused = run.go(model, &budget, |_, _| {}).await.unwrap_err();
+    assert!(refused.contains("state.json is missing"), "{refused}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(!results.path().join("state.json").exists());
+}
+
+/// The product reads them too, so they are a part of what is tried.
+#[test]
+fn the_prompts_of_the_user_are_a_part_of_the_state() {
+    let config = LlmConfig::default();
+    let own = TempDir::new().unwrap();
+    let now = || State::now(&config.model, config.max_tokens, own.path()).unwrap();
+    assert_eq!(now(), state());
+    let rules = own.path().join("decompose/doc/rules.pmt");
+    std::fs::create_dir_all(rules.parent().unwrap()).unwrap();
+    std::fs::write(&rules, "Do it.").unwrap();
+    let first = now();
+    assert_ne!(first, state());
+    std::fs::write(&rules, "Do it well.").unwrap();
+    assert_ne!(now(), first);
 }
 
 /// The saved tries are enough to judge them again, with the replies of the model.

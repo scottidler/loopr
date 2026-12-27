@@ -82,9 +82,9 @@ struct End {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     pub product: BTreeMap<String, String>,
-    /// `judge/doc/known.rs`. The tries do not depend on it, but it has to be older than
-    /// they are.
-    pub expected: String,
+    /// What is expected and how it is judged. The tries do not depend on it, but it has to
+    /// be older than they are: another list makes another experiment.
+    pub expected: BTreeMap<String, String>,
 }
 
 /// The sources that make the Works out of a doc and a reply, relative to this crate.
@@ -96,14 +96,24 @@ const PRODUCT: &[&str] = &[
     "../llm/src",
     "tests/fixtures/doc",
 ];
-const EXPECTED: &str = "judge/doc/known.rs";
+const EXPECTED: &[&str] = &["judge/doc.rs", "judge/doc/known.rs", "judge/doc/verdict.rs"];
+/// The prompts of a planning doc and what they can include. A user can have others than
+/// the product, and those are the ones that count.
+const PROMPTS: &[&str] = &["decompose/doc", "partials"];
 
 impl State {
-    pub fn now(model: &str, longest_reply: u32) -> Result<Self, String> {
+    /// `overrides` is the folder with the prompts of the user, `~/.config/loopr/prompts`.
+    pub fn now(model: &str, longest_reply: u32, overrides: &Path) -> Result<Self, String> {
         let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut files = vec![EXPECTED.to_string()];
+        let mut files: Vec<String> = EXPECTED.iter().map(ToString::to_string).collect();
         for part in PRODUCT {
             files_below(crate_dir, part, &mut files)?;
+        }
+        for part in PROMPTS {
+            let part = overrides.join(part);
+            if part.exists() {
+                files_below(crate_dir, &part.to_string_lossy(), &mut files)?;
+            }
         }
         let out = scrubbed(Command::new("git"))
             .current_dir(crate_dir)
@@ -116,18 +126,21 @@ impl State {
         }
         let hashes = String::from_utf8_lossy(&out.stdout);
         let mut product: BTreeMap<String, String> = files.into_iter().zip(hashes.lines().map(str::to_string)).collect();
-        let expected = product.remove(EXPECTED).unwrap_or_default();
+        let expected = EXPECTED
+            .iter()
+            .map(|file| (file.to_string(), product.remove(*file).unwrap_or_default()));
+        let expected = expected.collect();
         product.insert("the model".to_string(), model.to_string());
         product.insert("llm.max-tokens".to_string(), longest_reply.to_string());
         Ok(Self { product, expected })
     }
 
     fn differences(&self, other: &Self) -> Vec<String> {
-        let names = self.product.keys().chain(other.product.keys());
-        let mut names: Vec<String> = names
-            .filter(|name| self.product.get(*name) != other.product.get(*name))
-            .cloned()
-            .collect();
+        let of = |a: &BTreeMap<String, String>, b: &BTreeMap<String, String>| -> Vec<String> {
+            let names = a.keys().chain(b.keys());
+            names.filter(|name| a.get(*name) != b.get(*name)).cloned().collect()
+        };
+        let mut names = [of(&self.product, &other.product), of(&self.expected, &other.expected)].concat();
         names.sort();
         names.dedup();
         names
@@ -167,9 +180,17 @@ impl Run {
         budget.kept_in(&self.results.join(LEDGER)).map(Arc::new)
     }
 
-    /// Refuses the tries of another state. `Ok(false)` when there are none yet.
+    /// Refuses the tries of another state, and tries of which nobody knows the state.
+    /// `Ok(false)` when there are none yet.
     pub fn check_state(&self) -> Result<bool, String> {
         let Some(saved) = read::<State>(&self.results.join(STATE))? else {
+            let was_begun = |case: &Case| (1..=TRIES).any(|number| self.folder_of(case.name, number).exists());
+            if self.cases.iter().any(was_begun) {
+                return Err(format!(
+                    "{STATE} is missing in {}, so nobody knows what its tries are of. They count for nothing",
+                    self.results.display()
+                ));
+            }
             return Ok(false);
         };
         let differences = saved.differences(&self.state);
@@ -182,12 +203,6 @@ impl Run {
             ));
         }
         Ok(true)
-    }
-
-    /// Whether the list of expected files is the one from before the first paid call.
-    pub fn list_has_changed(&self) -> Result<bool, String> {
-        let saved = read::<State>(&self.results.join(STATE))?;
-        Ok(saved.is_some_and(|saved| saved.expected != self.state.expected))
     }
 
     fn folder_of(&self, case: &str, number: u32) -> PathBuf {

@@ -7,10 +7,10 @@
 use std::collections::BTreeSet;
 
 use decomposer::{PlanItem, plan_items, read_doc};
-use domain::{BackgroundItem, Work};
+use domain::{BackgroundItem, Work, scope_allows};
 use serde::{Deserialize, Serialize};
 
-use self::known::{Case, Phase};
+use self::known::{Case, OneOf, Phase};
 
 #[path = "doc/known.rs"]
 pub mod known;
@@ -50,19 +50,22 @@ impl Score {
     }
 }
 
-/// Whether a Work with these `files` may change `path`: a folder ends in `/`, and any
-/// other entry is one file. The rule of `agents/src/scope.rs`, which is private.
-pub fn allows(files: &[String], path: &str) -> bool {
-    files.iter().any(|entry| {
-        let entry = entry.strip_prefix("./").unwrap_or(entry);
-        entry == path || (entry.len() > 1 && entry.ends_with('/') && path.starts_with(entry))
-    })
-}
-
-/// Whether some file in `folder` is allowed.
-fn allows_some_in(files: &[String], folder: &str) -> bool {
-    let below = |entry: &String| entry.strip_prefix("./").unwrap_or(entry).starts_with(folder);
-    files.iter().any(below) || allows(files, folder)
+/// Whether a Work with these `files` can do a job that one of several files can do.
+/// `known` are the files of the target.
+fn allows_one_of(files: &[String], one: &OneOf, known: &BTreeSet<&str>) -> bool {
+    // A file has nothing in it.
+    let is_possible = |path: &str| {
+        let mut above = path.char_indices().filter(|(_, c)| *c == '/');
+        !above.any(|(at, _)| known.contains(&path[..at]))
+    };
+    let is_new = |entry: &String, folder: &str, ending: &str| {
+        entry.starts_with(folder) && entry.ends_with(ending) && !known.contains(entry.as_str()) && is_possible(entry)
+    };
+    one.files.iter().any(|file| scope_allows(files, file))
+        || one.new.is_some_and(|(folder, ending)| {
+            scope_allows(files, &format!("{folder}new{ending}"))
+                || files.iter().any(|entry| is_new(entry, folder, ending))
+        })
 }
 
 /// The Work of a phase. `read_doc` takes the headings for the titles, so the name with its
@@ -86,9 +89,10 @@ fn owns(work: &Work, number: usize) -> bool {
 
 pub fn score(case: &Case, made: &Made) -> Score {
     let mut score = Score::default();
+    let known: BTreeSet<&str> = case.files().collect();
     for phase in case.phases {
         match work_of(&made.works, phase.name) {
-            Some(work) => score_files(phase, &work.files, &mut score),
+            Some(work) => score_files(phase, &work.files, &known, &mut score),
             None => score.not_allowed.push(format!("{}: it has no Work", phase.name)),
         }
     }
@@ -100,11 +104,16 @@ pub fn score(case: &Case, made: &Made) -> Score {
                 .push(format!("line {}: the doc has no item there", goal.line));
             continue;
         };
+        // Only a requirement can say which part of a shared goal is meant.
+        let is_owner = |work: &Work| match goal.is_shared() {
+            true => work.plan_requirements.contains(&item.number),
+            false => owns(work, item.number),
+        };
         let owners: BTreeSet<&str> = case
             .phases
             .iter()
             .map(|phase| phase.name)
-            .filter(|name| work_of(&made.works, name).is_some_and(|work| owns(work, item.number)))
+            .filter(|name| work_of(&made.works, name).is_some_and(is_owner))
             .collect();
         let missing: Vec<&str> = goal.owners.iter().copied().filter(|p| !owners.contains(p)).collect();
         let wrong = owners.iter().copied();
@@ -135,25 +144,22 @@ pub fn score(case: &Case, made: &Made) -> Score {
     score
 }
 
-fn score_files(phase: &Phase, files: &[String], score: &mut Score) {
+fn score_files(phase: &Phase, files: &[String], known: &BTreeSet<&str>, score: &mut Score) {
     let name = phase.name;
-    let missing = phase.change.iter().filter(|(path, _)| !allows(files, path));
+    let missing = phase.change.iter().filter(|(path, _)| !scope_allows(files, path));
     score
         .not_allowed
         .extend(missing.map(|(path, why)| format!("{name}: {path} ({why})")));
-    let missing = phase
-        .some_in
-        .iter()
-        .filter(|(folder, _)| !allows_some_in(files, folder));
+    let missing = phase.one_of.iter().filter(|one| !allows_one_of(files, one, known));
     score
         .not_allowed
-        .extend(missing.map(|(folder, why)| format!("{name}: any file in {folder} ({why})")));
-    let allowed = phase.keep.iter().filter(|(path, _)| allows(files, path));
+        .extend(missing.map(|one| format!("{name}: one of {} ({})", one.files.join(", "), one.why)));
+    let allowed = phase.keep.iter().filter(|(path, _)| scope_allows(files, path));
     score
         .should_stay
         .extend(allowed.map(|(path, why)| format!("{name}: {path} ({why})")));
     let expected = |path: &str| phase.change.iter().any(|(known, _)| *known == path);
-    let unseen = phase.built.iter().filter(|p| !expected(p) && !allows(files, p));
+    let unseen = phase.built.iter().filter(|p| !expected(p) && !scope_allows(files, p));
     score.also_built.extend(unseen.map(|path| format!("{name}: {path}")));
 }
 
@@ -187,9 +193,18 @@ pub fn faults_of(case: &Case) -> Vec<String> {
                 faults.push(format!("{name}: {path} has to change and to stay"));
             }
         }
-        for (folder, _) in phase.some_in {
-            if !folder.ends_with('/') || !files.iter().any(|file| file.starts_with(folder)) {
-                faults.push(format!("{name}: {folder} is no folder of the target"));
+        for one in phase.one_of {
+            for path in one.files {
+                let is_named = path.rsplit('/').next().is_some_and(|file| case.doc.contains(file));
+                if !files.contains(path) && !is_named {
+                    faults.push(format!(
+                        "{name}: {path} is no file of the target, and the doc does not name it"
+                    ));
+                }
+            }
+            let folder = one.new.map(|(folder, _)| folder);
+            if folder.is_some_and(|f| !f.ends_with('/') || !files.iter().any(|file| file.starts_with(f))) {
+                faults.push(format!("{name}: {folder:?} is no folder of the target"));
             }
         }
         for (path, _) in phase.keep {

@@ -16,7 +16,8 @@
 //!   at most.
 //! - `LOOPR_PLAN_DOC_RESULTS`: where the results are, `~/.local/share/loopr/live-plan-doc`
 //!   by default. A run goes on with what is there, and with the money that is left. It
-//!   refuses tries of other code, prompts, models or docs.
+//!   refuses tries of other code, prompts, models, docs or expectations, and of an
+//!   unknown state.
 //!
 //! It ends in PASS, or fails with FAIL or INCONCLUSIVE.
 //!
@@ -69,15 +70,18 @@ fn recorded(config: &LlmConfig) -> Run {
     Run {
         cases: CASES,
         results,
-        state: State::now(&config.model, config.max_tokens).unwrap(),
+        state: State::now(&config.model, config.max_tokens, &own_prompts()).unwrap(),
     }
+}
+
+/// Where the product looks for the prompts of the user.
+fn own_prompts() -> PathBuf {
+    telemetry::xdg_config_dir().unwrap().join("loopr/prompts")
 }
 
 fn named_cap() -> Option<String> {
     std::env::var("LOOPR_TEST_COST_CAP_USD").ok()
 }
-
-const LIST_HAS_CHANGED: &str = "NOTE: judge/doc/known.rs has changed since the first paid call. The expected files have to be older than the tries.";
 
 #[tokio::test]
 #[ignore = "requires ANTHROPIC_API_KEY and pays for nine decompositions; opt-in only"]
@@ -89,10 +93,6 @@ async fn live_tries_of_three_planning_docs() {
     let faults: Vec<String> = CASES.iter().flat_map(doc::faults_of).collect();
     assert!(faults.is_empty(), "nothing was paid for: {faults:#?}");
     run.check_state().expect("nothing was paid for");
-    assert!(
-        !run.list_has_changed().unwrap(),
-        "nothing was paid for. {LIST_HAS_CHANGED}"
-    );
     let budget = run
         .budget(budget(named_cap().as_deref(), longest_reply).unwrap())
         .unwrap();
@@ -122,9 +122,6 @@ async fn everything_is_ready() {
         missing.push("ANTHROPIC_API_KEY is not set".to_string());
     }
     missing.extend(run.check_state().err());
-    if run.list_has_changed().unwrap() {
-        missing.push(LIST_HAS_CHANGED.to_string());
-    }
     let million = llm::Usage {
         output_tokens: 1_000_000,
         ..llm::Usage::default()
@@ -156,13 +153,13 @@ async fn everything_is_ready() {
 fn the_results_so_far() {
     let config = LlmConfig::default();
     let run = recorded(&config);
+    run.check_state().expect("no result");
     let tries = run.saved().unwrap();
     for case in CASES {
         for tried in tries.iter().filter(|tried| tried.case == case.name) {
             println!("\n{}", report(case, tried, config.max_tokens));
         }
     }
-    run.check_state().expect("no result");
     let calls = run.all_calls().unwrap();
     println!("\n{}", summary(CASES, &tries, config.max_tokens).0);
     println!(
@@ -170,7 +167,4 @@ fn the_results_so_far() {
         calls.len(),
         dollars(calls.iter().map(|call| call.cost).sum())
     );
-    if run.list_has_changed().unwrap() {
-        println!("{LIST_HAS_CHANGED}");
-    }
 }

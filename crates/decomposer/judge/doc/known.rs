@@ -3,8 +3,8 @@
 //! 2026-12-27 from the docs, before any paid run: do not change it to fit a result.
 //!
 //! A file is expected only when its phase cannot be built without changing it. Where the
-//! doc leaves open which file it is, it is not expected, or only that some file of a
-//! folder is.
+//! doc leaves open which file it is, it is not expected, or one of a few that were looked
+//! up in the target.
 //!
 //! The docs and the lists of files are in `tests/fixtures/doc`, from public repositories:
 //!
@@ -46,14 +46,22 @@ pub struct Phase {
     pub name: &'static str,
     /// The phase cannot be built without changing these. One that is not allowed fails.
     pub change: &'static [Reason],
-    /// It has to change some file in each of these folders, and the doc does not say which.
-    pub some_in: &'static [Reason],
+    /// It has to change one file of each of these, and the doc does not say which.
+    pub one_of: &'static [OneOf],
     /// The doc names these for this phase only to be read or kept. One that is allowed is
     /// reported and fails nothing: the operator step does not ask for it.
     pub keep: &'static [Reason],
     /// What the commit of this phase changed when the doc was built by hand. One that is
     /// not allowed is only reported: the doc does not say that it is needed.
     pub built: &'static [&'static str],
+}
+
+/// Files that can do the same job. Each one was looked up in the target.
+pub struct OneOf {
+    pub files: &'static [&'static str],
+    /// A folder and an ending: a new file there does the job too.
+    pub new: Option<(&'static str, &'static str)>,
+    pub why: &'static str,
 }
 
 /// A goal or non-goal, by its line in the doc.
@@ -76,7 +84,7 @@ impl Goal {
 const NOTHING: Phase = Phase {
     name: "",
     change: &[],
-    some_in: &[],
+    one_of: &[],
     keep: &[],
     built: &[],
 };
@@ -87,10 +95,13 @@ const BUNDLE: Reason = (
     "server/assets/editor.js",
     "\"Editor-source phases commit the rebuilt `server/assets/editor.js`\", or CI fails",
 );
-const EDITOR_TESTS: Reason = (
-    "editor/test/",
-    "the phase asks for tests of the editor and names no file",
-);
+/// Two of the test files are about what typing does to the text. The others are about the
+/// toolbar, the page or the session.
+const EDITOR_TESTS: OneOf = OneOf {
+    files: &["editor/test/typing.test.ts", "editor/test/serialize.test.ts"],
+    new: Some(("editor/test/", ".test.ts")),
+    why: "the phase asks for tests of what typing does, and names no file",
+};
 
 const RIKI: Case = Case {
     name: "riki",
@@ -273,7 +284,7 @@ const RIKI: Case = Case {
                 ("editor/src/setup.ts", "the filter and the plugin go into `makeEditor`"),
                 BUNDLE,
             ],
-            some_in: &[EDITOR_TESTS],
+            one_of: &[EDITOR_TESTS],
             keep: &[
                 (
                     "editor/fixtures/canonical/setext-heading--with-break.md",
@@ -329,7 +340,11 @@ const RIKI: Case = Case {
                 ("core/src/delete.rs", "the check of a restore"),
                 ("core/src/index.rs", "the WARN about twins in the tree"),
             ],
-            some_in: &[("server/src/", "both pages show a banner, and the server renders them")],
+            one_of: &[OneOf {
+                files: &["server/src/render.rs", "server/src/pages.rs"],
+                new: None,
+                why: "both pages show a banner: `banners` is in the first, and a page is put together in the second",
+            }],
             ..NOTHING
         },
         Phase {
@@ -366,7 +381,7 @@ const RIKI: Case = Case {
                 "core/src/slug.rs",
                 "`slug::tests::property` is a test of this module, whose tests have no file",
             )],
-            some_in: &[EDITOR_TESTS],
+            one_of: &[EDITOR_TESTS],
             ..NOTHING
         },
     ],
@@ -531,8 +546,13 @@ const SECOND_BRAIN: Case = Case {
                     "docs/design/2026-08-15-harvest-note-identity-trace-keyed-replace.md",
                     "\"the amendment block in the 2026-08-15 design doc\"",
                 ),
+                (
+                    "sb/src/cli/borg/args.rs",
+                    "the help text of `--force` and `--fork` is there",
+                ),
+                ("sb/src/cli/borg/render.rs", "the label of the dry run is printed there"),
             ],
-            some_in: &[("sb/src/", "the help text and the label of the dry run belong to `sb`")],
+            one_of: &[],
             keep: &[("cortex/src/proposals.rs", "it is parked")],
             built: &[
                 "borg/AGENTS.md",
