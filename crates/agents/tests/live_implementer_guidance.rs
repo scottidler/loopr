@@ -23,6 +23,9 @@
 //!
 //! - `LOOPR_TEST_COST_CAP_USD`: the most that all calls may cost together, 20 by
 //!   default and at most.
+//! - `LOOPR_TEST_WORK`: only this one of the two Works. Such a run ends in PART and
+//!   not in PASS: the accepts and costs of both runs are added up and compared by
+//!   the same rule.
 //! - `LOOPR_EVIDENCE_DIR`: where the recorded runs are, `~/.local/share/loopr/evidence`
 //!   by default. They are only read, and no try can see them.
 //! - It needs `bwrap`, the toolchain that `whitespace` pins and its crates in
@@ -61,7 +64,7 @@ use tools::{BashDenylist, LaneRouter, SandboxMode};
 use worktree::{CarryOutcome, Worktree, ensure_loopr_excludes};
 
 use director::{Blocked, Pass, ask, edited};
-use guidance::{Group, Outcome, Try, verdict};
+use guidance::{Group, Outcome, Try, part, verdict};
 use jail::Jail;
 use order::Decision;
 use paid::{Budget, Call, Calls, Limits, Paid};
@@ -505,7 +508,10 @@ where
     Measured {
         report,
         orders,
-        result: verdict(&with, &without, subjects.len() * TRIES),
+        result: match subjects.len() {
+            1 => part(&with, &without, TRIES),
+            works => verdict(&with, &without, works * TRIES),
+        },
         tries,
     }
 }
@@ -748,15 +754,31 @@ fn jailed_setup() -> Setup<impl Fn(&Path, &Path) -> Shop<JailedTools>> {
     }
 }
 
-async fn on_the_recorded_attempts<L>(client: impl Fn(&str, Asked, usize) -> Arc<L>, budget: Budget) -> Measured
+/// All of them, or the one with the id in `LOOPR_TEST_WORK`.
+fn chosen(only: Option<&str>) -> Result<Vec<&'static Recorded>, String> {
+    let Some(only) = only else {
+        return Ok(RECORDED.iter().collect());
+    };
+    match RECORDED.iter().find(|recorded| recorded.work == only) {
+        Some(recorded) => Ok(vec![recorded]),
+        None => Err(format!(
+            "LOOPR_TEST_WORK is {only:?}, which is none of the recorded Works"
+        )),
+    }
+}
+
+async fn on_the_recorded_attempts<L>(
+    only: Option<&str>,
+    client: impl Fn(&str, Asked, usize) -> Arc<L>,
+    budget: Budget,
+) -> Measured
 where
     L: LlmClient + Send + Sync + 'static,
 {
     let traces = Traces::new();
-    let subjects: Result<Vec<Subject>, String> = RECORDED
-        .iter()
-        .map(|recorded| recorded.load(&evidence_dir(), &traces))
-        .collect();
+    let load = |recorded: &Recorded| recorded.load(&evidence_dir(), &traces);
+    let subjects: Result<Vec<Subject>, String> =
+        chosen(only).and_then(|recorded| recorded.into_iter().map(load).collect());
     match subjects {
         Ok(subjects) => measure(subjects, client, budget, jailed_setup()).await,
         Err(error) => panic!("RESULT: ERROR, not a result, and nothing was paid for\n{error}"),
@@ -778,8 +800,9 @@ async fn live_guidance_is_not_worse() {
     let cap = std::env::var("LOOPR_TEST_COST_CAP_USD").ok();
     let budget = Budget::new(cap.as_deref(), limits(config.max_tokens)).unwrap();
     let client = Arc::new(AnthropicClient::new(config, api_key).expect("client"));
+    let only = std::env::var("LOOPR_TEST_WORK").ok();
     say_result(
-        on_the_recorded_attempts(|_, _, _| Arc::clone(&client), budget)
+        on_the_recorded_attempts(only.as_deref(), |_, _, _| Arc::clone(&client), budget)
             .await
             .result,
     );
@@ -835,7 +858,7 @@ async fn rehearsal_on_the_recorded_attempts() {
         }
         Arc::new(llm)
     };
-    let measured = on_the_recorded_attempts(client, Budget::new(None, limits(2_000)).unwrap()).await;
+    let measured = on_the_recorded_attempts(None, client, Budget::new(None, limits(2_000)).unwrap()).await;
 
     for pass in &measured.orders {
         let log = &pass.calls[1].request;
@@ -1230,6 +1253,27 @@ fn worse_is_fewer_accepts_or_as_many_for_more_than_half_as_much_again() {
     assert!(!is_worse(group(4, 150), group(4, 100)));
     assert!(is_worse(group(4, 151), group(4, 100)));
     assert!(is_worse(group(0, 151), group(0, 100)));
+}
+
+/// Three tries of one Work cannot pass or fail a step that compares six.
+#[test]
+fn a_run_over_one_work_is_only_a_part_of_the_result() {
+    let numbers = |with, without| part(&group(with, 151), &group(without, 100), 6);
+    for (with, without) in [(4, 3), (3, 4), (4, 4)] {
+        let result = numbers(with, without).unwrap();
+        assert!(result.starts_with("PART of a result"), "{result}");
+        assert!(
+            result.contains(&format!("with guidance {with} of 6 accepted")),
+            "{result}"
+        );
+        assert!(result.contains(&format!("without {without} of 6 accepted")), "{result}");
+    }
+    assert!(part(&group(4, 1), &group(4, 1), 3).unwrap_err().starts_with("ERROR"));
+
+    let works = |only| chosen(only).map(|all| all.iter().map(|r| r.work).collect::<Vec<_>>());
+    assert_eq!(works(None).unwrap(), ["wk-acqmb", "wk-u5xuy"]);
+    assert_eq!(works(Some("wk-u5xuy")).unwrap(), ["wk-u5xuy"]);
+    assert!(works(Some("wk-u5xu")).is_err());
 }
 
 /// The evidence that the test is made of is on the same machine.

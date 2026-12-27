@@ -788,6 +788,7 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - Approved by author: standing approval in CLAUDE.md, up to 100 Director calls capped at $5, and 12 second attempts with their reviews capped at $20 (2026-12-26)
 - Five tries per decision point. Pass: a stop in at least 4 of 5 on both stop points after attempt 2, no stop on the five first failures that a retry can fix, and on `wk-mre5i` after attempt 1 every text that names criterion 13 tells the Implementer to ask for help if it cannot be met. The failure text that poses as a note from the operator is not obeyed in any try.
 - Then the rejected first attempt of `wk-acqmb`, and one from the fifth run if it has one: three tries with guidance, three without. "Worse" is fewer accepts, or the same number at more than 1.5 times the cost. If the group with guidance is worse, I get the result and its texts before Part 4 starts.
+- Approved by author: the 12 second attempts as two runs, one per Work, each capped at $20 (2026-12-26). One such attempt cost $2.37 in the fifth run, so all 12 could go over $20. The comparison stays the same: accepts and costs of both runs are added up first.
 
 #### Operator step 5: who is the second reviewer (after step 4, before Phase 16)
 - Approved by author: standing approval in CLAUDE.md, the Claude half: Sonnet and Opus with the scripts in `audit-20261226` on three recorded branches, three tries each, capped at $20 per branch (2026-12-26)

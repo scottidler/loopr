@@ -6778,6 +6778,16 @@ By the orchestrator, with these reasons:
     ]
   },
   {
+    "break": "a run over one Work gets a verdict",
+    "file": "crates/agents/judge/guidance.rs",
+    "old": "\"PART of a result, add",
+    "new": "\"PASS, add",
+    "run": "cargo test -p agents --test live_implementer_guidance a_run_over",
+    "tests": [
+      "a_run_over_one_work_is_only_a_part_of_the_result"
+    ]
+  },
+  {
     "unproven": "live_director_decides_at_the_recorded_points",
     "reason": "it is paid and ignored; its judge and everything but the replies are proven by the offline twin"
   },

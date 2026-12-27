@@ -8,7 +8,7 @@ use std::sync::Arc;
 use agents::{DirectorConfig, DirectorDeps, DirectorError, Shutdown, WorkSpawner, run_director};
 use context::InlineContextBuilder;
 use domain::{
-    Bundle, BundleId, ChangedFile, ChangedFiles, FileState, Guidance, Plan, Review, Work, WorkId, WorkStatus,
+    Bundle, BundleId, ChangedFile, ChangedFiles, FileState, Guidance, Plan, PlanId, Review, Work, WorkId, WorkStatus,
 };
 use llm::LlmClient;
 use store::Store;
@@ -37,7 +37,7 @@ struct NoSpawner;
 
 impl WorkSpawner for NoSpawner {
     fn accept_bundle(&self, _: BundleId) {}
-    fn retry_work(&self, _: WorkId, _: u32, _: Guidance) {}
+    fn retry_work(&self, _: &PlanId, _: WorkId, _: u32, _: Guidance) {}
     fn override_work(&self, _: WorkId, _: WorkStatus, _: String) {}
     fn assign_work(&self, _: WorkId) {}
 }

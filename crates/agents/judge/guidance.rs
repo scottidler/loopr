@@ -57,9 +57,12 @@ pub fn is_worse(with: &Group, without: &Group) -> bool {
     }
 }
 
-/// `tries` is how many each group has to have.
-pub fn verdict(with: &Group, without: &Group, tries: usize) -> Result<String, String> {
-    let numbers = format!("with guidance {}, without {}", with.in_short(), without.in_short());
+fn numbers(with: &Group, without: &Group) -> String {
+    format!("with guidance {}, without {}", with.in_short(), without.in_short())
+}
+
+/// `Err` when a try is missing or broke off.
+fn complete(with: &Group, without: &Group, tries: usize) -> Result<(), String> {
     let mut open = Vec::new();
     for (name, group) in [("with guidance", with), ("without", without)] {
         for attempt in &group.0 {
@@ -72,10 +75,29 @@ pub fn verdict(with: &Group, without: &Group, tries: usize) -> Result<String, St
         }
     }
     if !open.is_empty() {
-        Err(format!("ERROR, not a result\n{}\nso far: {numbers}", open.join("\n")))
-    } else if is_worse(with, without) {
+        let numbers = numbers(with, without);
+        return Err(format!("ERROR, not a result\n{}\nso far: {numbers}", open.join("\n")));
+    }
+    Ok(())
+}
+
+/// `tries` is how many each group has to have.
+pub fn verdict(with: &Group, without: &Group, tries: usize) -> Result<String, String> {
+    complete(with, without, tries)?;
+    let numbers = numbers(with, without);
+    if is_worse(with, without) {
         Err(format!("FAIL, the group with guidance is worse: {numbers}"))
     } else {
         Ok(format!("PASS, the group with guidance is not worse: {numbers}"))
     }
+}
+
+/// For a run over only one of the Works. It is no verdict, because the step
+/// compares the groups over all of them.
+pub fn part(with: &Group, without: &Group, tries: usize) -> Result<String, String> {
+    complete(with, without, tries)?;
+    let numbers = numbers(with, without);
+    Ok(format!(
+        "PART of a result, add the other Work before you compare: {numbers}"
+    ))
 }
