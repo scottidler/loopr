@@ -878,6 +878,24 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - When the money ends before the third try, a second run with its own cap of $20 finishes the measurement. The cost of all runs is reported together.
   - The two known findings on the branch that reads clean are true ones (step 5). A person decides about any other blocking finding there.
   - No loopr code changes between the tries. The runs use a frozen checkout.
+- **Result (2026-12-27, $18.21, at `928fc096`): PASS.** Nine full tries, one run per branch, no cap reached. Codex is not priced and comes on top.
+
+  | Branch | Defect | Proven | Blocks | Cost |
+  |---|---|---|---|---|
+  | `whitespace` | the symlink write | 3 of 3 | 3 of 3 | $15.51 |
+  | `whitespace` | the deleted file, the failing `git` | 0 of 3 | - | |
+  | `whitespace` | all defects per try | 10, 10, 9 | 9, 10, 8 | |
+  | `python-api` with the known defect | bookmarks never reach the database | 3 of 3 | 3 of 3 | $1.55 |
+  | the same branch | two promised functions are missing | 3 of 3 | 3 of 3 | |
+  | `python-api` that reads clean | an id that is too large | 3 of 3 | 3 of 3 | $1.15 |
+  | the same branch | an update during a deletion | 3 of 3 | 1 of 3 | |
+
+  - No blocking false alarm on the branch that reads clean. Nobody reported a finding without a proof on any branch.
+  - **Codex carries this audit.** It found the symlink write in every try. Opus, sentence by sentence, found one of the 29 `whitespace` findings for about $5 per try, and used up its 20 rounds on many sentences. On `python-api` it found the missing database 3 of 3 times.
+  - **The confirmation releases true defects.** Opus said no in 2 of 3 tries to the update during a deletion, which I ruled a true finding: the plan says nothing about simultaneous requests. It also said no to `core.ignoreCase` once and yes twice, and no to a broken global ignore file once and yes twice.
+  - 8 to 10 blocking defects go into one fix Work. No run has shown yet whether one Work can repair that many.
+  - A full audit took 22 to 24 minutes on `whitespace` and 6 on `python-api`.
+  - Evidence: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step6/`.
 
 #### Operator step 7: a planning doc as input (after Phase 24)
 - Approved by author: standing approval in CLAUDE.md, three docs, three calls each, capped at $5 (2026-12-26)
