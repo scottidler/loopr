@@ -269,6 +269,10 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   call writes. Every round sends the whole conversation again, so a higher
 #   value costs more per round.
 #
+#   `max-file-requests`: how often one phase of a planning doc may ask the
+#   Director for files that are not on its list, over all its attempts. One
+#   request can name up to 10 files. It has to be at least 1.
+#
 #   All of these also work in the user file, ~/.config/loopr/loopr.yml. The
 #   numbers below are the defaults:
 #
@@ -278,6 +282,8 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #       max-result-chars: 50000
 #       max-round-chars: 100000
 #       compact-at-tokens: 150000
+#       max-file-requests: 5
+#
 #   After an accept, the reviewer breaks each new test: one edit removes the
 #   behaviour the test is about, `reviewer.check-commands` run again, and a
 #   test that stays green sends the Work back. Without check commands no break
@@ -299,11 +305,14 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   for one. The middle is left out. It may not be below 4000.
 #   `max-log-opens`: how many logs it may open before it decides, at least 1.
 #   Each one is another model call.
+#   `max-request-chars`: how much it sees of each file that a phase asks for,
+#   and of the changes so far. The middle is left out. It may not be below 4000.
 #
 #     director:
 #       max-failure-chars: 16000
 #       max-log-chars: 20000
 #       max-log-opens: 2
+#       max-request-chars: 16000
 #
 # budgets:
 #   `max-concurrent-implementers` (Phase 15) bounds how many Works may run

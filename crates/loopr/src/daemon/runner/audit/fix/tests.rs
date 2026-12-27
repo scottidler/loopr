@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use domain::{AuditCheck, PlanId, Proof};
+use domain::{AnsweredBy, AuditCheck, FileAnswer, FileRequest, PlanId, Proof};
 
 use super::*;
 
@@ -150,4 +150,34 @@ fn each_finding_has_its_proof_and_a_test_as_criteria() {
         assert!(brief.contains(words), "{words}: {brief}");
     }
     assert!(!brief.contains("harmless") && !brief.contains("- [1]"), "{brief}");
+}
+
+/// Without it, a repair of that file would stall the Plan. The branch has changes in it.
+#[test]
+fn a_file_that_a_phase_got_later_can_be_repaired_too() {
+    let mut works = works();
+    works[0].files.push("src/late.rs".to_string());
+    works[0].file_requests.push(FileRequest {
+        attempt: 1,
+        call: Some(1),
+        path: "src/late.rs".to_string(),
+        reason: Some("it calls the list".to_string()),
+        without_it: None,
+        answer: FileAnswer::Allow,
+        answer_text: "yes".to_string(),
+        answered_by: AnsweredBy::Director,
+        answered_at: 1,
+        serves: None,
+        sentences: Vec::new(),
+        against: None,
+    });
+    let files = |finding| fix_for(&audit(vec![finding]), PLAN, &works, &[]).unwrap().files;
+    assert_eq!(
+        files(finding("no list", 1, &[])),
+        ["src/late.rs", "src/list.rs", "tests/"]
+    );
+    let named = files(finding("no table", 2, &["src/late.rs"]));
+    assert_eq!(named, ["docs/", "src/late.rs", "src/table.rs", "tests/"]);
+    let fix = fix_for(&audit(vec![finding("no list", 1, &[])]), PLAN, &works, &[]).unwrap();
+    assert!(fix.file_requests.is_empty(), "nobody asked for it there");
 }

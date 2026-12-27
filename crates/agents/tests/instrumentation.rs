@@ -189,6 +189,7 @@ async fn agents_smoke_spans_lifeguard_escalation() {
         state: StateSummary::default(),
         run_id: None,
         path_deny_patterns: Vec::new(),
+        phase: None,
     };
 
     // `set_default` makes the subscriber thread-local; current_thread

@@ -9,7 +9,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use agents::{THE_STORE, waits_for_an_answer};
+use agents::{PhaseContext, THE_STORE, waits_for_an_answer};
+use decomposer::{doc_sentences, numbered_plan};
 use domain::{
     Bundle, BundleId, BundleStatus, ChangedFiles, FailureCause, FailureReason, PlanId, Role, Work, WorkId, WorkStatus,
 };
@@ -84,6 +85,38 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         .await
         .map_err(|e| Failure::new(FailureCause::Crashed, format!("creating the worktree broke off: {e}")))?
         .map_err(in_git)
+    }
+
+    /// What the attempt needs to ask the Director for files. `None` for a Plan from a goal,
+    /// whose Works can run at the same time, and for the Work that repairs an audit.
+    pub(super) async fn phase_context(&self, work: &Work) -> Result<Option<PhaseContext>, Failure> {
+        let unreadable = |e: StoreError| {
+            Failure::new(
+                FailureCause::environment(THE_STORE),
+                format!("the Plan and its Works could not be read: {e}"),
+            )
+        };
+        let plan = self.store.plans().get(&work.parent_id).await.map_err(unreadable)?;
+        let doc = match &plan.doc {
+            Some(doc) if work.fixes_audit.is_none() => doc,
+            _ => return Ok(None),
+        };
+        let mut others = self
+            .store
+            .works()
+            .list_by_parent_id(&plan.id)
+            .await
+            .map_err(unreadable)?;
+        others.retain(|other| other.id != work.id && other.fixes_audit.is_none());
+        others.sort_by_key(|other| doc.phases.iter().position(|phase| phase.heading == other.title));
+        Ok(Some(PhaseContext {
+            director_model: self.director_config.model.clone(),
+            max_request_chars: self.director_config.max_request_chars,
+            numbered: numbered_plan(&plan.goal),
+            sentences: doc_sentences(&plan.goal),
+            doc: plan.goal,
+            others,
+        }))
     }
 
     pub(super) fn integrator_deps(&self) -> IntegratorDeps<&SummaryFanout<Arc<Store>>, &Store, &Store> {

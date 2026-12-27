@@ -39,11 +39,25 @@ impl Patch {
     /// `snapshot` must be the present state of `worktree` against `base`.
     #[instrument(level = "debug", skip_all, fields(path = %worktree.display(), base_sha = base), err)]
     pub(crate) async fn take(worktree: &Path, base: &str, snapshot: &Snapshot) -> io::Result<Self> {
+        Self::take_of(worktree, base, snapshot, |_| true).await
+    }
+
+    /// The same with the `wanted` paths alone.
+    pub(crate) async fn take_of(
+        worktree: &Path,
+        base: &str,
+        snapshot: &Snapshot,
+        wanted: impl Fn(&str) -> bool,
+    ) -> io::Result<Self> {
         let base_sizes = base_sizes(worktree, snapshot).await?;
         let mut large_files = Vec::new();
         let mut left_out: Vec<PathBuf> = Vec::new();
         let mut new_files = Vec::new();
         for ((path, entry), base_size) in snapshot.files.iter().zip(base_sizes) {
+            if !wanted(&name(path)) {
+                left_out.push(path.clone());
+                continue;
+            }
             let size = match &entry.now {
                 Now::There(OnDisk::File { bytes, .. }) => Some(*bytes),
                 _ => None,
@@ -76,6 +90,16 @@ impl Patch {
             large_files,
             not_utf8,
         })
+    }
+
+    /// The files whose change is not in `text`, as a sentence. Empty when it has all.
+    pub(crate) fn what_is_missing(&self) -> String {
+        let large = self.large_files.iter().map(|file| &file.path);
+        let missing: Vec<String> = large.chain(&self.not_utf8).map(|path| format!("{path:?}")).collect();
+        if missing.is_empty() {
+            return String::new();
+        }
+        format!("Changed too, and too large or no text: {}.", missing.join(", "))
     }
 }
 

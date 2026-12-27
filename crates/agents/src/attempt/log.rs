@@ -226,6 +226,17 @@ fn ended(result: &str, output: &Value) -> String {
                 _ => what,
             }
         }
+        "files_answered" => {
+            let requests = output["requests"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let answers = requests.iter().map(|request| {
+                let of = |field: &str| request[field].as_str().unwrap_or("unknown").to_string();
+                format!("{} {}: {}", of("answer"), of("path"), of("answer_text"))
+            });
+            match answers.collect::<Vec<_>>() {
+                answers if answers.is_empty() => "nothing new".to_string(),
+                answers => detail(&answers.join("; ")),
+            }
+        }
         result => one_line(&result.replace('_', " ")),
     }
 }

@@ -89,6 +89,22 @@ const REQUIRED_TEMPLATES: &[RequiredTemplate] = &[
             "shown_notes": 0,
         })
     }),
+    ("agents/director/files.pmt", || json!({})),
+    ("agents/director/request.pmt", || {
+        json!({
+            "doc": "```\n[1] build it\n```\n",
+            "title": "Phase 1",
+            "allowed_files": [],
+            "tasks": [],
+            "criteria": [],
+            "brief": null,
+            "others": [],
+            "earlier": [],
+            "changes": null,
+            "changes_note": "",
+            "files": [],
+        })
+    }),
     ("decompose/work/rules.pmt", || json!({"tree": "(empty)"})),
     (
         "decompose/work/plan.pmt",

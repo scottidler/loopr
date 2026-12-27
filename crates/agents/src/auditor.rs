@@ -38,6 +38,7 @@ pub use self::codex::{CODEX, CodexConfig, CodexDeps, ask_codex, codex_is_ready, 
 pub use self::config::AuditConfig;
 use self::look::{COMMAND_TIMEOUT, Looked};
 pub use self::opinion::ask_model;
+pub(crate) use self::opinion::is_quote;
 use self::report::Reports;
 pub use self::round::{Due, RoundDeps, Shortfall, conclude_round, run_round};
 use crate::proof::{Checkouts, Version};

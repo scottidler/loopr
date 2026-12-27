@@ -21,7 +21,7 @@ mod reviewer;
 mod text;
 
 pub use auditor::{AuditChanges, AuditJob, AuditRequest};
-pub use director::changed_files;
+pub use director::{AskedFile, FilesRequest, changed_files, file_request, who};
 pub use history::trim_history;
 pub use opinion::{Claim, OpinionRequest};
 
@@ -357,6 +357,14 @@ pub trait ContextBuilder: Send + Sync {
         Err(ContextError::Assembly("this builder has no audit".to_string()))
     }
 
+    /// Assemble the question to the Director whether a phase gets the files that it asks
+    /// for. The default refuses the call, as above.
+    fn build_for_files(&self, _request: &FilesRequest<'_>) -> Result<AssembledContext, ContextError> {
+        Err(ContextError::Assembly(
+            "this builder has no request for files".to_string(),
+        ))
+    }
+
     /// Assemble the Director's context for one turn. Message order:
     ///   `[trimmed prior history] + [fresh state summary (current user turn)]`
     ///
@@ -413,6 +421,10 @@ impl<C: ContextBuilder + ?Sized> ContextBuilder for std::sync::Arc<C> {
 
     fn build_for_opinion(&self, request: &OpinionRequest<'_>) -> Result<AssembledContext, ContextError> {
         (**self).build_for_opinion(request)
+    }
+
+    fn build_for_files(&self, request: &FilesRequest<'_>) -> Result<AssembledContext, ContextError> {
+        (**self).build_for_files(request)
     }
 
     fn build_for_director(

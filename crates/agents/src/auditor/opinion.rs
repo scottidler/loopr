@@ -263,7 +263,7 @@ fn answer_about(
 
 /// Whether the plan has these words. Line breaks and the marks for bold text and code
 /// do not count.
-fn is_quote(quote: &str, plan: &AuditedPlan) -> bool {
+pub(crate) fn is_quote(quote: &str, plan: &AuditedPlan) -> bool {
     let quote = plain(quote);
     let quote = quote.trim_matches('"').trim();
     if quote.is_empty() {

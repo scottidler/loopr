@@ -151,16 +151,36 @@ pub enum RecordsResult {
 }
 
 /// Success payload for `record.get`. Carries the full record for the
-/// requested id, a Plan and a Bundle with what belongs to them. Not `PartialEq`: `Plan`/`Work`/`Bundle`/`Tick` do not
+/// requested id, a Plan, a Work and a Bundle with what belongs to them. Not `PartialEq`: `Plan`/`Work`/`Bundle`/`Tick` do not
 /// impl `PartialEq` because their `updated_at`/`created_at` fields make
 /// equality comparisons slippery.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "record", rename_all = "kebab-case")]
 pub enum RecordResult {
     Plan(ShownPlan),
-    Work(Box<Work>),
+    Work(Box<ShownWork>),
     Bundle(ShownBundle),
     Tick(Tick),
+}
+
+/// A Work with what is newer than its sorted paths.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShownWork {
+    pub work: Work,
+    /// The files that joined `work.files` after the decomposition. The Work may change
+    /// them, also when `work.sorted_paths` says `read`: that is older.
+    pub added_after_sorted_paths: Vec<String>,
+}
+
+impl From<Work> for ShownWork {
+    fn from(work: Work) -> Self {
+        let added = work.added_files().map(|request| request.path.clone());
+        Self {
+            added_after_sorted_paths: added.collect(),
+            work,
+        }
+    }
 }
 
 /// A Plan with its final audits.

@@ -104,6 +104,89 @@ pub fn invalid_file(path: &str, denied: &[String], found: impl Fn(&str) -> io::R
     }
 }
 
+/// Whether `text`, a sentence of a plan, names the file at `path` or a folder above it.
+/// A path in it can leave out the first folders and can have wildcards. A single word
+/// without an ending or a `/` is a name only as code: `docs`, and not "the docs". In doubt
+/// this says yes, because a person or a model reads the sentence then.
+pub fn is_named_in(text: &str, path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let text = with_wildcards(text);
+    text.split('`').enumerate().any(|(at, piece)| {
+        let is_code = at % 2 == 1;
+        piece
+            .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | '|' | ',' | ';'))
+            .any(|word| word_names(word, is_code, &parts))
+    })
+}
+
+fn word_names(word: &str, is_code: bool, path: &[&str]) -> bool {
+    let word = match word.strip_prefix("**") {
+        Some(bold) => bold.strip_suffix("**").unwrap_or(bold),
+        None => word,
+    };
+    let word = word.split(':').next().unwrap_or_default();
+    let word = word.trim_end_matches(['.', '!', '?']);
+    let word = word.strip_prefix('[').and_then(|w| w.strip_suffix(']')).unwrap_or(word);
+    let word = word.strip_prefix("./").unwrap_or(word);
+    let mut pattern: Vec<&str> = word.split('/').filter(|part| !part.is_empty()).collect();
+    let mut looks_like_a_path = is_code || word.starts_with('/') || word.ends_with('/');
+    while pattern.last().is_some_and(|part| part.chars().all(|c| c == '*')) {
+        looks_like_a_path = true;
+        pattern.pop();
+    }
+    match pattern[..] {
+        [] => return false,
+        [name] if !(looks_like_a_path || name.contains('.') || path.len() == 1) => return false,
+        _ => {}
+    }
+    (0..path.len()).any(|at| begins_with(&path[at..], &pattern))
+}
+
+/// Whether `pattern` fits the first parts of `path`: the file, or a folder above it.
+fn begins_with(path: &[&str], pattern: &[&str]) -> bool {
+    match pattern {
+        [] => true,
+        ["**", rest @ ..] => (0..=path.len()).any(|at| begins_with(&path[at..], rest)),
+        [first, rest @ ..] => path
+            .split_first()
+            .is_some_and(|(part, more)| fits(first, part) && begins_with(more, rest)),
+    }
+}
+
+/// Whether `name` is `pattern`, where a `*` stands for anything.
+fn fits(pattern: &str, name: &str) -> bool {
+    let Some((start, rest)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let Some(name) = name.strip_prefix(start) else {
+        return false;
+    };
+    let mut ends = name.char_indices().map(|(at, _)| at).chain([name.len()]);
+    ends.any(|at| fits(rest, &name[at..]))
+}
+
+/// `text` with a `*` for each `{a,b}` and `<name>`.
+fn with_wildcards(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(['{', '<']) {
+        let close = if rest[at..].starts_with('{') { '}' } else { '>' };
+        let inside = &rest[at + 1..];
+        out.push_str(&rest[..at]);
+        match inside.find(|c: char| c == close || c.is_whitespace()) {
+            Some(end) if end > 0 && inside[end..].starts_with(close) => {
+                out.push('*');
+                rest = &inside[end + 1..];
+            }
+            _ => {
+                out.push_str(&rest[at..at + 1]);
+                rest = inside;
+            }
+        }
+    }
+    out + rest
+}
+
 fn cannot_tell(path: &str, error: &io::Error) -> String {
     format!("it cannot be told what stands at `{path}`: {error}")
 }
@@ -128,6 +211,11 @@ pub fn goes_through_a_link(path: &str, target: &Path) -> bool {
 fn folders_above(path: &str) -> impl Iterator<Item = &str> {
     let ends = path.char_indices().filter(|(_, c)| *c == '/');
     ends.map(|(at, _)| &path[..at])
+}
+
+/// Whether the file tools refuse `path` because of `denied`.
+pub fn is_denied_by(path: &str, denied: &[String]) -> bool {
+    denied.iter().any(|pattern| is_denied(Path::new(path), pattern))
 }
 
 /// Any part of `path` contains `pattern`.

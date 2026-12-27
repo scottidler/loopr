@@ -762,7 +762,7 @@ async fn the_command_lists_the_phases_and_show_says_what_a_work_may_change() {
         { "path": "parts/part-1.txt", "use": "change" },
         { "path": "README.md", "use": "read" },
     ]);
-    assert_eq!(shown["record"]["sorted_paths"], paths, "{shown}");
+    assert_eq!(shown["record"]["work"]["sorted_paths"], paths, "{shown}");
     let (shown, _) = run(&["show", &id]).await;
     let plan = &shown["record"]["plan"];
     assert_eq!(plan["doc"]["phases"][1]["heading"], heading(2));

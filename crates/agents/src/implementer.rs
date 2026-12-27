@@ -5,13 +5,15 @@
 //! none. When the model does not end it, loopr proposes what is in the worktree
 //! (`forced.rs`).
 
+mod ask;
 mod files;
 mod forced;
+mod phase;
 mod request;
 mod rounds;
-#[cfg(feature = "scripted-files")]
-mod scripted;
 mod spend;
+
+pub use phase::PhaseContext;
 
 use std::path::Path;
 
@@ -60,7 +62,7 @@ fn over_work_budget(cap_usd: Option<f64>, spent_micros: u64) -> Option<String> {
 
 /// What the model is told when the partition filter dropped paths from a commit
 /// or a Bundle. It names the Work's scope, so that the model can decide whether
-/// to make its edit in scope or to call `need_help`. Empty when nothing was
+/// to make its edit in scope or to ask for the file. Empty when nothing was
 /// dropped.
 pub(crate) fn format_dropped_note(action_label: &str, dropped: &[String], scope: &[String]) -> String {
     if dropped.is_empty() {
@@ -70,7 +72,8 @@ pub(crate) fn format_dropped_note(action_label: &str, dropped: &[String], scope:
         "note: {n} out-of-scope path(s) were dropped from {action_label} \
 because they are not in the Work's `files` scope: {listed}\n\
 The Work's scope is: {scope:?}\n\
-If you need to edit those files, call `need_help` with the reason.",
+If you need to change those files, ask for them with `request_files`. Without that tool, call `need_help` with the \
+reason.",
         n = dropped.len(),
         listed = list_paths(dropped),
     )
@@ -215,6 +218,8 @@ where
     pub run_id: Option<String>,
     /// The paths that the file tools refuse. No Work gets a file with one of them.
     pub path_deny_patterns: Vec<String>,
+    /// Set for a phase of a planning doc. Without it the model has no `request_files`.
+    pub phase: Option<PhaseContext>,
 }
 
 /// Identity and signing posture for every agent commit of one attempt.

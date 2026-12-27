@@ -307,6 +307,7 @@ where
         },
         run_id: None,
         path_deny_patterns: Vec::new(),
+        phase: None,
     };
     let mut files = AttemptFiles::begin(CallContext::default(), &worktree).await;
     let attempt = Box::pin(run_implementer(&mut work, &worktree, &deps, &mut files)).await;

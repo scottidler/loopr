@@ -21,6 +21,17 @@ The Work is scoped to these repo-relative paths. Any change to a file outside th
 - {{this}}
 {{/each}}
 {{/if}}
+{{#if added_files}}
+
+### Added to the list while the Work was built
+{{#each added_files}}
+- {{path}}
+{{#if asked}}
+    The Implementer asked for it because: {{asked}}
+{{/if}}
+    Allowed by {{allowed_by}} because: {{why}}
+{{/each}}
+{{/if}}
 
 ## Bundle Under Review
 - id:             {{bundle.id}}

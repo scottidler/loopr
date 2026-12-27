@@ -16,7 +16,7 @@ Records + FSM transition tables. The pure symbol layer of v5. No I/O, no persist
 - `BackgroundItem` on `Plan`: an item of the plan that no Work owns, with its headings, its lead-ins and parent bullets, and the reason. `Plan.background` is `None` when it was not recorded, and an empty list when there is none.
 - `SourceDoc` on `Plan.doc`: the Plan is from a planning doc, whose whole text is `Plan.goal`. Then each phase is one Work. It has what a person needs to see: the title, the phases with their `Model:` line, which chooses no model, and the operator steps before and after them. `None` is a Plan from a goal.
 - `SortedPath` on `Work.sorted_paths`: what a path that the phase names is for. Only `PathUse::Change` is a permission, and those are the `Work.files` of the decomposition.
-- `FileRequest` on `Work.file_requests`: a file that was asked for or added later, with its answer. A list that only grows. An allowed one is in `Work.files` too, written at once with its entry.
+- `FileRequest` on `Work.file_requests`: a file that was asked for or added later, with its answer. A list that only grows. An allowed one is in `Work.files` too, written at once with its entry. `FileRequest.sentences` has what the Director says about each goal, non-goal and decision that names the file.
 - `Work::open_questions`: an `ask` of the current attempt whose file is still not allowed. It is read from the entries and never from the cause of the attempt. So another attempt and a file that is added close it, and nothing has to be marked.
 - `Work.unsorted_paths`: paths that the phase names and the model did not sort. They give no permission.
 - `BackgroundItem.checked_by_no_work`: an acceptance criterion, a goal, a non-goal or a decision of the whole plan that no Work owns.

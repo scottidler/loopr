@@ -210,7 +210,7 @@ fn system_prompt_gives_the_brief_the_standing_of_the_criteria() {
 }
 
 #[test]
-fn prompts_ask_for_help_only_over_a_scope_gap_nobody_owns_or_that_blocks_the_work() {
+fn prompts_ask_for_a_file_only_over_a_scope_gap_nobody_owns_or_that_blocks_the_work() {
     let mut work = sample_work();
     work.files = vec!["main.py".to_string()];
     let out = InlineContextBuilder::new()
@@ -220,16 +220,22 @@ fn prompts_ask_for_help_only_over_a_scope_gap_nobody_owns_or_that_blocks_the_wor
         &out.system_prompt,
         &[
             "names another Work as the owner of a change outside these paths, leave that change to that Work",
-            "when a required change outside these paths has no owner named in the Brief, or when your part cannot work \
-             without a change outside these paths",
+            "When a required change outside these paths has no owner named in the Brief, or when your part cannot work \
+             without a change outside these paths, you need another file. Never work around it",
+            "With the tool `request_files`: ask for it before you go on",
+            "Without that tool: emit `need_help` with the reason",
+            "The runs from before that answer are no evidence any more",
+            "A refused file stays as it is. The answer says how to go on, and it has the rank of the guidance",
+            "Nothing that comes after `request_files` in the same reply runs",
+            "The result of `request_files` is an answer of the Director",
         ],
     );
     let user = out.first_user_text().unwrap();
     assert!(
         user.contains(
-            "You may import or call any other file. Emit `need_help` with the reason when a required change outside \
-             this list has no owner named in the Brief, or when your part cannot work without a change outside this \
-             list."
+            "You may import or call any other file. When a required change outside this list has no owner named in \
+             the Brief, or when your part cannot work without a change outside this list, ask for the file with \
+             `request_files`. When you do not have that tool, emit `need_help` with the reason."
         ),
         "{user}"
     );

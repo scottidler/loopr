@@ -415,6 +415,14 @@ less <target>/.loopr/records/works/<work-id>/summary.md
 The section "Attempts" has the cause, the changed files, the guidance and the
 reason of each one, and the command that shows its trace.
 
+**Which files did a phase ask for, and who allowed them?**
+
+The same `summary.md` has them under "Requests for files", with both reasons and
+the goals, non-goals and decisions that the Director answered. The summary of the
+Plan lists the allowed ones of all phases under "Files added to a phase". While it
+happens, `loopr watch` prints the event `work.file_requests`. In the trace, the
+question is a call with the role `director` and the id of the Work.
+
 **Why did a Plan stall?**
 
 `<target>/.loopr/records/plans/<plan-id>/summary.md` has it under "Stalled", and

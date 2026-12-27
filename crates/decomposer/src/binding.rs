@@ -1,6 +1,6 @@
 //! Which items of the plan the final audit compares with the merged branch.
 
-use domain::{AuditSentence, SentenceKind, Work};
+use domain::{AuditSentence, DocSentence, SentenceKind, Work};
 
 use crate::copy::{headings_below_title, path};
 use crate::items::{PlanItem, number_items, plan_items};
@@ -76,6 +76,18 @@ pub fn sentences_named(plan: &str, numbers: &[usize]) -> Vec<AuditSentence> {
     let sentences = named.map(|item| match section_of(item, &items) {
         Some((section, heading)) => sentence(item.number, kind_of(section), heading, &item.text),
         None => sentence(item.number, SentenceKind::Requirement, place(item, &items), &item.text),
+    });
+    sentences.collect()
+}
+
+/// Every item of `doc`, with the numbers of [`numbered_plan`].
+pub fn doc_sentences(doc: &str) -> Vec<DocSentence> {
+    let items = plan_items(doc);
+    let sentences = items.iter().map(|item| DocSentence {
+        number: item.number,
+        place: place(item, &items),
+        text: item.text.clone(),
+        is_rule: matches!(section_of(item, &items), Some((Section::Rules | Section::Decisions, _))),
     });
     sentences.collect()
 }

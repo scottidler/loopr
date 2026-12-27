@@ -112,6 +112,7 @@ fn make_deps<L: LlmClient>(
         state: StateSummary::default(),
         run_id: None,
         path_deny_patterns: Vec::new(),
+        phase: None,
     }
 }
 
@@ -408,6 +409,7 @@ async fn scoped_bundle(scope: &[&str], replies: Vec<Vec<Tool>>, config: Implemen
         state: StateSummary::default(),
         run_id: None,
         path_deny_patterns: Vec::new(),
+        phase: None,
     };
     run_implementer(&mut work, &wt, &deps, &mut attempt_files(&wt).await)
         .await

@@ -442,7 +442,7 @@ async fn propose_bundle(
         );
         return Ok(ActionResult::Error(format!(
             "propose rejected: this branch touches {n} path(s) outside this Work's `files` scope: {out_of_scope:?}. \
-             Move those changes out of the commit (revert or reset them), or call `need_help` if the Work's scope is wrong.",
+             Move those changes out of the commit (revert or reset them), or ask for the files with `request_files`. Without that tool, call `need_help` if the Work's scope is wrong.",
             n = out_of_scope.len(),
         )));
     }

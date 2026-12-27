@@ -11,9 +11,9 @@ use std::fmt::Write;
 
 use serde::Serialize;
 
-use domain::{Bundle, RecordedRuns, Work};
+use domain::{Bundle, FileRequest, RecordedRuns, Work};
 
-use crate::{Block, DROPPED_PATHS_CAP, one_line};
+use crate::{Block, DROPPED_PATHS_CAP, one_line, who};
 
 #[derive(Serialize)]
 pub(crate) struct ReviewerBundleCtx<'a> {
@@ -29,6 +29,15 @@ pub(crate) struct ReviewerBundleCtx<'a> {
 }
 
 #[derive(Serialize)]
+pub(crate) struct AddedFileCtx<'a> {
+    path: &'a str,
+    /// Why the implementer asked. `None` when it did not.
+    asked: Option<&'a str>,
+    allowed_by: &'static str,
+    why: &'a str,
+}
+
+#[derive(Serialize)]
 pub(crate) struct ReviewerUserCtx<'a> {
     pub(crate) work_title: &'a str,
     pub(crate) work_id: String,
@@ -40,6 +49,8 @@ pub(crate) struct ReviewerUserCtx<'a> {
     /// can enforce the "out-of-scope file modifications" criterion against
     /// the actual scope (Phase-5 finding 10). Empty = no restriction.
     pub(crate) allowed_files: &'a [String],
+    /// The ones among them that were added after the decomposition.
+    pub(crate) added_files: Vec<AddedFileCtx<'a>>,
     pub(crate) bundle: ReviewerBundleCtx<'a>,
     pub(crate) recorded_runs_section: Block,
     pub(crate) evidence_section: Block,
@@ -90,6 +101,7 @@ pub(crate) fn build_reviewer_user_ctx<'a>(
             .map(|c| Block::hanging(&format!("Criterion {}: {}", c.id, c.text)))
             .collect(),
         allowed_files: work.files.as_slice(),
+        added_files: work.added_files().map(added_file).collect(),
         bundle: ReviewerBundleCtx {
             id: bundle.id.to_string(),
             branch_name: bundle.branch_name.as_str(),
@@ -104,6 +116,15 @@ pub(crate) fn build_reviewer_user_ctx<'a>(
             &bundle.dropped_paths,
         )),
         evidence_section: Block::trusted(evidence_section),
+    }
+}
+
+fn added_file(request: &FileRequest) -> AddedFileCtx<'_> {
+    AddedFileCtx {
+        path: &request.path,
+        asked: request.reason.as_deref(),
+        allowed_by: who(request.answered_by),
+        why: &request.answer_text,
     }
 }
 

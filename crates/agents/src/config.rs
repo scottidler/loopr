@@ -23,6 +23,9 @@ const MIN_FAILURE_CHARS: usize = 4_000;
 /// Below this the log of an attempt has too few lines to show a pattern.
 const MIN_LOG_CHARS: usize = 4_000;
 
+/// Below this the Director sees too little of a file to judge a request for it.
+const MIN_REQUEST_CHARS: usize = 4_000;
+
 /// Typed rejection for an invalid agent config value. Returned by the
 /// `validate` methods so the caller (the daemon's config-load path) can fail
 /// closed with a named cause instead of silently accepting a value that would
@@ -45,6 +48,11 @@ pub enum ConfigError {
     /// The Director's orders offer it a log.
     #[error("max-log-opens must be at least 1")]
     ZeroLogOpens,
+    /// The tool would be offered, and every request refused.
+    #[error("max-file-requests must be at least 1")]
+    ZeroFileRequests,
+    #[error("max-request-chars must be at least {MIN_REQUEST_CHARS}, got {0}")]
+    RequestCharsTooSmall(usize),
     /// A limit that would ask the reviewer for breaks and then run none.
     #[error("{key} must be at least 1; to run no break, leave check-commands empty")]
     ZeroBreakLimit { key: &'static str },
@@ -115,6 +123,10 @@ pub struct ImplementerConfig {
     /// When a call had more input tokens than this, cached or not, the older
     /// messages are replaced by a summary before the next one.
     pub compact_at_tokens: u64,
+
+    /// How often one Work may ask the Director for files, over all its attempts. Each
+    /// call can name several files. At least 1.
+    pub max_file_requests: u32,
 }
 
 impl ImplementerConfig {
@@ -144,6 +156,9 @@ impl ImplementerConfig {
                 return Err(ConfigError::ResultCharsTooSmall { key, got });
             }
         }
+        if self.max_file_requests == 0 {
+            return Err(ConfigError::ZeroFileRequests);
+        }
         Ok(())
     }
 }
@@ -161,6 +176,7 @@ impl Default for ImplementerConfig {
             max_result_chars: 50_000,
             max_round_chars: 100_000,
             compact_at_tokens: 150_000,
+            max_file_requests: 5,
         }
     }
 }
@@ -287,6 +303,9 @@ pub struct DirectorConfig {
     pub max_log_chars: usize,
     /// Logs that the Director may open in one pass. At least 1.
     pub max_log_opens: u32,
+    /// Characters that the Director sees of the changes, and of each file, when a phase
+    /// asks for files. At least `MIN_REQUEST_CHARS`.
+    pub max_request_chars: usize,
     /// Grace window (seconds) gating reconcile-sweep stuck-state recovery
     /// against a record's `updated_at`. Bundles / Works whose current
     /// status is fresher than this window skip recovery; the window
@@ -337,6 +356,9 @@ impl DirectorConfig {
         if self.max_log_opens == 0 {
             return Err(ConfigError::ZeroLogOpens);
         }
+        if self.max_request_chars < MIN_REQUEST_CHARS {
+            return Err(ConfigError::RequestCharsTooSmall(self.max_request_chars));
+        }
         Ok(())
     }
 
@@ -364,6 +386,7 @@ impl Default for DirectorConfig {
             max_failure_chars: 16_000,
             max_log_chars: 20_000,
             max_log_opens: 2,
+            max_request_chars: 16_000,
             reconcile_grace_secs: 30,
             patterns: PatternConfig::default(),
             needs_operator_grace_iters: 5,

@@ -112,6 +112,7 @@ async fn full_roundtrip_bundle_persists_in_real_store() {
         state: StateSummary::default(),
         run_id: None,
         path_deny_patterns: Vec::new(),
+        phase: None,
     };
 
     let bundle = run_implementer(&mut work, &wt, &deps, &mut attempt_files(&wt).await)

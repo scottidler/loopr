@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use llm::{
-    FatalReason, LlmClient, LlmError, Message, MessageContent, MessageRole, StopReason, ToolCall, ToolSchema, Turn,
-    Usage,
+    CallContext, FatalReason, LlmClient, LlmError, Message, MessageContent, MessageRole, StopReason, ToolCall,
+    ToolSchema, Turn, Usage,
 };
 
 /// One call of `converse`.
@@ -22,6 +22,16 @@ pub(crate) struct Model {
     summaries: Mutex<VecDeque<Result<(String, Usage), LlmError>>>,
     calls: Mutex<Vec<Call>>,
     summarized: Mutex<Vec<String>>,
+    director: Mutex<VecDeque<Result<(String, Usage), LlmError>>>,
+    questions: Mutex<Vec<Question>>,
+}
+
+/// One question to the Director.
+pub(crate) struct Question {
+    /// The text of each message.
+    pub(crate) messages: Vec<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) context: CallContext,
 }
 
 pub(crate) fn fatal(message: &str) -> LlmError {
@@ -86,6 +96,16 @@ impl Model {
         let reply = reply.map(|(text, usage)| (text.to_string(), usage));
         self.summaries.lock().unwrap().push_back(reply);
         self
+    }
+
+    /// What the Director says when it is asked for files.
+    pub(crate) fn directs(self, reply: Result<(String, Usage), LlmError>) -> Self {
+        self.director.lock().unwrap().push_back(reply);
+        self
+    }
+
+    pub(crate) fn questions(&self) -> std::sync::MutexGuard<'_, Vec<Question>> {
+        self.questions.lock().unwrap()
     }
 
     pub(crate) fn calls(&self) -> usize {
@@ -175,8 +195,21 @@ impl LlmClient for Model {
         &self,
         system: &str,
         messages: &[Message],
-        _: Option<&str>,
+        model: Option<&str>,
     ) -> Result<(String, Usage), LlmError> {
+        if system.starts_with("You are the Director") {
+            let texts = messages.iter().map(|message| match message.content.as_slice() {
+                [MessageContent::Text { text }] => text.clone(),
+                other => panic!("not one text: {other:?}"),
+            });
+            self.questions.lock().unwrap().push(Question {
+                messages: texts.collect(),
+                model: model.map(str::to_string),
+                context: CallContext::current(),
+            });
+            let reply = self.director.lock().unwrap().pop_front();
+            return reply.expect("the Director is not asked that often");
+        }
         assert!(system.contains("context compactor"), "{system}");
         let [Message { content, .. }] = messages else {
             panic!("not one message: {messages:?}");

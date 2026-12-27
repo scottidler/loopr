@@ -491,7 +491,7 @@ async fn handle_record_get<L: LlmClient + Send + Sync + 'static>(
         },
         "wk" => match domain::WorkId::from_str(&params.id) {
             Ok(wid) => match ctx.store.works().get(&wid).await {
-                Ok(work) => RecordResult::Work(Box::new(work)),
+                Ok(work) => RecordResult::Work(Box::new(work.into())),
                 Err(e) => return store_err_response(id, e, "works"),
             },
             Err(never) => match never {},

@@ -16,7 +16,7 @@ Typed wire protocol between the daemon and its clients (short-lived CLI dispatch
 
 ## What a record.get returns
 
-`RecordResult` holds the whole record. Two have more around it: a Bundle is `ShownBundle`, with its `last_review`, and a Plan is `ShownPlan`, with its final audits, the last round first, and `left_out`, which says what did not fit into the answer.
+`RecordResult` holds the whole record. Three have more around it: a Work is `ShownWork`, with the files that are newer than its sorted paths, a Bundle is `ShownBundle`, with its `last_review`, and a Plan is `ShownPlan`, with its final audits, the last round first, and `left_out`, which says what did not fit into the answer.
 
 `work.allow` answers with the Work, whether the file was added now, and how it goes on.
 

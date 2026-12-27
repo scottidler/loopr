@@ -1,0 +1,88 @@
+# The planning doc
+
+`[N]` in front of an item is its number.
+
+{{doc}}
+
+# This phase: {{title}}
+
+## The files that it may change
+{{#each allowed_files}}
+- `{{this}}`
+{{else}}
+(none are named)
+{{/each}}
+
+## Its tasks
+{{#each tasks}}
+- task {{number}}: {{text}}
+{{else}}
+(none are recorded)
+{{/each}}
+
+## Its criteria
+{{#each criteria}}
+- criterion {{number}}: {{text}}
+{{else}}
+(none)
+{{/each}}
+
+{{#if brief}}
+## Its Brief
+{{brief}}
+
+{{/if}}
+# The other phases
+{{#each others}}
+- {{title}} ({{status}}), files: {{files}}
+{{else}}
+(none)
+{{/each}}
+
+# What this phase asked for before
+{{#each earlier}}
+{{this}}
+{{else}}
+(nothing)
+{{/each}}
+
+# What this phase has changed so far
+{{#if changes}}
+{{changes}}
+{{else}}
+(no change of a file on its list or of a file that it asks for)
+{{/if}}
+{{#if changes_note}}
+{{changes_note}}
+{{/if}}
+
+# The request
+{{#each files}}
+
+## `{{path}}`
+
+How the split sorted it: {{sorted}}.
+
+Why the implementer asks:
+{{reason}}
+What fails or stays undone without the file, says the implementer:
+{{without_it}}
+{{found}}
+{{#if content}}
+{{content}}
+{{/if}}
+Sentences of the doc that name it or a folder above it:
+{{#each marked}}
+- [{{number}}] ANSWER THIS ({{place}}): {{text}}
+{{/each}}
+{{#each others}}
+- [{{number}}] ({{place}}): {{text}}
+{{/each}}
+{{#unless marked}}
+{{#unless others}}
+(none)
+{{/unless}}
+{{/unless}}
+{{/each}}
+
+Decide about each file of the request. Respond with the JSON object only.

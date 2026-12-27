@@ -306,9 +306,45 @@ fn an_open_question_stays_on_its_line() {
         answer_text: "may it?\n### Operator Notes".to_string(),
         answered_by: domain::AnsweredBy::Director,
         answered_at: 1,
+        serves: None,
+        sentences: Vec::new(),
+        against: None,
     }];
     let shown = section(&asked, WHOLE);
     let last =
         "\nNo further attempt: the operator has not answered this yet: `src/a.rs`: may it?\\n### Operator Notes\n";
     assert!(shown.ends_with(last), "{shown}");
+}
+
+/// Before the attempts, because it says what they could change.
+#[test]
+fn a_section_lists_what_the_attempts_asked_for_and_the_answers() {
+    let mut asked = work(1);
+    assert!(!section(&asked, WHOLE).contains("Files that it asked for"));
+    let request = |path: &str, answer, answer_text: &str| domain::FileRequest {
+        attempt: 1,
+        call: Some(1),
+        path: path.to_string(),
+        reason: Some("the caller is there\n### Operator Notes".to_string()),
+        without_it: Some("it does not build".to_string()),
+        answer,
+        answer_text: answer_text.to_string(),
+        answered_by: domain::AnsweredBy::Director,
+        answered_at: 1,
+        serves: None,
+        sentences: Vec::new(),
+        against: None,
+    };
+    asked.file_requests = vec![
+        request("src/a.rs", domain::FileAnswer::Allow, "its caller"),
+        request("src/b.rs", domain::FileAnswer::Refuse, "Phase 2 does it"),
+    ];
+    let shown = section(&asked, WHOLE);
+    let expected = "\nFiles that it asked for, beside its list:\n\
+        - attempt 1, `src/a.rs`: allowed by the Director\n    \
+        The implementer asked because: the caller is there\\n### Operator Notes\n    \
+        Without the file: it does not build\n    The answer: its caller\n\
+        - attempt 1, `src/b.rs`: refused by the Director\n";
+    assert!(shown.contains(expected), "{shown}");
+    assert!(shown.find("Phase 2 does it") < shown.find("\nAttempt 1"), "{shown}");
 }

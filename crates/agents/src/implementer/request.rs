@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use llm::ToolSchema;
 
+use super::ask;
 use crate::action::AgentAction;
 
 /// Comes before the part of an error that can quote the input. The tools' own
@@ -17,13 +18,24 @@ const QUOTED_INPUT_CHARS: usize = 500;
 /// of `AgentAction`.
 const ACTION_TOOLS: [&str; 4] = ["commit_changes", "propose_bundle", "done", "need_help"];
 
-/// `work_tools`, then the four that commit or end the attempt. The order is
-/// always the same, because the prompt cache starts with the tools.
-pub(super) fn schemas(work_tools: &[tools::ToolSchema]) -> Vec<ToolSchema> {
+/// `work_tools`, then `request_files` when `may_ask_for_files`, then the four that commit
+/// or end the attempt. The order is always the same, because the prompt cache starts with
+/// the tools.
+pub(super) fn schemas(work_tools: &[tools::ToolSchema], may_ask_for_files: bool) -> Vec<ToolSchema> {
     let work_tools = work_tools.iter().map(|tool| ToolSchema {
         name: tool.name.to_string(),
         description: tool.description.to_string(),
         input_schema: tool.input_schema.clone(),
+    });
+    let ask = may_ask_for_files.then(|| ToolSchema {
+        name: ask::TOOL.to_string(),
+        description: format!(
+            "Ask the Director for files that you have to change and that are not in Allowed Files, 1 to {} per call. The \
+             answer comes as the result, and you go on in this attempt. Nothing after it in the same reply runs. \
+             Reading a file needs no permission.",
+            ask::MAX_FILES
+        ),
+        input_schema: ask::input_schema(),
     });
     let text = |what: &str| json!({ "type": "string", "description": what });
     let action_tools = [
@@ -62,7 +74,7 @@ pub(super) fn schemas(work_tools: &[tools::ToolSchema]) -> Vec<ToolSchema> {
                 "properties": properties,
             }),
         });
-    work_tools.chain(action_tools).collect()
+    work_tools.chain(ask).chain(action_tools).collect()
 }
 
 /// What the model asked for.

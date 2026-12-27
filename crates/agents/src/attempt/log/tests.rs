@@ -202,3 +202,22 @@ fn what_is_missing_is_said_and_no_line_is_no_log() {
     trace.lines[0]["role"] = json!("reviewer");
     assert_eq!(render(&trace, WORKTREE, 4000), None);
 }
+
+#[test]
+fn a_request_for_files_shows_each_answer() {
+    let action = json!({ "type": "run_tool", "tool": "request_files", "input": { "files": [{ "path": "b.rs" }] } });
+    let request = |path: &str, answer: &str| json!({ "path": path, "answer": answer, "answer_text": "since\nyou ask" });
+    let answered = |requests: Value| {
+        let data = json!({ "action": action, "result": "files_answered", "output": { "requests": requests } });
+        log_of(vec![line("tool", 2, data)], 4_000)
+    };
+    let log = answered(json!([request("b.rs", "allow"), request("c.rs", "ask")]));
+    has(
+        &log,
+        r#"round 2: request_files "files":[{"path":"b.rs"}] -> allow b.rs: since\nyou ask; ask c.rs: since\nyou ask"#,
+    );
+    has(
+        &answered(json!([])),
+        r#"round 2: request_files "files":[{"path":"b.rs"}] -> nothing new"#,
+    );
+}

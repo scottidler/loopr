@@ -254,3 +254,37 @@ async fn trace_files_patch_names_a_file_that_is_not_utf8() {
         assert!(patch.text.contains(whole), "{whole}: {}", patch.text);
     }
 }
+
+#[tokio::test]
+async fn a_patch_of_some_files_has_no_other_ones_and_names_what_it_lacks() {
+    let repo = Repo::new();
+    repo.write("a.txt", "ONE\n");
+    repo.write("new.txt", "new\n");
+    repo.write("mine/new.txt", "mine\n");
+    repo.write("mine/large.txt", &"x\n".repeat(600_000));
+    repo.write("large.txt", &"x\n".repeat(600_000));
+    std::fs::write(repo.path().join("mine/latin.txt"), b"caf\xe9\n").unwrap();
+    let snapshot = repo.snapshot().await;
+    let of = async |start: &'static str| {
+        let patch = Patch::take_of(repo.path(), &repo.base, &snapshot, |path| path.starts_with(start));
+        patch.await.unwrap()
+    };
+    let mine = of("mine/").await;
+    assert!(
+        mine.text.contains("+mine\n") && mine.text.matches("diff --git").count() == 1,
+        "{}",
+        mine.text
+    );
+    let missing = mine.what_is_missing();
+    assert_eq!(
+        missing,
+        "Changed too, and too large or no text: \"mine/large.txt\", \"mine/latin.txt\"."
+    );
+    let a = of("a.txt").await;
+    assert!(
+        a.text.contains("+ONE\n") && a.text.matches("diff --git").count() == 1,
+        "{}",
+        a.text
+    );
+    assert_eq!(a.what_is_missing(), "");
+}

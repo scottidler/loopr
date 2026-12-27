@@ -27,8 +27,8 @@ use std::sync::Arc;
 
 use agents::{AttemptStore, AttemptStoreError, DirectorStore};
 use domain::{
-    Audit, Bundle, BundleId, CheckRun, CheckRunId, NoteId, OperatorNote, Plan, PlanId, PlanStatus, Review, ReviewId,
-    Role, TargetKind, Work, WorkId, WorkStatus,
+    Audit, Bundle, BundleId, CheckRun, CheckRunId, FileRequest, NoteId, OperatorNote, Plan, PlanId, PlanStatus, Review,
+    ReviewId, Role, TargetKind, Work, WorkId, WorkStatus,
 };
 use ipc::{DaemonEvent, ShownAudit, ShownFinding};
 use store::{
@@ -112,6 +112,34 @@ impl<S> SummaryFanout<S> {
                 "status": format!("{:?}", work.status),
                 "blocked_reason": work.blocked_reason,
                 "failure_reason": work.failure_reason.as_ref().map(|r| format!("{r:?}")),
+            }),
+        );
+    }
+
+    /// Say on the bus how the requests for files after the first `known` ones were answered.
+    /// The status of the Work stays, so no other event tells it.
+    pub(crate) fn emit_file_requests(&self, work: &Work, known: usize) {
+        // Without the sentences of the doc: an event is one line of limited length.
+        let shown = |request: &FileRequest| {
+            serde_json::json!({
+                "path": request.path,
+                "answer": request.answer,
+                "answered_by": request.answered_by,
+                "answer_text": request.answer_text,
+                "asked_because": request.reason,
+            })
+        };
+        let new: Vec<serde_json::Value> = work.file_requests.iter().skip(known).map(shown).collect();
+        if new.is_empty() {
+            return;
+        }
+        self.emit(
+            "work.file_requests",
+            serde_json::json!({
+                "work_id": work.id.to_string(),
+                "plan_id": work.parent_id.to_string(),
+                "title": work.title,
+                "requests": new,
             }),
         );
     }
@@ -226,7 +254,17 @@ where
     }
 
     async fn save_work(&self, work: Work, expected: i64) -> Result<i64, WorkUpdateError> {
-        WorkUpdateSink::update(self, work, expected, Role::Implementer, TargetKind::Normal).await
+        let known = match self.store.works().get(&work.id).await {
+            Ok(before) => before.file_requests.len(),
+            Err(e) => {
+                warn!(work_id = %work.id, error = %e, "the Work is not readable; the event has all its requests");
+                0
+            }
+        };
+        let saved = work.clone();
+        let updated_at = WorkUpdateSink::update(self, work, expected, Role::Implementer, TargetKind::Normal).await?;
+        self.emit_file_requests(&saved, known);
+        Ok(updated_at)
     }
 }
 

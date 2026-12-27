@@ -9,7 +9,7 @@ use std::path::Path;
 use context::dynamic_fence;
 use domain::{PathUse, Work, WorkStatus};
 
-use crate::summary::markdown::code;
+use crate::summary::markdown::{code, inline};
 use crate::summary::{atomic_write, attempts, records_root};
 
 /// Render a Work's summary markdown. Pure: no I/O.
@@ -65,7 +65,13 @@ pub fn render_work(work: &Work) -> String {
             (PathUse::Example, "example"),
         ] {
             for sorted in work.sorted_paths.iter().filter(|p| p.purpose == purpose) {
-                let _ = writeln!(s, "- {label}: {}", code(&sorted.path));
+                let added = work.added_files().any(|added| added.path == sorted.path);
+                let newer = if added && purpose != PathUse::Change {
+                    ". Added to its files later, so it may change now"
+                } else {
+                    ""
+                };
+                let _ = writeln!(s, "- {label}: {}{newer}", code(&sorted.path));
             }
         }
         s.push('\n');
@@ -75,6 +81,14 @@ pub fn render_work(work: &Work) -> String {
         s.push_str("## Paths that were not sorted\nThe phase names them, and the model did not say what for.\n");
         for path in &work.unsorted_paths {
             let _ = writeln!(s, "- {}", code(path));
+        }
+        s.push('\n');
+    }
+
+    if !work.file_requests.is_empty() {
+        s.push_str("## Requests for files\nFiles that were not on the list of the phase, oldest first.\n");
+        for request in &work.file_requests {
+            let _ = writeln!(s, "{}", context::file_request(request, code, inline));
         }
         s.push('\n');
     }

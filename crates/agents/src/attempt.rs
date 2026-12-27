@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tracing::{instrument, warn};
 
 use context::ContextBuilder;
-use domain::{Bundle, ChangedFiles, Work};
+use domain::{Bundle, ChangedFiles, FileRequest, Work};
 use llm::{CallContext, LlmClient, PanicPayload, panic_message};
 use worktree::Worktree;
 
@@ -158,6 +158,22 @@ impl AttemptFiles {
     /// Record a request that was not dispatched, and why.
     pub(crate) fn refused(&self, action: &AgentAction, why: &str) {
         self.tool_line(json!(action), "error", json!(why), Duration::ZERO);
+    }
+
+    /// Record a request for files, with the entries that were saved. `ended` is why the
+    /// attempt ends with it: a question for the operator, or a call that failed.
+    pub(crate) fn asked_for_files(
+        &self,
+        action: &AgentAction,
+        saved: &[FileRequest],
+        ended: Option<&ImplementerError>,
+        took: Duration,
+    ) {
+        let (result, output) = match ended {
+            Some(error) if saved.is_empty() => ("error", json!(error.to_string())),
+            _ => ("files_answered", json!({ "requests": saved })),
+        };
+        self.tool_line(json!(action), result, output, took);
     }
 
     /// Record the Bundle that loopr proposes when the model did not end the

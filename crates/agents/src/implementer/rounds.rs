@@ -7,11 +7,12 @@ use std::time::Instant;
 
 use tracing::{info, warn};
 
-use context::{ContextBuilder, ContextError};
+use context::{ContextBuilder, ContextError, one_line};
 use domain::{Bundle, FailureCause, FileRequest, Work};
 use llm::{CallContext, LlmClient, Message, StopReason, Usage};
 use worktree::Worktree;
 
+use super::ask;
 use super::files::save_requests;
 use super::request::{self, INVALID_INPUT, Request};
 use super::spend::Spend;
@@ -58,11 +59,13 @@ where
 {
     /// The caller's own, see `run_implementer`.
     pub(super) work: &'a mut Work,
-    worktree: &'a Worktree,
-    deps: &'a Deps<L, T, S, C>,
-    files: &'a mut AttemptFiles,
+    pub(super) worktree: &'a Worktree,
+    pub(super) deps: &'a Deps<L, T, S, C>,
+    pub(super) files: &'a mut AttemptFiles,
+    /// How many files the Work had when the first message was written.
+    files_at_start: usize,
     commit_ctx: CommitContext,
-    spend: Spend,
+    pub(super) spend: Spend,
     run_log: RunLog,
     lifeguard: Lifeguard,
     in_a_row: InARow,
@@ -104,6 +107,7 @@ where
 {
     let attempt = Attempt {
         commit_ctx: commit_context(work, deps),
+        files_at_start: work.files.len(),
         work,
         worktree,
         deps,
@@ -133,7 +137,7 @@ where
             .first_user_text()
             .ok_or_else(|| ContextError::Assembly("the implementer's first message has no text".to_string()))?;
         let mut conversation = Conversation::new(first);
-        let tools = request::schemas(&deps.tool_schemas);
+        let tools = request::schemas(&deps.tool_schemas, deps.phase.is_some());
         let mut summary_is_due = false;
 
         for round in 1..=config.max_iterations {
@@ -194,18 +198,20 @@ where
     async fn run_tools(&mut self, reply: &Reply) -> Result<Ran, ImplementerError> {
         let mut results = Vec::new();
         let mut failed: Option<&str> = None;
+        let mut asked_for_files = false;
+        let phase = self.deps.phase.as_ref();
         for (tool, input) in reply.requests() {
-            #[cfg(feature = "scripted-files")]
-            if tool == super::scripted::TOOL {
-                results.push(self.scripted_files(input).await?);
-                continue;
-            }
             let Request { action, refusal } = Request::new(tool, input);
             if let Decision::Escalate(reason) = self.lifeguard.check_action(&action) {
                 let tool = tool.to_string();
                 return Err(ImplementerError::ended(FailureCause::ActionRepeated { tool }, reason));
             }
             let skipped = match failed {
+                // It was written before the answer was known.
+                _ if asked_for_files => Some(format!(
+                    "`{tool}` did not run, because `{}` came before it in the same reply. Read the answer first.",
+                    ask::TOOL
+                )),
                 Some(earlier) if refusal.is_none() && builds_on_the_earlier_tools(&action) => Some(format!(
                     "`{tool}` did not run, because `{earlier}` failed earlier in the same reply. Read that result first."
                 )),
@@ -216,6 +222,12 @@ where
                 Some(refusal) => {
                     self.files.refused(&action, &refusal);
                     ResultText::error(refusal)
+                }
+                None if tool == ask::TOOL
+                    && let Some(phase) = phase =>
+                {
+                    asked_for_files = true;
+                    self.request_files(phase, &action, input).await?
                 }
                 None => match self.dispatch(&action).await {
                     Ok(ActionResult::BundleCreated { bundle, .. } | ActionResult::Done(bundle)) => {
@@ -259,10 +271,6 @@ where
     /// The way to get more files into the running attempt: save `requests` with their
     /// answers, and go on with the Work as it was saved. A question for the operator ends
     /// the attempt.
-    #[cfg_attr(
-        not(feature = "scripted-files"),
-        expect(dead_code, reason = "the tool `request_files` calls it, which is not built yet")
-    )]
     pub(super) async fn save_requests(
         &mut self,
         requests: Vec<FileRequest>,
@@ -390,6 +398,15 @@ where
                 older.summary_failed();
             }
             Err(e) => return Err(e),
+        }
+        // The answer to a request can be among the messages that are gone, and the first
+        // message has the list from before it.
+        if self.work.files.len() > self.files_at_start {
+            let files = self.work.files.iter().map(|file| format!("\n- {}", one_line(file)));
+            conversation.add_text(format!(
+                "Allowed Files as they are now. An older list in this conversation lacks what was added since:{}",
+                files.collect::<String>()
+            ));
         }
         Ok(())
     }

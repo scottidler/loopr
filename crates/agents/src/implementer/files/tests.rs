@@ -82,6 +82,9 @@ fn answered(path: &str, answer: FileAnswer) -> FileRequest {
         answer_text: "because".to_string(),
         answered_by: AnsweredBy::Director,
         answered_at: 1,
+        serves: None,
+        sentences: Vec::new(),
+        against: None,
     }
 }
 

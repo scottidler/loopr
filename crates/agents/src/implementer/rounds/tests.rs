@@ -102,6 +102,7 @@ async fn play_with<T: ToolExecutor>(
         state: StateSummary::default(),
         run_id: None,
         path_deny_patterns: Vec::new(),
+        phase: None,
     };
     let context = CallContext {
         trace: Some(Arc::new(Trace::new(dir.path().join("trace.jsonl")))),
@@ -914,6 +915,7 @@ async fn tool_loop_takes_a_failed_diff_for_an_error() {
             state: StateSummary::default(),
             run_id: None,
             path_deny_patterns: Vec::new(),
+            phase: None,
         };
         let mut files = AttemptFiles::begin(CallContext::default(), &worktree).await;
         let error = run_implementer(&mut work, &worktree, &deps, &mut files)

@@ -238,6 +238,7 @@ fn implementer_numbers_are_in_the_template_with_their_defaults() {
         format!("#       max-result-chars: {}\n", defaults.max_result_chars),
         format!("#       max-round-chars: {}\n", defaults.max_round_chars),
         format!("#       compact-at-tokens: {}\n", defaults.compact_at_tokens),
+        format!("#       max-file-requests: {}\n", defaults.max_file_requests),
     ] {
         assert!(super::CONFIG_TEMPLATE.contains(&line), "missing: {line}");
     }
@@ -247,8 +248,9 @@ fn implementer_numbers_are_in_the_template_with_their_defaults() {
 fn the_limits_of_the_director_are_in_the_template_with_their_defaults() {
     let defaults = agents::AgentsConfig::default().director;
     let line = format!(
-        "#     director:\n#       max-failure-chars: {}\n#       max-log-chars: {}\n#       max-log-opens: {}\n",
-        defaults.max_failure_chars, defaults.max_log_chars, defaults.max_log_opens
+        "#     director:\n#       max-failure-chars: {}\n#       max-log-chars: {}\n#       max-log-opens: {}\n\
+         #       max-request-chars: {}\n",
+        defaults.max_failure_chars, defaults.max_log_chars, defaults.max_log_opens, defaults.max_request_chars
     );
     assert!(super::CONFIG_TEMPLATE.contains(&line), "missing: {line}");
 }

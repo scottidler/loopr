@@ -219,6 +219,7 @@ async fn events_of<T: ToolExecutor>(llm: ScriptedLlm, tools: T) -> Vec<Value> {
         state: StateSummary::default(),
         run_id: None,
         path_deny_patterns: Vec::new(),
+        phase: None,
     };
 
     let log_dir = TempDir::new().unwrap();

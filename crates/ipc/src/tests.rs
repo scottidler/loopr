@@ -1305,3 +1305,36 @@ fn the_longest_doc_fits_twice_into_one_line() {
     assert!(crate::too_long(&"x".repeat(crate::MAX_DOC_BYTES + 1)).is_some());
     const { assert!(crate::MAX_DOC_BYTES * 3 < crate::MAX_LINE_BYTES) };
 }
+
+/// The sorted paths are from the split of the doc, and the files can have grown since.
+#[test]
+fn record_result_work_says_which_files_are_newer_than_its_sorted_paths() {
+    let mut work = domain::Work::new("pl-1".parse().unwrap(), "Phase 1".into());
+    work.files = vec!["a.rs".into(), "b.rs".into()];
+    let request = |path: &str, answer| domain::FileRequest {
+        attempt: 1,
+        call: None,
+        path: path.into(),
+        reason: None,
+        without_it: None,
+        answer,
+        answer_text: "x".into(),
+        answered_by: domain::AnsweredBy::Operator,
+        answered_at: 1,
+        serves: None,
+        sentences: Vec::new(),
+        against: None,
+    };
+    work.file_requests = vec![
+        request("b.rs", domain::FileAnswer::Allow),
+        request("c.rs", domain::FileAnswer::Refuse),
+    ];
+    let bytes = serde_json::to_vec(&RecordResult::Work(Box::new(work.clone().into()))).unwrap();
+    match serde_json::from_slice(&bytes).unwrap() {
+        RecordResult::Work(shown) => {
+            assert_eq!(shown.work.id, work.id);
+            assert_eq!(shown.added_after_sorted_paths, ["b.rs"]);
+        }
+        other => panic!("expected Work, got {other:?}"),
+    }
+}

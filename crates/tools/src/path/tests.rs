@@ -110,3 +110,56 @@ fn a_path_that_cannot_be_looked_at_is_refused() {
         assert!(told.contains(&format!("`{unreadable}`: no luck")), "{told}");
     }
 }
+
+#[test]
+fn a_sentence_names_a_file_by_its_path_its_end_or_a_folder_above_it() {
+    let path = "crates/shop/src/till.rs";
+    for text in [
+        "never change crates/shop/src/till.rs.",
+        "`crates/shop/src/till.rs:12` stays",
+        "**./src/till.rs** stays",
+        "(till.rs)",
+        "| till.rs | read |",
+        "leave [src/till.rs] alone",
+        "nothing below crates/shop/ changes",
+        "nothing in `shop` changes",
+        "nothing in crates/shop changes",
+        "never crates/*/src/**",
+        "never `**/till.rs`",
+        "no *.rs file",
+        "never crates/{shop,store}/src",
+        "never crates/<name>/src",
+        "it's /crates, all of it",
+    ] {
+        assert!(is_named_in(text, path), "{text}");
+    }
+    for text in [
+        "the shop opens",
+        "crates and more crates",
+        "never change src/till.py or src/till.rs.bak",
+        "a till",
+        "`shops`",
+        "shop/till.rs",
+        "2 * 3 and a **bold** word",
+        "`*`",
+        "it is {crates and <src",
+        "../till",
+        "",
+    ] {
+        assert!(!is_named_in(text, path), "{text}");
+    }
+    assert!(is_named_in("the Makefile stays", "Makefile"));
+    assert!(
+        !is_named_in("the Makefile stays", "tools/Makefile"),
+        "in doubt it needs a mark"
+    );
+    assert!(is_named_in("the `Makefile` stays", "tools/Makefile"));
+}
+
+#[test]
+fn a_denied_path_is_known_by_any_of_its_parts() {
+    let denied = [".env".to_string(), "secret".to_string()];
+    for (path, is_denied) in [("a/.env.local", true), ("my-secrets/a.rs", true), ("a/env.rs", false)] {
+        assert_eq!(is_denied_by(path, &denied), is_denied, "{path}");
+    }
+}

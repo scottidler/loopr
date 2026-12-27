@@ -198,10 +198,14 @@ pub(super) fn tool(data: &Value) -> String {
     let what = match action["type"].as_str() {
         Some("run_tool") => {
             let tool = action["tool"].as_str().unwrap_or("unknown");
+            let files = input["files"].as_array().map(|files| {
+                let paths = files.iter().map(|file| text_of(&file["path"]));
+                paths.collect::<Vec<_>>().join(" ")
+            });
             let target = ["path", "command", "pattern"]
                 .iter()
                 .find(|key| input[**key].is_string())
-                .map_or_else(|| text_of(input), |key| text_of(&input[*key]));
+                .map_or_else(|| files.unwrap_or_else(|| text_of(input)), |key| text_of(&input[*key]));
             format!("{tool} {target}")
         }
         Some("commit_changes") => format!("commit_changes \"{}\"", text_of(&action["message"])),
@@ -218,12 +222,34 @@ pub(super) fn tool(data: &Value) -> String {
         Some("nothing_to_commit") => "nothing to commit".to_string(),
         Some("bundle_created") => "Bundle created".to_string(),
         Some("done") => "done".to_string(),
+        Some("files_answered") => files_answered(&output["requests"]),
         Some("need_help") => format!("NEEDS HELP: {}", text_of(output)),
         Some("dispatch_error") => format!("FAILED: {}", text_of(output)),
         _ => format!("ERROR: {}", text_of(output)),
     };
     let took = data["duration_ms"].as_u64().map(seconds).unwrap_or_default();
     format!("tool {what}: {result}  ({took})")
+}
+
+/// The answers to a request for files. A question for the operator stops the Plan.
+fn files_answered(requests: &Value) -> String {
+    let requests = requests.as_array().map(Vec::as_slice).unwrap_or_default();
+    let answers = requests.iter().map(|request| {
+        let answer = match request["answer"].as_str() {
+            Some("allow") => "allowed",
+            Some("refuse") => "refused",
+            Some("ask") => "ASKS THE OPERATOR",
+            _ => "unknown",
+        };
+        format!(
+            "{} {answer} by {}: {}",
+            text_of(&request["path"]),
+            text_of(&request["answered_by"]),
+            text_of(&request["answer_text"])
+        )
+    });
+    let answers: Vec<String> = answers.collect();
+    if answers.is_empty() { "nothing new".to_string() } else { answers.join("; ") }
 }
 
 /// The names in a list of strings, all of them.

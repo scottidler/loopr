@@ -81,6 +81,9 @@ where
             answer_text: reason.clone(),
             answered_by: AnsweredBy::Operator,
             answered_at: now_millis(),
+            serves: None,
+            sentences: Vec::new(),
+            against: None,
         });
         // Not through the fanout, which would say that the Work was blocked again.
         let saved = WorkUpdateSink::update(&*ctx.store, work.clone(), version, Role::Director, TargetKind::Normal);
@@ -93,6 +96,8 @@ where
             Err(e) => return Err(RpcError::Internal(e.to_string())),
         }
         ctx.summary_fanout.refresh_work(&work).await;
+        ctx.summary_fanout
+            .emit_file_requests(&work, work.file_requests.len() - 1);
         info!(work_id = %id, %path, %reason, "work.allow: the operator has added a file");
         return Ok(told(&work, path, true));
     }

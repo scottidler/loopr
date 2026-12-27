@@ -63,13 +63,22 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 
 ## More files for a running attempt
 
-`Attempt::save_requests` (`implementer/rounds.rs`) is the one way to them. It takes requests that have their answers, checks each path (`tools::path::invalid_file`), and saves the paths and the entries in one write (`implementer/files.rs`).
+`request_files` (`implementer/ask.rs`), a tool of the Implementer. It is offered only with `Deps.phase`, which the daemon sets for a phase of a planning doc: there one Work runs at a time.
+
+- **Code answers first,** without a call: a path that is allowed already, the same path with the same reason after a refusal in this attempt, a path that nobody may change (`tools::path::invalid_file`), and everything over `max-file-requests`. That limit counts the calls that reached the Director, over all attempts of the Work, and never what code or the operator answered.
+- **One call of the Director's model** answers the rest of the files together, in the task of the attempt. It goes through `reply::call`, so a shutdown does not end the wait. Its `CallContext` has the role `director`, the id of the Work and a conversation of its own in the trace. `Spend::ask_director` counts it towards the cap of the Work and leaves `Spend.model` alone, because that says who wrote the Bundle.
+- **A reply counts as a whole or not at all** (`implementer/ask/answer.rs`). An `allow` cannot stand beside a `forbids: yes` or a quote in `against`, and it names a task or a criterion that the phase has. Every goal, non-goal and decision that names the file or a folder above it needs an answer. Code finds them (`PhaseContext::sentences_about`), so a miss of the model is stored and shown. A reply that does not count is asked for again, twice at most, and then the attempt ends with `llm-error`. Never repair such a reply, and never store a part of it.
+- **A decision is a normal result.** As an error of the tool, five in a row would end the attempt. Only an input that does not fit is one.
+- Nothing after `request_files` in the same reply runs.
+- No content of a path that the file tools deny reaches the Director, also not in the diff (`Patch::take_of`).
+- After a summary, and after one that failed, the loop adds the list as it is now: the first message has the old one, and the answer can be gone.
+
+`Attempt::save_requests` (`implementer/rounds.rs`) is the one way into the store. It takes requests that have their answers, checks each path again, and saves the paths and the entries in one write (`implementer/files.rs`).
 
 - **There is one Work per attempt.** The caller of `run_implementer` owns it and lends it as `&mut`, outside of what catches a panic, and ends the attempt with the same variable. Never clone it for the attempt: the end would be `Stale`, and `finish_attempt` would put an added file back to the base.
 - It is replaced only by what the store has. A write in between is tried again once on the fresh record. After a second one the attempt ends with an error of the store, and nothing is allowed. When the attempt is over in the store, nothing is written.
 - An `allow` empties the `RunLog`: those runs did not watch the new file.
 - An `ask` ends the attempt with `asked-for-help`, and its reason is the question.
-- **Tests add files without the Director** through `scripted_files` (`implementer/scripted.rs`), a request that a scripted model can make. It is there only with the feature `scripted-files`, which is for `[dev-dependencies]`. No model is offered it.
 
 ## The conversation with tools
 

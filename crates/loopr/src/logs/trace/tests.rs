@@ -326,3 +326,26 @@ fn a_break_line_is_no_failed_check_and_a_weak_test_stands_out() {
     );
     assert!(!shown.contains("CHECK FAILED"), "{shown}");
 }
+
+/// A question stops the Plan, so it stands out.
+#[test]
+fn a_request_for_files_says_who_answered_what() {
+    let answered = |requests: Value| {
+        let input = json!({ "files": [{ "path": "a.rs" }, { "path": "b.rs" }] });
+        let data = json!({
+            "action": { "type": "run_tool", "tool": "request_files", "input": input },
+            "result": "files_answered", "output": { "requests": requests }, "duration_ms": 1500,
+        });
+        render(&entries(&[line(0, "tool", Some("wk-a"), 1, data)]), false, utc())
+    };
+    let request = |path: &str, answer: &str, by: &str| json!({ "path": path, "answer": answer, "answered_by": by, "answer_text": "since\nyes" });
+    let shown = answered(json!([
+        request("a.rs", "allow", "director"),
+        request("b.rs", "ask", "director"),
+        request("c.rs", "refuse", "code"),
+    ]));
+    let expected = "tool request_files a.rs b.rs: a.rs allowed by director: since yes; \
+                    b.rs ASKS THE OPERATOR by director: since yes; c.rs refused by code: since yes  (1.5s)";
+    assert!(shown.contains(expected), "{shown}");
+    assert!(answered(json!([])).contains("tool request_files a.rs b.rs: nothing new"));
+}

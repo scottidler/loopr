@@ -711,6 +711,16 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         };
         let _ = std::fs::create_dir_all(&persist_base);
 
+        let phase = match self.phase_context(&work).await {
+            Ok(phase) => phase,
+            Err(failure) => {
+                error!(reason = %failure.reason, "the plan of the attempt could not be read; marking Work Blocked");
+                stage.fail(&failure.reason);
+                self.block_unstarted(&mut work, failure).await;
+                return;
+            }
+        };
+
         let worktree = match self.start_attempt(&work).await {
             Ok(worktree) => worktree,
             Err(failure) => {
@@ -781,6 +791,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             state,
             run_id: Some(self.process_id.to_string()),
             path_deny_patterns: self.path_deny_patterns.clone(),
+            phase,
         };
 
         // After the carry, so that carried edits do not count as the agent's.

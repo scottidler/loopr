@@ -177,6 +177,7 @@ impl Rig {
             state: StateSummary::default(),
             run_id: Some("pc-tests".to_string()),
             path_deny_patterns: Vec::new(),
+            phase: None,
         };
         let mut files = AttemptFiles::begin(context.clone(), &self.worktree).await;
         let mut work = self.work.clone();

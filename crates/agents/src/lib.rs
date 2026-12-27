@@ -34,7 +34,7 @@ pub use director::{
 };
 pub use dispatch::{ActionResult, CommitContext, DispatchError, RealTools, ToolExecutor, dispatch_action};
 pub use implementer::{
-    AttemptStore, AttemptStoreError, Deps, ImplementerError, THE_STORE, list_paths, run_implementer,
+    AttemptStore, AttemptStoreError, Deps, ImplementerError, PhaseContext, THE_STORE, list_paths, run_implementer,
 };
 pub use lifeguard::{Decision, Lifeguard, ParseFailures, canonical_hash};
 pub use parse::{DropReport, Parsed};

@@ -8,7 +8,7 @@ use std::path::Path;
 
 use domain::{Audit, BackgroundItem, Plan, PlanStatus, SourceDoc, Work};
 
-use crate::summary::markdown::{block, inline};
+use crate::summary::markdown::{block, code, inline};
 use crate::summary::{atomic_write, audit, records_root};
 
 /// Render a Plan's summary markdown. Pure: no I/O.
@@ -74,6 +74,8 @@ pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str
         s.push('\n');
     }
 
+    push_added_files(&mut s, children);
+
     let unchecked = plan.background.iter().flatten().filter(|item| item.checked_by_no_work);
     let mut unchecked = unchecked.peekable();
     if unchecked.peek().is_some() {
@@ -96,6 +98,22 @@ pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str
     }
 
     s
+}
+
+/// The files that joined the list of a phase after the split of the doc.
+fn push_added_files(s: &mut String, children: &[Work]) {
+    if children.iter().all(|work| work.added_files().next().is_none()) {
+        return;
+    }
+    s.push_str("## Files added to a phase\nThe split of the doc had not given them to the phase.\n");
+    for work in children {
+        for added in work.added_files() {
+            let (path, by) = (code(&added.path), context::who(added.answered_by));
+            let why = inline(&added.answer_text);
+            let _ = writeln!(s, "- {}: {path}, allowed by {by}: {why}", inline(&work.title));
+        }
+    }
+    s.push('\n');
 }
 
 /// What is built, and what a person does before and after it.

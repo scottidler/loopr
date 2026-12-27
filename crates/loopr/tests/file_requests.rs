@@ -1,12 +1,12 @@
-//! The list of files of a phase grows while an attempt runs, and a question for the operator
-//! stops the Plan, also after a crash. In a real daemon with a scripted model. The model
-//! adds files through `scripted_files`, a request that only tests have.
+//! A phase asks the Director for files while its attempt runs, and a question for the
+//! operator stops the Plan, also after a crash. In a real daemon, with a script for the
+//! Implementer and for the Director.
 
 #![allow(clippy::unwrap_used)]
 
 mod common;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 
 use agents::WorkSpawner;
 use domain::{
-    AnsweredBy, AuditId, Bundle, ChangedFiles, FailureCause, FileAnswer, FileRequest, Plan, PlanStatus, Role, Work,
-    WorkStatus,
+    AnsweredBy, AuditId, Bundle, ChangedFiles, FailureCause, FileAnswer, FileRequest, PathUse, Plan, PlanStatus, Role,
+    SortedPath, Work, WorkId, WorkStatus,
 };
 use ipc::{MethodName, WorkAllowResult};
 use llm::{
@@ -26,6 +26,7 @@ use loopr::daemon::context::DaemonSpawner;
 use serde_json::{Value, json};
 use store::Store;
 use tempfile::TempDir;
+use tokio::sync::Notify;
 
 use common::audited::{Daemon, Target, wait_until};
 use common::command::{Sentinel, ask, loopr};
@@ -49,6 +50,15 @@ enum Does {
 #[derive(Clone, Default)]
 struct Models {
     implementer: Arc<Mutex<VecDeque<Does>>>,
+    /// The Director's answer and its text per path.
+    answers: Arc<Mutex<HashMap<String, (String, String)>>>,
+    /// Questions about files that the Director was asked.
+    questions: Arc<AtomicUsize>,
+    /// While it is there, the Director does not answer them.
+    held: Arc<Mutex<Option<Arc<Notify>>>>,
+    /// The tools of the last round, and what the Reviewer read last.
+    offered: Arc<Mutex<Vec<String>>>,
+    reviewed: Arc<Mutex<String>>,
     /// The Director orders another attempt after the first one.
     retries: Arc<AtomicBool>,
     /// How often the Director's model has seen a Blocked Work.
@@ -66,6 +76,50 @@ impl Models {
         self.implementer.lock().unwrap().extend(rounds);
     }
 
+    /// What the Director says about each path.
+    fn answering(self, answers: &[(&str, &str, &str)]) -> Self {
+        let answers = answers
+            .iter()
+            .map(|(path, answer, text)| (path.to_string(), (answer.to_string(), text.to_string())));
+        self.answers.lock().unwrap().extend(answers);
+        self
+    }
+
+    /// From now on the Director answers only after the result of this is notified.
+    fn hold(&self) -> Arc<Notify> {
+        let release = Arc::new(Notify::new());
+        *self.held.lock().unwrap() = Some(Arc::clone(&release));
+        release
+    }
+
+    async fn is_asked(&self, times: usize) {
+        wait_until("the Director is asked", async || {
+            self.questions.load(Ordering::Relaxed) == times
+        })
+        .await;
+    }
+
+    /// The reply about the files of the request. Each one serves the only task.
+    async fn decide(&self, question: &str) -> String {
+        self.questions.fetch_add(1, Ordering::Relaxed);
+        let held = self.held.lock().unwrap().clone();
+        if let Some(release) = held {
+            release.notified().await;
+        }
+        let request = question.split_once("\n# The request\n").unwrap().1;
+        let paths = request
+            .lines()
+            .filter_map(|line| line.strip_prefix("## `")?.strip_suffix('`'));
+        let answers = self.answers.lock().unwrap();
+        let file = |path: &str| {
+            let (answer, text) = &answers[path];
+            json!({
+                "path": path, "answer": answer, "text": text, "serves": {"task": 2}, "sentences": [], "against": "",
+            })
+        };
+        json!({ "files": paths.map(file).collect::<Vec<_>>() }).to_string()
+    }
+
     fn direct(&self, state: &str) -> Value {
         let blocked = state
             .lines()
@@ -76,6 +130,14 @@ impl Models {
             if self.retries.load(Ordering::Relaxed) && order["failed_attempt"] == 1 {
                 return order;
             }
+        }
+        // An attempt that was cut short.
+        if let Some(line) = state
+            .lines()
+            .find(|l| l.starts_with("- **wk-") && l.contains("** (Ready"))
+        {
+            let id = line["- **".len()..].split("**").next().unwrap();
+            return json!({ "action": "assign_work", "work_id": id });
         }
         json!({ "action": "done", "summary": "waiting" })
     }
@@ -93,12 +155,18 @@ impl LlmClient for Models {
     }
 
     async fn complete_free(&self, _: &str, messages: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
-        let reply = match CallContext::current().role.as_deref() {
-            Some("reviewer") => CHANGES.to_string(),
-            _ => match &messages.last().unwrap().content[0] {
-                MessageContent::Text { text } => json!([self.direct(text)]).to_string(),
-                other => panic!("{other:?}"),
-            },
+        let MessageContent::Text { text } = &messages.last().unwrap().content[0] else {
+            panic!("{messages:?}");
+        };
+        let context = CallContext::current();
+        let reply = match context.role.as_deref() {
+            Some("reviewer") => {
+                *self.reviewed.lock().unwrap() = text.clone();
+                CHANGES.to_string()
+            }
+            // The question is about one Work, and a pass is not.
+            _ if context.work_id.is_some() => self.decide(text).await,
+            _ => json!([self.direct(text)]).to_string(),
         };
         Ok((reply, Usage::default()))
     }
@@ -110,7 +178,7 @@ impl LlmClient for Models {
         tools: &[ToolSchema],
         _: Option<&str>,
     ) -> Result<(Turn, Usage), LlmError> {
-        assert!(tools.iter().all(|tool| tool.name != "scripted_files"), "it is offered");
+        *self.offered.lock().unwrap() = tools.iter().map(|tool| tool.name.clone()).collect();
         let does = self.implementer.lock().unwrap().pop_front();
         match does.expect("an attempt that nobody ordered") {
             Does::Ask(tools) => Ok((asks(tools), Usage::default())),
@@ -134,20 +202,20 @@ fn propose() -> Tool {
     ("propose_bundle", json!({ "claims": ["it is there"] }))
 }
 
-/// The answers to a request for these files.
-fn files(answers: &[(&str, &str, &str)]) -> Tool {
-    let answer = |(path, answer, text)| json!({ "path": path, "answer": answer, "answer_text": text });
-    let files: Vec<Value> = answers.iter().copied().map(answer).collect();
-    ("scripted_files", json!({ "files": files }))
+/// A request for these files.
+fn request(paths: &[&str]) -> Tool {
+    let file = |path: &&str| json!({ "path": path, "reason": "the shop needs it", "without_it": "it stays shut" });
+    (
+        "request_files",
+        json!({ "files": paths.iter().map(file).collect::<Vec<_>>() }),
+    )
 }
 
 /// `src/b.txt` is allowed, and `src/c.txt` is a question.
-fn asks_the_operator() -> Tool {
-    files(&[
-        ("src/b.txt", "allow", "its test"),
-        ("src/c.txt", "ask", "the non-goals name it, may it change?"),
-    ])
-}
+const ASKS_THE_OPERATOR: [(&str, &str, &str); 2] = [
+    ("src/b.txt", "allow", "its test"),
+    ("src/c.txt", "ask", "the non-goals name it, may it change?"),
+];
 
 fn git(repo: &Path, args: &[&str]) -> String {
     let out = Command::new("git").arg("-C").arg(repo).args(args).output().unwrap();
@@ -178,6 +246,8 @@ impl Case {
         plan.background = Some(Vec::new());
         let mut work = Work::new(plan.id.clone(), "Phase 1: Build it".to_string());
         work.files = vec!["src/a.txt".to_string()];
+        // "Write `src/a.txt`", behind the goal.
+        work.plan_requirements = vec![2];
         let plan_id = plan.id.clone();
         Self {
             target: Target { dir, plan_id },
@@ -203,6 +273,9 @@ impl Case {
             answer_text: "the non-goals name it, may it change?".to_string(),
             answered_by: AnsweredBy::Director,
             answered_at: 1,
+            serves: None,
+            sentences: Vec::new(),
+            against: None,
         });
         case
     }
@@ -308,9 +381,9 @@ async fn an_attempt_that_gets_a_file(end: Vec<Does>, rounds: u32) -> (Case, Daem
         write("src/a.txt"),
         write("src/b.txt"),
         bash("cat src/a.txt"),
-        files(&[("src/b.txt", "allow", "its test")]),
+        request(&["src/b.txt"]),
     ];
-    let models = Models::new([Does::Ask(first)].into_iter().chain(end));
+    let models = Models::new([Does::Ask(first)].into_iter().chain(end)).answering(&ASKS_THE_OPERATOR);
     let daemon = case
         .start(&models, |config| config.agents.implementer.max_iterations = rounds)
         .await;
@@ -362,6 +435,188 @@ async fn an_error_and_a_panic_keep_the_edits_in_the_added_file() {
     }
 }
 
+/// The whole way: one attempt, one call of the Director, and everybody who has to know it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phase_gets_a_file_and_goes_on_and_everybody_reads_why() {
+    let mut case = Case::new();
+    case.work.sorted_paths = vec![SortedPath {
+        path: "src/b.txt".to_string(),
+        purpose: PathUse::Read,
+    }];
+    case.save().await;
+    let models = Models::new([
+        Does::Ask(vec![write("src/a.txt"), request(&["src/b.txt", "src/d.txt"])]),
+        Does::Ask(vec![write("src/b.txt"), propose()]),
+    ])
+    .answering(&[
+        ("src/b.txt", "allow", "a reads it"),
+        ("src/d.txt", "refuse", "leave d to later"),
+    ]);
+    let release = models.hold();
+    let daemon = case.start(&models, |_| {}).await;
+    models.is_asked(1).await;
+    let mut events = daemon.ctx.events.subscribe();
+    release.notify_one();
+    let work = case.blocked(&daemon).await;
+    assert_eq!((work.attempt_count, models.questions.load(Ordering::Relaxed)), (1, 1));
+    assert_eq!(work.files, BOTH);
+    assert_eq!(case.bundles(&daemon).await[0].paths, BOTH);
+
+    let reviewed = models.reviewed.lock().unwrap().clone();
+    let section = "- src/b.txt\n    The Implementer asked for it because: the shop needs it\n    \
+                   Allowed by the Director because: a reads it\n";
+    assert!(reviewed.contains(section), "{reviewed}");
+    for hidden in ["src/d.txt", "leave d to later"] {
+        assert!(!reviewed.contains(hidden), "{hidden}: {reviewed}");
+    }
+
+    let event = loop {
+        let event = events.try_recv().expect("the answer is on the bus");
+        if event.event == "work.file_requests" {
+            break event.data;
+        }
+    };
+    assert_eq!(event["work_id"], json!(case.id()));
+    let told = |at: usize| {
+        let request = &event["requests"][at];
+        ["path", "answer", "answered_by", "answer_text"].map(|field| request[field].as_str().unwrap().to_string())
+    };
+    assert_eq!(told(0), ["src/b.txt", "allow", "director", "a reads it"]);
+    assert_eq!(told(1), ["src/d.txt", "refuse", "director", "leave d to later"]);
+
+    let records = case.target.dir.path().join(".loopr/records");
+    let of_work = std::fs::read_to_string(records.join(format!("works/{}/summary.md", work.id))).unwrap();
+    for part in [
+        "- read: `src/b.txt`. Added to its files later, so it may change now\n",
+        "- attempt 1, `src/b.txt`: allowed by the Director\n",
+        "- attempt 1, `src/d.txt`: refused by the Director\n",
+    ] {
+        assert!(of_work.contains(part), "{part}: {of_work}");
+    }
+    let of_plan = std::fs::read_to_string(records.join(format!("plans/{}/summary.md", case.plan.id))).unwrap();
+    assert!(
+        of_plan.contains("- Phase 1: Build it: `src/b.txt`, allowed by the Director: a reads it\n"),
+        "{of_plan}"
+    );
+    let shown = ask(&daemon, MethodName::RecordGet, json!({ "id": case.id() }))
+        .await
+        .result
+        .unwrap();
+    assert_eq!(shown["record"]["added_after_sorted_paths"], json!(["src/b.txt"]));
+    daemon.stop().await;
+}
+
+/// The Works of a goal can run side by side, and the repair of an audit has its own rules.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_phase_of_a_planning_doc_is_offered_the_request() {
+    let phase: fn(&mut Case) = |_| {};
+    let goal: fn(&mut Case) = |case| case.plan.doc = None;
+    let repair: fn(&mut Case) = |case| case.work.fixes_audit = Some(AuditId::new());
+    for (change, is_offered) in [(phase, true), (goal, false), (repair, false)] {
+        let mut case = Case::new();
+        let mut done = case.work.clone();
+        change(&mut case);
+        if case.work.fixes_audit.is_some() {
+            // The phase itself is built.
+            done.id = WorkId::new();
+            done.status = WorkStatus::Done;
+            let store = Store::open(case.target.dir.path()).await.unwrap();
+            store.works().create(done).await.unwrap();
+            store.close().await.unwrap();
+        }
+        case.save().await;
+        let models = Models::new([Does::Ask(vec![("need_help", json!({ "reason": "stop" }))])]);
+        let daemon = case.start(&models, |_| {}).await;
+        case.blocked(&daemon).await;
+        let offered = models.offered.lock().unwrap().clone();
+        assert!(offered.contains(&"need_help".to_string()));
+        assert_eq!(
+            offered.contains(&"request_files".to_string()),
+            is_offered,
+            "{offered:?}"
+        );
+        daemon.stop().await;
+    }
+}
+
+/// The Director is still thinking when something ends the attempt.
+async fn a_phase_that_waits_for_the_director(then: Vec<Does>) -> (Case, Models, Daemon<Models>, Arc<Notify>) {
+    let case = Case::new();
+    case.save().await;
+    let first = Does::Ask(vec![write("src/a.txt"), request(&["src/b.txt"])]);
+    let models = Models::new([first].into_iter().chain(then)).answering(&ASKS_THE_OPERATOR);
+    let release = models.hold();
+    let daemon = case.start(&models, |_| {}).await;
+    models.is_asked(1).await;
+    (case, models, daemon, release)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_after_an_abort_changes_nothing() {
+    let (case, _, daemon, release) = a_phase_that_waits_for_the_director(vec![]).await;
+    case.order(&daemon, MethodName::WorkOverride, "blocked").await;
+    release.notify_one();
+    daemon.stop().await;
+    let store = Store::open(case.target.dir.path()).await.unwrap();
+    let work = store.works().get(&case.work.id).await.unwrap();
+    assert_eq!(work.blocked_cause, Some(FailureCause::OperatorAbort));
+    assert_eq!(work.files, ["src/a.txt"]);
+    assert!(work.file_requests.is_empty(), "{:?}", work.file_requests);
+    store.close().await.unwrap();
+}
+
+/// The drain waits for the call, as for every other one of an attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdown_waits_for_the_answer() {
+    let end = Does::Ask(vec![write("src/b.txt"), propose()]);
+    let (case, _, daemon, release) = a_phase_that_waits_for_the_director(vec![end]).await;
+    let is_shutting_down = Arc::clone(&daemon.ctx.shutting_down);
+    let stopping = tokio::spawn(daemon.stop());
+    wait_until("the daemon shuts down", async || {
+        is_shutting_down.load(Ordering::Relaxed)
+    })
+    .await;
+    release.notify_one();
+    stopping.await.unwrap();
+    let store = Store::open(case.target.dir.path()).await.unwrap();
+    let work = store.works().get(&case.work.id).await.unwrap();
+    assert_eq!((work.status, work.failed_attempts.len()), (WorkStatus::InReview, 0));
+    assert_eq!(work.files, BOTH);
+    store.close().await.unwrap();
+}
+
+/// Its answer is lost with the attempt, and the next one asks again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_the_drain_cuts_off_is_an_interruption_and_no_failure() {
+    let (case, models, daemon, _never) = a_phase_that_waits_for_the_director(vec![]).await;
+    // What the drain does at its time limit.
+    daemon.ctx.implementer_tasks.lock().await.abort_all();
+    daemon.stop().await;
+    let release = models.hold();
+    release.notify_one();
+    models.then([
+        Does::Ask(vec![request(&["src/b.txt"])]),
+        Does::Ask(vec![write("src/b.txt"), propose()]),
+    ]);
+    // The sweep takes up what has no Implementer at once.
+    let at_once = |config: &mut Config| config.agents.director.reconcile_grace_secs = 0;
+    let daemon = case.start(&models, at_once).await;
+    let work = case.blocked(&daemon).await;
+    let causes: Vec<_> = work
+        .failed_attempts
+        .iter()
+        .map(|a| (a.attempt, a.cause.clone()))
+        .collect();
+    assert_eq!(
+        causes,
+        [(1, FailureCause::Interrupted), (2, FailureCause::ChangesRequested)]
+    );
+    assert_eq!(models.questions.load(Ordering::Relaxed), 2);
+    let requests: Vec<_> = work.file_requests.iter().map(|r| (r.attempt, r.call)).collect();
+    assert_eq!(requests, [(2, Some(1))]);
+    daemon.stop().await;
+}
+
 // ---------- A question for the operator ----------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -370,9 +625,10 @@ async fn a_question_stalls_the_plan_until_the_operator_answers_it() {
     case.save().await;
     let models = Models::new([Does::Ask(vec![
         write("src/b.txt"),
-        asks_the_operator(),
+        request(&["src/b.txt", "src/c.txt"]),
         write("src/never.txt"),
-    ])]);
+    ])])
+    .answering(&ASKS_THE_OPERATOR);
     models.retries.store(true, Ordering::Relaxed);
     let daemon = case.start(&models, |_| {}).await;
     case.stalls_with_the_question(&daemon).await;
@@ -412,7 +668,11 @@ async fn a_question_stalls_the_plan_until_the_operator_answers_it() {
         (FileAnswer::Allow, AnsweredBy::Operator)
     );
     assert_eq!((answer.answer_text.as_str(), answer.call), ("go ahead", None));
-    assert_eq!(answer.reason.as_deref(), Some("scripted"), "why the Implementer asked");
+    assert_eq!(
+        answer.reason.as_deref(),
+        Some("the shop needs it"),
+        "why the Implementer asked"
+    );
 
     models.retries.store(false, Ordering::Relaxed);
     models.then([Does::Ask(vec![write("src/c.txt"), propose()])]);
@@ -566,9 +826,23 @@ async fn an_added_file_is_checked_on_the_branch_of_the_plan() {
         let error = case.allow(&daemon, path, "go").await.unwrap_err();
         assert!(error.contains(why), "{path}: {error}");
     }
+    let mut events = daemon.ctx.events.subscribe();
     let result = case.allow(&daemon, "src/deep/x.txt", "go").await.unwrap();
     assert!(result.added);
     assert!(result.next.contains("still asks for `src/c.txt`"), "{}", result.next);
+    let event = loop {
+        let event = events.try_recv().expect("the file is on the bus");
+        if event.event == "work.file_requests" {
+            break event.data;
+        }
+    };
+    assert_eq!(
+        event["requests"].as_array().unwrap().len(),
+        1,
+        "not what it asked before: {event}"
+    );
+    assert_eq!(event["requests"][0]["path"], "src/deep/x.txt");
+    assert_eq!(event["requests"][0]["answered_by"], "operator");
     let result = case.allow(&daemon, "src/c.txt", "go").await.unwrap();
     assert!(result.added);
     assert_eq!(

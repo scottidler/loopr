@@ -172,3 +172,18 @@ fn a_long_chain_gets_more_of_the_limits_of_the_director() {
     assert_eq!(limits(24, 10), (one.0 * 3, one.1 * 3));
     assert_eq!(limits(2, 0), (one.0 * 2, one.1 * 2));
 }
+
+#[test]
+fn limits_that_make_a_request_for_files_useless_are_refused() {
+    let (implementer, director) = (ImplementerConfig::default(), DirectorConfig::default());
+    assert_eq!((implementer.max_file_requests, director.max_request_chars), (5, 16_000));
+    let config: ImplementerConfig = serde_yaml::from_str("max-file-requests: 0").unwrap();
+    assert_eq!(config.validate(), Err(ConfigError::ZeroFileRequests));
+    let config: ImplementerConfig = serde_yaml::from_str("max-file-requests: 1").unwrap();
+    config.validate().expect("the minimum is valid");
+    let config: DirectorConfig = serde_yaml::from_str("max-request-chars: 3999").unwrap();
+    let told = config.validate().unwrap_err().to_string();
+    assert_eq!(told, "max-request-chars must be at least 4000, got 3999");
+    let config: DirectorConfig = serde_yaml::from_str("max-request-chars: 4000").unwrap();
+    config.validate().expect("the minimum is valid");
+}

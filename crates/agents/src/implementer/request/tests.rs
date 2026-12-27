@@ -71,7 +71,7 @@ fn request_whose_input_is_no_object_quotes_its_first_500_characters() {
 
 #[test]
 fn schema_of_every_action_tool_names_its_required_fields() {
-    let schemas = schemas(&[]);
+    let schemas = schemas(&[], false);
     let required: Vec<(&str, &Value)> = schemas
         .iter()
         .map(|schema| (schema.name.as_str(), &schema.input_schema["required"]))

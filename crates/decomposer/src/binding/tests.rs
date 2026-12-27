@@ -116,3 +116,30 @@ fn what_was_observed_under_a_goal_is_no_sentence() {
     let only = binding_sentences("Observed on main: A fails.", &[]);
     assert_eq!(only.len(), 1, "it is never empty");
 }
+
+#[test]
+fn a_doc_has_its_items_with_their_place_and_which_ones_are_rules() {
+    let doc = "# Shop\n\n## Goals\n- it opens\n\n## Non-Goals\nNever change:\n- `a.rs`\n\n## Resolved Decisions\n- no cash\n\n\
+               ## Implementation Plan\n### Phase 1: Doors\n- Hang them\n- **Success criteria:**\n  - they open\n";
+    let sentences = doc_sentences(doc);
+    let found: Vec<_> = sentences
+        .iter()
+        .map(|s| (s.number, s.place.as_str(), s.text.as_str(), s.is_rule))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (1, "Goals", "it opens", true),
+            (2, "Non-Goals > Never change:", "`a.rs`", true),
+            (3, "Resolved Decisions", "no cash", true),
+            (4, "Implementation Plan > Phase 1: Doors", "Hang them", false),
+            (
+                5,
+                "Implementation Plan > Phase 1: Doors > **Success criteria:**",
+                "they open",
+                false
+            ),
+        ]
+    );
+    assert!(numbered_plan(doc).contains("\n- [2] `a.rs`\n") || numbered_plan(doc).contains("\n[2] - `a.rs`\n"));
+}

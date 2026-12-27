@@ -114,6 +114,7 @@ async fn implementer_writes_bundle_then_reviewer_accepts_it() {
         state: StateSummary::default(),
         run_id: None,
         path_deny_patterns: Vec::new(),
+        phase: None,
     };
     let bundle = run_implementer(&mut work, &wt, &impl_deps, &mut attempt_files(&wt).await)
         .await

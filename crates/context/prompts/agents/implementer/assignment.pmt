@@ -16,7 +16,7 @@ Worktree: {{worktree_path}}
 
 {{#if files}}
 ## Allowed Files (scope)
-You may only create or modify these repo-relative paths. You may import or call any other file. Emit `need_help` with the reason when a required change outside this list has no owner named in the Brief, or when your part cannot work without a change outside this list.
+You may only create or modify these repo-relative paths. You may import or call any other file. When a required change outside this list has no owner named in the Brief, or when your part cannot work without a change outside this list, ask for the file with `request_files`. When you do not have that tool, emit `need_help` with the reason.
 {{#each files}}
 - {{this}}
 {{/each}}

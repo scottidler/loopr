@@ -23,6 +23,19 @@ pub enum AnsweredBy {
     Operator,
 }
 
+/// What the Director says about a goal, a non-goal or a decision that names the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileSentence {
+    /// Its number in the planning doc.
+    pub number: usize,
+    /// The words of the doc.
+    pub text: String,
+    /// It speaks against a change of the file. Then the answer is no `allow`.
+    pub forbids: bool,
+    pub why: String,
+}
+
 /// One file of a request, with its answer. On `Work.file_requests`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,9 +59,25 @@ pub struct FileRequest {
     pub answered_by: AnsweredBy,
     /// Unix time in milliseconds.
     pub answered_at: i64,
+    /// The task or the criterion of the phase that an `allow` of the Director serves.
+    #[serde(default)]
+    pub serves: Option<String>,
+    /// Each goal, non-goal and decision that names the file or a folder above it. Empty
+    /// when the Director was not asked.
+    #[serde(default)]
+    pub sentences: Vec<FileSentence>,
+    /// Other words of the doc that speak against the change, as the Director quotes them.
+    #[serde(default)]
+    pub against: Option<String>,
 }
 
 impl Work {
+    /// The files that were added after the decomposition, with who said so and why.
+    pub fn added_files(&self) -> impl Iterator<Item = &FileRequest> {
+        let allowed = |request: &&FileRequest| request.answer == FileAnswer::Allow;
+        self.file_requests.iter().filter(allowed)
+    }
+
     /// The questions of the current attempt that the operator has not answered. Another
     /// attempt closes them all, and a file that is allowed by now closes its own.
     pub fn open_questions(&self) -> impl Iterator<Item = &FileRequest> {

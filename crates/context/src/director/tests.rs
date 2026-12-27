@@ -259,3 +259,15 @@ fn old_copies_of_the_prompts_do_not_hide_the_section() {
     ];
     assert_eq!(named, expected);
 }
+
+#[test]
+fn the_orders_say_who_can_add_a_file() {
+    let context = InlineContextBuilder::new().build_for_director(&state(Vec::new()), &[], 100_000);
+    let orders = context.unwrap().system_prompt;
+    for sentence in [
+        "the section also has the files that its attempts asked for, beside its list, each with the answer",
+        "You cannot add a file here. The next attempt can ask, also for a file that was refused",
+    ] {
+        assert!(orders.contains(sentence), "{sentence}");
+    }
+}

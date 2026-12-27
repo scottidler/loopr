@@ -55,6 +55,27 @@ impl Spend {
         Ok(reply)
     }
 
+    /// One call of the Director's `model`, for files. It counts towards the cap of the Work.
+    /// `self.model` stays, because it says who wrote the Bundle.
+    pub(super) async fn ask_director<L: LlmClient>(
+        &mut self,
+        llm: &L,
+        config: &ImplementerConfig,
+        model: &str,
+        system: &str,
+        messages: &[Message],
+    ) -> Result<Reply, ImplementerError> {
+        let sent = reply::call(llm, system, messages, model).await;
+        let usage = match &sent {
+            Ok((_, usage)) => Some(usage),
+            Err(e) => e.billed_usage(),
+        };
+        if let Some(usage) = usage {
+            self.count(usage, usage.model.as_deref().unwrap_or(model), config)?;
+        }
+        Ok(sent?.0)
+    }
+
     /// A reply that cannot be used was paid for too, so its cost counts before
     /// the error goes on. A call that `with_llm_retry` repeated has none: only an
     /// error that ends the retries can carry usage (`LlmError::billed_usage`).
@@ -70,12 +91,18 @@ impl Spend {
     /// An error when the cost cap of the Work is reached.
     fn add(&mut self, usage: Usage, config: &ImplementerConfig) -> Result<(), ImplementerError> {
         if usage.model.is_some() {
-            self.model = usage.model;
+            self.model.clone_from(&usage.model);
         }
+        let model = self.model.clone();
+        self.count(&usage, model.as_deref().unwrap_or("unknown"), config)
+    }
+
+    /// Add what `model` costs. An error when the cost cap of the Work is reached.
+    fn count(&mut self, usage: &Usage, model: &str, config: &ImplementerConfig) -> Result<(), ImplementerError> {
         self.input_tokens = self.input_tokens.saturating_add(usage.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(usage.output_tokens);
         self.cost_micros = self.cost_micros.saturating_add(telemetry::digest::cost::cost_micros(
-            self.model.as_deref().unwrap_or("unknown"),
+            model,
             usage.input_tokens,
             usage.output_tokens,
             usage.cache_creation_input_tokens,

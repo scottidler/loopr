@@ -330,6 +330,9 @@ async fn a_question_for_the_operator_stalls_the_plan_before_the_model_is_asked()
         answer_text: "a non-goal\nnames it".to_string(),
         answered_by: domain::AnsweredBy::Director,
         answered_at: 1,
+        serves: None,
+        sentences: Vec::new(),
+        against: None,
     };
     work.file_requests = vec![request("src/a.rs"), request("src/it's a.rs"), request("src/b.rs")];
     work.files.push("src/b.rs".to_string());

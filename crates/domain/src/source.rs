@@ -31,6 +31,18 @@ pub struct SourcePhase {
     pub model: Option<String>,
 }
 
+/// One numbered item of a planning doc, for the question whether it speaks about a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocSentence {
+    /// `[N]` in the numbered doc.
+    pub number: usize,
+    /// The headings and the lead-ins above it, outermost first.
+    pub place: String,
+    pub text: String,
+    /// It is a goal, a non-goal or a decision.
+    pub is_rule: bool,
+}
+
 /// What a Work may do with a path that its phase names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

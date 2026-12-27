@@ -8,6 +8,7 @@ use std::fmt::Write;
 
 use domain::{ChangedFile, ChangedFiles, FailedAttempt, FailureCause, FileState, Work};
 
+use super::requests::file_request;
 use crate::cut::parts;
 use crate::{INDENT, indented, one_line};
 
@@ -17,8 +18,8 @@ const NOT_RECORDED: &str = "not recorded";
 /// The section of one Work, with at most `limit` characters of its texts. The
 /// headings and the markers of the cuts come on top.
 ///
-/// The newest attempt gets its room first, then the files and the criteria, the
-/// older attempts from the newest to the oldest, and the Brief.
+/// The newest attempt gets its room first, then the files and the criteria, the requests
+/// for more files, the older attempts from the newest to the oldest, and the Brief.
 pub(super) fn section(work: &Work, limit: usize) -> String {
     let mut attempts = attempts(work);
     let mut room = Room(limit);
@@ -27,6 +28,8 @@ pub(super) fn section(work: &Work, limit: usize) -> String {
     }
     let mut facts = facts(work);
     room.fit(&mut facts);
+    let mut asked = asked(work);
+    room.fit(&mut asked);
     for (_, older) in attempts.iter_mut().rev().skip(1) {
         room.fit(older);
     }
@@ -36,6 +39,9 @@ pub(super) fn section(work: &Work, limit: usize) -> String {
     }
 
     let mut out = format!("#### {}: {}\n\n{facts}\n", work.id, one_line(&work.title));
+    if !asked.is_empty() {
+        let _ = write!(out, "\nFiles that it asked for, beside its list:\n{asked}\n");
+    }
     if let Some(brief) = brief {
         let _ = write!(out, "\nBrief:\n{brief}\n");
     }
@@ -82,6 +88,12 @@ fn facts(work: &Work) -> String {
         out.push_str(" none");
     }
     out
+}
+
+fn asked(work: &Work) -> String {
+    let requests = work.file_requests.iter();
+    let requests = requests.map(|request| file_request(request, |path| format!("`{}`", one_line(path)), one_line));
+    requests.collect::<Vec<_>>().join("\n")
 }
 
 /// A heading and a text per attempt, oldest first. An attempt without an entry is
