@@ -24,8 +24,8 @@ use crate::history::{estimate_message_tokens, trim_history};
 use crate::loader::PromptLoader;
 use crate::reviewer::build_reviewer_user_ctx;
 use crate::{
-    AssembledContext, Block, BreaksRequest, CARRIED_PATHS_CAP, ContextBuilder, ContextError, DirectorState, PriorWork,
-    PriorWorkSource, PriorWorkState, ResearchQuery, StateSummary,
+    AssembledContext, AuditRequest, Block, BreaksRequest, CARRIED_PATHS_CAP, ContextBuilder, ContextError,
+    DirectorState, PriorWork, PriorWorkSource, PriorWorkState, ResearchQuery, StateSummary,
 };
 
 /// Rough tokens-per-char estimate (English text averages ~4 chars
@@ -266,6 +266,10 @@ impl ContextBuilder for InlineContextBuilder {
             messages: vec![Message::user(user_message)],
             token_estimate,
         })
+    }
+
+    fn build_for_auditor(&self, request: &AuditRequest<'_>) -> Result<AssembledContext, ContextError> {
+        self.auditor_impl(request)
     }
 
     fn build_for_director(

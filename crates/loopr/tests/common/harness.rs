@@ -160,6 +160,7 @@ where
     // host. Tests run without that assumption, so force `Off`; individual
     // tests that want to exercise sandbox paths can build their own Config.
     let mut config = Config::default();
+    config.audit.enabled = false;
     config.tools.sandbox = SandboxMode::Off;
     // Director polls every 5s by default and idles 15s - far too slow for
     // tests. Both intervals are 0 so each tokio::time::sleep just yields,

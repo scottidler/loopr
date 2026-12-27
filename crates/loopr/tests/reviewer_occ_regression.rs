@@ -38,6 +38,7 @@ async fn build_test_context(target: &Path, llm: ScriptedLlm) -> Arc<DaemonContex
     let target_slug = "-test-reviewer-occ".to_string();
 
     let mut config = Config::default();
+    config.audit.enabled = false;
     config.tools.sandbox = SandboxMode::Off;
     config.agents.director.poll_interval_secs = 0;
     config.agents.director.idle_interval_secs = 0;

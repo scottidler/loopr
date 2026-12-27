@@ -202,6 +202,7 @@ async fn serve(
 ) -> Daemon {
     let target = dir.path().to_path_buf();
     let mut config = Config::default();
+    config.audit.enabled = false;
     config.tools.sandbox = SandboxMode::Off;
     config.agents.director.poll_interval_secs = 0;
     config.agents.director.idle_interval_secs = 0;

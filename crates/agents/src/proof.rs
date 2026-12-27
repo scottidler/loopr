@@ -6,6 +6,7 @@
 //! network, and what it changes is thrown away.
 
 mod folder;
+mod workshop;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -21,6 +22,7 @@ use tracing::{debug, info, instrument};
 
 use self::folder::Folder;
 pub use self::folder::remove_leftovers;
+pub use self::workshop::Workshop;
 
 /// How long git may take to copy a commit out of the target.
 const GIT_TIMEOUT_SECS: u64 = 600;
@@ -123,7 +125,7 @@ pub struct Checkouts {
     old: Built,
     new: Built,
     /// The others are paths in it.
-    _folder: Folder,
+    folder: Folder,
 }
 
 impl Checkouts {
@@ -162,7 +164,7 @@ impl Checkouts {
             packages,
             old,
             new,
-            _folder: folder,
+            folder,
         })
     }
 
@@ -174,6 +176,24 @@ impl Checkouts {
             Version::New => &self.new,
         };
         built.as_deref().map_err(String::as_str)
+    }
+
+    /// How they were built, in this order.
+    pub fn build_commands(&self) -> Vec<String> {
+        build_commands(&self.source(Version::New), &self.config.build_commands)
+    }
+
+    pub fn config(&self) -> &ProofConfig {
+        &self.config
+    }
+
+    /// Where the code of `version` is, also when it could not be built. The old one
+    /// is not there when its commit is not recorded.
+    fn source(&self, version: Version) -> PathBuf {
+        self.folder.path().join(match version {
+            Version::Old => "old",
+            Version::New => "new",
+        })
     }
 
     /// Run a proof on both versions.
@@ -326,4 +346,4 @@ async fn git(repo: &Path, args: &[&str]) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -154,6 +154,7 @@ async fn integration_failed_work_worktree_survives_blocked_then_reaps_on_abandon
     let session_id = SessionId::parse("20260422-000000").expect("SessionId::parse");
     let process_id = ProcessId::parse("pc-reap01").expect("ProcessId::parse");
     let mut config = Config::default();
+    config.audit.enabled = false;
     config.tools.sandbox = SandboxMode::Off;
     config.agents.director.poll_interval_secs = 0;
     config.agents.director.idle_interval_secs = 0;

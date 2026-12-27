@@ -427,6 +427,7 @@ where
     let target_slug = "-test-reconcile".to_string();
 
     let mut config = Config::default();
+    config.audit.enabled = false;
     config.tools.sandbox = SandboxMode::Off;
     // Tight intervals so any spawned Director iterates quickly during the
     // brief lifetime of this test. Production overrides via .loopr/config.yml.

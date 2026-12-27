@@ -4,6 +4,7 @@
 //! branch, and every step saves what it did before the next one. So it does not
 //! matter where a restart cuts in.
 
+mod reviewers;
 mod step;
 
 use std::collections::BTreeSet;
@@ -11,11 +12,12 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use domain::{AcceptanceCriteria, Audit, AuditFinding, AuditOutcome, Plan, PlanId, PlanStatus, Role, Work, WorkId};
+use domain::{AcceptanceCriteria, Audit, AuditOutcome, Plan, PlanId, PlanStatus, Role, Work, WorkId};
 use llm::LlmClient;
 use store::StoreError;
-use tracing::{info, instrument, warn};
+use tracing::{info, instrument};
 
+pub(super) use self::reviewers::Auditors;
 use self::step::{Step, next_step};
 use super::Ended;
 use crate::daemon::DaemonContext;
@@ -25,8 +27,8 @@ use crate::daemon::context::{
 };
 use crate::daemon::git;
 
-/// How often the audits of one Plan may begin again after they were cut short,
-/// all rounds together.
+/// How often the audits of one Plan may begin again by themselves after they were
+/// cut short, all rounds together.
 const MAX_RESTARTS: usize = 2;
 
 /// How often a new Work gets another id when its own is taken.
@@ -34,26 +36,21 @@ const NEW_IDS: usize = 5;
 
 /// Whoever looks at the merged branch.
 pub(super) trait Reviewers: Sync {
-    /// Compare `audit.head_commit` with the plan. The future is dropped at the
-    /// time limit and when the daemon ends.
-    fn look(&self, plan: &Plan, audit: &Audit) -> impl Future<Output = Seen> + Send;
+    /// Compare `audit.head_commit` with the plan, and write what was found into
+    /// `audit`. It may save `audit` meanwhile, so that an audit that is cut short goes
+    /// on from there. The future is dropped at the time limit and when the daemon ends.
+    fn look(&self, plan: &Plan, works: &[Work], audit: &mut Audit) -> impl Future<Output = Seen> + Send;
 }
 
-pub(super) struct Seen {
-    pub outcome: AuditOutcome,
-    pub findings: Vec<AuditFinding>,
-}
-
-/// Every audit is skipped.
-pub(super) struct NoReviewers;
-
-impl Reviewers for NoReviewers {
-    async fn look(&self, _plan: &Plan, _audit: &Audit) -> Seen {
-        Seen {
-            outcome: AuditOutcome::Skipped,
-            findings: Vec::new(),
-        }
-    }
+pub(super) enum Seen {
+    /// The audit is finished.
+    Reviewed,
+    /// The Plan is not in its audit any more, for example because the operator has
+    /// stalled it. The audit goes on when it is back.
+    PlanLeft,
+    /// The Plan cannot complete with this look, for this reason. The audit is not
+    /// finished, and a revival goes on with it.
+    Stall(String),
 }
 
 /// Take a Plan whose Works have all ended through its audit, until it is
@@ -94,6 +91,10 @@ where
     R: Reviewers,
 {
     let begun = begin_audit_if_finished(ctx, plan_id).await;
+    // A Plan with an unfinished audit is `Active` only after a revival: loopr leaves
+    // the audit for `Active` with a finished one alone, and a restart leaves the
+    // status as it is.
+    let is_revived = begun == Ok(true);
     let mut plan = ctx.store.plans().get(plan_id).await.map_err(unreadable)?;
     match plan.status {
         PlanStatus::Auditing => {}
@@ -114,34 +115,36 @@ where
         Step::Begin { round } => {
             let audit = Audit::new(plan_id.clone(), round, plan.base_commit.clone(), tip);
             ctx.store.audits().create(audit.clone()).await.map_err(unsaved)?;
-            look(ctx, &plan, audit, reviewers, cut_short).await
+            look(ctx, &plan, &works, audit, reviewers, cut_short).await
         }
         Step::BeginAgain(mut audit) => {
-            let so_far = || audits.iter().flat_map(|a| &a.interruptions);
-            // After the limit, a revival finds the audit like this again.
-            if so_far().count() <= MAX_RESTARTS {
-                let why = cut_short.take();
+            let why = cut_short.take();
+            // Without a look, nothing can be cut short.
+            let counts = ctx.audit_config.enabled;
+            if counts && (why.is_some() || !is_revived) {
                 audit
                     .interruptions
                     .push(why.unwrap_or_else(|| "it had no result, for example because the daemon ended".to_string()));
-                audit.head_commit = tip;
-                save(ctx, &mut audit).await?;
             }
+            audit.go_on_at(tip);
+            save(ctx, &mut audit).await?;
             let earlier = audits.iter().filter(|a| a.id != audit.id);
             let all: Vec<&str> = earlier
                 .chain([&audit])
                 .flat_map(|a| &a.interruptions)
                 .map(String::as_str)
                 .collect();
-            if all.len() > MAX_RESTARTS {
+            // Each revival by the operator allows one more try.
+            if counts && !is_revived && all.len() > MAX_RESTARTS {
                 return Ok(Some(Ended::GaveUp(format!(
-                    "the audit was cut short {} times, and it begins again at most {MAX_RESTARTS} times per Plan:\n- {}",
+                    "the audit was cut short {} times, and it begins again at most {MAX_RESTARTS} times by itself. \
+                     `loopr plan override {plan_id} --to active` allows one more try. Why it was cut short:\n- {}",
                     all.len(),
                     all.join("\n- ")
                 ))));
             }
-            warn!(audit_id = %audit.id, interruptions = ?all, "the audit begins again");
-            look(ctx, &plan, audit, reviewers, cut_short).await
+            info!(audit_id = %audit.id, interruptions = ?all, is_revived, "the audit goes on");
+            look(ctx, &plan, &works, audit, reviewers, cut_short).await
         }
         Step::Fix(audit) => {
             let id = order_fix(ctx, fix_for(&audit, &works)).await?;
@@ -163,6 +166,7 @@ where
 async fn look<L, R>(
     ctx: &DaemonContext<L>,
     plan: &Plan,
+    works: &[Work],
     mut audit: Audit,
     reviewers: &R,
     cut_short: &mut Option<String>,
@@ -171,33 +175,41 @@ where
     L: LlmClient + Send + Sync + 'static,
     R: Reviewers,
 {
-    let limit = ctx.audit_config.time_limit_secs;
-    let shutdown = ctx.shutdown();
-    let looking = llm::catch_panic(Box::pin(reviewers.look(plan, &audit)));
-    let looked = tokio::select! {
-        _ = shutdown.wait() => return Ok(Some(Ended::Done)),
-        looked = tokio::time::timeout(Duration::from_secs(limit), looking) => looked,
-    };
-    let seen = match looked {
-        Ok(Ok(seen)) => seen,
-        Ok(Err(panic)) => {
-            *cut_short = Some(format!("it panicked: {}", panic_message(&*panic)));
-            return Ok(None);
+    let outcome = if ctx.audit_config.enabled {
+        let limit = ctx.audit_config.time_limit_secs;
+        let shutdown = ctx.shutdown();
+        let looking = llm::catch_panic(Box::pin(reviewers.look(plan, works, &mut audit)));
+        let looked = tokio::select! {
+            _ = shutdown.wait() => return Ok(Some(Ended::Done)),
+            looked = tokio::time::timeout(Duration::from_secs(limit), looking) => looked,
+        };
+        match looked {
+            Ok(Ok(Seen::Reviewed)) => AuditOutcome::Reviewed,
+            Ok(Ok(Seen::PlanLeft)) => return Ok(None),
+            Ok(Ok(Seen::Stall(reason))) => return Ok(Some(Ended::GaveUp(reason))),
+            Ok(Err(panic)) => {
+                *cut_short = Some(format!("it panicked: {}", panic_message(&*panic)));
+                return Ok(None);
+            }
+            Err(_) => {
+                *cut_short = Some(format!("it took longer than `audit.time-limit-secs`, which is {limit}"));
+                return Ok(None);
+            }
         }
-        Err(_) => {
-            *cut_short = Some(format!("it took longer than `audit.time-limit-secs`, which is {limit}"));
-            return Ok(None);
-        }
+    } else {
+        AuditOutcome::Skipped
     };
-    audit.outcome = Some(seen.outcome);
-    audit.findings = seen.findings;
+    audit.outcome = Some(outcome);
     save(ctx, &mut audit).await?;
     info!(
         audit_id = %audit.id,
         round = audit.round,
         head_commit = %audit.head_commit,
-        outcome = ?seen.outcome,
+        ?outcome,
+        findings = audit.findings.len(),
         open_findings = audit.open_findings().count(),
+        spent_micros = audit.spent_micros(),
+        degraded = ?audit.degraded,
         "the audit is finished"
     );
     Ok(None)

@@ -12,14 +12,14 @@ use super::*;
 const NEITHER: &str = "exit 7";
 
 /// A target with two commits: `feature` is only in the second one.
-struct Target {
+pub(crate) struct Target {
     dir: TempDir,
-    audit: Audit,
+    pub(crate) audit: Audit,
 }
 
 impl Target {
     /// `None` on a host that cannot make a sandbox.
-    fn new() -> Option<Self> {
+    pub(crate) fn new() -> Option<Self> {
         if !tools::detect_bwrap_functional() {
             eprintln!("skipped: bwrap is not functional on this host");
             return None;
@@ -37,11 +37,11 @@ impl Target {
         Some(target)
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         self.dir.path()
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub(crate) fn git(&self, args: &[&str]) -> String {
         let out = scrubbed(std::process::Command::new("git"))
             .arg("-C")
             .arg(self.path())
@@ -52,14 +52,14 @@ impl Target {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    fn commit(&self, file: &str) -> String {
+    pub(crate) fn commit(&self, file: &str) -> String {
         std::fs::write(self.path().join(file), "text\n").unwrap();
         self.git(&["add", "-A"]);
         self.git(&["commit", "-q", "--no-gpg-sign", "-m", file]);
         self.git(&["rev-parse", "HEAD"])
     }
 
-    async fn checkouts(&self, config: ProofConfig) -> Checkouts {
+    pub(crate) async fn checkouts(&self, config: ProofConfig) -> Checkouts {
         Checkouts::make(self.path(), &self.audit, config).await.unwrap()
     }
 
@@ -67,13 +67,13 @@ impl Target {
         self.checkouts(quick(&[])).await.prove(start_command, script).await
     }
 
-    fn folders(&self) -> usize {
+    pub(crate) fn folders(&self) -> usize {
         let audits = std::fs::read_dir(self.path().join(".loopr/audits"));
         audits.map(|folders| folders.count()).unwrap_or(0)
     }
 }
 
-fn quick(build_commands: &[&str]) -> ProofConfig {
+pub(crate) fn quick(build_commands: &[&str]) -> ProofConfig {
     ProofConfig {
         build_commands: build_commands.iter().map(|c| c.to_string()).collect(),
         start_timeout: Duration::from_secs(10),
@@ -89,7 +89,7 @@ fn verdicts(proof: &Proof) -> (ProofVerdict, ProofVerdict) {
 const COULD_NOT_TELL: (ProofVerdict, ProofVerdict) = (ProofVerdict::CouldNotTell, ProofVerdict::CouldNotTell);
 
 /// Wait until `done`. False when it takes too long.
-async fn soon(done: impl Fn() -> bool) -> bool {
+pub(crate) async fn soon(done: impl Fn() -> bool) -> bool {
     for _ in 0..1000 {
         if done() {
             return true;
@@ -239,7 +239,7 @@ async fn neither_the_target_nor_the_next_run_sees_what_a_proof_changes() {
     assert!(soon(|| target.folders() == 0).await, "the checkouts are still there");
 }
 
-fn runs(marker: &str) -> bool {
+pub(crate) fn runs(marker: &str) -> bool {
     std::fs::read_dir("/proc").unwrap().flatten().any(|process| {
         let command = std::fs::read(process.path().join("cmdline")).unwrap_or_default();
         String::from_utf8_lossy(&command).contains(marker)
@@ -247,7 +247,7 @@ fn runs(marker: &str) -> bool {
 }
 
 /// Starts `work`, whose command line has `marker`, and drops it while it runs.
-async fn dropped_while_running<T>(marker: &str, work: impl Future<Output = T>) {
+pub(crate) async fn dropped_while_running<T>(marker: &str, work: impl Future<Output = T>) {
     tokio::select! {
         _ = work => panic!("it ended"),
         started = soon(|| runs(marker)) => assert!(started, "it did not start"),

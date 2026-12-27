@@ -890,3 +890,50 @@ fn the_config_says_how_the_proofs_are_built() {
         .expect_err("empty");
     assert!(refused.to_string().contains("audit.build-commands"), "{refused}");
 }
+
+#[test]
+fn the_reviewer_and_the_money_of_the_audit_are_read_and_nonsense_is_refused() {
+    let _g = load_guard();
+    let load = |body: &str| Config::load(target_with(&format!("audit:\n  {body}\n")).path()).map(|c| c.audit);
+    let audit = load("reviewers: [advisor]").expect("a tier name");
+    assert_eq!(audit.reviewers, [llm::ModelTiers::default().advisor]);
+    audit.validate().expect("legal");
+    assert!(!load("enabled: false").expect("load").enabled);
+    for body in [
+        "reviewers: [lightweight]",
+        "reviewers: [claude-haiku-4-5]",
+        "reviewers: [codex]",
+    ] {
+        let refused = load(body).expect_err(body).to_string();
+        assert!(refused.contains("audit.reviewers"), "{refused}");
+    }
+    for (body, key) in [
+        ("reviewers: []", "reviewers"),
+        ("reviewers: [advisor, primary]", "reviewers"),
+        ("reviewers: [claude-unknown-9]", "reviewers"),
+        ("sentence-rounds: 1", "sentence-rounds"),
+        ("diff-byte-cap: 0", "diff-byte-cap"),
+        ("max-cost-usd: 0", "max-cost-usd"),
+        ("max-cost-usd: -1", "max-cost-usd"),
+        ("max-cost-usd: .inf", "max-cost-usd"),
+        ("max-cost-usd: 3", "second-round-cost-usd"),
+        ("second-round-cost-usd: -1", "second-round-cost-usd"),
+        ("second-round-cost-usd: .nan", "second-round-cost-usd"),
+    ] {
+        let refused = load(body).expect(body).validate().expect_err(body).to_string();
+        assert!(refused.contains(&format!("audit.{key}")), "{refused}");
+    }
+}
+
+#[test]
+fn the_first_audit_leaves_money_for_the_second() {
+    let audit = crate::config::AuditSection::default();
+    assert_eq!(audit.allowance_micros(1, 0), 7_000_000);
+    assert_eq!(audit.allowance_micros(2, 6_500_000), 3_500_000);
+    assert_eq!(audit.allowance_micros(2, 11_000_000), 0);
+    let only_one = crate::config::AuditSection {
+        max_rounds: 1,
+        ..crate::config::AuditSection::default()
+    };
+    assert_eq!(only_one.allowance_micros(1, 0), 10_000_000);
+}

@@ -252,6 +252,7 @@ impl Drop for Rig {
 
 async fn daemon(target: &Path, script: Script, customize: impl FnOnce(&mut Config)) -> Arc<DaemonContext<Script>> {
     let mut config = Config::default();
+    config.audit.enabled = false;
     config.tools.sandbox = SandboxMode::Off;
     config.integrator.require_validation = false;
     customize(&mut config);

@@ -100,7 +100,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
   |---|---|
   | an open Work | the Plan is `Active` again, and the Work starts |
   | nothing | round 1 |
-  | an unfinished audit | the same round again |
+  | an unfinished audit | the same round goes on with the sentences that nobody has looked at. When the branch has moved, it begins anew |
   | a finished one that allows the tip (`Audit::allows_completion_at`) | `Complete` |
   | a finished one without an open finding, but the branch has moved | another round |
   | an open finding, and its fix has ended | another round |
@@ -108,12 +108,19 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
   | an open finding after the last round | the Plan stalls; when somebody moved the branch, another round |
 
 - `Auditing -> Complete` is written in one place, the step `Complete`. Never add a second one.
-- **Limits.** `audit.max-rounds`, and `audit.time-limit-secs` for one audit. A panic, the time limit and an end of the daemon are an entry in `Audit.interruptions`, and the third one per Plan stalls it. They are counted in the store and not by the runner, so a revival has no new count. A graceful shutdown drops the audit at once and counts too.
-- **`Reviewers`** is where the reviewers go. Today it is `NoReviewers`, and every audit is `Skipped`. Its future is dropped at the time limit, so nothing in it may outlive a drop.
+- **Limits.** `audit.max-rounds`, and `audit.time-limit-secs` for one audit. A panic, the time limit and an end of the daemon are an entry in `Audit.interruptions`, and the third one per Plan stalls it. They are counted in the store and not by the runner. A graceful shutdown drops the audit at once and counts too.
+- **A revival allows one more try** at that limit. It is seen by the status: a Plan with an unfinished audit is `Active` only when the operator revived it, and a restart leaves it `Auditing`. Keep it that way: whoever takes an unfinished audit to `Active` for another reason lifts the limit.
+- **`Reviewers`** is where the reviewers go, and `audit/reviewers.rs:Auditors` runs the one of `audit.reviewers` through `agents::auditor`. Its future is dropped at the time limit, so nothing in it may outlive a drop.
+- **What a look is worth** is decided in `reviewers.rs:conclude`. The Plan stalls when no reviewer finished, or when nobody looked at a goal, at a non-goal, or at anything at all. Other gaps are `Audit.degraded`, and the Plan completes. A stall leaves the audit unfinished, so a revival goes on with the rest.
+- **Money:** `AuditSection::allowance_micros`. `audit.max-cost-usd` is for all audits of the Plan, and the first round leaves `second-round-cost-usd` of it. Only what the rows of the store say counts.
+- `Seen::Stall` is how the reviewers stall the Plan, and `Seen::PlanLeft` says that somebody else took it out of its audit. Neither is an interruption.
+- `audit.enabled: false` writes `Skipped` and counts no interruption. It is the only way to that outcome.
+- A merged branch that loopr cannot build stalls the Plan: no finding could be proven.
 - The result of an audit is saved also when the operator stalled the Plan meanwhile. The revival then completes with it.
 - The branch can be where it started, when no Work needed a change. Then `head_commit` is `base_commit`. `base_commit` is `None` for a Plan from before the field.
-- The audit does not ask the budget gate, because it makes no model call yet.
-- **Proofs** run in `agents::proof`, with `AuditSection::proof_config`. Nothing calls it before there is a reviewer. The start of the daemon removes the checkouts that a killed audit left in `.loopr/audits`.
+- Before every model call the status of the Plan and the budget of the run are asked (`reviewers.rs:Desk`). A spent budget stalls the Plan, so that the audit does not wait unseen.
+- Tests that take a Plan to `Complete` set `audit.enabled = false`, or their model is asked for an audit.
+- **Proofs** run in `agents::proof`, with `AuditSection::proof_config`. The start of the daemon removes the checkouts that a killed audit left in `.loopr/audits`.
 
 ## Background and stalled reason of a Plan
 

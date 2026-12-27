@@ -37,6 +37,7 @@ impl AnthropicClient {
     ) -> Result<(Turn, Usage), LlmError> {
         let unmarked: Vec<Value> = messages.iter().map(to_wire_message).collect();
         let mut marked = unmarked.clone();
+        mark_shared_start(&mut marked);
         mark_last_block(&mut marked);
         let body = ConverseRequest {
             model,
@@ -60,11 +61,23 @@ fn to_wire_message(message: &Message) -> Value {
 /// Put the cache marker on the last block of the last message, so that the
 /// next round reads everything up to there from the cache.
 fn mark_last_block(messages: &mut [Value]) {
-    let last = messages
+    let content = messages
         .last_mut()
-        .and_then(|message| message["content"].as_array_mut())
-        .and_then(|content| content.last_mut());
-    if let Some(Value::Object(block)) = last {
+        .and_then(|message| message["content"].as_array_mut());
+    mark(content.and_then(|content| content.last_mut()));
+}
+
+/// When the first message has several blocks, put a marker on its first one:
+/// another conversation can start with the same block.
+fn mark_shared_start(messages: &mut [Value]) {
+    let content = messages
+        .first_mut()
+        .and_then(|message| message["content"].as_array_mut());
+    mark(content.filter(|c| c.len() > 1).and_then(|content| content.first_mut()));
+}
+
+fn mark(block: Option<&mut Value>) {
+    if let Some(Value::Object(block)) = block {
         block.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
     }
 }

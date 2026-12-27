@@ -278,5 +278,18 @@ fn the_audit_is_in_the_template_with_its_defaults() {
         defaults.build_timeout_secs, defaults.proof_timeout_secs
     );
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
+    let lines = format!(
+        "#     enabled: {}\n#     reviewers: [{}]\n#     sentence-rounds: {}\n#     diff-byte-cap: {}\n",
+        defaults.enabled,
+        defaults.reviewers.join(", "),
+        defaults.sentence_rounds,
+        defaults.diff_byte_cap
+    );
+    assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
+    let lines = format!(
+        "#     max-cost-usd: {}\n#     second-round-cost-usd: {}\n",
+        defaults.max_cost_usd, defaults.second_round_cost_usd
+    );
+    assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     assert!(super::CONFIG_TEMPLATE.contains("\n# audit:\n"));
 }

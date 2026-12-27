@@ -186,6 +186,7 @@ async fn trace_names_the_director_that_a_restart_brings_back() {
     store.close().await.unwrap();
 
     let mut config = Config::default();
+    config.audit.enabled = false;
     config.tools.sandbox = SandboxMode::Off;
     config.integrator.require_validation = false;
     let ctx = build_context(

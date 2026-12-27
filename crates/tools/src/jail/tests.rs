@@ -118,3 +118,59 @@ async fn a_process_in_the_background_does_not_keep_it_open() {
     ends_with(&folders.to_try(), 3, "sleep 40 & exit 3", &[]).await;
     assert!(begun.elapsed() < Duration::from_secs(20));
 }
+
+#[tokio::test]
+async fn a_reviewer_keeps_its_changes_and_the_checkouts_stay() {
+    let Some(folders) = Folders::new() else { return };
+    let path = |name: &str| folders.dir.path().join(name);
+    std::fs::create_dir_all(path("old/.loopr")).unwrap();
+    std::fs::write(path("old/code"), "old code\n").unwrap();
+    std::fs::write(path("old/.loopr/reviews"), "accepted\n").unwrap();
+    let jail_on = |old_is_chosen: bool| {
+        let (new, old) = (folders.checkout(), path("old"));
+        let (new_changes, old_changes) = (path("new-changes"), path("old-changes"));
+        let new = ReviewedCheckout {
+            checkout: &new,
+            changes: &new_changes,
+        };
+        let old = ReviewedCheckout {
+            checkout: &old,
+            changes: &old_changes,
+        };
+        let (chosen, other) = if old_is_chosen { (old, new) } else { (new, old) };
+        Jail::to_review(chosen, Some(other), &path("scratch"), &folders.packages).unwrap()
+    };
+    let write =
+        "cat code ../other/code; ls ../other/.loopr; echo mine > code; echo note > /work/scratch/x; echo x > /tmp/x";
+    assert_eq!(ends_with(&jail_on(false), 0, write, &[]).await, "code\nold code\n");
+    let read = "cat code ../other/code /work/scratch/x; ls -A /tmp .loopr";
+    assert_eq!(
+        ends_with(&jail_on(true), 0, read, &[]).await,
+        "old code\nmine\nnote\n.loopr:\n\n/tmp:\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folders.checkout().join("code")).unwrap(),
+        "code\n"
+    );
+
+    let host = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = host.local_addr().unwrap().port().to_string();
+    ends_with(&jail_on(false), 1, "exec 3<> /dev/tcp/127.0.0.1/$1", &[&port]).await;
+}
+
+#[tokio::test]
+async fn a_reviewer_sees_both_ends_of_a_long_output() {
+    let Some(folders) = Folders::new() else { return };
+    let (checkout, changes) = (folders.checkout(), folders.dir.path().join("changes"));
+    let chosen = ReviewedCheckout {
+        checkout: &checkout,
+        changes: &changes,
+    };
+    let jail = Jail::to_review(chosen, None, &folders.dir.path().join("scratch"), &folders.packages).unwrap();
+    let output = ends_with(&jail, 0, "seq 100000", &[]).await;
+    assert!(output.starts_with("1\n2\n") && output.ends_with("99999\n100000\n"));
+    let marker = "\n[... 572895 bytes are missing here. Print only the part that you need ...]\n";
+    assert!(output.contains(marker) && output.len() < 16_200, "{}", output.len());
+    let whole = ends_with(&jail, 0, "seq 3000", &[]).await;
+    assert_eq!(whole.lines().count(), 3000);
+}

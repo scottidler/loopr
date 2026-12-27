@@ -7,12 +7,13 @@ use std::mem::discriminant;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use domain::{TargetKind, WorkStatus};
+use domain::{AuditFinding, TargetKind, WorkStatus};
 use llm::AnthropicClient;
 use tempfile::TempDir;
 
 use super::*;
 use crate::config::AuditSection;
+use crate::daemon::context::tests::no_audit;
 use crate::daemon::context::tests::shutdown::{another_commit, ctx_for_test, git, one_commit_repo};
 use crate::daemon::runner::{self, Job, decide};
 use crate::daemon::startup::reconcile;
@@ -30,7 +31,7 @@ struct Left {
 
 impl Left {
     async fn new() -> Self {
-        Self::with(AuditSection::default()).await
+        Self::with(no_audit()).await
     }
 
     async fn with(audit: AuditSection) -> Self {
@@ -66,12 +67,25 @@ impl Left {
 
     /// `loopr plan override --to active`.
     async fn revive(&self) {
+        self.revive_without_a_runner().await;
+        runner::resume(&self.ctx, &self.plan.id).await;
+    }
+
+    /// The same write, for a test that looks with its own reviewers.
+    async fn revive_without_a_runner(&self) {
         let mut plan = self.plan().await;
         let version = plan.updated_at;
         plan.override_status(PlanStatus::Active, Role::Director).unwrap();
         let (role, kind) = (Role::Director, TargetKind::Override);
         self.ctx.store.plans().update(plan, version, role, kind).await.unwrap();
-        runner::resume(&self.ctx, &self.plan.id).await;
+    }
+
+    async fn stalled(&self) {
+        let mut plan = self.plan().await;
+        let version = plan.updated_at;
+        plan.stall("not now".to_string(), Role::Director).unwrap();
+        let (role, kind) = (Role::Director, TargetKind::Normal);
+        self.ctx.store.plans().update(plan, version, role, kind).await.unwrap();
     }
 
     async fn plan(&self) -> Plan {
@@ -118,13 +132,8 @@ fn blocking(defect: &str) -> AuditFinding {
         blocking: true,
         dismissed: None,
         proof: None,
-    }
-}
-
-fn clean() -> Seen {
-    Seen {
-        outcome: AuditOutcome::Reviewed,
-        findings: Vec::new(),
+        sentence: None,
+        found_by: None,
     }
 }
 
@@ -145,19 +154,21 @@ async fn row_1_nothing_is_saved_so_it_audits() {
 
 #[tokio::test]
 async fn row_1_an_unfinished_audit_begins_again() {
-    let left = Left::new().await;
+    let left = Left::with(AuditSection::default()).await;
     let cut_short = left.audited(1, None, Vec::new()).await;
-    left.restart().await;
-    left.becomes(PlanStatus::Complete).await;
+    assert_eq!(left.look_with(&Unreliable::new(0, false)).await, Ended::Done);
+    assert_eq!(left.plan().await.status, PlanStatus::Complete);
     let audits = left.audits().await;
     assert_eq!(audits.len(), 1, "the same round");
     assert_eq!((&audits[0].id, audits[0].interruptions.len()), (&cut_short.id, 1));
 }
 
-/// The limit is per Plan: one of the two restarts was in the first round.
+/// The limit is per Plan: one of the two restarts was in the first round. It holds
+/// for what loopr does by itself, so each revival allows one more try, and a restart
+/// is no revival.
 #[tokio::test]
-async fn row_1_the_third_kill_stalls_and_a_revival_does_not_begin_again() {
-    let left = Left::new().await;
+async fn row_1_the_third_kill_stalls_and_a_revival_allows_one_more_try() {
+    let left = Left::with(AuditSection::default()).await;
     let mut first = left.audited(1, Some(AuditOutcome::Reviewed), Vec::new()).await;
     first.interruptions = vec!["it panicked: round 1".to_string()];
     save(&left.ctx, &mut first).await.unwrap();
@@ -169,15 +180,67 @@ async fn row_1_the_third_kill_stalls_and_a_revival_does_not_begin_again() {
     let reason = left.stalls().await;
     assert_eq!(
         reason,
-        "the audit was cut short 3 times, and it begins again at most 2 times per Plan:\n\
-         - it panicked: round 1\n- a kill in round 2\n\
-         - it had no result, for example because the daemon ended"
+        format!(
+            "the audit was cut short 3 times, and it begins again at most 2 times by itself. \
+             `loopr plan override {} --to active` allows one more try. Why it was cut short:\n\
+             - it panicked: round 1\n- a kill in round 2\n\
+             - it had no result, for example because the daemon ended",
+            left.plan.id
+        )
     );
+    let interruptions = async || left.audits().await.iter().flat_map(|a| a.interruptions.clone()).count();
 
-    left.revive().await;
-    assert_eq!(left.stalls().await, reason);
-    let interruptions = left.audits().await.iter().flat_map(|a| a.interruptions.clone()).count();
-    assert_eq!(interruptions, 3, "a revival is no interruption");
+    // The daemon ends during the one more try.
+    left.revive_without_a_runner().await;
+    let never = Unreliable::new(u32::MAX, false);
+    {
+        let looking = audit(&left.ctx, &left.plan.id, &never);
+        tokio::select! {
+            ended = looking => panic!("it ended: {ended:?}"),
+            _ = async { while never.asked.load(Ordering::SeqCst) == 0 { tokio::time::sleep(Duration::from_millis(5)).await } } => {}
+        }
+    }
+    assert_eq!(interruptions().await, 3, "a revival is no interruption");
+    left.restart().await;
+    assert!(left.stalls().await.starts_with("the audit was cut short 4 times"));
+
+    // A panic uses the next one up.
+    left.revive_without_a_runner().await;
+    let panics = Unreliable::new(u32::MAX, true);
+    let Ended::GaveUp(reason) = left.look_with(&panics).await else {
+        panic!("it did not give up")
+    };
+    assert!(reason.ends_with("it panicked: the test says panic"), "{reason}");
+    assert_eq!(panics.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(interruptions().await, 5);
+}
+
+#[tokio::test]
+async fn a_revival_can_complete_after_the_limit() {
+    let left = Left::with(AuditSection::default()).await;
+    let mut cut_short = left.audited(1, None, Vec::new()).await;
+    cut_short.interruptions = vec!["a kill".to_string(); 3];
+    save(&left.ctx, &mut cut_short).await.unwrap();
+    left.stalled().await;
+    left.revive_without_a_runner().await;
+    assert_eq!(left.look_with(&Unreliable::new(0, false)).await, Ended::Done);
+    assert_eq!(left.plan().await.status, PlanStatus::Complete);
+}
+
+/// A Plan at the limit would be stuck otherwise.
+#[tokio::test]
+async fn without_the_audit_nothing_is_cut_short() {
+    let left = Left::new().await;
+    let mut cut_short = left.audited(1, None, Vec::new()).await;
+    cut_short.interruptions = vec!["a kill".to_string(); 3];
+    save(&left.ctx, &mut cut_short).await.unwrap();
+    left.restart().await;
+    left.becomes(PlanStatus::Complete).await;
+    let audits = left.audits().await;
+    assert_eq!(
+        (audits[0].outcome, audits[0].interruptions.len()),
+        (Some(AuditOutcome::Skipped), 3)
+    );
 }
 
 #[tokio::test]
@@ -306,9 +369,9 @@ impl Unreliable {
 }
 
 impl Reviewers for Unreliable {
-    async fn look(&self, _plan: &Plan, _audit: &Audit) -> Seen {
+    async fn look(&self, _: &Plan, _: &[Work], _: &mut Audit) -> Seen {
         if self.asked.fetch_add(1, Ordering::SeqCst) >= self.bad {
-            return clean();
+            return Seen::Reviewed;
         }
         if self.panics {
             panic!("the test says panic");
@@ -365,7 +428,7 @@ async fn two_interruptions_are_survived() {
 /// The next start of the daemon finds an audit without a result.
 #[tokio::test]
 async fn a_shutdown_ends_the_audit_at_once() {
-    let left = Left::new().await;
+    let left = Left::with(AuditSection::default()).await;
     let reviewers = Unreliable::new(1, false);
     let looking = left.look_with(&reviewers);
     let shutting_down = async {
@@ -386,12 +449,12 @@ async fn a_shutdown_ends_the_audit_at_once() {
 struct Meanwhile<F>(Mutex<Option<F>>);
 
 impl<F: AsyncFnOnceSend> Reviewers for Meanwhile<F> {
-    async fn look(&self, _plan: &Plan, _audit: &Audit) -> Seen {
+    async fn look(&self, _: &Plan, _: &[Work], _: &mut Audit) -> Seen {
         let first = self.0.lock().unwrap().take();
         if let Some(first) = first {
             first.run().await;
         }
-        clean()
+        Seen::Reviewed
     }
 }
 
@@ -408,7 +471,7 @@ impl<F: FnOnce() -> R + Send, R: Future<Output = ()> + Send> AsyncFnOnceSend for
 
 #[tokio::test]
 async fn a_branch_that_moves_during_the_audit_is_audited_again() {
-    let left = Left::new().await;
+    let left = Left::with(AuditSection::default()).await;
     let repo = left.dir.path().to_path_buf();
     let reviewers = Meanwhile(Mutex::new(Some(async move || drop(another_commit(&repo)))));
     assert_eq!(left.look_with(&reviewers).await, Ended::Done);
@@ -423,7 +486,7 @@ async fn a_branch_that_moves_during_the_audit_is_audited_again() {
 /// and the revival completes with it.
 #[tokio::test]
 async fn a_stall_during_the_audit_holds_and_keeps_the_result() {
-    let left = Left::new().await;
+    let left = Left::with(AuditSection::default()).await;
     let (ctx, id) = (Arc::clone(&left.ctx), left.plan.id.clone());
     let reviewers = Meanwhile(Mutex::new(Some(async move || {
         let mut plan = ctx.store.plans().get(&id).await.unwrap();

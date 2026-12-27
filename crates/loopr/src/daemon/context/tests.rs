@@ -122,6 +122,14 @@ fn panic_message_handles_opaque_payload() {
 // Phase 5: shutdown drain guards + single-span hygiene.
 // ---------------------------------------------------------------------------
 
+/// Its model would be asked for real.
+pub(in crate::daemon) fn no_audit() -> crate::config::AuditSection {
+    crate::config::AuditSection {
+        enabled: false,
+        ..Default::default()
+    }
+}
+
 pub(in crate::daemon) mod shutdown {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -205,7 +213,7 @@ pub(in crate::daemon) mod shutdown {
             integrator::IntegratorConfig::default(),
             DirectorConfig::default(),
             decomposer::DecomposerConfig::default(),
-            crate::config::AuditSection::default(),
+            crate::daemon::context::tests::no_audit(),
             AttemptCleanupPolicy::default(),
             snapshot,
             trace,
@@ -389,7 +397,7 @@ mod budget {
             integrator::IntegratorConfig::default(),
             DirectorConfig::default(),
             decomposer::DecomposerConfig::default(),
-            crate::config::AuditSection::default(),
+            crate::daemon::context::tests::no_audit(),
             AttemptCleanupPolicy::default(),
             snapshot,
             trace,

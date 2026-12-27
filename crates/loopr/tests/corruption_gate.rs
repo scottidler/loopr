@@ -61,6 +61,7 @@ async fn run_build(target: &Path, accept_corruption: bool) -> Result<(), LooprEr
     let process_id = ProcessId::parse("pc-test01").expect("ProcessId::parse");
     let target_slug = "-test-corruption-gate".to_string();
     let mut config = Config::default();
+    config.audit.enabled = false;
     config.tools.sandbox = SandboxMode::Off;
     // Phase 12 (validation-by-default): this file tests the corruption
     // gate, not Integrator validation; opt out of the

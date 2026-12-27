@@ -173,6 +173,7 @@ impl Rig {
         git(dir.path(), &["add", "a.txt"]);
         git(dir.path(), &["commit", "-q", "-m", "a file"]);
         let mut config = Config::default();
+        config.audit.enabled = false;
         config.tools.sandbox = SandboxMode::Off;
         config.integrator.require_validation = false;
         customize(&mut config);

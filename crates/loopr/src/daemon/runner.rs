@@ -195,7 +195,7 @@ async fn carry_out<L: LlmClient + Send + Sync + 'static>(
     match job {
         Job::Decompose(plan) => decompose_and_dispatch(ctx, *plan).await,
         Job::Direct => director::direct(ctx, plan_id).await,
-        Job::Audit => audit::audit(ctx, plan_id, &audit::NoReviewers).await,
+        Job::Audit => audit::audit(ctx, plan_id, &audit::Auditors(ctx)).await,
         Job::Stall(reason) => Ended::GaveUp(reason),
     }
 }

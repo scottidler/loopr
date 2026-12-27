@@ -34,6 +34,82 @@ pub struct Audit {
     pub outcome: Option<AuditOutcome>,
     #[serde(default)]
     pub findings: Vec<AuditFinding>,
+    /// Empty on a skipped audit, and on one from before this field.
+    #[serde(default)]
+    pub reviewers: Vec<AuditReviewer>,
+    /// What the plan demands of the branch, in the order in which it is looked at.
+    /// Written when the first reviewer begins.
+    #[serde(default)]
+    pub sentences: Vec<AuditSentence>,
+    /// Why this audit is worth less than a full one, one line each. The Plan can
+    /// complete with it.
+    #[serde(default)]
+    pub degraded: Vec<String>,
+}
+
+/// One reviewer of an audit, and what it cost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditReviewer {
+    pub model: String,
+    /// Written after every model call, so that a restart does not start from 0.
+    /// In millionths of a dollar.
+    pub spent_micros: u64,
+    /// `None` while it looks, and when it was cut short.
+    #[serde(default)]
+    pub outcome: Option<ReviewerOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewerOutcome {
+    /// It had its turn on every sentence. `AuditSentence.unseen` says which of
+    /// them it could not look at.
+    Finished,
+    OutOfMoney,
+    /// It could not go on, for this reason.
+    Failed(String),
+}
+
+/// An item of the plan that binds the branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditSentence {
+    /// The number of the plan item. Counts from 1 over the whole plan.
+    pub number: usize,
+    pub kind: SentenceKind,
+    /// The headings and lead-ins that it needs to be understood.
+    pub heading: String,
+    /// The plan's own words. Several lines for a table or a fenced block.
+    pub text: String,
+    #[serde(default)]
+    pub looks: Vec<AuditLook>,
+    /// Why nobody looked at it, when an audit has ended without that.
+    #[serde(default)]
+    pub unseen: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SentenceKind {
+    /// A goal or a non-goal. The Plan cannot complete while nobody has looked at
+    /// one.
+    Rule,
+    Decision,
+    /// An acceptance criterion of the plan.
+    Criterion,
+    /// Any other item, in a plan without goals and non-goals.
+    Requirement,
+}
+
+/// A reviewer looked at a sentence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditLook {
+    pub model: String,
+    /// It reached this limit, so it may have missed more than usual.
+    #[serde(default)]
+    pub cut_off: Option<String>,
 }
 
 /// How a finished audit ended.
@@ -58,6 +134,13 @@ pub struct AuditFinding {
     /// `None` when nobody gave a script that shows it.
     #[serde(default)]
     pub proof: Option<Proof>,
+    /// The number of the plan item that it breaks. `None` on a finding from
+    /// before this field.
+    #[serde(default)]
+    pub sentence: Option<usize>,
+    /// The model that reported it. `None` as above.
+    #[serde(default)]
+    pub found_by: Option<String>,
 }
 
 /// A script that shows a defect, and what it did on the code before the Plan and
@@ -128,7 +211,45 @@ impl Audit {
             interruptions: Vec::new(),
             outcome: None,
             findings: Vec::new(),
+            reviewers: Vec::new(),
+            sentences: Vec::new(),
+            degraded: Vec::new(),
         }
+    }
+
+    /// Look at `head_commit` when this audit goes on. What was seen of another
+    /// commit does not count any more, but its cost does.
+    pub fn go_on_at(&mut self, head_commit: String) {
+        if self.head_commit != head_commit {
+            self.head_commit = head_commit;
+            self.sentences.clear();
+            self.findings.clear();
+        }
+    }
+
+    /// What all reviewers have spent, in millionths of a dollar.
+    pub fn spent_micros(&self) -> u64 {
+        self.reviewers.iter().map(|r| r.spent_micros).sum()
+    }
+
+    /// The entry of the reviewer that uses `model`. An audit that goes on finds the
+    /// one from before.
+    pub fn reviewer(&mut self, model: &str) -> &mut AuditReviewer {
+        let known = self.reviewers.iter().position(|r| r.model == model);
+        let at = known.unwrap_or_else(|| {
+            self.reviewers.push(AuditReviewer {
+                model: model.to_string(),
+                spent_micros: 0,
+                outcome: None,
+            });
+            self.reviewers.len() - 1
+        });
+        &mut self.reviewers[at]
+    }
+
+    /// The sentences that nobody has looked at.
+    pub fn unseen(&self) -> impl Iterator<Item = &AuditSentence> {
+        self.sentences.iter().filter(|s| s.looks.is_empty())
     }
 
     /// The findings that keep the Plan from completing.

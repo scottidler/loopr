@@ -114,6 +114,18 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 - `remove_leftovers` runs at the start of the daemon. A build can close folders even for their owner, so removing opens them first, and never through a link.
 - `tests/recorded_proofs.rs` has the recorded symlink write on a small program, and two ignored tests on the recorded repositories.
 
+## Reviewer 1 of the final audit
+
+`auditor.rs` looks at the sentences in `Audit.sentences` that nobody has looked at, one conversation per goal and non-goal, and one per group of up to five others of one kind. The daemon says with `AuditDesk` whether it may go on, before every model call, and saves the audit after every call and every conversation.
+
+- **Its shell** is a `proof::Workshop`: a layer of its own on the built checkouts, so no proof ever sees its changes. Every conversation has a new one. Never give a reviewer the path of `Checkouts::built`.
+- **What counts as a look** (`auditor/look.rs`): a report that can be read, after at least one command. A reviewer that reached its rounds and reported then has looked, and `AuditLook.cut_off` says so. One that never reported, that refused, or whose money ran out has not looked: `AuditSentence.unseen` says why. When in doubt, it is no look.
+- **Rounds:** the last one is for the report, and one more call follows when it brings none. After that `bash` does not run any more.
+- **Money:** no call begins when the next two could cost more than is left, and no conversation with less than `START_MICROS`. The price is that of the model that answered, or of the one that was asked when the answer names one without a price.
+- **A report** is read whole or not at all, and the reviewer is told what is wrong. Its proofs run at once. A proof that could not tell goes back once, with its output and `REPAIR_ROUNDS`. The second report has only these findings, and one that it leaves out is withdrawn. When no second report comes, the first version is recorded. Code that does not build is no reason to send a proof back.
+- `blocking` is always `false` here. What a finding or a gap means for the Plan is decided in `loopr`.
+- An error of the model or of the sandbox ends the reviewer as `Failed`, and what it has seen is kept.
+
 ## Can a test fail
 
 `reviewer/breaks.rs` applies one edit that removes a test's behaviour to the checkout, runs the checks and puts the file back. `run_reviewer` does it for every accept that is left after the citations and the red checks (`reviewer/challenge.rs`).

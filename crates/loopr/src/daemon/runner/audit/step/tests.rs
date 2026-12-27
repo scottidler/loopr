@@ -21,6 +21,8 @@ fn found(round: u32, defects: &[&str]) -> Audit {
             blocking: true,
             dismissed: None,
             proof: None,
+            sentence: None,
+            found_by: None,
         })
         .collect();
     audit

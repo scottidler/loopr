@@ -17,6 +17,7 @@ use std::time::Duration;
 use agents::AgentsConfig;
 use agents::proof::ProofConfig;
 use llm::{LlmConfig, ModelTiers};
+use telemetry::digest::cost::rate_for;
 use tools::ToolsConfig;
 use worktree::WorktreeConfig;
 
@@ -24,6 +25,9 @@ use crate::error::LooprError;
 
 /// Relative path (from target root) to the loopr config file.
 const CONFIG_SUBPATH: &str = ".loopr/config.yml";
+
+/// Below this the list of the changed files does not fit either.
+const MIN_DIFF_BYTES: usize = 1000;
 
 /// YAML-facing integrator knobs. Only the user-configurable fields are
 /// exposed here; `IntegratorConfig::git_timeout` stays internal (not
@@ -113,6 +117,21 @@ impl IntegratorSection {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub struct AuditSection {
+    /// `false`: every Plan goes through its audit without a look at the branch, and
+    /// the record says "skipped".
+    pub enabled: bool,
+    /// The models that look at the branch: a tier name or a model id. The first one
+    /// takes the plan sentence by sentence, and there is no other one yet.
+    pub reviewers: Vec<String>,
+    /// How many replies the first reviewer has for one goal, or for one group of
+    /// other sentences. The last one is for its report.
+    pub sentence_rounds: u32,
+    /// What all audits of a Plan may cost together, in U.S. dollars.
+    pub max_cost_usd: f64,
+    /// How much of that the first audit leaves for the one after the fix.
+    pub second_round_cost_usd: f64,
+    /// A diff of the branch with more bytes is replaced by the list of its files.
+    pub diff_byte_cap: usize,
     /// How many audits a Plan gets, unless somebody else moves its branch.
     /// A blocking finding that is open after the last one stalls the Plan.
     pub max_rounds: u32,
@@ -131,6 +150,12 @@ pub struct AuditSection {
 impl Default for AuditSection {
     fn default() -> Self {
         Self {
+            enabled: true,
+            reviewers: vec!["claude-opus-4-7".to_string()],
+            sentence_rounds: 20,
+            max_cost_usd: 10.0,
+            second_round_cost_usd: 3.0,
+            diff_byte_cap: 100_000,
             max_rounds: 2,
             time_limit_secs: 7200,
             build_commands: Vec::new(),
@@ -159,7 +184,42 @@ impl AuditSection {
                 "audit.build-commands has an empty command".to_string(),
             ));
         }
+        let refused = |text: String| Err(LooprError::DaemonStartup(format!("audit.{text}")));
+        let [reviewer] = &self.reviewers[..] else {
+            return refused(format!(
+                "reviewers has {} entries, and this version has exactly one reviewer. To run no audit, set audit.enabled: false",
+                self.reviewers.len()
+            ));
+        };
+        if rate_for(reviewer).is_none() {
+            return refused(format!(
+                "reviewers: the price of {reviewer} is not known, so audit.max-cost-usd could not limit it"
+            ));
+        }
+        if self.sentence_rounds < 2 {
+            return refused("sentence-rounds must be at least 2: one to look and one to report".to_string());
+        }
+        if self.diff_byte_cap < MIN_DIFF_BYTES {
+            return refused(format!("diff-byte-cap must be at least {MIN_DIFF_BYTES}"));
+        }
+        let (all, second) = (self.max_cost_usd, self.second_round_cost_usd);
+        if !(all.is_finite() && all > 0.0) {
+            return refused(format!("max-cost-usd must be more than 0, got {all}"));
+        }
+        if !(0.0..all).contains(&second) {
+            return refused(format!(
+                "second-round-cost-usd must be from 0 to less than max-cost-usd ({all}), got {second}"
+            ));
+        }
         Ok(())
+    }
+
+    /// What the audit of `round` may have spent, in millionths of a dollar, when the
+    /// other audits of the Plan have spent `others`.
+    pub fn allowance_micros(&self, round: u32, others: u64) -> u64 {
+        let kept = if round == 1 && self.max_rounds > 1 { self.second_round_cost_usd } else { 0.0 };
+        let micros = (self.max_cost_usd - kept) * 1_000_000.0;
+        (micros.round() as u64).saturating_sub(others)
     }
 
     pub fn proof_config(&self) -> ProofConfig {
@@ -475,6 +535,13 @@ impl Config {
             .models
             .resolve_checked(&self.agents.reviewer.model)
             .map_err(|e| LooprError::DaemonStartup(format!("agents.reviewer.model: {e}")))?;
+        for reviewer in &mut self.audit.reviewers {
+            *reviewer = self
+                .models
+                .resolve_checked(reviewer)
+                .map_err(|e| LooprError::DaemonStartup(format!("audit.reviewers: {e}")))?;
+            reject_haiku("audit.reviewers", reviewer)?;
+        }
         reject_haiku("agents.implementer.model", &self.agents.implementer.model)?;
         reject_haiku("agents.reviewer.model", &self.agents.reviewer.model)?;
         Ok(())

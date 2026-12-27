@@ -31,7 +31,10 @@ mod work;
 pub use attempt::{
     ChangedFile, ChangedFiles, FailedAttempt, FileState, Guidance, RetryStart, UnfinishedAttempt, UnfinishedChanges,
 };
-pub use audit::{Audit, AuditFinding, AuditOutcome, Proof, ProofRun, ProofRuns, ProofVerdict};
+pub use audit::{
+    Audit, AuditFinding, AuditLook, AuditOutcome, AuditReviewer, AuditSentence, Proof, ProofRun, ProofRuns,
+    ProofVerdict, ReviewerOutcome, SentenceKind,
+};
 pub use background::BackgroundItem;
 pub use breaks::{BreakCheck, BreakOutcome, BreakResult};
 pub use bundle::{Bundle, BundleStatus, RecordedRun, RecordedRuns};

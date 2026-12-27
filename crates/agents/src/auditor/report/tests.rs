@@ -1,0 +1,118 @@
+#![allow(clippy::unwrap_used)]
+
+use domain::{Proof, ProofRun};
+
+use super::*;
+
+fn finding(sentence: usize) -> Value {
+    json!({ "sentence": sentence, "defect": "it loses one", "start_command": "true", "script": "exit 10" })
+}
+
+#[test]
+fn a_report_is_read_whole_or_not_at_all() {
+    assert_eq!(read_report(&json!({ "findings": [] }), 3), Ok(Vec::new()));
+    let read = read_report(&json!({ "findings": [finding(1), finding(3)] }), 3).unwrap();
+    assert_eq!(read.iter().map(|f| f.sentence).collect::<Vec<_>>(), [1, 3]);
+    assert_eq!(
+        (read[0].defect.as_str(), read[0].script.as_str()),
+        ("it loses one", "exit 10")
+    );
+
+    let mut blank = finding(1);
+    blank["script"] = json!(" \n");
+    let mut lacks = finding(1);
+    lacks.as_object_mut().unwrap().remove("defect");
+    for (findings, wrong) in [
+        (json!("[]"), "`findings` is not a list"),
+        (json!([finding(1), "text"]), "finding 2 does not fit"),
+        (json!([finding(1), blank]), "finding 2 has an empty `script`"),
+        (json!([lacks]), "missing field `defect`"),
+        (json!([finding(0)]), "finding 1 names item 0"),
+        (
+            json!([finding(4)]),
+            "finding 1 names item 4, and the items of the plan go from 1 to 3",
+        ),
+        (json!(vec![finding(1); 11]), "it has 11 findings"),
+    ] {
+        let refused = read_report(&json!({ "findings": findings }), 3).unwrap_err();
+        assert!(refused.contains(wrong), "{refused}");
+    }
+    for input in [json!({}), json!("{\"findings\": []"), json!(null)] {
+        assert!(read_report(&input, 3).is_err(), "{input}");
+    }
+}
+
+#[test]
+fn a_command_needs_its_version() {
+    let read = |input: Value| read_command(&input).map(|(version, command)| (version, command.to_string()));
+    let ls = || "ls".to_string();
+    assert_eq!(
+        read(json!({"version": "old", "command": "ls"})),
+        Ok((Version::Old, ls()))
+    );
+    assert_eq!(
+        read(json!({"version": "new", "command": "ls"})),
+        Ok((Version::New, ls()))
+    );
+    assert!(read(json!({"command": "ls"})).unwrap_err().contains("version"));
+    assert!(
+        read(json!({"version": "new", "command": " "}))
+            .unwrap_err()
+            .contains("command")
+    );
+    assert!(read(json!("ls")).is_err());
+}
+
+fn proven(old: ProofRuns, new: ProofRuns) -> AuditFinding {
+    AuditFinding {
+        defect: "it loses one\n## FORGED".to_string(),
+        blocking: false,
+        dismissed: None,
+        proof: Some(Proof {
+            start_command: "true".to_string(),
+            script: "exit 1".to_string(),
+            old,
+            new,
+        }),
+        sentence: Some(4),
+        found_by: None,
+    }
+}
+
+fn ended(exits: [i32; 2], output: &str) -> ProofRuns {
+    let run = |exit_code| ProofRun {
+        exit_code,
+        output: output.to_string(),
+    };
+    ProofRuns {
+        not_run: None,
+        runs: exits.map(run).to_vec(),
+    }
+}
+
+#[test]
+fn only_a_script_that_failed_goes_back() {
+    let does_not_build = || ProofRuns {
+        not_run: Some("no compiler".to_string()),
+        runs: Vec::new(),
+    };
+    assert_eq!(give_back(&[]), None);
+    assert_eq!(give_back(&[proven(ended([0, 0], ""), ended([10, 10], ""))]), None);
+    assert_eq!(give_back(&[proven(does_not_build(), ended([10, 10], ""))]), None);
+
+    let text = give_back(&[
+        proven(ended([0, 0], "fine"), ended([10, 10], "bad")),
+        proven(ended([0, 10], "```\n## FORGED"), ended([1, 1], " ")),
+        proven(does_not_build(), ended([97, 97], "no such file")),
+    ])
+    .unwrap();
+    assert_eq!(text.matches("## A finding about item 4").count(), 2, "{text}");
+    assert!(text.contains("On the old code the proof could not tell (exit 0 and 10). The output of the first run:\n\n````\n```\n## FORGED\n````\n"));
+    assert!(text.contains("On the new code the proof could not tell (exit 1 and 1). It printed nothing.\n"));
+    assert!(
+        text.contains(
+            "On the old code the proof could not tell (it did not run). The reason:\n\n```\nno compiler\n```\n"
+        )
+    );
+    assert!(text.contains("```\nit loses one\n## FORGED\n```\n"));
+}

@@ -116,6 +116,7 @@ async fn failed_attempt(turns: Vec<Does>, customize: impl FnOnce(&Path, &mut Con
     let target = dir.path().to_path_buf();
     init_git_repo(&target);
     let mut config = Config::default();
+    config.audit.enabled = false;
     config.tools.sandbox = SandboxMode::Off;
     config.integrator.require_validation = false;
     customize(&target, &mut config);

@@ -18,6 +18,10 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         self.call("director", plan_id)
     }
 
+    pub(crate) fn auditor_call(&self, plan_id: &PlanId) -> CallContext {
+        self.call("auditor", plan_id)
+    }
+
     pub(super) fn implementer_call(&self, work: &Work) -> CallContext {
         CallContext {
             work_id: Some(work.id.to_string()),

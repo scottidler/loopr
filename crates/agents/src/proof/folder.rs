@@ -28,6 +28,13 @@ impl Folder {
         Ok(Self(path))
     }
 
+    /// One more folder in this one, which can go earlier.
+    pub(super) fn below(&self, name: &str) -> Result<Self> {
+        let path = self.0.join(format!("{name}-{}", Uuid::now_v7().simple()));
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+
     pub(super) fn path(&self) -> &Path {
         &self.0
     }

@@ -1,0 +1,569 @@
+//! The reviewer with a scripted model, in the real sandbox. The model also answers
+//! wrongly, not at all, or without a tool.
+
+#![allow(clippy::unwrap_used)]
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use context::InlineContextBuilder;
+use domain::{AuditSentence, ProofVerdict};
+use llm::{
+    FatalReason, LlmError, Message, MessageContent, MessageRole, StopReason, ToolCall, ToolSchema, Turn, Usage, asks,
+};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::proof::tests::{Target, dropped_while_running, quick, runs, soon};
+
+/// 4,000 output tokens of Opus.
+const CALL_MICROS: u64 = 100_000;
+
+/// Holds on the old code and is broken on the new one.
+const PROOF: &str = "test ! -e feature || exit 10";
+
+type Replies = VecDeque<Result<Turn, LlmError>>;
+
+/// Answers with its replies in order, and keeps what it was sent.
+struct Model {
+    replies: Mutex<Replies>,
+    sent: Mutex<Vec<Vec<Message>>>,
+    answers_as: Option<String>,
+}
+
+impl Model {
+    fn new(replies: impl IntoIterator<Item = Turn>) -> Self {
+        Self::with(replies.into_iter().map(Ok))
+    }
+
+    fn with(replies: impl IntoIterator<Item = Result<Turn, LlmError>>) -> Self {
+        Self {
+            replies: Mutex::new(replies.into_iter().collect()),
+            sent: Mutex::new(Vec::new()),
+            answers_as: Some("claude-opus-4-7".to_string()),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.sent.lock().unwrap().len()
+    }
+
+    /// The last user message of a call, the results of tools included.
+    fn told(&self, call: usize) -> String {
+        let sent = self.sent.lock().unwrap();
+        let blocks = sent[call].last().unwrap().content.iter().map(|block| match block {
+            MessageContent::Text { text } => text.clone(),
+            MessageContent::ToolResult { content, .. } => content.clone(),
+            other => panic!("{other:?}"),
+        });
+        blocks.collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// What the API refuses.
+fn check(messages: &[Message]) {
+    for (at, message) in messages.iter().enumerate() {
+        let is_user = matches!(message.role, MessageRole::User);
+        assert_eq!(is_user, at % 2 == 0, "user and assistant take turns");
+        assert!(!message.content.is_empty());
+        let asked = message.content.iter().filter_map(|block| match block {
+            MessageContent::ToolUse { id, .. } => Some(id.clone()),
+            _ => None,
+        });
+        let asked: Vec<_> = asked.collect();
+        let next = messages.get(at + 1).map(|m| m.content.as_slice()).unwrap_or_default();
+        let answered = next.iter().filter_map(|block| match block {
+            MessageContent::ToolResult { tool_use_id, .. } => Some(tool_use_id.clone()),
+            _ => None,
+        });
+        assert_eq!(asked, answered.collect::<Vec<_>>());
+    }
+    assert!(messages.len() % 2 == 1, "the last message is of the user");
+}
+
+impl LlmClient for Model {
+    async fn complete_with_tool(
+        &self,
+        _: &str,
+        _: &str,
+        _: ToolSchema,
+        _: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        panic!("the reviewer has conversations")
+    }
+
+    async fn complete_free(&self, _: &str, _: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
+        panic!("the reviewer has conversations")
+    }
+
+    async fn converse(
+        &self,
+        _: &str,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        model: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        check(messages);
+        assert_eq!(model, Some("claude-opus-4-7"));
+        assert_eq!(
+            tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            ["bash", "report"]
+        );
+        self.sent.lock().unwrap().push(messages.to_vec());
+        let reply = self.replies.lock().unwrap().pop_front();
+        let usage = Usage {
+            output_tokens: 4000,
+            model: self.answers_as.clone(),
+            ..Usage::default()
+        };
+        reply.expect("one call too many").map(|turn| (turn, usage))
+    }
+}
+
+/// Permits everything until its permits are used up.
+struct Desk {
+    permits: Mutex<VecDeque<Permit>>,
+    spent: Mutex<Vec<u64>>,
+}
+
+impl Desk {
+    fn new(permits: impl IntoIterator<Item = Permit>) -> Self {
+        Self {
+            permits: Mutex::new(permits.into_iter().collect()),
+            spent: Mutex::default(),
+        }
+    }
+}
+
+impl AuditDesk for Desk {
+    async fn permit(&self) -> Permit {
+        self.permits.lock().unwrap().pop_front().unwrap_or(Permit::Granted)
+    }
+
+    async fn save(&self, audit: &mut Audit) -> Result<(), String> {
+        self.spent.lock().unwrap().push(audit.spent_micros());
+        Ok(())
+    }
+}
+
+fn bash(command: &str) -> Turn {
+    asks([("bash", json!({ "version": "new", "command": command }))])
+}
+
+fn report(findings: Value) -> Turn {
+    asks([("report", json!({ "findings": findings }))])
+}
+
+fn finding(script: &str) -> Value {
+    json!({ "sentence": 1, "defect": format!("shown by {script}"), "start_command": "true", "script": script })
+}
+
+fn says(text: &str, stop_reason: StopReason) -> Turn {
+    Turn {
+        content: vec![MessageContent::Text { text: text.to_string() }],
+        stop_reason,
+    }
+}
+
+fn sentences(kinds: &[SentenceKind]) -> Vec<AuditSentence> {
+    let numbered = kinds.iter().enumerate();
+    let sentences = numbered.map(|(at, kind)| AuditSentence {
+        number: at + 1,
+        kind: *kind,
+        heading: "Goals".to_string(),
+        text: format!("sentence {}", at + 1),
+        looks: Vec::new(),
+        unseen: None,
+    });
+    sentences.collect()
+}
+
+/// One target with its checkouts, and an audit of some sentences.
+struct Room {
+    target: Target,
+    checkouts: Checkouts,
+    audit: Audit,
+    max_rounds: u32,
+    max_spent_micros: u64,
+}
+
+impl Room {
+    async fn new(kinds: &[SentenceKind]) -> Option<Self> {
+        let target = Target::new()?;
+        let checkouts = target.checkouts(quick(&[])).await;
+        let mut audit = target.audit.clone();
+        audit.sentences = sentences(kinds);
+        Some(Self {
+            target,
+            checkouts,
+            audit,
+            max_rounds: 20,
+            max_spent_micros: 10_000_000,
+        })
+    }
+
+    async fn run_at(&mut self, model: &Model, desk: &Desk) -> AuditorEnd {
+        let plan = AuditedPlan {
+            numbered: "- [1] sentence 1".to_string(),
+            item_count: 9,
+            given_up: Vec::new(),
+        };
+        let deps = AuditorDeps {
+            llm: model,
+            context: &InlineContextBuilder::new(),
+            desk,
+            config: AuditorConfig {
+                model: "claude-opus-4-7".to_string(),
+                max_rounds: self.max_rounds,
+                max_spent_micros: self.max_spent_micros,
+                diff_byte_cap: 100_000,
+            },
+        };
+        run_auditor(self.target.path(), &plan, &mut self.audit, &self.checkouts, &deps).await
+    }
+
+    /// With nothing in its way.
+    async fn run(&mut self, model: &Model) -> ReviewerOutcome {
+        assert_eq!(self.run_at(model, &Desk::new([])).await, AuditorEnd::Ended);
+        assert!(model.replies.lock().unwrap().is_empty(), "replies are left");
+        self.audit.reviewers[0].outcome.clone().unwrap()
+    }
+
+    /// The limits of the looks at a sentence.
+    fn looks(&self, at: usize) -> Vec<Option<&str>> {
+        let looks = self.audit.sentences[at].looks.iter();
+        looks.map(|look| look.cut_off.as_deref()).collect()
+    }
+
+    fn unseen(&self, at: usize) -> &str {
+        self.audit.sentences[at].unseen.as_deref().unwrap()
+    }
+
+    fn verdicts(&self) -> Vec<(ProofVerdict, ProofVerdict)> {
+        let proofs = self.audit.findings.iter().map(|f| f.proof.as_ref().unwrap());
+        proofs.map(|p| (p.old.verdict(), p.new.verdict())).collect()
+    }
+}
+
+use SentenceKind::{Criterion, Decision, Rule};
+const BROKEN: (ProofVerdict, ProofVerdict) = (ProofVerdict::Holds, ProofVerdict::Broken);
+
+#[test]
+fn rules_are_alone_and_others_are_in_groups_of_one_kind() {
+    let kinds = [&[Rule; 2][..], &[Decision; 7], &[Criterion; 2]].concat();
+    let mut audit = Audit::new(domain::PlanId::new(), 1, None, "c1".to_string());
+    audit.sentences = sentences(&kinds);
+    let expected: Vec<Vec<usize>> = vec![vec![0], vec![1], vec![2, 3, 4, 5, 6], vec![7, 8], vec![9, 10]];
+    assert_eq!(groups(&audit), expected);
+    for seen in [0, 3, 9] {
+        audit.sentences[seen].looks.push(AuditLook {
+            model: "opus".to_string(),
+            cut_off: None,
+        });
+    }
+    assert_eq!(groups(&audit), [vec![1], vec![2, 4, 5, 6, 7], vec![8], vec![10]]);
+}
+
+#[tokio::test]
+async fn every_group_has_its_own_conversation_and_folder() {
+    let Some(mut room) = Room::new(&[Rule, Decision, Decision]).await else {
+        return;
+    };
+    let model = Model::new([
+        bash("cat feature > mine; ls ../other"),
+        bash("ls; exit 3"),
+        report(json!([finding(PROOF)])),
+        bash("ls"),
+        report(json!([])),
+    ]);
+    let desk = Desk::new([]);
+    assert_eq!(room.run_at(&model, &desk).await, AuditorEnd::Ended);
+    assert_eq!(room.audit.reviewers[0].outcome, Some(ReviewerOutcome::Finished));
+
+    let first = model.told(0);
+    assert!(first.contains("- [1] sentence 1") && first.contains("+text") && first.contains("You have 20 rounds"));
+    assert!(first.contains("\n## [1] Goals") && !first.contains("## [2]"), "{first}");
+    assert_eq!(model.told(1), "exit 0\nprogram\n");
+    assert_eq!(model.told(2), "exit 3\nfeature\nmine\nprogram\n");
+    let second = model.told(3);
+    assert!(second.contains("\n## [2] Goals") && second.contains("\n## [3] Goals") && !second.contains("## [1]"));
+    assert_eq!(model.told(4), "exit 0\nfeature\nprogram\n", "it is another folder");
+
+    for at in 0..3 {
+        assert_eq!(room.looks(at), [None], "{at}");
+    }
+    assert_eq!(room.verdicts(), [BROKEN]);
+    let found = &room.audit.findings[0];
+    assert_eq!(
+        (found.sentence, found.found_by.as_deref()),
+        (Some(1), Some("claude-opus-4-7"))
+    );
+    assert!(!found.blocking);
+
+    // After every call, and after every conversation.
+    let calls = [1, 2, 3, 3, 4, 5, 5, 5].map(|calls| calls * CALL_MICROS);
+    assert_eq!(*desk.spent.lock().unwrap(), calls);
+}
+
+#[tokio::test]
+async fn a_proof_that_could_not_tell_goes_back_once() {
+    let Some(mut room) = Room::new(&[Rule, Rule, Rule]).await else {
+        return;
+    };
+    let undecided = finding("echo no input; exit 7");
+    let model = Model::new([
+        // Repaired.
+        report(json!([finding(PROOF), undecided])),
+        bash("true"),
+        report(json!([finding("test ! -e feature || exit 10; true")])),
+        // Withdrawn.
+        report(json!([finding(PROOF), undecided])),
+        report(json!([])),
+        // Not better.
+        report(json!([undecided])),
+        report(json!([finding("exit 8")])),
+    ]);
+    assert_eq!(room.run(&model).await, ReviewerOutcome::Finished);
+    let told = model.told(1);
+    assert!(
+        told.contains("You get one more try") && told.contains("```\nno input\n```"),
+        "{told}"
+    );
+    assert_eq!(told.matches("## A finding").count(), 1, "the other one is recorded");
+    let undecided = (ProofVerdict::CouldNotTell, ProofVerdict::CouldNotTell);
+    assert_eq!(room.verdicts(), [BROKEN, BROKEN, BROKEN, undecided]);
+    assert_eq!(room.audit.findings[3].defect, "shown by exit 8");
+}
+
+#[tokio::test]
+async fn at_its_limit_it_reports_what_it_has() {
+    let Some(mut room) = Room::new(&[Rule, Rule]).await else {
+        return;
+    };
+    room.max_rounds = 3;
+    let model = Model::new([
+        bash("true"),
+        bash("true"),
+        report(json!([finding(PROOF)])),
+        // The second try has its rounds, also when the first one was the last.
+        bash("true"),
+        bash("true"),
+        report(json!([finding("exit 7")])),
+        bash("echo again"),
+        report(json!([finding(PROOF)])),
+    ]);
+    assert_eq!(room.run(&model).await, ReviewerOutcome::Finished);
+    assert!(
+        !model.told(1).contains("last round")
+            && model
+                .told(2)
+                .ends_with("This is your last round. Call `report` now with what you have proven.")
+    );
+    assert_eq!(room.looks(0), [Some("it used all its 3 rounds")]);
+    assert!(!model.told(6).contains("last round"));
+    assert_eq!(model.told(7), "exit 0\nagain\n");
+    assert_eq!(room.looks(1), [None]);
+    assert_eq!(room.verdicts(), [BROKEN, BROKEN]);
+}
+
+/// Without a report, nobody knows whether it has looked.
+#[tokio::test]
+async fn a_reviewer_that_never_reports_has_not_looked() {
+    let Some(mut room) = Room::new(&[Rule, Rule]).await else {
+        return;
+    };
+    room.max_rounds = 2;
+    let model = Model::new([
+        bash("true"),
+        bash("true"),
+        bash("true"),
+        // Its first report counts when no second one comes.
+        report(json!([finding("exit 7")])),
+        bash("true"),
+        bash("true"),
+        bash("true"),
+        bash("true"),
+        bash("true"),
+        bash("true"),
+    ]);
+    assert_eq!(room.run(&model).await, ReviewerOutcome::Finished);
+    assert!(model.told(2).contains("`bash` did not run"));
+    assert_eq!(
+        room.unseen(0),
+        "it used all its 2 rounds, and no report of it could be read"
+    );
+    assert!(room.looks(0).is_empty());
+    assert_eq!(room.looks(1), [Some("it used all its 6 rounds")]);
+    assert_eq!(room.audit.findings.len(), 1);
+}
+
+#[tokio::test]
+async fn the_money_ends_the_audit_in_the_middle_of_a_sentence() {
+    let Some(mut room) = Room::new(&[Rule, Rule, Rule]).await else {
+        return;
+    };
+    room.max_spent_micros = 7 * CALL_MICROS;
+    let model = Model::new([
+        bash("true"),
+        report(json!([])),
+        bash("true"),
+        bash("true"),
+        bash("true"),
+        report(json!([finding(PROOF)])),
+    ]);
+    assert_eq!(room.run(&model).await, ReviewerOutcome::OutOfMoney);
+    assert!(!model.told(4).contains("last round") && model.told(5).contains("last round"));
+    assert_eq!(room.audit.spent_micros(), 6 * CALL_MICROS);
+    assert_eq!(room.looks(0), [None]);
+    assert!(room.unseen(1).contains("the money of the audit ran out"));
+    assert!(room.looks(1).is_empty() && room.looks(2).is_empty());
+    assert_eq!(room.audit.findings.len(), 1, "what it had is kept");
+
+    // The same money again: not a single call. More of it: it goes on.
+    assert_eq!(room.run(&Model::new([])).await, ReviewerOutcome::OutOfMoney);
+    room.max_spent_micros = 20 * CALL_MICROS;
+    let model = Model::new([bash("true"), report(json!([])), bash("true"), report(json!([]))]);
+    assert_eq!(room.run(&model).await, ReviewerOutcome::Finished);
+    assert!(model.told(0).contains("\n## [2] Goals"));
+    assert_eq!(
+        (room.looks(0), room.looks(1), room.looks(2)),
+        (vec![None], vec![None], vec![None])
+    );
+    assert_eq!(room.audit.sentences[1].unseen, None);
+    assert_eq!(
+        (room.audit.spent_micros(), room.audit.reviewers.len()),
+        (10 * CALL_MICROS, 1)
+    );
+}
+
+#[tokio::test]
+async fn a_reply_that_makes_no_sense_costs_a_round_and_no_more() {
+    let Some(mut room) = Room::new(&[Rule]).await else {
+        return;
+    };
+    let mut cut_off = report(json!([finding(PROOF)]));
+    cut_off.stop_reason = StopReason::MaxTokens;
+    let two_reports = asks([
+        ("report", json!({ "findings": "none" })),
+        ("report", json!({ "findings": [] })),
+    ]);
+    let model = Model::new([
+        says("Everything is fine.", StopReason::EndTurn),
+        asks([
+            ("read", json!({ "path": "feature" })),
+            ("bash", json!({ "command": "ls" })),
+        ]),
+        asks([("bash", json!("{\"version"))]),
+        cut_off,
+        says(" ", StopReason::EndTurn),
+        two_reports,
+        bash("true"),
+        report(json!([])),
+    ]);
+    assert_eq!(room.run(&model).await, ReviewerOutcome::Finished);
+    for (call, words) in [
+        (1, "You stopped without a report"),
+        (2, "There is no tool `read`"),
+        (2, "`bash` did not run: `version` has to be"),
+        (3, "`bash` did not run: `version` has to be"),
+        (4, "cut off at the limit of 4000 output tokens"),
+        (5, "You stopped without a report"),
+        (6, "The report cannot be read: `findings` is not a list"),
+        (6, "Only the first report of a reply is read"),
+    ] {
+        assert!(model.told(call).contains(words), "{call}: {}", model.told(call));
+    }
+    assert_eq!(room.looks(0), [None]);
+    assert!(room.audit.findings.is_empty());
+}
+
+#[tokio::test]
+async fn an_empty_report_without_a_look_is_no_look() {
+    let Some(mut room) = Room::new(&[Rule, Rule]).await else {
+        return;
+    };
+    let model = Model::new([
+        report(json!([])),
+        report(json!([])),
+        report(json!([])),
+        bash("true"),
+        report(json!([])),
+    ]);
+    assert_eq!(room.run(&model).await, ReviewerOutcome::Finished);
+    assert!(model.told(1).contains("you have not run a single command"));
+    assert!(room.unseen(0).contains("without running a command"));
+    assert!(room.looks(0).is_empty());
+    assert_eq!(room.looks(1), [None]);
+}
+
+#[tokio::test]
+async fn a_refusal_costs_its_sentence_and_an_error_ends_the_reviewer() {
+    let Some(mut room) = Room::new(&[Rule, Rule, Rule]).await else {
+        return;
+    };
+    let auth = LlmError::Fatal {
+        reason: FatalReason::Auth("no key".to_string()),
+    };
+    let model = Model::with([
+        Ok(says("No.", StopReason::Refusal)),
+        Ok(bash("true")),
+        Ok(report(json!([]))),
+        Err(auth),
+    ]);
+    let ReviewerOutcome::Failed(why) = room.run(&model).await else {
+        panic!("it finished")
+    };
+    assert!(
+        why.contains("the model did not answer") && why.contains("no key"),
+        "{why}"
+    );
+    assert!(room.unseen(0).contains("refused"));
+    assert_eq!(room.looks(1), [None], "it is kept");
+    assert_eq!(room.audit.unseen().count(), 2);
+}
+
+#[tokio::test]
+async fn it_asks_before_every_call() {
+    for (answer, end) in [
+        (Permit::PlanLeft, AuditorEnd::PlanLeft),
+        (
+            Permit::Refused("too much".to_string()),
+            AuditorEnd::Stopped("too much".to_string()),
+        ),
+    ] {
+        let Some(mut room) = Room::new(&[Rule]).await else {
+            return;
+        };
+        let model = Model::new([bash("true")]);
+        assert_eq!(room.run_at(&model, &Desk::new([Permit::Granted, answer])).await, end);
+        assert_eq!(model.calls(), 1);
+        assert_eq!(room.audit.reviewers[0].outcome, None, "it goes on later");
+    }
+}
+
+/// The API answers with a dated name.
+#[tokio::test]
+async fn an_answer_without_a_price_costs_what_was_asked_for() {
+    let Some(mut room) = Room::new(&[Rule]).await else {
+        return;
+    };
+    let mut model = Model::new([bash("true"), report(json!([]))]);
+    model.answers_as = Some("claude-opus-4-7-20260101".to_string());
+    room.run(&model).await;
+    assert_eq!(room.audit.spent_micros(), 2 * CALL_MICROS);
+}
+
+#[tokio::test]
+async fn a_dropped_reviewer_ends_its_processes() {
+    let Some(mut room) = Room::new(&[Rule]).await else {
+        return;
+    };
+    let seconds = format!("60.{}", uuid::Uuid::now_v7().as_u128() % 1_000_000_007);
+    let marker = format!("sleep\0{seconds}");
+    let model = Model::new([bash(&format!("setsid sleep {seconds} & wait"))]);
+    dropped_while_running(&marker, room.run_at(&model, &Desk::new([]))).await;
+    assert!(soon(|| !runs(&marker)).await, "the command is still running");
+    let Room { target, checkouts, .. } = room;
+    drop(checkouts);
+    assert!(soon(|| target.folders() == 0).await, "its folder is still there");
+}

@@ -1,0 +1,9 @@
+# Your sentences
+
+{{#each sentences}}
+## [{{number}}] {{heading}}
+
+{{text}}
+
+{{/each}}
+You have {{rounds}} rounds. One round is one of your replies with the results of its commands. The last one is for the report.

@@ -190,6 +190,7 @@ impl Daemon {
 
         let model = Model::default();
         let mut config = Config::default();
+        config.audit.enabled = false;
         config.tools.sandbox = SandboxMode::Off;
         config.agents.director.poll_interval_secs = 0;
         config.agents.director.idle_interval_secs = 0;

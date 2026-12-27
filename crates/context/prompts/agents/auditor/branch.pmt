@@ -1,0 +1,50 @@
+# The branch
+
+{{#if base_commit}}
+- The old code is commit {{base_commit}}, the new code is commit {{head_commit}}.
+- The change: `git diff {{base_commit}} {{head_commit}}` in the new version.
+{{else}}
+- The new code is commit {{head_commit}}. The commit of the old code is not recorded, so there is only the new code here.
+{{/if}}
+{{#if build_commands}}
+- Each version was built with these commands, in this order:
+{{#each build_commands}}
+  - `{{this}}`
+{{/each}}
+{{else}}
+- Nothing had to be built.
+{{/if}}
+{{#if given_up}}
+- These parts of the plan were given up on purpose. What only they should have built is not a defect:
+{{#each given_up}}
+  - {{this}}
+{{/each}}
+{{else}}
+- No part of the plan was given up.
+{{/if}}
+{{#if old_unusable}}
+
+The old code is there to read, but it could not be built, so no proof can tell anything about it:
+
+{{old_unusable}}
+{{/if}}
+
+# The plan
+
+Loopr put the numbers in brackets in front of the items.
+
+{{plan}}
+
+# The change
+
+{{#if diff}}
+{{diff}}
+{{/if}}
+{{#if files}}
+The diff is too long to show here. These files changed, each with its added and its deleted lines:
+
+{{files}}
+{{/if}}
+{{#if no_change}}
+The two versions have no difference that can be shown here.
+{{/if}}

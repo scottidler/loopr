@@ -4,6 +4,7 @@
 
 mod action;
 mod attempt;
+pub mod auditor;
 mod changes;
 mod check;
 mod config;

@@ -174,6 +174,27 @@ async fn converse_sends_tools_and_blocks_and_marks_system_and_last_block() {
     );
 }
 
+/// The conversations of one audit start with the same block and go on with another.
+#[tokio::test]
+async fn converse_marks_the_start_that_conversations_share() {
+    let rig = Rig::good().await;
+    let mut first = Message::user("the branch");
+    let text = "the sentence".to_string();
+    first.content.push(MessageContent::Text { text });
+    rig.converse(&[first, asks("t1"), Message::tool_result("t1", "text")])
+        .await
+        .unwrap();
+    let sent = &rig.sent().await[0];
+    let marked = |message: usize| {
+        let blocks = sent["messages"][message]["content"].as_array().unwrap().iter();
+        blocks.map(|b| b["cache_control"].is_object()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        [marked(0), marked(1), marked(2)],
+        [vec![true, false], vec![false], vec![true]]
+    );
+}
+
 #[tokio::test]
 async fn second_converse_traces_only_the_new_messages_and_sends_all() {
     let rig = Rig::good().await;

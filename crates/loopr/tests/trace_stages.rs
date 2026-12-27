@@ -248,6 +248,7 @@ async fn context_for(
     let target = dir.path().to_path_buf();
     init_git_repo(&target);
     let mut config = Config::default();
+    config.audit.enabled = false;
     config.tools.sandbox = SandboxMode::Off;
     // Fewer passes in the trace than with no interval at all.
     config.agents.director.poll_interval_secs = 1;

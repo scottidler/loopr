@@ -33,7 +33,7 @@ The Architect's Round 2 finding motivates this boundary: `ContextBuilder` placed
 - **Input that is not an object:** `ToolUse.input` then holds what the model wrote, as a JSON string when it is not JSON. The caller must not run the tool. On the wire the block goes back with `{}`, because the API wants an object.
 - **Unknown blocks**, such as `thinking`, are `MessageContent::Other` and go back unchanged. A `text` or `tool_use` block that lacks a field is an error.
 - **A cut-off reply is not an error** in `converse`. In the other two calls it is `Truncated`.
-- **Cache markers:** one on the system prompt, which covers the tools too, and one on the last block of the last message.
+- **Cache markers:** one on the system prompt, which covers the tools too, and one on the last block of the last message. When the first message has several blocks, its first one has a marker too: the conversations of one audit start with the same block.
 - **The trace** gets only the messages that are new since the last request line, and `messages_from`, the position of the first. To put a conversation together: for each line, keep the messages before `messages_from`, drop the rest, add the line's own. `CallContext.conversation` remembers a hash per message, so every attempt needs its own context. After a line that could not be written, the next one holds everything. The marker on the last message is not in these lines.
 - **Default:** a client without `converse` answers `Fatal(NotSupported)`. So do test fakes; `ScriptedLlm` has `queue_turn`.
 

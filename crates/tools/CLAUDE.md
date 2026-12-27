@@ -22,7 +22,7 @@ The subprocess-execution and capability-exposure layer. Owns the `Tool` trait, b
 
 ## The jail
 
-`Jail::to_build` and `Jail::to_try` run one bash script on a checkout. A lane is for a tool of an agent; the jail is for the builds and the proofs of an audit.
+`Jail::to_build`, `Jail::to_try` and `Jail::to_review` run one bash script on a checkout. A lane is for a tool of an agent; the jail is for the builds, the proofs and the reviewers of an audit.
 
 | | a build | a try |
 |---|---|---|
@@ -30,7 +30,8 @@ The subprocess-execution and capability-exposure layer. Owns the `Tool` trait, b
 | Package caches (cargo, uv) | the user's caches below, new packages go to `Packages` | both below, writes are gone |
 | Network | yes, to get packages | no |
 
-- **Both show** the system folders, the toolchains of the home folder (`TOOLCHAINS`), and nothing else: no home folder, no `/run` with its sockets, and an environment that is written from scratch. A toolchain in another place of the home folder needs an entry in `TOOLCHAINS`.
+- **A review** is a try that shows both versions: the chosen one at `/work/checkout`, where its build ran, and the other one at `/work/other`. The reviewer's changes go to a layer of its own (`ReviewedCheckout.changes`) and are there for its next command, and so is `/work/scratch`. So no two commands of one reviewer run at the same time. `.loopr` of a checkout is hidden, because it says what other reviews thought. An output shows its start and its end.
+- **All show** the system folders, the toolchains of the home folder (`TOOLCHAINS`), and nothing else: no home folder, no `/run` with its sockets, and an environment that is written from scratch. A toolchain in another place of the home folder needs an entry in `TOOLCHAINS`.
 - The user's cargo config is not there either, so a compiler wrapper or a private registry that is set in it does not count.
 - A lower layer must not change while it is mounted. So no two builds share one `Packages` at the same time, and no try runs during a build.
 - It has a process namespace of its own. The end of the script, a dropped future and the end of the daemon kill everything in it.

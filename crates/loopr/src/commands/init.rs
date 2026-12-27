@@ -173,6 +173,26 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #     max-rounds: 2
 #     time-limit-secs: 7200
 #
+#   A reviewer compares the branch with the plan, one goal or non-goal at a time,
+#   then the decisions and the acceptance criteria in groups. `reviewers` has its
+#   model, a tier name or a model id. Haiku is refused. It has `sentence-rounds`
+#   replies each time. A diff of more than `diff-byte-cap` bytes is replaced by the
+#   list of the changed files. With `enabled: false` no model looks at the branch,
+#   and the Plan completes with an audit that says \"skipped\":
+#
+#     enabled: true
+#     reviewers: [claude-opus-4-7]
+#     sentence-rounds: 20
+#     diff-byte-cap: 100000
+#
+#   All audits of a Plan together may cost `max-cost-usd`. That counts against
+#   `budgets.per-run-cost-usd` too. The first one leaves `second-round-cost-usd`
+#   of it for the audit after a fix. When the money ends before every goal and
+#   non-goal was looked at, the Plan stalls:
+#
+#     max-cost-usd: 10
+#     second-round-cost-usd: 3
+#
 #   A finding of an audit needs a proof: a script that loopr runs on the code
 #   from before the Plan and on the merged branch. For that, loopr builds both in
 #   a sandbox that has a network but no home folder. The proofs run without a

@@ -15,6 +15,8 @@ fn finding(blocking: bool, dismissed: Option<&str>) -> AuditFinding {
         blocking,
         dismissed: dismissed.map(str::to_string),
         proof: None,
+        sentence: None,
+        found_by: None,
     }
 }
 
@@ -43,6 +45,7 @@ fn a_row_with_the_required_fields_alone_loads() {
     let audit: Audit = serde_json::from_str(row).unwrap();
     assert_eq!((audit.base_commit, audit.outcome), (None, None));
     assert!(audit.interruptions.is_empty() && audit.findings.is_empty());
+    assert!(audit.reviewers.is_empty() && audit.sentences.is_empty() && audit.degraded.is_empty());
 }
 
 #[test]
@@ -50,6 +53,40 @@ fn an_old_finding_has_no_proof() {
     let row = r#"{"defect": "it writes outside of its folder", "blocking": true}"#;
     let finding: AuditFinding = serde_json::from_str(row).unwrap();
     assert_eq!((finding.dismissed, finding.proof), (None, None));
+    assert_eq!((finding.sentence, finding.found_by), (None, None));
+}
+
+fn sentence(number: usize, looks: Vec<AuditLook>) -> AuditSentence {
+    AuditSentence {
+        number,
+        kind: SentenceKind::Rule,
+        heading: "Goals".to_string(),
+        text: "It prints a list".to_string(),
+        looks,
+        unseen: None,
+    }
+}
+
+#[test]
+fn an_audit_that_goes_on_keeps_what_it_saw_of_the_same_commit() {
+    let look = AuditLook {
+        model: "opus".to_string(),
+        cut_off: None,
+    };
+    let mut audit = finished(vec![finding(false, None)]);
+    audit.sentences = vec![sentence(1, vec![look]), sentence(2, Vec::new())];
+    audit.reviewer("opus").spent_micros += 5;
+    audit.reviewer("sonnet").spent_micros += 2;
+    audit.reviewer("opus").spent_micros += 1;
+    assert_eq!((audit.reviewers.len(), audit.spent_micros()), (2, 8));
+    assert_eq!(audit.unseen().map(|s| s.number).collect::<Vec<_>>(), [2]);
+
+    audit.go_on_at("c1".to_string());
+    assert_eq!((audit.sentences.len(), audit.findings.len()), (2, 1));
+    audit.go_on_at("c2".to_string());
+    assert_eq!(audit.head_commit, "c2");
+    assert!(audit.sentences.is_empty() && audit.findings.is_empty());
+    assert_eq!(audit.spent_micros(), 8, "it is paid for");
 }
 
 #[test]

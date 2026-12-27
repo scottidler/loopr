@@ -4,7 +4,10 @@
 
 use tempfile::TempDir;
 
-use domain::{Audit, AuditFinding, AuditId, AuditOutcome, PlanId, Proof, ProofRun, ProofRuns, Work};
+use domain::{
+    Audit, AuditFinding, AuditId, AuditLook, AuditOutcome, AuditSentence, PlanId, Proof, ProofRun, ProofRuns,
+    ReviewerOutcome, SentenceKind, Work,
+};
 use store::{AuditsStore, Store, StoreError, TASKSTORE_SUBPATH};
 
 fn assert_send_sync<T: Send + Sync>() {}
@@ -50,7 +53,23 @@ async fn a_finished_audit_survives_a_reopened_store() {
                 }],
             },
         }),
+        sentence: Some(7),
+        found_by: Some("opus".to_string()),
     }];
+    saved.reviewer("opus").spent_micros = 120;
+    saved.reviewer("opus").outcome = Some(ReviewerOutcome::Failed("no answer".to_string()));
+    saved.sentences = vec![AuditSentence {
+        number: 7,
+        kind: SentenceKind::Criterion,
+        heading: "Acceptance Criteria".to_string(),
+        text: "| a |\n|---|".to_string(),
+        looks: vec![AuditLook {
+            model: "opus".to_string(),
+            cut_off: Some("20 rounds".to_string()),
+        }],
+        unseen: Some("no".to_string()),
+    }];
+    saved.degraded = vec!["the money ran out".to_string()];
     saved.updated_at = store.audits().update(saved.clone(), saved.updated_at).await.unwrap();
     store.close().await.unwrap();
 

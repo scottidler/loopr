@@ -1,0 +1,88 @@
+use domain::{PlanId, SentenceKind::*};
+
+use super::*;
+
+/// The plan of the fourth `whitespace` run.
+const WHITESPACE: &str = include_str!("../../tests/fixtures/whitespace-goal.md");
+
+fn work(requirements: &[usize], criteria: &[usize]) -> Work {
+    let mut work = Work::new(PlanId::new(), "a Work".to_string());
+    work.plan_requirements = requirements.to_vec();
+    work.plan_criteria = criteria.to_vec();
+    work
+}
+
+fn texts(sentences: &[AuditSentence], kind: SentenceKind) -> Vec<&str> {
+    let of_kind = sentences.iter().filter(|s| s.kind == kind);
+    of_kind.map(|s| s.text.as_str()).collect()
+}
+
+fn lines(plan: &str, range: std::ops::RangeInclusive<usize>) -> Vec<&str> {
+    let lines = plan.lines().skip(range.start() - 1).take(range.count());
+    lines.map(|line| line.trim_start_matches("- ")).collect()
+}
+
+#[test]
+fn the_goals_of_the_recorded_plan_come_first() {
+    let sentences = binding_sentences(WHITESPACE, &[]);
+    let rules = [lines(WHITESPACE, 36..=39), lines(WHITESPACE, 43..=48)].concat();
+    assert_eq!(texts(&sentences, Rule), rules);
+    assert_eq!(texts(&sentences, Decision).len(), 10);
+    let criteria = texts(&sentences, Criterion);
+    assert_eq!(criteria.len(), 2, "{criteria:?}");
+    assert!(criteria[1].starts_with("`cargo test --test gitignore`"));
+    assert!(texts(&sentences, Requirement).is_empty());
+
+    let kinds: Vec<_> = sentences.iter().map(|s| s.kind).collect();
+    let in_order = [vec![Rule; 10], vec![Decision; 10], vec![Criterion; 2]].concat();
+    assert_eq!(kinds, in_order);
+    assert_eq!(sentences[4].heading, "Non-Goals");
+    let shown = numbered_plan(WHITESPACE);
+    for sentence in &sentences {
+        assert!(shown.contains(&format!("[{}] ", sentence.number)));
+    }
+}
+
+/// As in the plan that a check for bullets refused three times.
+#[test]
+fn criteria_in_a_table_and_in_a_fenced_block_count() {
+    let plan = "# Do it\n\n## Goals\n- a list\n\n## Acceptance criteria\n\n| call | result |\n|---|---|\n\
+                | GET | 200 |\n\n```\nmake check\n```\n\nAfter the release, the site shows it.\n";
+    let sentences = binding_sentences(plan, &[]);
+    let table = "| call | result |\n|---|---|\n| GET | 200 |";
+    assert_eq!(texts(&sentences, Criterion), [table, "```\nmake check\n```"]);
+}
+
+#[test]
+fn a_criterion_beyond_the_branch_counts_only_when_a_work_owns_it() {
+    let plan = "## Goals\n- a list\n\n## Acceptance criteria\n- it lists\n- after the release, it lists there too\n";
+    let count = |works: &[Work]| texts(&binding_sentences(plan, works), Criterion).len();
+    assert_eq!(count(&[work(&[1], &[2])]), 1);
+    assert_eq!(count(&[work(&[1], &[2, 3])]), 2);
+}
+
+#[test]
+fn without_goals_the_items_that_the_works_own_count() {
+    let plan = "Some words before.\n\n## Decisions\n- plain text\n\n## Steps\n- write it\n- test it\n";
+    let sentences = binding_sentences(plan, &[work(&[3], &[2]), work(&[4], &[])]);
+    let found: Vec<_> = sentences.iter().map(|s| (s.kind, s.text.as_str())).collect();
+    assert_eq!(
+        found,
+        [
+            (Requirement, "write it"),
+            (Requirement, "test it"),
+            (Decision, "plain text")
+        ]
+    );
+    assert_eq!(sentences[0].heading, "Steps");
+}
+
+#[test]
+fn a_plan_of_one_item_or_of_none_has_a_sentence() {
+    for plan in ["build it", "- build it", "# build it"] {
+        let sentences = binding_sentences(plan, &[work(&[], &[])]);
+        let found: Vec<_> = sentences.iter().map(|s| (s.kind, s.number, s.text.as_str())).collect();
+        assert_eq!(found, [(Requirement, 1, "build it")], "{plan}");
+    }
+    assert_eq!(binding_sentences("---\n", &[])[0].text, "---");
+}

@@ -232,6 +232,7 @@ impl Daemon {
     async fn start(dir: TempDir, model: Model, work_id: WorkId, run: &str) -> Self {
         let target = dir.path().to_path_buf();
         let mut config = Config::default();
+        config.audit.enabled = false;
         config.tools.sandbox = SandboxMode::Off;
         config.agents.director.poll_interval_secs = 0;
         config.agents.director.idle_interval_secs = 0;

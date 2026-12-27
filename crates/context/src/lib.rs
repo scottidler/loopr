@@ -9,6 +9,7 @@
 //! them. Tools are not described here. `agents` sends their schemas with each
 //! call of the implementer.
 
+mod auditor;
 mod breaks;
 pub mod cut;
 mod director;
@@ -18,6 +19,7 @@ mod loader;
 mod reviewer;
 mod text;
 
+pub use auditor::{AuditChanges, AuditRequest};
 pub use director::changed_files;
 pub use history::trim_history;
 
@@ -339,6 +341,14 @@ pub trait ContextBuilder: Send + Sync {
         ))
     }
 
+    /// Assemble the rules and the first message for an audit of some sentences of
+    /// the plan. The message has two blocks: the branch, and the sentences.
+    ///
+    /// The default refuses the call, as above.
+    fn build_for_auditor(&self, _request: &AuditRequest<'_>) -> Result<AssembledContext, ContextError> {
+        Err(ContextError::Assembly("this builder has no audit".to_string()))
+    }
+
     /// Assemble the Director's context for one turn. Message order:
     ///   `[trimmed prior history] + [fresh state summary (current user turn)]`
     ///
@@ -387,6 +397,10 @@ impl<C: ContextBuilder + ?Sized> ContextBuilder for std::sync::Arc<C> {
 
     fn build_for_breaks(&self, request: &BreaksRequest<'_>) -> Result<AssembledContext, ContextError> {
         (**self).build_for_breaks(request)
+    }
+
+    fn build_for_auditor(&self, request: &AuditRequest<'_>) -> Result<AssembledContext, ContextError> {
+        (**self).build_for_auditor(request)
     }
 
     fn build_for_director(
