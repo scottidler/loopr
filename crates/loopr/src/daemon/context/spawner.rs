@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use agents::WorkSpawner;
-use domain::{BundleId, BundleStatus, FailureCause, Guidance, Role, WorkId, WorkStatus, decide_accept};
+use domain::{BundleId, BundleStatus, FailureCause, Guidance, PlanId, Role, WorkId, WorkStatus, decide_accept};
 use llm::LlmClient;
 use tracing::{debug, info, warn};
 
@@ -207,8 +207,8 @@ where
         });
     }
 
-    fn retry_work(&self, work_id: WorkId, attempt: u32, guidance: Guidance) {
-        let ctx = Arc::clone(&self.0);
+    fn retry_work(&self, plan_id: &PlanId, work_id: WorkId, attempt: u32, guidance: Guidance) {
+        let (ctx, plan_id) = (Arc::clone(&self.0), plan_id.clone());
         // Shim: see `accept_bundle` above for the bridging rationale.
         tokio::spawn(async move {
             let mut tasks = ctx.work_spawner_tasks.lock().await;
@@ -217,7 +217,7 @@ where
                 return;
             }
             let retrying = Arc::clone(&ctx);
-            tasks.spawn(async move { retrying.order_retry(&work_id, attempt, guidance).await });
+            tasks.spawn(async move { retrying.order_retry(&plan_id, &work_id, attempt, guidance).await });
         });
     }
 

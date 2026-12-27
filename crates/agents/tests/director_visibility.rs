@@ -115,7 +115,7 @@ impl WorkSpawner for RecordingSpawner {
     fn accept_bundle(&self, bundle_id: BundleId) {
         self.accept_bundle_calls.lock().unwrap().push(bundle_id);
     }
-    fn retry_work(&self, _work_id: WorkId, _attempt: u32, _guidance: domain::Guidance) {}
+    fn retry_work(&self, _plan_id: &PlanId, _work_id: WorkId, _attempt: u32, _guidance: domain::Guidance) {}
     fn override_work(&self, _work_id: WorkId, _target_status: domain::WorkStatus, _reason: String) {}
     fn assign_work(&self, _work_id: WorkId) {}
 }

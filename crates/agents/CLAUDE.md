@@ -245,7 +245,8 @@ Per-area contract tests in `tests/agents_visibility.rs`, `tests/reviewer_ac_visi
 
 `director/action.rs`: `accept_bundle`, `retry_work`, `open_attempt`, `assign_work`, `done` and `need_help`. `WorkSpawner::override_work` is no order of the model: the sweep uses it for `Integrated -> Done`.
 
-- `retry_work` names the attempt that the Director has seen fail. When the Work is not `Blocked` on it any more, the order is skipped here, before the retry budget is looked at, and refused once more by the daemon before the write.
+- An order counts only for what its pass has shown (`director/seen.rs`): `accept_bundle` for a Bundle and `assign_work` for a Work of the Plan, and `retry_work` for a Work that was shown as `Blocked` on exactly that attempt. Any other id is skipped with a warning, before a record is read. So an order cannot reach another Plan, and none is about an attempt that failed while the model answered.
+- `retry_work` names the attempt that the Director has seen fail, and `WorkSpawner::retry_work` also takes the Plan. When the Work is not `Blocked` on it any more, the order is skipped here, before the retry budget is looked at, and refused once more by the daemon before the write.
 - A `retry_work` for a Work with a `Work::no_retry` stalls the Plan with that reason, before the retry budget is looked at. The state has told the Director before.
 - Every stop of the Director goes through `director/stall.rs`. It adds to the reason the attempts of each Blocked Work, one line each, and the commands that go on. `DirectorError::NeedHelp` has the same text, because the runner saves it when the Director could not.
 - A missing or unknown field in any order is an error, and the Director is asked again. An empty `guidance` is legal.

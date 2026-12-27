@@ -536,6 +536,8 @@ struct FakeStore {
     reviews: Mutex<Vec<Review>>,
     check_runs: Mutex<Vec<CheckRun>>,
     reviews_unreadable: Mutex<bool>,
+    /// Works that only `get_work` finds: of another Plan, or newer than the list.
+    found_by_id: Mutex<Vec<Work>>,
 }
 
 impl FakeStore {
@@ -579,12 +581,12 @@ impl DirectorStore for FakeStore {
     }
 
     async fn get_work(&self, work_id: &WorkId) -> Result<Work, StoreError> {
-        self.works
-            .lock()
-            .unwrap()
-            .iter()
+        let found = self.found_by_id.lock().unwrap().clone();
+        let works = self.works.lock().unwrap().clone();
+        found
+            .into_iter()
+            .chain(works)
             .find(|w| &w.id == work_id)
-            .cloned()
             .ok_or(StoreError::RecordNotFound {
                 collection: "works",
                 id: work_id.to_string(),
@@ -664,6 +666,8 @@ impl DirectorStore for FakeStore {
 struct RecordingSpawner {
     accept_bundle_calls: Mutex<Vec<BundleId>>,
     retry_work_calls: Mutex<Vec<(WorkId, u32, Guidance)>>,
+    /// The Plan of each retry.
+    ordered_by: Mutex<Vec<PlanId>>,
     override_work_calls: Mutex<Vec<(WorkId, WorkStatus, String)>>,
     assign_work_calls: Mutex<Vec<WorkId>>,
     spawn_reviewer_calls: Mutex<Vec<BundleId>>,
@@ -680,7 +684,8 @@ impl WorkSpawner for Arc<RecordingSpawner> {
         self.accept_bundle_calls.lock().unwrap().push(bundle_id);
     }
 
-    fn retry_work(&self, work_id: WorkId, attempt: u32, guidance: Guidance) {
+    fn retry_work(&self, plan_id: &PlanId, work_id: WorkId, attempt: u32, guidance: Guidance) {
+        self.ordered_by.lock().unwrap().push(plan_id.clone());
         self.retry_work_calls.lock().unwrap().push((work_id, attempt, guidance));
     }
 
@@ -1413,6 +1418,7 @@ async fn run_director_repeated_retry_promotes_mode_to_conservative() {
 // grace) live in the `operator` submodule to keep this file under the
 // 1500-line bloat-task cap.
 mod operator;
+mod orders;
 
 // Phase 2 restart-budget-reset regression lives in its own submodule,
 // same reason (keeps this file under the bloat-task cap).

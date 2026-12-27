@@ -8,7 +8,7 @@ use std::sync::Arc;
 use agents::{THE_STORE, list_paths};
 use context::{PriorWork, PriorWorkSource, PriorWorkState};
 use domain::{
-    Bundle, BundleId, BundleStatus, CheckRun, FailureCause, FailureReason, Guidance, Review, Role, TargetKind,
+    Bundle, BundleId, BundleStatus, CheckRun, FailureCause, FailureReason, Guidance, PlanId, Review, Role, TargetKind,
     UnfinishedAttempt, UnfinishedChanges, Verdict, Work, WorkId, WorkStatus,
 };
 use llm::LlmClient;
@@ -254,11 +254,17 @@ fn prior_work_state(result: Result<CarryOutcome, WorktreeError>) -> Result<Prior
 }
 
 impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
-    /// Carry out a retry that the Director has ordered. `attempt` is the one that
-    /// it saw fail: when the Work is not blocked on it any more, the order is about
+    /// Carry out a retry that the Director of `plan_id` has ordered. `attempt` is
+    /// the one that it saw fail: when the Work is not blocked on it any more, the order is about
     /// a state that is gone.
-    #[instrument(name = "daemon.order_retry", level = "debug", skip_all, fields(work_id = %work_id, attempt))]
-    pub(super) async fn order_retry(self: &Arc<Self>, work_id: &WorkId, attempt: u32, guidance: Guidance) {
+    #[instrument(name = "daemon.order_retry", level = "debug", skip_all, fields(plan_id = %plan_id, work_id = %work_id, attempt))]
+    pub(super) async fn order_retry(
+        self: &Arc<Self>,
+        plan_id: &PlanId,
+        work_id: &WorkId,
+        attempt: u32,
+        guidance: Guidance,
+    ) {
         let mut work = match self.store.works().get(work_id).await {
             Ok(work) => work,
             Err(e) => {
@@ -266,6 +272,10 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 return;
             }
         };
+        if work.parent_id != *plan_id {
+            warn!(parent_id = %work.parent_id, "retry refused: the Work is of another Plan");
+            return;
+        }
         if work.status != WorkStatus::Blocked || work.attempt_count != attempt {
             warn!(status = %work.status, attempt_count = work.attempt_count, "retry refused: the Work has moved on");
             return;

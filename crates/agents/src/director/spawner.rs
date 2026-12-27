@@ -1,6 +1,6 @@
 //! The orders that the Director gives to the daemon.
 
-use domain::{BundleId, Guidance, WorkId, WorkStatus};
+use domain::{BundleId, Guidance, PlanId, WorkId, WorkStatus};
 
 /// Fire-and-forget spawn surface injected into `run_director`. Implemented
 /// by `Arc<DaemonContext<L>>` in `crates/loopr` (Phase 3). Tests inject a
@@ -8,9 +8,10 @@ use domain::{BundleId, Guidance, WorkId, WorkStatus};
 pub trait WorkSpawner: Send + Sync + 'static {
     /// Transition Bundle Reviewed to Accepted; spawn Integrator task.
     fn accept_bundle(&self, bundle_id: BundleId);
-    /// The next attempt of a Blocked Work, with what the Director says for it.
-    /// Refused when the Work is not blocked on `attempt` any more.
-    fn retry_work(&self, work_id: WorkId, attempt: u32, guidance: Guidance);
+    /// The next attempt of a Blocked Work, with what the Director of `plan_id`
+    /// says for it. Refused when the Work is of another Plan, or not blocked on
+    /// `attempt` any more.
+    fn retry_work(&self, plan_id: &PlanId, work_id: WorkId, attempt: u32, guidance: Guidance);
     /// FSM override on a Work, for the sweep. The impl validates the transition is
     /// permitted before firing.
     fn override_work(&self, work_id: WorkId, target_status: WorkStatus, reason: String);

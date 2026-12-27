@@ -516,6 +516,7 @@ impl DirectorSession {
 
         stage.input("state", &state);
         stage.start();
+        let seen = Seen::new(&state);
 
         // 3. Context + LLM.
         let assembled = deps
@@ -676,6 +677,10 @@ impl DirectorSession {
                             continue;
                         }
                     };
+                    if !seen.has_bundle(&id) {
+                        warn!(plan_id = %plan_id, iteration, bundle_id = %id, "director: the Plan has no such Bundle; skipping action");
+                        continue;
+                    }
                     director_accept_bundle(plan_id, &id, &deps.spawner);
                     took_action = true;
                 }
@@ -692,6 +697,10 @@ impl DirectorSession {
                             continue;
                         }
                     };
+                    if !seen.has_failed(&wid, *attempt) {
+                        warn!(plan_id = %plan_id, iteration, work_id = %wid, attempt, "director: this pass showed no such failed attempt of a Work of the Plan; skipping retry");
+                        continue;
+                    }
                     let work = deps.store.get_work(&wid).await?;
                     // Orders are fire-and-forget, so an earlier one can land
                     // after the state this reply was based on. The Work's
@@ -738,7 +747,7 @@ impl DirectorSession {
                         start: *start,
                         text: guidance.clone(),
                     };
-                    deps.spawner.retry_work(wid, *attempt, guidance);
+                    deps.spawner.retry_work(plan_id, wid, *attempt, guidance);
                     took_action = true;
                 }
                 // Answered above.
@@ -751,6 +760,10 @@ impl DirectorSession {
                             continue;
                         }
                     };
+                    if !seen.has_work(&wid) {
+                        warn!(plan_id = %plan_id, iteration, work_id = %wid, "director: the Plan has no such Work; skipping action");
+                        continue;
+                    }
                     deps.spawner.assign_work(wid);
                     took_action = true;
                 }
@@ -989,6 +1002,7 @@ pub mod mode;
 pub mod pattern;
 pub mod reconcile;
 mod records;
+mod seen;
 mod skip;
 mod spawner;
 mod stage;
@@ -1002,6 +1016,7 @@ pub use mode::{DirectorMode, next_mode};
 pub use pattern::{ActionFingerprint, DirectorPatternTracker, PatternConfig, PatternObservation, compute_state_hash};
 pub use reconcile::reconcile_director;
 pub use records::DirectorStore;
+use seen::Seen;
 use skip::CallSkip;
 pub use spawner::WorkSpawner;
 use stall::stall_plan_and_need_help;

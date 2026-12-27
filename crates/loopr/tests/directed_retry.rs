@@ -376,7 +376,8 @@ async fn the_guidance_survives_a_restart_before_the_attempt_starts() {
     let daemon = Daemon::after_a_first_attempt(vec![Err("first end")], None).await;
     daemon.override_plan("stalled").await;
     let order = guidance(RetryStart::Continue, GUIDANCE);
-    DaemonSpawner(Arc::clone(&daemon.ctx)).retry_work(daemon.work_id.clone(), 1, order);
+    let plan_id = daemon.work().await.parent_id;
+    DaemonSpawner(Arc::clone(&daemon.ctx)).retry_work(&plan_id, daemon.work_id.clone(), 1, order);
     wait_until("the order is saved", async || {
         daemon.work().await.status == WorkStatus::Ready
     })

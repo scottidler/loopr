@@ -329,18 +329,24 @@ fn guidance(start: RetryStart, text: &str) -> Guidance {
 
 /// The target is no git repo, so a started attempt ends `Blocked` again.
 #[tokio::test]
-async fn an_order_for_an_attempt_that_is_over_is_refused() {
+async fn an_order_for_another_plan_or_for_an_attempt_that_is_over_is_refused() {
     let td = TempDir::new().unwrap();
     let ctx = ctx_for_test(td.path().to_path_buf()).await;
     let work = blocked(2);
     ctx.store.works().create(work.clone()).await.unwrap();
-    for stale in [1, 3] {
-        ctx.order_retry(&work.id, stale, guidance(RetryStart::Clean, "x")).await;
+    for (plan_id, attempt) in [
+        (work.parent_id.clone(), 1),
+        (work.parent_id.clone(), 3),
+        (domain::PlanId::new(), 2),
+    ] {
+        let order = guidance(RetryStart::Clean, "x");
+        ctx.order_retry(&plan_id, &work.id, attempt, order).await;
         let after = ctx.store.works().get(&work.id).await.unwrap();
         assert_eq!((after.status, after.attempt_count), (WorkStatus::Blocked, 2));
         assert_eq!((after.guidance, after.carry_after), (None, 0));
     }
-    ctx.order_retry(&work.id, 2, guidance(RetryStart::Clean, "x")).await;
+    let order = guidance(RetryStart::Clean, "x");
+    ctx.order_retry(&work.parent_id, &work.id, 2, order).await;
     let after = ctx.store.works().get(&work.id).await.unwrap();
     assert_eq!((after.attempt_count, after.carry_after), (3, 2));
 }
