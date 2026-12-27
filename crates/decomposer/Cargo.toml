@@ -20,6 +20,6 @@ tools = { path = "../tools" }
 [dev-dependencies]
 telemetry = { path = "../telemetry" }
 tempfile = "3.27.0"
-tokio = { version = "1.52.1", features = ["rt", "macros"] }
+tokio = { version = "1.52.1", features = ["macros", "rt", "sync"] }
 llm = { path = "../llm", features = ["stub"] }
 tracing-subscriber = { workspace = true }

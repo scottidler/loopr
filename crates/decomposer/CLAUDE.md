@@ -33,6 +33,7 @@ Goal into validated Plan into Spec/Phase/Work DAG. The middle-end of the pipelin
 - Each of the two retries shows the model its last rejected reply and every fault of it at once. The error names the missing numbers first, because it is cut at `RETRY_ERROR_MAX_BYTES`.
 - The decomposer's prompts, `decompose/work/` for a goal and `decompose/doc/` for a planning doc, each with `rules.pmt` and `plan.pmt`. The files live in `context`; `prompt.rs` renders them.
 - `judge/owners.rs`: the list of expected owners for the paid test `tests/live_plan_items.rs`, and its judge. Not part of the library. It was written before the first paid run, so never change it to fit a result.
+- `judge/doc.rs`: the same for planning docs and the paid test `tests/live_plan_doc.rs`. `judge/doc/known.rs` has three docs of other public repos with the files that each phase has to change and the phases that share a goal, `judge/doc/verdict.rs` the pass condition, and `judge/doc/tries.rs` saves each try outside the repo. Saved tries count only for the same code, prompts, model and docs. The docs and the file lists of their targets are in `tests/fixtures/doc`, copied word for word. The cost cap is `agents/judge/paid.rs`, included by its path.
 - This crate's own `Config` struct
 
 ## Out of scope

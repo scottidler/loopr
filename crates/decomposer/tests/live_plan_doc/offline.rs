@@ -1,0 +1,642 @@
+//! The offline twin: a scripted model answers what the product asks, from the list of
+//! expected files, and the judge has to see each thing that a reply gets wrong.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use decomposer::{ItemKind, PlanItem, plan_items};
+use llm::{LlmClient, LlmConfig, LlmError, Message, RetryableReason, ToolCall, ToolSchema, Usage};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use crate::budget;
+use crate::doc::known::{CASES, Case};
+use crate::doc::report::{reasons, report, summary};
+use crate::doc::tries::{Ended, Run, State, Try};
+use crate::doc::verdict::{Judged, Outcome, TRIES};
+use crate::doc::{Score, faults_of, item_at, score};
+use crate::paid::Budget;
+
+const RIKI: usize = 0;
+const SECOND_BRAIN: usize = 1;
+const CLAUDE: usize = 2;
+const MODEL: &str = "claude-sonnet-4-6";
+const LONGEST_REPLY: u32 = 20_000;
+
+/// $0.06 for a call: $3 for a million tokens of input, $15 for output.
+const USAGE: (u64, u64) = (10_000, 2_000);
+
+type Twist = Box<dyn Fn(usize, &Case, Value) -> Result<Value, LlmError> + Send + Sync>;
+
+struct Scripted {
+    /// Counts over all clones of the counter.
+    calls: Arc<AtomicUsize>,
+    twist: Twist,
+}
+
+/// A model that answers as the list wants it, apart from what `twist` does with the reply
+/// to call `n`, counted from 1.
+fn model(twist: impl Fn(usize, &Case, Value) -> Result<Value, LlmError> + Send + Sync + 'static) -> Scripted {
+    Scripted {
+        calls: Arc::default(),
+        twist: Box::new(twist),
+    }
+}
+
+fn good_model() -> Scripted {
+    model(|_, _, reply| Ok(reply))
+}
+
+impl LlmClient for Scripted {
+    async fn complete_with_tool(
+        &self,
+        _system: &str,
+        user: &str,
+        tool: ToolSchema,
+        _model: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        let number = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let title = |case: &&Case| user.contains(case.doc.lines().next().unwrap());
+        let case = CASES.iter().find(title).unwrap();
+        let input = (self.twist)(number, case, expected_reply(case, user))?;
+        let usage = Usage {
+            input_tokens: USAGE.0,
+            output_tokens: USAGE.1,
+            ..Usage::default()
+        };
+        let call = ToolCall {
+            tool_name: tool.name,
+            input,
+        };
+        Ok((call, usage))
+    }
+
+    async fn complete_free(
+        &self,
+        _system: &str,
+        _messages: &[Message],
+        _model: Option<&str>,
+    ) -> Result<(String, Usage), LlmError> {
+        unreachable!("the decomposer makes no such call")
+    }
+
+    fn model(&self) -> &str {
+        MODEL
+    }
+}
+
+/// The phases with the paths that the prompt lists for them.
+fn asked_phases(user: &str) -> Vec<(String, Vec<String>)> {
+    let list = user.split("## Phases to fill").nth(1).unwrap();
+    let list = list.split("Numbered items for you to assign:").next().unwrap();
+    let mut phases: Vec<(String, Vec<String>)> = Vec::new();
+    for line in list.lines() {
+        if let Some(paths) = line.strip_prefix("  - paths: ") {
+            let paths = paths.split(", ").map(|path| path.trim_matches('`').to_string());
+            phases.last_mut().unwrap().1 = paths.collect();
+        } else if let Some(heading) = line.strip_prefix("- ") {
+            phases.push((heading.to_string(), Vec::new()));
+        }
+    }
+    phases
+}
+
+fn asked_items(user: &str) -> Vec<usize> {
+    let list = user.split("Numbered items for you to assign:").nth(1).unwrap();
+    let ranges = list.lines().next().unwrap().split(',').map(str::trim);
+    let ranges = ranges.map(|range| range.split_once('-').unwrap_or((range, range)));
+    ranges
+        .flat_map(|(from, to)| from.parse::<usize>().unwrap()..=to.parse().unwrap())
+        .collect()
+}
+
+/// Every expected file is to change, every other path of the prompt is to read, and each
+/// goal is at its phases. Acceptance criteria are background, and the first phase gets the
+/// rest.
+fn expected_reply(case: &Case, user: &str) -> Value {
+    let items = plan_items(case.doc);
+    let owners_of = |item: &PlanItem| {
+        let line = *item.lines.start();
+        let goal = case.goals.iter().find(|goal| goal.line == line);
+        goal.map(|goal| goal.owners).filter(|owners| !owners.is_empty())
+    };
+    let is_criterion = |item: &PlanItem| item.headings.iter().any(|h| h.text == "Acceptance Criteria");
+    let asked = asked_items(user);
+    let mut phases = Vec::new();
+    for ((heading, named), phase) in asked_phases(user).into_iter().zip(case.phases) {
+        let folders = phase.some_in.iter().map(|(folder, _)| format!("{folder}new.test"));
+        let mut paths: Vec<String> = phase.change.iter().map(|(path, _)| path.to_string()).collect();
+        paths.extend(folders);
+        let is_read = |path: &String| !paths.contains(path);
+        let read: Vec<Value> = named
+            .iter()
+            .filter(|path| is_read(path))
+            .map(|path| json!({"path": path, "use": "read"}))
+            .collect();
+        let mut sorted: Vec<Value> = paths.iter().map(|p| json!({"path": p, "use": "change"})).collect();
+        sorted.extend(read);
+        let mut requirements = Vec::new();
+        for number in &asked {
+            let item = &items[number - 1];
+            let part = format!("what {} does for it", phase.name);
+            match owners_of(item) {
+                Some(owners) if owners.contains(&phase.name) => {
+                    requirements.push(json!({"items": [number.to_string()], "part": part}));
+                }
+                None if phases.is_empty() && !is_criterion(item) => {
+                    requirements.push(json!({"items": [number.to_string()]}));
+                }
+                _ => {}
+            }
+        }
+        phases.push(json!({
+            "phase": heading,
+            "brief": format!("Start with {}.", phase.change[0].0),
+            "paths": sorted,
+            "plan_requirements": requirements,
+        }));
+    }
+    let criteria = asked.iter().filter(|number| is_criterion(&items[**number - 1]));
+    let criteria: Vec<String> = criteria.map(ToString::to_string).collect();
+    json!({"phases": phases, "background": [{"items": criteria, "reason": "it needs several phases"}]})
+}
+
+fn state() -> State {
+    let config = LlmConfig::default();
+    State::now(&config.model, config.max_tokens).unwrap()
+}
+
+/// A run in a folder of its own, and `dollars` for it.
+fn begin(results: &Path, cases: &'static [Case], dollars: Option<&str>) -> (Run, Arc<Budget>) {
+    let run = Run {
+        cases,
+        results: results.to_path_buf(),
+        state: state(),
+    };
+    let budget = run.budget(budget(dollars, LONGEST_REPLY).unwrap()).unwrap();
+    (run, budget)
+}
+
+/// The first try of a case with the reply of `twist`.
+async fn first_try(case: usize, twist: impl Fn(Value) -> Value + Send + Sync + 'static) -> Try {
+    let results = TempDir::new().unwrap();
+    let (run, budget) = begin(results.path(), &CASES[case..=case], None);
+    let model = model(move |_, _, reply| Ok(twist(reply)));
+    let calls = Arc::clone(&model.calls);
+    run.go(model, &budget, |_, _| {}).await.unwrap();
+    assert!(calls.load(Ordering::SeqCst) >= TRIES as usize);
+    run.saved().unwrap().remove(0)
+}
+
+async fn scored(case: usize, twist: impl Fn(Value) -> Value + Send + Sync + 'static) -> Score {
+    let tried = first_try(case, twist).await;
+    match &tried.ended {
+        Ended::Made(made) => score(&CASES[case], made),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn phase(reply: &mut Value, number: usize) -> &mut Value {
+    &mut reply["phases"][number]
+}
+
+fn paths(phase: &mut Value) -> &mut Vec<Value> {
+    phase["paths"].as_array_mut().unwrap()
+}
+
+/// Sorts `path` of a phase anew.
+fn sort(phase: &mut Value, path: &str, purpose: &str) {
+    paths(phase).retain(|entry| entry["path"] != path);
+    paths(phase).push(json!({"path": path, "use": purpose}));
+}
+
+/// The number of the goal in this line of the doc.
+fn goal(case: usize, line: usize) -> String {
+    let items = plan_items(CASES[case].doc);
+    item_at(&items, line).unwrap().number.to_string()
+}
+
+fn give(phase: &mut Value, item: &str) {
+    let requirements = phase["plan_requirements"].as_array_mut().unwrap();
+    requirements.push(json!({"items": [item], "part": "a part of it"}));
+}
+
+fn take(phase: &mut Value, item: &str) {
+    let requirements = phase["plan_requirements"].as_array_mut().unwrap();
+    requirements.retain(|entry| entry["items"] != json!([item]));
+}
+
+fn overloaded() -> LlmError {
+    LlmError::Retryable {
+        reason: RetryableReason::Overloaded,
+    }
+}
+
+#[test]
+fn the_expected_files_fit_the_docs() {
+    for case in CASES {
+        assert_eq!(faults_of(case), Vec::<String>::new(), "{}", case.name);
+        let phases = case.phases.iter();
+        let expected: usize = phases.map(|phase| phase.change.len() + phase.some_in.len()).sum();
+        println!("{}: {} phases, {expected} expected files", case.name, case.phases.len());
+        assert!(case.goals.iter().any(|goal| goal.is_shared()), "{}", case.name);
+    }
+    let items = plan_items(CASES[RIKI].doc);
+    assert_eq!(item_at(&items, 49).unwrap().kind, ItemKind::Entry);
+}
+
+#[tokio::test]
+async fn nine_good_tries_pass_and_need_nine_calls() {
+    let results = TempDir::new().unwrap();
+    let (run, budget) = begin(results.path(), CASES, None);
+    let model = good_model();
+    let calls = Arc::clone(&model.calls);
+    let mut order = Vec::new();
+    let went = run.go(model, &budget, |case, tried| {
+        order.push(format!("{} {}", case.name, tried.number))
+    });
+    went.await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 9);
+    assert_eq!(order[..4], ["riki 1", "second-brain 1", "claude 1", "riki 2"]);
+    let tries = run.saved().unwrap();
+    for tried in &tries {
+        let case = CASES.iter().find(|case| case.name == tried.case).unwrap();
+        let Ended::Made(made) = &tried.ended else {
+            panic!("{tried:?}");
+        };
+        let score = score(case, made);
+        assert_eq!(score.failures(), Vec::<String>::new());
+        assert_eq!(score.should_stay, Vec::<String>::new());
+        assert_eq!(score.other_goals, Vec::<String>::new());
+    }
+    assert_eq!(summary(CASES, &tries, LONGEST_REPLY).1, Outcome::Pass);
+    assert!(
+        (budget.spent_dollars() - 0.54).abs() < 1e-9,
+        "{}",
+        budget.spent_dollars()
+    );
+}
+
+/// "Phase 1" is no beginning of "Phase 10: ...", and the order of the Works says nothing.
+#[tokio::test]
+async fn each_work_is_found_by_its_title() {
+    let tried = first_try(RIKI, |reply| reply).await;
+    let Ended::Made(mut made) = tried.ended else {
+        panic!("{tried:?}");
+    };
+    made.works.reverse();
+    assert_eq!(score(&CASES[RIKI], &made).failures(), Vec::<String>::new());
+    made.works.pop();
+    let failures = score(&CASES[RIKI], &made).failures();
+    assert_eq!(failures[0], "Phase 1: it has no Work");
+    assert_eq!(failures.len(), 2, "its shared goal has one owner less: {failures:#?}");
+}
+
+#[tokio::test]
+async fn an_expected_file_that_may_only_be_read_fails() {
+    let score = scored(RIKI, |mut reply| {
+        sort(phase(&mut reply, 2), "Cargo.lock", "read");
+        reply
+    });
+    let [missing] = &score.await.not_allowed[..] else {
+        panic!("one file is missing");
+    };
+    assert!(missing.starts_with("Phase 3: Cargo.lock ("), "{missing}");
+}
+
+#[tokio::test]
+async fn a_folder_allows_what_is_in_it_only_with_a_slash_at_its_end() {
+    let with = |folder: &'static str| {
+        move |mut reply: Value| {
+            let phase = phase(&mut reply, 0);
+            paths(phase).retain(|entry| !entry["path"].as_str().unwrap().contains("fixtures/canonical/"));
+            sort(phase, folder, "change");
+            reply
+        }
+    };
+    let score = scored(RIKI, with("editor/fixtures/canonical/")).await;
+    assert_eq!(score.failures(), Vec::<String>::new());
+    let score = scored(RIKI, with("editor/fixtures/canonical")).await;
+    assert_eq!(score.not_allowed.len(), 15, "{:#?}", score.not_allowed);
+}
+
+#[tokio::test]
+async fn a_phase_that_can_write_no_test_fails() {
+    let score = scored(RIKI, |mut reply| {
+        sort(phase(&mut reply, 5), "editor/test/new.test", "example");
+        reply
+    });
+    let failures = score.await.not_allowed;
+    assert_eq!(failures.len(), 1, "{failures:#?}");
+    assert!(
+        failures[0].starts_with("Phase 6: any file in editor/test/ ("),
+        "{failures:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_file_that_should_stay_is_reported_and_fails_nothing() {
+    let score = scored(SECOND_BRAIN, |mut reply| {
+        sort(phase(&mut reply, 0), "borg/src/youtube/engine/stub.rs", "change");
+        reply
+    });
+    let score = score.await;
+    assert_eq!(score.should_stay.len(), 1, "{score:#?}");
+    assert!(score.should_stay[0].starts_with("Phase 1: borg/src/youtube/engine/stub.rs ("));
+    assert_eq!(score.failures(), Vec::<String>::new());
+    // The commit of Phase 1 changed four more files, and the doc names none of them.
+    let first = score.also_built.iter().filter(|line| line.starts_with("Phase 1: "));
+    assert_eq!(first.count(), 4, "{:#?}", score.also_built);
+}
+
+#[tokio::test]
+async fn a_shared_goal_without_one_of_its_phases_fails() {
+    let bugs = goal(RIKI, 49);
+    let score = scored(RIKI, move |mut reply| {
+        take(phase(&mut reply, 6), &bugs);
+        reply
+    });
+    let failures = score.await.failures();
+    assert_eq!(failures.len(), 1, "{failures:#?}");
+    assert!(failures[0].contains("is not at Phase 7 ("), "{failures:?}");
+}
+
+#[tokio::test]
+async fn a_shared_goal_at_a_phase_that_has_nothing_to_do_with_it_fails() {
+    let (bugs, gaps) = (goal(RIKI, 49), goal(RIKI, 50));
+    let score = scored(RIKI, move |mut reply| {
+        give(phase(&mut reply, 9), &bugs);
+        // The list allows this one: Phase 1 adds fixtures for one of the bugs.
+        give(phase(&mut reply, 0), &bugs);
+        give(phase(&mut reply, 11), &gaps);
+        reply
+    });
+    let failures = score.await.failures();
+    assert_eq!(failures.len(), 2, "{failures:#?}");
+    assert!(failures[0].contains("is wrongly at Phase 10 ("), "{failures:?}");
+    assert!(failures[1].contains("is wrongly at Phase 12 ("), "{failures:?}");
+}
+
+#[tokio::test]
+async fn a_goal_of_one_phase_at_another_one_is_only_reported() {
+    let vendored = goal(CLAUDE, 32);
+    let score = scored(CLAUDE, move |mut reply| {
+        take(phase(&mut reply, 1), &vendored);
+        give(phase(&mut reply, 2), &vendored);
+        reply
+    });
+    let score = score.await;
+    assert_eq!(score.other_goals.len(), 2, "{score:#?}");
+    assert!(score.other_goals[0].contains("is not at Phase 1 ("));
+    assert!(score.other_goals[1].contains("is wrongly at Phase 2 ("));
+    assert_eq!(score.failures(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_criterion_that_no_work_checks_is_reported() {
+    let score = scored(SECOND_BRAIN, |reply| reply).await;
+    assert_eq!(score.checked_by_no_work.len(), 5, "{:#?}", score.checked_by_no_work);
+    assert!(score.checked_by_no_work[0].contains("--test force_updates_in_place` exits 0"));
+    assert!(score.checked_by_no_work[0].ends_with("(it needs several phases)"));
+}
+
+/// The first reply leaves out a file that the phase names, and the second one repairs it.
+#[tokio::test]
+async fn a_retry_is_one_try_with_its_reason() {
+    let results = TempDir::new().unwrap();
+    let (run, budget) = begin(results.path(), &CASES[..1], None);
+    let model = model(|call, _, mut reply| {
+        if call == 1 {
+            paths(phase(&mut reply, 6)).retain(|entry| entry["path"] != "editor/test/linkbox.test.ts");
+        }
+        Ok(reply)
+    });
+    run.go(model, &budget, |_, _| {}).await.unwrap();
+    let tries = run.saved().unwrap();
+    assert_eq!(tries.iter().map(|t| t.calls.len()).collect::<Vec<_>>(), [2, 1, 1]);
+    let [reason] = &reasons(&tries[0].calls)[..] else {
+        panic!("one retry has one reason");
+    };
+    assert!(reason.contains("editor/test/linkbox.test.ts"), "{reason}");
+    assert!(!reason.contains("Keep what is right"), "{reason}");
+    assert_eq!(Judged::of(&CASES[0], &tries[0].ended), Judged::Passed);
+    let call = &tries[0].calls[0];
+    assert!(call.system.contains("\n    core/src/move_page.rs\n"), "{}", call.system);
+    assert!(call.user.contains("Fix B1-B6, each with"), "{}", call.user);
+
+    let text = report(&CASES[0], &tries[0], LONGEST_REPLY);
+    for expected in [
+        "=== riki try 1: 2 calls, ",
+        "$0.1200, begun 1 times",
+        "call 2 (model unknown): 10000 input, 0 cache write, 0 cache read, 2000 of 20000 output tokens, ",
+        "why call 2 was needed: ",
+        "--- acceptance criteria that no Work checks: 6",
+        "  change: core/src/store.rs",
+        "--- longest brief: ",
+        "the longest that the model wrote has 3",
+        "--- PASSED",
+    ] {
+        assert!(text.contains(expected), "{expected:?} is not in\n{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_try_whose_replies_are_all_refused_fails() {
+    let tried = first_try(CLAUDE, |mut reply| {
+        reply["phases"].as_array_mut().unwrap().pop();
+        reply
+    });
+    let tried = tried.await;
+    assert_eq!(tried.calls.len(), 3);
+    let Judged::Failed(why) = Judged::of(&CASES[CLAUDE], &tried.ended) else {
+        panic!("{tried:?}");
+    };
+    assert!(why[0].starts_with("the Plan would stall: "), "{why:?}");
+    let (_, outcome) = summary(&CASES[CLAUDE..=CLAUDE], &[tried], LONGEST_REPLY);
+    let Outcome::Fail(why) = outcome else {
+        panic!("one failed try is enough: {outcome:?}");
+    };
+    assert_eq!(why, ["claude try 1: 1 failures"]);
+}
+
+/// $1.00 is enough for some tries. A new process with the same folder gets no new money.
+#[tokio::test]
+async fn the_cap_holds_over_all_runs_and_a_try_that_it_cuts_short_is_no_result() {
+    let results = TempDir::new().unwrap();
+    let refuse_first = || {
+        model(|call, _, mut reply| {
+            if call % 2 == 1 {
+                reply["phases"].as_array_mut().unwrap().pop();
+            }
+            Ok(reply)
+        })
+    };
+    let (run, budget) = begin(results.path(), CASES, Some("1.00"));
+    let model = refuse_first();
+    let calls = Arc::clone(&model.calls);
+    run.go(model, &budget, |_, _| {}).await.unwrap();
+    let made = calls.load(Ordering::SeqCst);
+    assert!(made > 2 && budget.spent_dollars() <= 1.0, "{made} calls");
+    let spent = budget.spent_dollars();
+    let tries = run.saved().unwrap();
+    assert!(matches!(
+        tries.last().map(|t| &t.ended),
+        Some(Ended::Made(_) | Ended::Cut(_))
+    ));
+    let cut: Vec<&Try> = tries.iter().filter(|t| matches!(t.ended, Ended::Cut(_))).collect();
+    let [cut] = cut[..] else {
+        panic!("{tries:#?}");
+    };
+    let case = CASES.iter().find(|case| case.name == cut.case).unwrap();
+    assert!(matches!(Judged::of(case, &cut.ended), Judged::Inconclusive(why) if why.contains("cost cap")));
+    let outcome = summary(CASES, &tries, LONGEST_REPLY).1;
+    assert!(matches!(outcome, Outcome::Inconclusive(_)), "{outcome:?}");
+    drop(budget);
+
+    let (run, budget) = begin(results.path(), CASES, Some("1.00"));
+    assert!((budget.spent_dollars() - spent).abs() < 1e-9);
+    let model = good_model();
+    let calls = Arc::clone(&model.calls);
+    run.go(model, &budget, |_, _| {}).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let again = run.saved().unwrap();
+    assert_eq!(again.len(), tries.len());
+    assert!(
+        again.iter().any(|t| t.starts == 2),
+        "the try that was cut short is begun again"
+    );
+}
+
+#[tokio::test]
+async fn more_than_five_dollars_are_refused() {
+    let refused = budget(Some("5.01"), LONGEST_REPLY).err().unwrap();
+    assert!(refused.contains("at most $5"), "{refused}");
+    assert_eq!(budget(None, LONGEST_REPLY).unwrap().cap_dollars(), 5.0);
+}
+
+#[tokio::test]
+async fn a_call_that_breaks_off_is_no_result_and_its_try_is_begun_again() {
+    let results = TempDir::new().unwrap();
+    let cases = &CASES[SECOND_BRAIN..=SECOND_BRAIN];
+    let (run, first) = begin(results.path(), cases, None);
+    // The three attempts of the first try, and one of the second, which goes on.
+    let model = model(|call, _, reply| match call {
+        1..=4 => Err(overloaded()),
+        _ => Ok(reply),
+    });
+    run.go(model, &first, |_, _| {}).await.unwrap();
+    let tries = run.saved().unwrap();
+    assert!(matches!(tries[0].ended, Ended::NoReply(_)), "{:?}", tries[0].ended);
+    assert_eq!(Judged::of(&cases[0], &tries[1].ended), Judged::Passed);
+    let outcome = summary(cases, &tries, LONGEST_REPLY).1;
+    assert!(matches!(outcome, Outcome::Inconclusive(why) if why.len() == 1));
+
+    let model = good_model();
+    let calls = Arc::clone(&model.calls);
+    run.go(model, &first, |_, _| {}).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "a try with a result is not paid twice");
+    let tries = run.saved().unwrap();
+    assert_eq!(tries[0].starts, 2);
+    assert_eq!(summary(cases, &tries, LONGEST_REPLY).1, Outcome::Pass);
+    assert_eq!(
+        run.all_calls().unwrap().len(),
+        7,
+        "the calls of the first start are kept"
+    );
+}
+
+/// The run is killed while the model writes its second reply.
+#[tokio::test]
+async fn a_killed_try_keeps_its_calls_and_is_begun_again() {
+    let results = TempDir::new().unwrap();
+    let cases = &CASES[SECOND_BRAIN..=SECOND_BRAIN];
+    let (run, budget) = begin(results.path(), cases, None);
+    let killed = model(|call, _, mut reply| {
+        assert!(call < 2, "killed");
+        reply["phases"].as_array_mut().unwrap().pop();
+        Ok(reply)
+    });
+    let went = tokio::task::LocalSet::new();
+    went.run_until(async {
+        let run = Run {
+            cases,
+            results: results.path().to_path_buf(),
+            state: state(),
+        };
+        let budget = Arc::clone(&budget);
+        let died = tokio::task::spawn_local(async move { run.go(killed, &budget, |_, _| {}).await });
+        assert!(died.await.unwrap_err().is_panic());
+    })
+    .await;
+    assert_eq!(run.saved().unwrap().len(), 0);
+    assert_eq!(run.all_calls().unwrap().len(), 1);
+
+    run.go(good_model(), &budget, |_, _| {}).await.unwrap();
+    let tries = run.saved().unwrap();
+    assert_eq!((tries.len(), tries[0].starts), (3, 2));
+}
+
+#[tokio::test]
+async fn tries_of_another_state_are_refused_before_any_call() {
+    let results = TempDir::new().unwrap();
+    let cases = &CASES[CLAUDE..=CLAUDE];
+    let (mut run, budget) = begin(results.path(), cases, None);
+    run.go(good_model(), &budget, |_, _| {}).await.unwrap();
+    assert!(run.check_state().unwrap());
+    let state = &mut run.state.product;
+    for part in [
+        "src/frame.rs",
+        "../context/prompts/decompose/doc/rules.pmt",
+        "tests/fixtures/doc/riki.md",
+        "the model",
+        "llm.max-tokens",
+    ] {
+        assert!(state.contains_key(part), "{part} is not in {state:#?}");
+    }
+    assert!(!state.contains_key("src/frame/tests.rs"));
+
+    run.state.expected = "another list".to_string();
+    assert!(run.check_state().unwrap(), "another list needs no new tries");
+    assert!(run.list_has_changed().unwrap());
+
+    let rules = "../context/prompts/decompose/doc/rules.pmt".to_string();
+    run.state.product.insert(rules.clone(), "another prompt".to_string());
+    let model = good_model();
+    let calls = Arc::clone(&model.calls);
+    let refused = run.go(model, &budget, |_, _| {}).await.unwrap_err();
+    assert!(refused.contains(&format!("Different: {rules}.")), "{refused}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// The saved tries are enough to judge them again, with the replies of the model.
+#[tokio::test]
+async fn the_saved_tries_are_judged_again_without_a_call() {
+    let results = TempDir::new().unwrap();
+    let cases = &CASES[CLAUDE..=CLAUDE];
+    let (run, budget) = begin(results.path(), cases, None);
+    let mut told = Vec::new();
+    let model = model(|call, _, mut reply| {
+        if call == 2 {
+            sort(phase(&mut reply, 4), "HOME/.claude/settings.json", "read");
+        }
+        Ok(reply)
+    });
+    let went = run.go(model, &budget, |case, tried| {
+        told.push(report(case, tried, LONGEST_REPLY));
+    });
+    went.await.unwrap();
+    drop(budget);
+
+    let saved = run.saved().unwrap();
+    let again: Vec<String> = saved.iter().map(|t| report(&cases[0], t, LONGEST_REPLY)).collect();
+    assert_eq!(again, told);
+    let reply = saved[1].calls[0].reply.as_ref().unwrap();
+    assert_eq!(reply["phases"][4]["phase"], "Phase 4: Clean the hook and settings.json");
+    let (text, outcome) = summary(cases, &saved, LONGEST_REPLY);
+    assert_eq!(outcome, Outcome::Fail(vec!["claude try 2: 1 failures".to_string()]));
+    assert!(
+        text.contains("claude try 2: FAILED, 1 files not allowed, 0 shared goals wrong"),
+        "{text}"
+    );
+}

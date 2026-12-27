@@ -13569,3 +13569,195 @@ Both tests also passed with empty caches (`CARGO_HOME` and `UV_CACHE_DIR` set to
   }
 ]
 ```
+
+## Phase 24: The live test of a planning doc
+
+### Design decisions
+
+- **Three docs** (`decomposer/judge/doc/known.rs`), all from public repos of mine:
+
+  | Doc | Phases | Expected files | Why this one |
+  |---|---|---|---|
+  | `riki`, `2026-10-02-riki-learnings-fixes.md` | 12 | 70 | the first milestone, Rust and TypeScript, three goals that are shared by three to five phases |
+  | `second-brain`, `2026-12-23-harvest-force-in-place.md` | 4 | 15 | a workspace with 1,053 files, and most paths are only named by their module |
+  | `claude`, `2026-12-18-emdash-lint-every-file.md` | 6 | 65 | shell, YAML and prose, and two phases that change dozens of files each |
+
+- Of the three, only `riki` is named in the notes of Phases 22 and 23. The other two were built by hand in one commit per phase, so the files that each phase took are known.
+- **The files of the target** are those of the commit that the doc was written on. For `second-brain` and `claude` that is the `main` before the first phase: both docs were committed together with the last one, when the tree had the finished files already.
+- **When a file is expected** stands with its reason beside each one. `Phase.some_in` is for "some test in this folder", where the doc asks for a test and names no file.
+- **The list was written before any paid run** and is hashed into `state.json` with the first paid call. A paid run refuses to go on when the list has changed since, and the free summary says so.
+- **Shared goals** are goals and non-goals that need two or more phases. There are six: three in `riki`, one in `second-brain`, two in `claude`. A phase that lacks one fails, and so does an owner that has nothing to do with it. `Goal.others` has the phases that may own it as well. The goals of one phase are judged too and only reported.
+- **It is the product:** `read_doc`, then `decompose` with `Plan.doc`, `DecomposerConfig::default()` and `LlmConfig::default()`. A try can take up to three calls, and `complete_with_tool` is only recorded on its way.
+- **The money:** `agents/judge/paid.rs` with its ledger, included by its path, so there is one code for the cap of all paid tests. $5 at most over all runs with one folder. After the cap has refused a call, the try makes no other one, also when a shorter request would fit.
+- **What counts as no result:** a try that the cap cut short, that was killed, or that ended without Works after a call that the API did not bill. It is begun again by the next run, and its calls stay on disk and in the money. A reply that the product refuses three times is a failure: that Plan would stall.
+- **The same state:** the hashes of the sources of `decomposer`, `context`, `domain` and `llm` without their tests, the two prompts, the fixtures, the model and `llm.max-tokens`. A refusal names what is different.
+- The scripted model of the offline twin reads the phases, the paths and the item numbers out of the real prompt and answers from the list, so the twin also breaks when the prompt loses one of them.
+
+### Deviations
+
+- The pass condition is stricter than its words in one place: a shared goal also fails when a phase owns it that has nothing to do with it.
+- 55 files of `claude` are expected although the doc has only their number per folder. It names the command that lists them, and with fewer files allowed the phase cannot meet its criterion. So a right reply has to allow folders. For the skills that folder also covers the vendored ones, which the doc excludes: no reply can avoid that, and the list does not hold it against the model.
+- In Phase 1 of `second-brain` the doc also names `session/tests/replace.rs` as a file to move. The commit shows that it needed no change, so it is not expected.
+
+### Tradeoffs
+
+- One try after the other, the first of each doc first, vs all at once: with a shared cap, nine at once could all be cut off.
+- The hash covers all of `domain` and `llm`, though little of it matters here: a change there refuses tries that would still count. A new folder is then needed, and money for it.
+- `allows` in `judge/doc.rs` repeats four lines of `agents/src/scope.rs`, which is private to its crate.
+
+### Open questions
+
+- **A goal that is done** ("Commit the eight learnings docs (done, `3aaf57c`)") can be no background, so some phase of `riki` gets it as a requirement. The test does not judge it, and an Implementer cannot do anything for it. The doc of the milestone should not have it.
+- **A sentence over the acceptance criteria** ("Run on `wiki-learnings-fixes` at `3aaf57c` ...") counts as a criterion. When the model calls it background, the user is told that no Work checks it.
+- Nothing is known about the quality of the replies until operator step 7 has run.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a path that is not allowed is not noticed",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "phase.change.iter().filter(|(path, _)| !allows(files, path))",
+    "new": "phase.change.iter().filter(|(path, _)| path.is_empty() && !allows(files, path))",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::an_expected_file_that_may_only_be_read_fails",
+      "offline::the_saved_tries_are_judged_again_without_a_call"
+    ]
+  },
+  {
+    "break": "a folder without a slash allows what is in it",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "(entry.len() > 1 && entry.ends_with('/') && path.starts_with(entry))",
+    "new": "(entry.len() > 1 && path.starts_with(entry))",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": ["offline::a_folder_allows_what_is_in_it_only_with_a_slash_at_its_end"]
+  },
+  {
+    "break": "a phase that can write no test is not noticed",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "files.iter().any(below) || allows(files, folder)",
+    "new": "files.iter().any(below) || !files.is_empty()",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": ["offline::a_phase_that_can_write_no_test_fails"]
+  },
+  {
+    "break": "a file that should stay is not reported",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "phase.keep.iter().filter(|(path, _)| allows(files, path))",
+    "new": "phase.keep.iter().filter(|(path, _)| path.is_empty() && allows(files, path))",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": ["offline::a_file_that_should_stay_is_reported_and_fails_nothing"]
+  },
+  {
+    "break": "Phase 1 is also found in Phase 10",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "is_some_and(|rest| rest.starts_with(':'))",
+    "new": "is_some_and(|rest| !rest.is_empty())",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::each_work_is_found_by_its_title",
+      "offline::nine_good_tries_pass_and_need_nine_calls"
+    ]
+  },
+  {
+    "break": "a phase that lacks its shared goal is not noticed",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": ".filter(|p| !owners.contains(p)).collect();",
+    "new": ".filter(|p| p.is_empty() && !owners.contains(p)).collect();",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_shared_goal_without_one_of_its_phases_fails",
+      "offline::a_goal_of_one_phase_at_another_one_is_only_reported"
+    ]
+  },
+  {
+    "break": "a wrong owner is not noticed",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "!goal.owners.contains(p) && !goal.others.contains(p)",
+    "new": "p.is_empty() && !goal.others.contains(p)",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": ["offline::a_shared_goal_at_a_phase_that_has_nothing_to_do_with_it_fails"]
+  },
+  {
+    "break": "the criteria that no Work checks are left out",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "filter(|item| item.checked_by_no_work)",
+    "new": "filter(|item| item.checked_by_no_work && item.number == 0)",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": ["offline::a_criterion_that_no_work_checks_is_reported"]
+  },
+  {
+    "break": "the list names a file that is not in the target",
+    "file": "crates/decomposer/judge/doc/known.rs",
+    "old": "(\"core/src/move_page.rs\", \"the check of a move\")",
+    "new": "(\"core/src/rename.rs\", \"the check of a move\")",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": ["offline::the_expected_files_fit_the_docs"]
+  },
+  {
+    "break": "a Plan that would stall is no failure",
+    "file": "crates/decomposer/judge/doc/verdict.rs",
+    "old": "Ended::Rejected(why) => Self::Failed(vec![format!(\"the Plan would stall: {why}\")]),",
+    "new": "Ended::Rejected(why) => Self::Inconclusive(why.clone()),",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": ["offline::a_try_whose_replies_are_all_refused_fails"]
+  },
+  {
+    "break": "a try that the cap cut short passes",
+    "file": "crates/decomposer/judge/doc/verdict.rs",
+    "old": "Ended::Cut(why) | Ended::NoReply(why) => Self::Inconclusive(why.clone()),",
+    "new": "Ended::Cut(_) | Ended::NoReply(_) => Self::Passed,",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::the_cap_holds_over_all_runs_and_a_try_that_it_cuts_short_is_no_result",
+      "offline::a_call_that_breaks_off_is_no_result_and_its_try_is_begun_again"
+    ]
+  },
+  {
+    "break": "the reason of a retry is lost",
+    "file": "crates/decomposer/judge/doc/report.rs",
+    "old": "call.user.rsplit_once(\"## Previous Attempt Failed\")",
+    "new": "call.user.rsplit_once(\"## The Previous Attempt\")",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": ["offline::a_retry_is_one_try_with_its_reason"]
+  },
+  {
+    "break": "a killed try counts as begun once",
+    "file": "crates/decomposer/judge/doc/tries.rs",
+    "old": "let starts = self.starts(case.name, number) + 1;",
+    "new": "let starts = self.starts(case.name, number).max(1);",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": ["offline::a_killed_try_keeps_its_calls_and_is_begun_again"]
+  },
+  {
+    "break": "another prompt goes unnoticed",
+    "file": "crates/decomposer/judge/doc/tries.rs",
+    "old": "if !differences.is_empty() {",
+    "new": "if differences.len() > 99 {",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": ["offline::tries_of_another_state_are_refused_before_any_call"]
+  },
+  {
+    "break": "the test may cost more than $5",
+    "file": "crates/agents/judge/paid.rs",
+    "old": "if !(cap > 0.0 && cap <= most) {",
+    "new": "if !(cap > 0.0 && cap <= 2.0 * most) {",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": ["offline::more_than_five_dollars_are_refused"]
+  },
+  {
+    "unproven": "live_tries_of_three_planning_docs",
+    "reason": "it is ignored and pays for calls. The offline tests run the same code with a scripted model"
+  },
+  {
+    "unproven": "everything_is_ready",
+    "reason": "it is ignored and looks at this machine: the key, the folder of the results and the money that is left"
+  },
+  {
+    "unproven": "the_results_so_far",
+    "reason": "it is ignored and prints what this machine has saved. `the_saved_tries_are_judged_again_without_a_call` checks how"
+  }
+]
+```
