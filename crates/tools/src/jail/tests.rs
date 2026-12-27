@@ -174,3 +174,84 @@ async fn a_reviewer_sees_both_ends_of_a_long_output() {
     let whole = ends_with(&jail, 0, "seq 3000", &[]).await;
     assert_eq!(whole.lines().count(), 3000);
 }
+
+// ---------- A session ----------
+
+const NO_SECRET: SecretFile<'_> = SecretFile {
+    inside: "/work/secret",
+    content: b"",
+};
+
+async fn next(session: &mut Session) -> Option<String> {
+    let line = tokio::time::timeout(LONG, session.line()).await;
+    line.expect("a line in time").unwrap()
+}
+
+#[tokio::test]
+async fn a_session_goes_on_between_two_questions() {
+    let Some(folders) = Folders::new() else { return };
+    let mut jail = folders.to_try();
+    jail.set("ADDED", "yes");
+    jail.in_memory("/work/memory");
+    jail.show(&folders.checkout().join("code"), "/work/shown");
+    let secret = SecretFile {
+        inside: "/work/memory/secret",
+        content: b"hidden\n",
+    };
+    let script = r#"
+        cat /work/memory/secret; stat -c %a /work/memory/secret; echo "$1 $ADDED"; cat /work/shown
+        while IFS= read -r -d '' question; do
+            printf '%s' "$question" >> /work/memory/all; wc -c < /work/memory/all; echo error >&2
+        done
+    "#;
+    let mut session = jail.start(script, &["arg"], secret).unwrap();
+    for expected in ["hidden", "600", "arg yes", "code"] {
+        assert_eq!(next(&mut session).await.as_deref(), Some(expected));
+    }
+    // Longer than a pipe, and with the byte that ends a question.
+    let long = "x".repeat(200_000) + "\0\n";
+    for expected in ["200001", "400002"] {
+        tokio::time::timeout(LONG, session.ask(&[&long]))
+            .await
+            .expect("in time")
+            .unwrap();
+        assert_eq!(next(&mut session).await.as_deref(), Some(expected));
+        assert_eq!(next(&mut session).await.as_deref(), Some("error"));
+    }
+}
+
+#[tokio::test]
+async fn a_line_is_whole_also_when_the_wait_for_it_was_given_up() {
+    let Some(folders) = Folders::new() else { return };
+    let script = "printf first; read -r -d '' go; echo ' second'; printf end";
+    let mut session = folders.to_try().start(script, &[], NO_SECRET).unwrap();
+    // The first half has arrived long before the last of these.
+    for _ in 0..20 {
+        let waited = tokio::time::timeout(Duration::from_millis(50), session.line()).await;
+        assert!(waited.is_err(), "{waited:?}");
+    }
+    session.ask(&["go"]).await.unwrap();
+    assert_eq!(next(&mut session).await.as_deref(), Some("first second"));
+    assert_eq!(next(&mut session).await.as_deref(), Some("end"));
+    assert_eq!(next(&mut session).await, None);
+}
+
+#[tokio::test]
+async fn a_line_without_an_end_is_an_error() {
+    let Some(folders) = Folders::new() else { return };
+    let endless = "head -c 20000000 /dev/zero | tr '\\0' x; sleep 60";
+    let mut session = folders.to_try().start(endless, &[], NO_SECRET).unwrap();
+    let line = tokio::time::timeout(LONG, session.line()).await.expect("in time");
+    assert!(line.unwrap_err().to_string().contains("no end"));
+}
+
+#[tokio::test]
+async fn a_secret_that_does_not_fit_is_refused() {
+    let Some(folders) = Folders::new() else { return };
+    let secret = SecretFile {
+        inside: "/work/secret",
+        content: &[b'x'; 60_001],
+    };
+    let refused = folders.to_try().start("true", &[], secret).unwrap_err();
+    assert_eq!(refused.to_string(), "/work/secret is too long");
+}

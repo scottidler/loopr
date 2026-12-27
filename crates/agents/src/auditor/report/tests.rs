@@ -10,6 +10,7 @@ fn finding(sentence: usize) -> Value {
 
 #[test]
 fn a_report_is_read_whole_or_not_at_all() {
+    let read_report = |input: &Value, items| super::read_report(input, items, ReviewerJob::Sentences);
     assert_eq!(read_report(&json!({ "findings": [] }), 3), Ok(Vec::new()));
     let read = read_report(&json!({ "findings": [finding(1), finding(3)] }), 3).unwrap();
     assert_eq!(read.iter().map(|f| f.sentence).collect::<Vec<_>>(), [1, 3]);
@@ -40,6 +41,17 @@ fn a_report_is_read_whole_or_not_at_all() {
     for input in [json!({}), json!("{\"findings\": []"), json!(null)] {
         assert!(read_report(&input, 3).is_err(), "{input}");
     }
+}
+
+/// Codex proved up to 11 defects of one branch.
+#[test]
+fn a_look_at_the_whole_branch_may_report_more() {
+    let read = |count| {
+        let input = json!({ "findings": vec![finding(1); count] });
+        read_report(&input, 3, ReviewerJob::Branch).map(|read| read.len())
+    };
+    assert_eq!(read(20), Ok(20));
+    assert!(read(21).unwrap_err().contains("at most 20 are read"));
 }
 
 #[test]

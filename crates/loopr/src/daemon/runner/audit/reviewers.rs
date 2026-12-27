@@ -1,12 +1,23 @@
 //! The reviewers of the final audit, and what their looks are worth: whether the
 //! Plan may complete with them.
+//!
+//! Codex comes first, because it costs nothing of the audit's money: when it fails,
+//! that is known before the first reviewer has spent any.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use agents::auditor::{AuditDesk, AuditedPlan, AuditorConfig, AuditorDeps, AuditorEnd, Permit, may_begin, run_auditor};
+use agents::auditor::{
+    AuditDesk, AuditedPlan, AuditorConfig, AuditorDeps, AuditorEnd, CODEX, CodexDeps, Permit, may_begin, run_auditor,
+    run_branch_auditor, run_codex,
+};
 use agents::proof::{Checkouts, Version};
+use context::InlineContextBuilder;
 use decomposer::{binding_sentences, numbered_plan, plan_items};
-use domain::{Audit, AuditSentence, Plan, PlanId, PlanStatus, ReviewerOutcome, SentenceKind, Work, WorkStatus};
+use domain::{
+    Audit, AuditReviewer, AuditSentence, Plan, PlanId, PlanStatus, ReviewerJob, ReviewerOutcome, SentenceKind, Work,
+    WorkStatus,
+};
 use llm::{CallContext, LlmClient};
 use tracing::warn;
 
@@ -51,13 +62,11 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
             Permit::Refused(why) => return Err(Seen::Stall(why)),
         }
 
-        let max_spent_micros = config.allowance_micros(audit.round, self.spent_by_others(audit).await?);
-        if audit.unseen().next().is_none() {
-            // It was cut short after its last look.
-            audit.reviewer(model).outcome = Some(ReviewerOutcome::Finished);
-        } else if !may_begin(audit, max_spent_micros) {
-            audit.reviewer(model).outcome = Some(ReviewerOutcome::OutOfMoney);
-        } else {
+        let allowance = config.allowance_micros(audit.round, self.spent_by_others(audit).await?);
+        let branch_is_due = config.has_codex() && !branch_was_audited(audit);
+        // A reviewer that was cut short after its last look has nothing left to do.
+        let sentences_are_due = audit.sentences.iter().any(|s| !was_audited_alone(s));
+        if branch_is_due || (sentences_are_due && may_begin(audit, allowance)) {
             let checkouts = Checkouts::make(&ctx.target, audit, config.proof_config())
                 .await
                 .map_err(|e| stall(format!("the final audit cannot run: {e}")))?;
@@ -67,28 +76,27 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
                      `audit.build-commands` says how to build it. {why}"
                 )));
             }
-            let audited = AuditedPlan {
-                numbered: numbered_plan(&plan.goal),
-                item_count: plan_items(&plan.goal).len().max(1),
-                given_up: given_up(works),
-            };
-            let deps = AuditorDeps {
-                llm: &*ctx.llm,
-                context: &*ctx.context_builder,
+            let room = Room {
+                ctx,
                 desk: &desk,
-                config: AuditorConfig {
-                    model: model.clone(),
-                    max_rounds: config.sentence_rounds,
-                    max_spent_micros,
-                    diff_byte_cap: config.diff_byte_cap,
+                checkouts: &checkouts,
+                plan: AuditedPlan {
+                    numbered: numbered_plan(&plan.goal),
+                    item_count: plan_items(&plan.goal).len().max(1),
+                    given_up: given_up(works),
                 },
+                call: ctx.auditor_call(&plan.id),
             };
-            let looking = Box::pin(run_auditor(&ctx.target, &audited, audit, &checkouts, &deps));
-            match CallContext::scope(ctx.auditor_call(&plan.id), looking).await {
-                AuditorEnd::Ended => {}
-                AuditorEnd::PlanLeft => return Err(Seen::PlanLeft),
-                AuditorEnd::Stopped(why) => return Err(Seen::Stall(why)),
+            if branch_is_due {
+                room.audit_branch(audit, allowance).await?;
             }
+            room.audit_sentences(audit, model, allowance).await?;
+        } else {
+            audit.reviewer(model, ReviewerJob::Sentences).outcome = Some(if sentences_are_due {
+                ReviewerOutcome::OutOfMoney
+            } else {
+                ReviewerOutcome::Finished
+            });
         }
 
         let concluded = conclude(audit);
@@ -114,6 +122,107 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
     }
 }
 
+/// Everything that the reviewers of one audit share.
+struct Room<'a, L: LlmClient + Send + Sync + 'static> {
+    ctx: &'a DaemonContext<L>,
+    desk: &'a Desk<'a, L>,
+    checkouts: &'a Checkouts,
+    plan: AuditedPlan,
+    call: CallContext,
+}
+
+impl<L: LlmClient + Send + Sync + 'static> Room<'_, L> {
+    async fn audit_sentences(&self, audit: &mut Audit, model: &str, allowance: u64) -> Result<(), Seen> {
+        let config = &self.ctx.audit_config;
+        let deps = self.deps(model, config.sentence_rounds, None, allowance);
+        let looking = Box::pin(run_auditor(&self.ctx.target, &self.plan, audit, self.checkouts, &deps));
+        go_on(CallContext::scope(self.call.clone(), looking).await)
+    }
+
+    /// Codex, or its replacement when Codex cannot. The audit says whether one of them
+    /// has finished.
+    async fn audit_branch(&self, audit: &mut Audit, allowance: u64) -> Result<(), Seen> {
+        let config = &self.ctx.audit_config;
+        let model = config.replacement.as_str();
+        // After a restart, the replacement goes on, and Codex does not fail once more.
+        // One that has ended without a result is no reason to skip Codex: the operator
+        // may have repaired it before the revival.
+        let mut branch = audit.reviewers.iter().filter(|r| r.job == ReviewerJob::Branch);
+        let codex_failed = branch.clone().any(|r| r.model == CODEX && r.outcome.is_some());
+        let is_replaced = codex_failed && branch.any(|r| r.model != CODEX && r.outcome.is_none());
+        if !is_replaced {
+            let deps = CodexDeps {
+                context: &*self.ctx.context_builder,
+                desk: self.desk,
+                config: config.codex_config(),
+            };
+            let looking = Box::pin(run_codex(&self.ctx.target, &self.plan, audit, self.checkouts, &deps));
+            go_on(looking.await)?;
+            if branch_was_audited(audit) {
+                return Ok(());
+            }
+            audit.reviewer(model, ReviewerJob::Branch).outcome = None;
+            save(self.ctx, audit).await.map_err(stall)?;
+            warn!(audit_id = %audit.id, model, "codex could not audit the branch; the replacement does it");
+        }
+        let own = audit.reviewer(model, ReviewerJob::Branch).spent_micros;
+        let others = audit.spent_micros() - own;
+        let share = config.replacement_micros(allowance.saturating_sub(others));
+        let time = Duration::from_secs(config.timeout_secs);
+        let deps = self.deps(model, config.replacement_rounds, Some(time), others + share);
+        let looking = Box::pin(run_branch_auditor(
+            &self.ctx.target,
+            &self.plan,
+            audit,
+            self.checkouts,
+            &deps,
+        ));
+        go_on(CallContext::scope(self.call.clone(), looking).await)
+    }
+
+    fn deps(
+        &self,
+        model: &str,
+        max_rounds: u32,
+        max_time: Option<Duration>,
+        max_spent_micros: u64,
+    ) -> AuditorDeps<'_, L, InlineContextBuilder, Desk<'_, L>> {
+        AuditorDeps {
+            llm: &*self.ctx.llm,
+            context: &*self.ctx.context_builder,
+            desk: self.desk,
+            config: AuditorConfig {
+                model: model.to_string(),
+                max_rounds,
+                max_time,
+                max_spent_micros,
+                diff_byte_cap: self.ctx.audit_config.diff_byte_cap,
+            },
+        }
+    }
+}
+
+fn go_on(end: AuditorEnd) -> Result<(), Seen> {
+    match end {
+        AuditorEnd::Ended => Ok(()),
+        AuditorEnd::PlanLeft => Err(Seen::PlanLeft),
+        AuditorEnd::Stopped(why) => Err(Seen::Stall(why)),
+    }
+}
+
+fn branch_was_audited(audit: &Audit) -> bool {
+    let finished = Some(ReviewerOutcome::Finished);
+    audit
+        .reviewers
+        .iter()
+        .any(|r| r.job == ReviewerJob::Branch && r.outcome == finished)
+}
+
+/// Not only by somebody who looked at the whole branch.
+fn was_audited_alone(sentence: &AuditSentence) -> bool {
+    sentence.looks.iter().any(|look| look.job == ReviewerJob::Sentences)
+}
+
 fn stall(why: impl Into<String>) -> Seen {
     Seen::Stall(why.into())
 }
@@ -125,23 +234,40 @@ fn given_up(works: &[Work]) -> Vec<String> {
     given_up.map(|w| w.title.clone()).collect()
 }
 
-/// Say of each sentence why nobody looked at it, and mark an audit that has gaps. The
-/// error is the reason why the Plan cannot complete with it: no reviewer finished,
-/// or nobody looked at a goal, at a non-goal, or at anything at all.
+/// Say of each sentence why nobody looked at it, and mark an audit that is worth less
+/// than a full one. The error is the reason why the Plan cannot complete with it: no
+/// reviewer finished, or nobody looked at a goal, at a non-goal, or at anything at
+/// all.
 fn conclude(audit: &mut Audit) -> Result<(), String> {
     audit.degraded.clear();
-    let failed = audit.reviewers.iter().find_map(|r| match &r.outcome {
-        Some(ReviewerOutcome::Failed(why)) => Some(format!("no reviewer finished the final audit: {why}")),
-        _ => None,
-    });
-    let why = failed
-        .clone()
+    let failures: Vec<String> = audit.reviewers.iter().filter_map(failure).collect();
+    let ended = audit.reviewers.iter().filter(|r| r.outcome.is_some()).count();
+    let nobody_finished = ended > 0 && failures.len() == ended;
+    // An audit that goes on with another model has an entry for each.
+    let first = audit.reviewers.iter().rfind(|r| r.job == ReviewerJob::Sentences);
+    let why = first
+        .and_then(failure)
         .unwrap_or_else(|| "the money of the audit ran out before".to_string());
-    for sentence in audit.sentences.iter_mut().filter(|s| s.looks.is_empty()) {
-        sentence.unseen.get_or_insert_with(|| why.clone());
+    // The sentences that the first reviewer did not get to, by the reason.
+    let mut seen_with_the_rest: Vec<(String, Vec<String>)> = Vec::new();
+    for sentence in &mut audit.sentences {
+        if sentence.looks.is_empty() {
+            sentence.unseen.get_or_insert_with(|| why.clone());
+            continue;
+        }
+        let own = sentence.unseen.take();
+        if was_audited_alone(sentence) {
+            continue;
+        }
+        let (why, number) = (own.unwrap_or_else(|| why.clone()), format!("[{}]", sentence.number));
+        match seen_with_the_rest.iter_mut().find(|(known, _)| *known == why) {
+            Some((_, numbers)) => numbers.push(number),
+            None => seen_with_the_rest.push((why, vec![number])),
+        }
     }
-    if let Some(why) = failed {
-        return Err(why);
+    if nobody_finished {
+        let failures = failures.join("\n- ");
+        return Err(format!("no reviewer finished the final audit:\n- {failures}"));
     }
 
     let spent = audit.spent_micros() as f64 / 1_000_000.0;
@@ -157,15 +283,54 @@ fn conclude(audit: &mut Audit) -> Result<(), String> {
             needed.join("\n- ")
         ));
     }
-    let gaps: Vec<String> = audit
-        .unseen()
-        .map(|s| format!("nobody looked at {}", described(s)))
-        .collect();
-    audit.degraded.extend(gaps);
+
+    let mut degraded = without_a_full_look(audit);
+    degraded.extend(audit.unseen().map(|s| format!("nobody looked at {}", described(s))));
+    degraded.extend(seen_with_the_rest.into_iter().map(|(why, numbers)| {
+        format!(
+            "only the look at the whole branch covers {}: {}",
+            numbers.join(", "),
+            context::one_line(&why)
+        )
+    }));
+    audit.degraded = degraded;
     if !audit.degraded.is_empty() {
-        warn!(audit_id = %audit.id, degraded = ?audit.degraded, "the audit has gaps");
+        warn!(audit_id = %audit.id, degraded = ?audit.degraded, "the audit is degraded");
     }
     Ok(())
+}
+
+fn failure(reviewer: &AuditReviewer) -> Option<String> {
+    match &reviewer.outcome {
+        Some(ReviewerOutcome::Failed(why)) => Some(format!("{}: {why}", reviewer.model)),
+        _ => None,
+    }
+}
+
+/// What is missing at the look at the whole branch.
+fn without_a_full_look(audit: &Audit) -> Vec<String> {
+    let branch = || audit.reviewers.iter().filter(|r| r.job == ReviewerJob::Branch);
+    if branch().next().is_none() {
+        return vec!["`audit.reviewers` has no second reviewer, so nobody looked at the branch as a whole".to_string()];
+    }
+    let replacement = branch().find(|r| r.outcome == Some(ReviewerOutcome::Finished));
+    let missing = branch().filter_map(|r| {
+        let why = match r.outcome.as_ref()? {
+            ReviewerOutcome::Finished => return None,
+            ReviewerOutcome::OutOfMoney => "its money ran out",
+            ReviewerOutcome::CutOff(why) | ReviewerOutcome::Failed(why) => why,
+        };
+        let instead = match replacement {
+            Some(other) => format!(", so {} did it instead", other.model),
+            None => String::new(),
+        };
+        let why = context::one_line(why);
+        Some(format!(
+            "{} did not finish its look at the whole branch{instead}: {why}",
+            r.model
+        ))
+    });
+    missing.collect()
 }
 
 fn described(sentence: &AuditSentence) -> String {

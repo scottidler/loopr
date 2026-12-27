@@ -19,7 +19,7 @@ mod loader;
 mod reviewer;
 mod text;
 
-pub use auditor::{AuditChanges, AuditRequest};
+pub use auditor::{AuditChanges, AuditJob, AuditRequest};
 pub use director::changed_files;
 pub use history::trim_history;
 

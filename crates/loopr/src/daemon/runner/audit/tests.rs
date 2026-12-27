@@ -154,7 +154,7 @@ async fn row_1_nothing_is_saved_so_it_audits() {
 
 #[tokio::test]
 async fn row_1_an_unfinished_audit_begins_again() {
-    let left = Left::with(AuditSection::default()).await;
+    let left = Left::with(AuditSection::without_codex()).await;
     let cut_short = left.audited(1, None, Vec::new()).await;
     assert_eq!(left.look_with(&Unreliable::new(0, false)).await, Ended::Done);
     assert_eq!(left.plan().await.status, PlanStatus::Complete);
@@ -168,7 +168,7 @@ async fn row_1_an_unfinished_audit_begins_again() {
 /// is no revival.
 #[tokio::test]
 async fn row_1_the_third_kill_stalls_and_a_revival_allows_one_more_try() {
-    let left = Left::with(AuditSection::default()).await;
+    let left = Left::with(AuditSection::without_codex()).await;
     let mut first = left.audited(1, Some(AuditOutcome::Reviewed), Vec::new()).await;
     first.interruptions = vec!["it panicked: round 1".to_string()];
     save(&left.ctx, &mut first).await.unwrap();
@@ -217,7 +217,7 @@ async fn row_1_the_third_kill_stalls_and_a_revival_allows_one_more_try() {
 
 #[tokio::test]
 async fn a_revival_can_complete_after_the_limit() {
-    let left = Left::with(AuditSection::default()).await;
+    let left = Left::with(AuditSection::without_codex()).await;
     let mut cut_short = left.audited(1, None, Vec::new()).await;
     cut_short.interruptions = vec!["a kill".to_string(); 3];
     save(&left.ctx, &mut cut_short).await.unwrap();
@@ -383,7 +383,7 @@ impl Reviewers for Unreliable {
 fn one_second() -> AuditSection {
     AuditSection {
         time_limit_secs: 1,
-        ..AuditSection::default()
+        ..AuditSection::without_codex()
     }
 }
 
@@ -428,7 +428,7 @@ async fn two_interruptions_are_survived() {
 /// The next start of the daemon finds an audit without a result.
 #[tokio::test]
 async fn a_shutdown_ends_the_audit_at_once() {
-    let left = Left::with(AuditSection::default()).await;
+    let left = Left::with(AuditSection::without_codex()).await;
     let reviewers = Unreliable::new(1, false);
     let looking = left.look_with(&reviewers);
     let shutting_down = async {
@@ -471,7 +471,7 @@ impl<F: FnOnce() -> R + Send, R: Future<Output = ()> + Send> AsyncFnOnceSend for
 
 #[tokio::test]
 async fn a_branch_that_moves_during_the_audit_is_audited_again() {
-    let left = Left::with(AuditSection::default()).await;
+    let left = Left::with(AuditSection::without_codex()).await;
     let repo = left.dir.path().to_path_buf();
     let reviewers = Meanwhile(Mutex::new(Some(async move || drop(another_commit(&repo)))));
     assert_eq!(left.look_with(&reviewers).await, Ended::Done);
@@ -486,7 +486,7 @@ async fn a_branch_that_moves_during_the_audit_is_audited_again() {
 /// and the revival completes with it.
 #[tokio::test]
 async fn a_stall_during_the_audit_holds_and_keeps_the_result() {
-    let left = Left::with(AuditSection::default()).await;
+    let left = Left::with(AuditSection::without_codex()).await;
     let (ctx, id) = (Arc::clone(&left.ctx), left.plan.id.clone());
     let reviewers = Meanwhile(Mutex::new(Some(async move || {
         let mut plan = ctx.store.plans().get(&id).await.unwrap();

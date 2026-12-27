@@ -31,6 +31,7 @@ The subprocess-execution and capability-exposure layer. Owns the `Tool` trait, b
 | Network | yes, to get packages | no |
 
 - **A review** is a try that shows both versions: the chosen one at `/work/checkout`, where its build ran, and the other one at `/work/other`. The reviewer's changes go to a layer of its own (`ReviewedCheckout.changes`) and are there for its next command, and so is `/work/scratch`. So no two commands of one reviewer run at the same time. `.loopr` of a checkout is hidden, because it says what other reviews thought. An output shows its start and its end.
+- **A session** (`Jail::start`, `jail/session.rs`) is a jail that goes on between two questions, for a program that keeps a conversation. Its output is read line by line and never written to a file. `SecretFile` goes in through a pipe: it is not on the disk, not in an argument and not in a variable. `Jail::show`, `in_memory` and `set` add to one jail what only its program needs.
 - **All show** the system folders, the toolchains of the home folder (`TOOLCHAINS`), and nothing else: no home folder, no `/run` with its sockets, and an environment that is written from scratch. A toolchain in another place of the home folder needs an entry in `TOOLCHAINS`.
 - The user's cargo config is not there either, so a compiler wrapper or a private registry that is set in it does not count.
 - A lower layer must not change while it is mounted. So no two builds share one `Packages` at the same time, and no try runs during a build.

@@ -865,6 +865,7 @@ fn the_limits_of_the_audit_are_read_and_zero_is_refused() {
         "time-limit-secs",
         "build-timeout-secs",
         "proof-timeout-secs",
+        "timeout-secs",
     ];
     for key in keys {
         let refused = load(&format!("audit:\n  {key}: 0\n")).validate().expect_err(key);
@@ -897,19 +898,38 @@ fn the_reviewer_and_the_money_of_the_audit_are_read_and_nonsense_is_refused() {
     let load = |body: &str| Config::load(target_with(&format!("audit:\n  {body}\n")).path()).map(|c| c.audit);
     let audit = load("reviewers: [advisor]").expect("a tier name");
     assert_eq!(audit.reviewers, [llm::ModelTiers::default().advisor]);
+    assert!(!audit.has_codex());
+    audit.validate().expect("legal");
+    let audit = load("reviewers: [advisor, codex]\n  replacement: primary").expect("two reviewers");
+    let tiers = llm::ModelTiers::default();
+    assert_eq!(audit.reviewers, [tiers.advisor, "codex".to_string()]);
+    assert_eq!(audit.replacement, tiers.primary);
     audit.validate().expect("legal");
     assert!(!load("enabled: false").expect("load").enabled);
-    for body in [
-        "reviewers: [lightweight]",
-        "reviewers: [claude-haiku-4-5]",
-        "reviewers: [codex]",
+    for (body, key) in [
+        ("reviewers: [lightweight]", "audit.reviewers"),
+        ("reviewers: [claude-haiku-4-5]", "audit.reviewers"),
+        ("reviewers: [advisor, gemini]", "audit.reviewers"),
+        ("replacement: lightweight", "audit.replacement"),
+        ("replacement: codex", "audit.replacement"),
     ] {
         let refused = load(body).expect_err(body).to_string();
-        assert!(refused.contains("audit.reviewers"), "{refused}");
+        assert!(refused.contains(key), "{refused}");
     }
     for (body, key) in [
         ("reviewers: []", "reviewers"),
         ("reviewers: [advisor, primary]", "reviewers"),
+        ("reviewers: [codex]", "reviewers"),
+        ("reviewers: [codex, advisor]", "reviewers"),
+        ("reviewers: [codex, codex]", "reviewers"),
+        ("reviewers: [advisor, codex, codex]", "reviewers"),
+        ("replacement: claude-unknown-9", "replacement"),
+        ("replacement-rounds: 1", "replacement-rounds"),
+        ("replacement-cost-usd: 0", "replacement-cost-usd"),
+        ("replacement-cost-usd: .nan", "replacement-cost-usd"),
+        ("codex-program: bin/codex", "codex-program"),
+        ("codex-program: \"\"", "codex-program"),
+        ("codex-home: ~/.codex", "codex-home"),
         ("reviewers: [claude-unknown-9]", "reviewers"),
         ("sentence-rounds: 1", "sentence-rounds"),
         ("diff-byte-cap: 0", "diff-byte-cap"),
@@ -923,6 +943,55 @@ fn the_reviewer_and_the_money_of_the_audit_are_read_and_nonsense_is_refused() {
         let refused = load(body).expect(body).validate().expect_err(body).to_string();
         assert!(refused.contains(&format!("audit.{key}")), "{refused}");
     }
+}
+
+/// A limit that Codex and its replacement alone use up would cut every audit short.
+#[test]
+fn the_time_limit_has_room_for_both_reviewers() {
+    let audit = |time_limit_secs, reviewers: &[&str]| crate::config::AuditSection {
+        time_limit_secs,
+        reviewers: reviewers.iter().map(|r| r.to_string()).collect(),
+        ..crate::config::AuditSection::default()
+    };
+    let both = ["claude-opus-4-7", "codex"];
+    crate::config::AuditSection::default().validate().expect("the default");
+    audit(4800, &both).validate().expect("four times 1200");
+    let refused = audit(4799, &both).validate().expect_err("too short").to_string();
+    assert!(
+        refused.contains("audit.time-limit-secs must be at least 4 times timeout-secs"),
+        "{refused}"
+    );
+    audit(60, &both[..1]).validate().expect("without codex");
+}
+
+#[test]
+fn the_config_says_how_codex_runs() {
+    let _g = load_guard();
+    let load = |body: &str| {
+        Config::load(target_with(&format!("audit:\n{body}")).path())
+            .expect("load")
+            .audit
+    };
+    let audit =
+        load("  timeout-secs: 5\n  codex-program: /opt/codex\n  codex-home: /srv/codex\n  diff-byte-cap: 2000\n");
+    audit.validate().expect("legal");
+    let config = audit.codex_config();
+    assert_eq!(config.program, PathBuf::from("/opt/codex"));
+    assert_eq!(config.home, PathBuf::from("/srv/codex"));
+    assert_eq!((config.timeout.as_secs(), config.diff_byte_cap), (5, 2000));
+    assert_eq!(config.allowed_hosts, ["chatgpt.com:443"]);
+    assert_eq!(
+        load("  timeout-secs: 5\n").codex_config().program,
+        PathBuf::from("codex")
+    );
+}
+
+#[test]
+fn the_replacement_leaves_at_least_half_for_the_first_reviewer() {
+    let audit = crate::config::AuditSection::default();
+    assert_eq!(audit.replacement_micros(7_000_000), 2_500_000);
+    assert_eq!(audit.replacement_micros(3_000_000), 1_500_000);
+    assert_eq!(audit.replacement_micros(0), 0);
 }
 
 #[test]

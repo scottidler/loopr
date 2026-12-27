@@ -1,22 +1,22 @@
 //! One conversation about one group of sentences.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use context::{AuditRequest, ContextBuilder};
-use domain::{Audit, AuditFinding, AuditSentence};
+use context::{AuditJob, ContextBuilder};
+use domain::{Audit, AuditFinding, AuditSentence, ReviewerJob};
 use llm::{CallContext, LlmClient, MessageContent, StopReason, ToolSchema, Turn, Usage};
 use serde_json::Value;
 use telemetry::digest::cost::{cost_micros, rate_for};
 use tracing::{info, warn};
 
-use super::report::{could_not_tell, give_back, prove, read_command, read_report, tools};
-use super::{AuditDesk, Auditor, Permit, Stop};
+use super::report::{give_back, prove, read_command, read_report, repaired, tools};
+use super::{AuditDesk, Auditor, Permit, Stop, request};
 use crate::conversation::{Conversation, Reply, ResultLimits, ResultText};
-use crate::proof::{Version, Workshop};
+use crate::proof::Workshop;
 use crate::retry::{RetryPolicy, with_llm_retry};
 
 /// For one command of the reviewer.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(240);
+pub(super) const COMMAND_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// The shell shows less than this of an output. See `Jail::to_review`.
 const RESULT_LIMITS: ResultLimits = ResultLimits {
@@ -71,10 +71,11 @@ struct Talk<'a> {
 }
 
 impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
-    pub(super) async fn look(&mut self, audit: &mut Audit, group: &[usize]) -> Result<Looked, Stop> {
-        let sentences: Vec<AuditSentence> = group.iter().map(|&at| audit.sentences[at].clone()).collect();
-        let (system, mut conversation) = self.begin(audit, &sentences)?;
-        let tools = tools();
+    /// About `sentences`, or about the whole branch when that is the job.
+    pub(super) async fn look(&mut self, audit: &mut Audit, sentences: &[AuditSentence]) -> Result<Looked, Stop> {
+        let begun = Instant::now();
+        let (system, mut conversation) = self.begin(audit, sentences)?;
+        let tools = tools(self.job);
         let workshop = self.checkouts.workshop();
         let mut talk = Talk {
             workshop: workshop.map_err(|e| Stop::Failed(format!("the folder of a reviewer: {e}")))?,
@@ -154,7 +155,8 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
                 } else if round + 1 >= last_round {
                     Some(Limit::Other(format!("it used all its {last_round} rounds")))
                 } else {
-                    None
+                    let time_used_up = self.deps.config.max_time.filter(|time| begun.elapsed() >= *time);
+                    time_used_up.map(|time| Limit::Other(format!("it used all its {} seconds", time.as_secs())))
                 };
             }
             if limit.is_some() {
@@ -165,24 +167,20 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
     }
 
     fn begin(&self, audit: &Audit, sentences: &[AuditSentence]) -> Result<(String, Conversation), Stop> {
-        let config = self.checkouts.config();
-        let assembled = self.deps.context.build_for_auditor(&AuditRequest {
-            plan: &self.plan.numbered,
-            base_commit: audit.base_commit.as_deref(),
-            head_commit: &audit.head_commit,
-            changes: &self.changes,
-            build_commands: &self.checkouts.build_commands(),
-            old_unusable: match &audit.base_commit {
-                Some(_) => self.checkouts.built(Version::Old).err(),
-                None => None,
+        let config = &self.deps.config;
+        let job = match self.job {
+            ReviewerJob::Sentences => AuditJob::Sentences {
+                sentences,
+                rounds: config.max_rounds,
             },
-            given_up: &self.plan.given_up,
-            sentences,
-            rounds: self.deps.config.max_rounds,
-            command_seconds: COMMAND_TIMEOUT.as_secs(),
-            proof_seconds: config.run_timeout.as_secs(),
-            start_seconds: config.start_timeout.as_secs(),
-        });
+            ReviewerJob::Branch => AuditJob::Branch {
+                rounds: config.max_rounds,
+                time: config.max_time,
+            },
+        };
+        let builds = self.checkouts.build_commands();
+        let request = request(self.plan, audit, self.checkouts, &self.changes, &builds, job);
+        let assembled = self.deps.context.build_for_auditor(&request);
         let assembled = assembled.map_err(|e| Stop::Failed(format!("the prompt of the reviewer: {e}")))?;
         let blocks = assembled.messages.iter().flat_map(|m| &m.content);
         let mut texts = blocks.filter_map(|block| match block {
@@ -220,7 +218,7 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
         };
         if let Some(usage) = usage {
             self.last_call_micros = price(usage, model);
-            audit.reviewer(model).spent_micros += self.last_call_micros;
+            audit.reviewer(model, self.job).spent_micros += self.last_call_micros;
             self.deps.desk.save(audit).await.map_err(Stop::Refused)?;
         }
         sent.map_err(|e| Stop::Failed(format!("the model did not answer: {e}")))
@@ -252,7 +250,7 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
 
     /// The answer to a report that does not end the conversation is the error.
     async fn report(&self, input: &Value, talk: &mut Talk<'_>) -> Result<Ran, ResultText> {
-        let reported = read_report(input, self.plan.item_count).map_err(|wrong| {
+        let reported = read_report(input, self.plan.item_count, self.job).map_err(|wrong| {
             warn!(%wrong, "auditor: the report cannot be read; the reviewer is told");
             ResultText::error(format!("The report cannot be read: {wrong}. Send all of it again."))
         })?;
@@ -265,9 +263,7 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
         }
         let findings = prove(reported, self.checkouts, &self.deps.config.model).await;
         if let Some(first) = &talk.first {
-            let mut all: Vec<AuditFinding> = first.iter().filter(|f| !could_not_tell(f)).cloned().collect();
-            all.extend(findings);
-            return Ok(Ran::Reported(all));
+            return Ok(Ran::Reported(repaired(first, findings)));
         }
         match give_back(&findings) {
             Some(text) => {

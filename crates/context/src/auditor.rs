@@ -1,5 +1,7 @@
 //! The first message of an audit of the merged branch.
 
+use std::time::Duration;
+
 use domain::AuditSentence;
 use llm::{Message, MessageContent};
 use serde::Serialize;
@@ -21,11 +23,24 @@ pub struct AuditRequest<'a> {
     pub old_unusable: Option<&'a str>,
     /// The titles of the Works that were given up.
     pub given_up: &'a [String],
-    pub sentences: &'a [AuditSentence],
-    pub rounds: u32,
+    pub job: AuditJob<'a>,
     pub command_seconds: u64,
     pub proof_seconds: u64,
     pub start_seconds: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum AuditJob<'a> {
+    /// These sentences alone, with the tools of loopr.
+    Sentences {
+        sentences: &'a [AuditSentence],
+        rounds: u32,
+    },
+    /// The whole branch, with the tools of loopr.
+    Branch { rounds: u32, time: Option<Duration> },
+    /// The whole branch, by a program that has a shell of its own. Its last message is
+    /// the report.
+    BranchAlone { time: Duration },
 }
 
 /// What the branch changed, as far as it fits into a prompt.
@@ -43,6 +58,15 @@ struct RulesCtx {
     command_seconds: u64,
     proof_seconds: u64,
     start_seconds: u64,
+}
+
+#[derive(Serialize)]
+struct WholeCtx {
+    own_shell: bool,
+    rounds: Option<u32>,
+    minutes: Option<u64>,
+    #[serde(flatten)]
+    rules: RulesCtx,
 }
 
 #[derive(Serialize)]
@@ -72,15 +96,15 @@ struct SentenceCtx<'a> {
 }
 
 impl InlineContextBuilder {
-    /// The message has two blocks. The first one is the same for all sentences of an
-    /// audit, so that it is paid for in full only once.
+    /// The message has two blocks for sentences. The first one is the same for all
+    /// sentences of an audit, so that it is paid for in full only once. For the whole
+    /// branch there is only that one, and the rules are other ones.
     #[instrument(
         name = "context.build_for_auditor",
         level = "debug",
         skip_all,
         fields(
             role = "auditor",
-            sentences = request.sentences.len(),
             system_chars = tracing::field::Empty,
             user_chars = tracing::field::Empty,
             token_estimate = tracing::field::Empty,
@@ -109,32 +133,53 @@ impl InlineContextBuilder {
             diff,
             files,
         };
-        let sentences = request.sentences.iter().map(|s| SentenceCtx {
-            number: s.number,
-            heading: &s.heading,
-            text: Block::fenced(&s.text),
-        });
-        let sentences = SentencesCtx {
-            sentences: sentences.collect(),
-            rounds: request.rounds,
+        let whole = |own_shell, rounds, time: Option<Duration>, rules| {
+            let minutes = time.map(|time| (time.as_secs() / 60).max(1));
+            let whole = WholeCtx {
+                own_shell,
+                rounds,
+                minutes,
+                rules,
+            };
+            self.loader.render("agents/auditor/whole.pmt", &whole)
         };
-        let system_prompt = self.loader.render("agents/auditor/rules.pmt", &rules)?;
         let branch = self.loader.render("agents/auditor/branch.pmt", &branch)?;
-        let sentences = self.loader.render("agents/auditor/sentences.pmt", &sentences)?;
+        let (system_prompt, own) = match request.job {
+            AuditJob::Sentences { sentences, rounds } => {
+                let own = SentencesCtx {
+                    sentences: sentences.iter().map(shown).collect(),
+                    rounds,
+                };
+                (
+                    self.loader.render("agents/auditor/rules.pmt", &rules)?,
+                    Some(self.loader.render("agents/auditor/sentences.pmt", &own)?),
+                )
+            }
+            AuditJob::Branch { rounds, time } => (whole(false, Some(rounds), time, rules)?, None),
+            AuditJob::BranchAlone { time } => (whole(true, None, Some(time), rules)?, None),
+        };
 
-        let user_chars = branch.len() + sentences.len();
+        let user_chars = branch.len() + own.as_ref().map_or(0, String::len);
         let token_estimate = (system_prompt.len() + user_chars) / CHARS_PER_TOKEN;
         let span = tracing::Span::current();
         span.record("system_chars", system_prompt.len());
         span.record("user_chars", user_chars);
         span.record("token_estimate", token_estimate);
         let mut message = Message::user(branch);
-        message.content.push(MessageContent::Text { text: sentences });
+        message.content.extend(own.map(|text| MessageContent::Text { text }));
         Ok(AssembledContext {
             system_prompt,
             messages: vec![message],
             token_estimate,
         })
+    }
+}
+
+fn shown(sentence: &AuditSentence) -> SentenceCtx<'_> {
+    SentenceCtx {
+        number: sentence.number,
+        heading: &sentence.heading,
+        text: Block::fenced(&sentence.text),
     }
 }
 

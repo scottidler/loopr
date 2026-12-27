@@ -114,9 +114,16 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 - `remove_leftovers` runs at the start of the daemon. A build can close folders even for their owner, so removing opens them first, and never through a link.
 - `tests/recorded_proofs.rs` has the recorded symlink write on a small program, and two ignored tests on the recorded repositories.
 
-## Reviewer 1 of the final audit
+## The reviewers of the final audit
 
-`auditor.rs` looks at the sentences in `Audit.sentences` that nobody has looked at, one conversation per goal and non-goal, and one per group of up to five others of one kind. The daemon says with `AuditDesk` whether it may go on, before every model call, and saves the audit after every call and every conversation.
+`auditor.rs` has three, and the daemon decides who runs. It says with `AuditDesk` whether one may go on, and saves the audit after every model call and at every end.
+
+- `run_auditor`: one conversation per goal and non-goal, and one per group of up to five others of one kind. It looks at the sentences in `Audit.sentences` that have no look of `ReviewerJob::Sentences` yet. A look at the whole branch does not count for it.
+- `run_codex`: the whole branch in one go, by the program of Codex. See the next section.
+- `run_branch_auditor`: the same with a model of loopr, for when Codex cannot. It shares the loop in `look.rs` with the first one, and has a limit on time too.
+- **What a look at the whole branch covers** (`Audit::branch_was_seen`): every sentence, when it finished. When it was cut off, only the ones that it reported on.
+
+For the two that are models of loopr:
 
 - **Its shell** is a `proof::Workshop`: a layer of its own on the built checkouts, so no proof ever sees its changes. Every conversation has a new one. Never give a reviewer the path of `Checkouts::built`.
 - **What counts as a look** (`auditor/look.rs`): a report that can be read, after at least one command. A reviewer that reached its rounds and reported then has looked, and `AuditLook.cut_off` says so. One that never reported, that refused, or whose money ran out has not looked: `AuditSentence.unseen` says why. When in doubt, it is no look.
@@ -125,6 +132,19 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 - **A report** is read whole or not at all, and the reviewer is told what is wrong. Its proofs run at once. A proof that could not tell goes back once, with its output and `REPAIR_ROUNDS`. The second report has only these findings, and one that it leaves out is withdrawn. When no second report comes, the first version is recorded. Code that does not build is no reason to send a proof back.
 - `blocking` is always `false` here. What a finding or a gap means for the Plan is decided in `loopr`.
 - An error of the model or of the sandbox ends the reviewer as `Failed`, and what it has seen is kept.
+
+## Codex in the final audit
+
+`auditor/codex.rs`, with a stand-in for the program in every test. No test may start the real one or read the user's login.
+
+- **One jail per conversation** (`Jail::start`). It goes on while loopr runs the proofs, so that Codex can repair one in the same conversation. `CODEX_HOME` is in its memory, so nothing that Codex writes there reaches the disk.
+- **The login** (`codex/login.rs`): Codex replaces its refresh token when it uses it, so a copy that refreshed itself would log the user out. The jail gets a login without that token, and the proxy does not reach the server for it. The user's file is only read. A login that does not last for two tries is a failure that says what renews it.
+- **`Login::hide` runs on every line that comes out of the jail,** before it is parsed, logged or recorded. Never read the session in another place. It finds the tokens as they are and not in another form, such as base64.
+- **The proxy** (`codex/proxy.rs`) is the only way out: `CONNECT` to `CodexConfig.allowed_hosts`. The jail reaches it over a unix socket, with `socat` in between. Never add the host that refreshes a login.
+- Codex's own sandbox is off, because it blocks a server on localhost, and so is everything that reaches beyond the checkouts (`codex/program.rs:OFF`). A new version of Codex can bring a new feature that belongs there.
+- **Tries:** two. A report that cannot be read, or an empty one without a command, is told to Codex in the same conversation, and that is the second try. A missing program or login and the time limit are final.
+- Codex says how many tokens it used per conversation, all runs together. `AuditReviewer.unpriced_tokens` has the sum of its conversations.
+- The old code is at `/work/other`, but was built for `/work/checkout`. Codex cannot choose the version per command as the models can, so its prompt warns of that. The proofs do not depend on it.
 
 ## Can a test fail
 

@@ -5,6 +5,8 @@
 //! socket of the host and no variable of the daemon in it, and no network unless
 //! the caller asks for one. It needs `bwrap` 0.11 for the overlays.
 
+mod session;
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -13,6 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tracing::{debug, instrument};
 
+pub use self::session::{SecretFile, Session};
 use crate::env::scrubbed;
 use crate::spawn::{KillStrategy, PersistConfig, spawn_with_process_group};
 
@@ -138,10 +141,11 @@ pub struct JailRun {
     pub timed_out: bool,
 }
 
-/// The mounts of a jail. Nothing runs before [`Jail::run`].
+/// The mounts of a jail. Nothing runs before [`Jail::run`] or [`Jail::start`].
 #[derive(Debug, Clone)]
 pub struct Jail {
     mounts: Vec<OsString>,
+    added_variables: Vec<(&'static str, OsString)>,
     network: bool,
     head_bytes: usize,
     tail_bytes: usize,
@@ -182,6 +186,7 @@ impl Jail {
     pub fn to_build(checkout: &Path, packages: &Packages) -> Self {
         let mut jail = Self {
             mounts: Vec::new(),
+            added_variables: Vec::new(),
             network: true,
             head_bytes: 0,
             tail_bytes: TAIL_BYTES,
@@ -210,6 +215,7 @@ impl Jail {
     pub fn to_try(checkout: &Path, packages: &Packages) -> Self {
         let mut jail = Self {
             mounts: Vec::new(),
+            added_variables: Vec::new(),
             network: false,
             head_bytes: 0,
             tail_bytes: TAIL_BYTES,
@@ -232,6 +238,7 @@ impl Jail {
     ) -> std::io::Result<Self> {
         let mut jail = Self {
             mounts: Vec::new(),
+            added_variables: Vec::new(),
             network: false,
             head_bytes: REVIEW_BYTES,
             tail_bytes: REVIEW_BYTES,
@@ -244,6 +251,25 @@ impl Jail {
         jail.mount(&["--bind".as_ref(), scratch.as_os_str(), SCRATCH.as_ref()]);
         jail.discard_packages(packages);
         Ok(jail)
+    }
+
+    /// Show the file or folder `host` at `inside`, to read.
+    pub fn show(&mut self, host: &Path, inside: &str) {
+        self.mount(&["--ro-bind".as_ref(), host.as_os_str(), inside.as_ref()]);
+    }
+
+    /// A new folder at `inside` that is in memory only and gone with the jail.
+    pub fn in_memory(&mut self, inside: &str) {
+        self.mount(&[
+            "--size".as_ref(),
+            TMP_BYTES.as_ref(),
+            "--tmpfs".as_ref(),
+            inside.as_ref(),
+        ]);
+    }
+
+    pub fn set(&mut self, variable: &'static str, value: &str) {
+        self.added_variables.push((variable, value.into()));
     }
 
     fn discard_packages(&mut self, packages: &Packages) {
@@ -271,6 +297,27 @@ impl Jail {
     /// daemon.
     #[instrument(name = "jail.run", level = "debug", skip_all, fields(network = self.network, limit = ?limit), err)]
     pub async fn run(&self, script: &str, args: &[&str], limit: Duration) -> std::io::Result<JailRun> {
+        let mut cmd = self.command();
+        cmd.args(["--", "bash", "-c", RUN, "bash"]);
+        cmd.arg(limit.as_secs_f64().to_string()).arg(script).args(args);
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+
+        let begun = Instant::now();
+        // The jail stops the script itself. This limit is for a jail that hangs.
+        let backstop = (limit + GRACE).as_secs() + 10;
+        let persist = PersistConfig::default();
+        let run = spawn_with_process_group(cmd, backstop, KillStrategy::BwrapChild, persist).await?;
+        let timed_out = run.timed_out || (begun.elapsed() >= limit && matches!(run.exit_code, 124 | 137));
+        debug!(exit_code = run.exit_code, timed_out, "jail: done");
+        Ok(JailRun {
+            exit_code: run.exit_code,
+            output: run.combined_output,
+            timed_out,
+        })
+    }
+
+    /// `bwrap` with everything but what it runs.
+    fn command(&self) -> Command {
         let mut cmd = scrubbed(Command::new("bwrap"));
         cmd.env_clear().envs(self.variables());
         cmd.args([
@@ -316,23 +363,8 @@ impl Jail {
         if let Some(uv) = uv() {
             cmd.arg("--ro-bind").arg(uv).arg("/work/bin/uv");
         }
-        cmd.args(&self.mounts)
-            .args(["--chdir", CHECKOUT, "--", "bash", "-c", RUN, "bash"]);
-        cmd.arg(limit.as_secs_f64().to_string()).arg(script).args(args);
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-
-        let begun = Instant::now();
-        // The jail stops the script itself. This limit is for a jail that hangs.
-        let backstop = (limit + GRACE).as_secs() + 10;
-        let persist = PersistConfig::default();
-        let run = spawn_with_process_group(cmd, backstop, KillStrategy::BwrapChild, persist).await?;
-        let timed_out = run.timed_out || (begun.elapsed() >= limit && matches!(run.exit_code, 124 | 137));
-        debug!(exit_code = run.exit_code, timed_out, "jail: done");
-        Ok(JailRun {
-            exit_code: run.exit_code,
-            output: run.combined_output,
-            timed_out,
-        })
+        cmd.args(&self.mounts).args(["--chdir", CHECKOUT]);
+        cmd
     }
 
     fn variables(&self) -> Vec<(&'static str, OsString)> {
@@ -361,6 +393,7 @@ impl Jail {
                 ("UV_NO_SYNC", "1".into()),
             ]);
         }
+        variables.extend(self.added_variables.iter().cloned());
         variables
     }
 }

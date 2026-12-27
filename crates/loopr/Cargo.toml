@@ -50,6 +50,7 @@ dirs = "6.0.0"
 
 [dev-dependencies]
 assert_cmd = "2.2.1"
+base64 = "0.23.1"
 libc = "0.2.186"
 llm = { path = "../llm", features = ["stub"] }
 predicates = "3.1.4"

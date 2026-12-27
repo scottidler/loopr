@@ -71,22 +71,62 @@ fn sentence(number: usize, looks: Vec<AuditLook>) -> AuditSentence {
 fn an_audit_that_goes_on_keeps_what_it_saw_of_the_same_commit() {
     let look = AuditLook {
         model: "opus".to_string(),
+        job: ReviewerJob::Sentences,
         cut_off: None,
     };
     let mut audit = finished(vec![finding(false, None)]);
     audit.sentences = vec![sentence(1, vec![look]), sentence(2, Vec::new())];
-    audit.reviewer("opus").spent_micros += 5;
-    audit.reviewer("sonnet").spent_micros += 2;
-    audit.reviewer("opus").spent_micros += 1;
+    audit.reviewer("opus", ReviewerJob::Sentences).spent_micros += 5;
+    audit.reviewer("sonnet", ReviewerJob::Sentences).spent_micros += 2;
+    audit.reviewer("opus", ReviewerJob::Sentences).spent_micros += 1;
     assert_eq!((audit.reviewers.len(), audit.spent_micros()), (2, 8));
     assert_eq!(audit.unseen().map(|s| s.number).collect::<Vec<_>>(), [2]);
 
+    let finished = Some(ReviewerOutcome::Finished);
+    audit.reviewer("codex", ReviewerJob::Branch).outcome = finished.clone();
+
     audit.go_on_at("c1".to_string());
     assert_eq!((audit.sentences.len(), audit.findings.len()), (2, 1));
+    assert_eq!(audit.reviewer("codex", ReviewerJob::Branch).outcome, finished);
     audit.go_on_at("c2".to_string());
     assert_eq!(audit.head_commit, "c2");
     assert!(audit.sentences.is_empty() && audit.findings.is_empty());
     assert_eq!(audit.spent_micros(), 8, "it is paid for");
+    assert!(audit.reviewers.iter().all(|r| r.outcome.is_none()));
+}
+
+#[test]
+fn a_look_at_the_branch_counts_for_all_sentences_unless_it_was_cut_off() {
+    let looks = |audit: &Audit| audit.sentences.iter().map(|s| s.looks.len()).collect::<Vec<_>>();
+    let mut audit = finished(Vec::new());
+    audit.sentences = vec![sentence(1, Vec::new()), sentence(4, Vec::new())];
+    let mut about_4 = finding(false, None);
+    about_4.sentence = Some(4);
+    audit.branch_was_seen("sonnet", vec![about_4], Some("60 rounds".to_string()));
+    assert_eq!(looks(&audit), [0, 1]);
+    audit.branch_was_seen("codex", Vec::new(), None);
+    assert_eq!((looks(&audit), audit.findings.len()), (vec![1, 2], 1));
+    let look = &audit.sentences[0].looks[0];
+    assert_eq!((look.model.as_str(), look.job), ("codex", ReviewerJob::Branch));
+}
+
+/// The same model can do both jobs.
+#[test]
+fn a_reviewer_is_a_model_and_its_job() {
+    let mut audit = finished(Vec::new());
+    audit.reviewer("sonnet", ReviewerJob::Branch).spent_micros = 1;
+    audit.reviewer("sonnet", ReviewerJob::Sentences).spent_micros = 2;
+    assert_eq!((audit.reviewers.len(), audit.spent_micros()), (2, 3));
+}
+
+/// Rows from before the second reviewer.
+#[test]
+fn an_old_reviewer_and_an_old_look_were_about_sentences() {
+    let row = r#"{"model": "opus", "spent_micros": 7, "outcome": "finished"}"#;
+    let reviewer: AuditReviewer = serde_json::from_str(row).unwrap();
+    assert_eq!((reviewer.job, reviewer.unpriced_tokens), (ReviewerJob::Sentences, None));
+    let look: AuditLook = serde_json::from_str(r#"{"model": "opus"}"#).unwrap();
+    assert_eq!(look.job, ReviewerJob::Sentences);
 }
 
 #[test]

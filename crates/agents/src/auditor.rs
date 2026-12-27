@@ -1,24 +1,30 @@
-//! Reviewer 1 of the final audit: one short conversation per goal and non-goal of
-//! the plan, and one per group of its other sentences.
+//! The reviewers of the final audit, which compare the merged branch with the plan.
 //!
-//! What it finds goes into the [`Audit`], which [`AuditDesk`] saves after every
+//! - [`run_auditor`] goes sentence by sentence: one short conversation per goal and
+//!   non-goal, and one per group of the other sentences.
+//! - [`run_codex`] looks at the whole branch in one go. Codex is a program of its own.
+//! - [`run_branch_auditor`] does the same with a model of loopr, when Codex cannot.
+//!
+//! What they find goes into the [`Audit`], which [`AuditDesk`] saves after every
 //! model call and every conversation. So an audit that was cut short goes on with
-//! the sentences that nobody has looked at. Nothing here decides what a finding or a
-//! gap means for the Plan.
+//! what is left. Nothing here decides what a finding or a gap means for the Plan.
 
 mod changes;
+mod codex;
 mod look;
 mod report;
 
 use std::path::Path;
+use std::time::Duration;
 
-use context::{AuditChanges, ContextBuilder};
-use domain::{Audit, AuditLook, ReviewerOutcome, SentenceKind};
+use context::{AuditChanges, AuditJob, AuditRequest, ContextBuilder};
+use domain::{Audit, AuditLook, AuditSentence, ReviewerJob, ReviewerOutcome, SentenceKind};
 use llm::{CallContext, LlmClient};
 use tracing::{info, instrument, warn};
 
-use self::look::Looked;
-use crate::proof::Checkouts;
+pub use self::codex::{CODEX, CodexConfig, CodexDeps, default_home, run_codex};
+use self::look::{COMMAND_TIMEOUT, Looked};
+use crate::proof::{Checkouts, Version};
 
 /// How many sentences other than goals and non-goals share a conversation.
 const GROUP: usize = 5;
@@ -26,6 +32,8 @@ const GROUP: usize = 5;
 /// No conversation begins with less than this. Its first call alone can cost as much,
 /// when the plan and the diff are not in the cache.
 const START_MICROS: u64 = 250_000;
+
+const OUT_OF_MONEY: &str = "the money of the audit ran out while a reviewer looked at it";
 
 /// What the reviewer needs of the daemon.
 #[trait_variant::make(Send)]
@@ -50,6 +58,8 @@ pub struct AuditorConfig {
     pub model: String,
     /// Model calls per conversation, the one with the report included.
     pub max_rounds: u32,
+    /// For one conversation. When it is over, the reviewer has to report.
+    pub max_time: Option<Duration>,
     /// What this audit may have spent in all, also before it was cut short. In
     /// millionths of a dollar.
     pub max_spent_micros: u64,
@@ -98,8 +108,8 @@ pub fn may_begin(audit: &Audit, max_spent_micros: u64) -> bool {
     audit.spent_micros() + START_MICROS < max_spent_micros
 }
 
-/// Look at every sentence of `audit` that nobody has looked at. `audit` is saved,
-/// and has its sentences.
+/// Look at every sentence of `audit` that nobody has looked at alone or in a small
+/// group. `audit` is saved, and has its sentences.
 #[instrument(
     name = "auditor.run",
     level = "info",
@@ -118,57 +128,134 @@ where
     C: ContextBuilder,
     D: AuditDesk,
 {
-    audit.reviewer(&deps.config.model).outcome = None;
-    let changes = match changes::changes(
-        target,
-        audit.base_commit.as_deref(),
-        &audit.head_commit,
-        deps.config.diff_byte_cap,
-    )
-    .await
-    {
-        Ok(changes) => changes,
-        Err(why) => return end(audit, deps, Err(Stop::Failed(why))).await,
-    };
-    let mut auditor = Auditor {
-        plan,
-        changes,
-        checkouts,
-        deps,
-        last_call_micros: 0,
-    };
-    let ended = auditor.look_at_all(audit).await;
-    end(audit, deps, ended).await
+    run(target, plan, audit, checkouts, deps, ReviewerJob::Sentences).await
 }
 
-async fn end<L, C, D: AuditDesk>(
+/// Look at the whole branch in one conversation.
+#[instrument(
+    name = "auditor.run_branch",
+    level = "info",
+    skip_all,
+    fields(audit_id = %audit.id, model = %deps.config.model),
+)]
+pub async fn run_branch_auditor<L, C, D>(
+    target: &Path,
+    plan: &AuditedPlan,
     audit: &mut Audit,
+    checkouts: &Checkouts,
     deps: &AuditorDeps<'_, L, C, D>,
+) -> AuditorEnd
+where
+    L: LlmClient,
+    C: ContextBuilder,
+    D: AuditDesk,
+{
+    run(target, plan, audit, checkouts, deps, ReviewerJob::Branch).await
+}
+
+async fn run<L, C, D>(
+    target: &Path,
+    plan: &AuditedPlan,
+    audit: &mut Audit,
+    checkouts: &Checkouts,
+    deps: &AuditorDeps<'_, L, C, D>,
+    job: ReviewerJob,
+) -> AuditorEnd
+where
+    L: LlmClient,
+    C: ContextBuilder,
+    D: AuditDesk,
+{
+    let model = &deps.config.model;
+    audit.reviewer(model, job).outcome = None;
+    let ended = match changes_of(target, audit, deps.config.diff_byte_cap).await {
+        Ok(changes) => {
+            let mut auditor = Auditor {
+                job,
+                plan,
+                changes,
+                checkouts,
+                deps,
+                last_call_micros: 0,
+            };
+            match job {
+                ReviewerJob::Sentences => auditor.look_at_all(audit).await,
+                ReviewerJob::Branch => auditor.look_at_branch(audit).await,
+            }
+        }
+        Err(why) => Err(why),
+    };
+    end(audit, deps.desk, model, job, ended).await
+}
+
+async fn changes_of(target: &Path, audit: &Audit, cap: usize) -> Result<AuditChanges, Stop> {
+    changes::changes(target, audit.base_commit.as_deref(), &audit.head_commit, cap)
+        .await
+        .map_err(Stop::Failed)
+}
+
+/// Save how the reviewer ended.
+async fn end<D: AuditDesk>(
+    audit: &mut Audit,
+    desk: &D,
+    model: &str,
+    job: ReviewerJob,
     ended: Result<ReviewerOutcome, Stop>,
 ) -> AuditorEnd {
     let outcome = match ended {
         Ok(outcome) => outcome,
         Err(Stop::Failed(why)) => {
-            warn!(%why, "auditor: the reviewer could not go on");
+            warn!(model, %why, "auditor: the reviewer could not go on");
             ReviewerOutcome::Failed(why)
         }
         Err(Stop::PlanLeft) => return AuditorEnd::PlanLeft,
         Err(Stop::Refused(why)) => return AuditorEnd::Stopped(why),
     };
     info!(
+        model,
+        ?job,
         ?outcome,
         spent_micros = audit.spent_micros(),
         unseen = audit.unseen().count(),
         "auditor: ended"
     );
-    audit.reviewer(&deps.config.model).outcome = Some(outcome);
-    match deps.desk.save(audit).await {
+    audit.reviewer(model, job).outcome = Some(outcome);
+    match desk.save(audit).await {
         Ok(()) => AuditorEnd::Ended,
         Err(why) => AuditorEnd::Stopped(why),
     }
 }
 
+/// What every reviewer is told about the branch, and its own `job`.
+fn request<'a>(
+    plan: &'a AuditedPlan,
+    audit: &'a Audit,
+    checkouts: &'a Checkouts,
+    changes: &'a AuditChanges,
+    build_commands: &'a [String],
+    job: AuditJob<'a>,
+) -> AuditRequest<'a> {
+    let config = checkouts.config();
+    AuditRequest {
+        plan: &plan.numbered,
+        base_commit: audit.base_commit.as_deref(),
+        head_commit: &audit.head_commit,
+        changes,
+        build_commands,
+        old_unusable: match &audit.base_commit {
+            Some(_) => checkouts.built(Version::Old).err(),
+            None => None,
+        },
+        given_up: &plan.given_up,
+        job,
+        command_seconds: COMMAND_TIMEOUT.as_secs(),
+        proof_seconds: config.run_timeout.as_secs(),
+        start_seconds: config.start_timeout.as_secs(),
+    }
+}
+
 struct Auditor<'a, L, C, D> {
+    job: ReviewerJob,
     plan: &'a AuditedPlan,
     changes: AuditChanges,
     checkouts: &'a Checkouts,
@@ -183,15 +270,10 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
             if !may_begin(audit, max) || self.is_out_of_money(audit) {
                 return Ok(ReviewerOutcome::OutOfMoney);
             }
-            let numbers: Vec<usize> = group.iter().map(|&at| audit.sentences[at].number).collect();
+            let sentences: Vec<AuditSentence> = group.iter().map(|&at| audit.sentences[at].clone()).collect();
+            let numbers: Vec<usize> = sentences.iter().map(|s| s.number).collect();
             info!(sentences = ?numbers, "auditor: looking");
-            // A conversation of its own in the trace.
-            let context = CallContext {
-                iteration: Default::default(),
-                conversation: Default::default(),
-                ..CallContext::current()
-            };
-            let looked = CallContext::scope(context, Box::pin(self.look(audit, &group))).await?;
+            let looked = self.look_apart(audit, &sentences).await?;
             let model = &self.deps.config.model;
             let (findings, unseen, out_of_money) = match looked {
                 Looked::Seen { findings, cut_off } => {
@@ -200,16 +282,14 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
                         sentence.unseen = None;
                         sentence.looks.push(AuditLook {
                             model: model.clone(),
+                            job: self.job,
                             cut_off: cut_off.clone(),
                         });
                     }
                     (findings, None, false)
                 }
                 Looked::Unseen(why) => (Vec::new(), Some(why), false),
-                Looked::OutOfMoney { findings } => {
-                    let why = "the money of the audit ran out while a reviewer looked at it".to_string();
-                    (findings, Some(why), true)
-                }
+                Looked::OutOfMoney { findings } => (findings, Some(OUT_OF_MONEY.to_string()), true),
             };
             info!(sentences = ?numbers, findings = findings.len(), ?unseen, "auditor: looked");
             audit.findings.extend(findings);
@@ -226,6 +306,35 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
         Ok(ReviewerOutcome::Finished)
     }
 
+    async fn look_at_branch(&mut self, audit: &mut Audit) -> Result<ReviewerOutcome, Stop> {
+        if !may_begin(audit, self.deps.config.max_spent_micros) {
+            return Ok(ReviewerOutcome::OutOfMoney);
+        }
+        let looked = self.look_apart(audit, &[]).await?;
+        let model = &self.deps.config.model;
+        match looked {
+            Looked::Seen { findings, cut_off } => {
+                audit.branch_was_seen(model, findings, cut_off.clone());
+                Ok(cut_off.map_or(ReviewerOutcome::Finished, ReviewerOutcome::CutOff))
+            }
+            Looked::Unseen(why) => Err(Stop::Failed(why)),
+            Looked::OutOfMoney { findings } => {
+                audit.branch_was_seen(model, findings, Some(OUT_OF_MONEY.to_string()));
+                Ok(ReviewerOutcome::OutOfMoney)
+            }
+        }
+    }
+
+    /// With a conversation of its own in the trace.
+    async fn look_apart(&mut self, audit: &mut Audit, sentences: &[AuditSentence]) -> Result<Looked, Stop> {
+        let context = CallContext {
+            iteration: Default::default(),
+            conversation: Default::default(),
+            ..CallContext::current()
+        };
+        CallContext::scope(context, Box::pin(self.look(audit, sentences))).await
+    }
+
     /// Whether the next two calls could cost more than is left. Two, because the
     /// first one may bring no report.
     fn is_out_of_money(&self, audit: &Audit) -> bool {
@@ -233,12 +342,13 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
     }
 }
 
-/// The places of the sentences that nobody has looked at, in their order. A goal or
-/// non-goal is alone, up to [`GROUP`] others of one kind are together.
+/// The places of the sentences that still need a look of their own, in their order. A
+/// goal or non-goal is alone, up to [`GROUP`] others of one kind are together. A look
+/// at the whole branch does not count: this reviewer is there for what that misses.
 fn groups(audit: &Audit) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (at, sentence) in audit.sentences.iter().enumerate() {
-        if !sentence.looks.is_empty() {
+        if sentence.looks.iter().any(|look| look.job == ReviewerJob::Sentences) {
             continue;
         }
         let fits = |group: &&mut Vec<usize>| {

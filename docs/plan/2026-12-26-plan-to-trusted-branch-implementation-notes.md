@@ -10995,3 +10995,569 @@ Both tests also passed with empty caches (`CARGO_HOME` and `UV_CACHE_DIR` set to
   }
 ]
 ```
+
+## Phase 19: Reviewer 2, and the replacement
+
+### Design decisions
+
+- `agents/src/auditor/codex.rs:run_codex`: Codex runs as `codex exec --json` in the jail of a reviewer, with both versions of the code. The flags, the settings, the hosts and the features that are off are those of the harness of operator step 5.
+- **The order** (`loopr/src/daemon/runner/audit/reviewers.rs`): Codex, its replacement when it failed, then the first reviewer. Codex costs nothing of the audit's money, so its failure is known before Opus spends any.
+- **The login** (`codex/login.rs`): the jail gets the access token, the id token and the account, and no refresh token. It goes in through a pipe and is never on the disk. The user's file is only read. Before a conversation begins, the login has to last for both tries, because the second one can go on in the same jail. If it does not, Codex has failed, and the reason names `codex login`.
+- **The way out** (`codex/proxy.rs`): the jail has no network. A proxy in the daemon opens `chatgpt.com:443` and refuses all else, also the server that refreshes a login. The jail reaches it over a unix socket, through `socat`.
+- **Nothing of the jail is stored as it is.** `CODEX_HOME` is in the memory of the jail. Its output is a pipe that the daemon reads line by line, and `Login::hide` takes the login out of each line before it is parsed.
+- `tools/src/jail/session.rs`: a jail that goes on between two questions. Codex keeps its conversation, so it can repair a proof or a report without a second jail and without its files on the disk.
+- **Two tries.** A report that cannot be read, and an empty one without a single command, are told to Codex in the same conversation, and that is the second try. Any other failure begins a new conversation. A missing program, a missing or short login, a missing `socat` and the time limit are final.
+- A report that can be read counts, whatever becomes of the repair of a proof after it.
+- `ReviewerJob` (`Sentences` or `Branch`) is part of a reviewer's entry and of each look. The first reviewer looks at every sentence that has no look of its own kind, also when Codex has covered it.
+- `Audit::branch_was_seen`: a finished look at the branch counts for every sentence. One that was cut off counts only for the sentences that it reported on, and its reviewer has the outcome `CutOff` or `OutOfMoney`.
+- **When the Plan stalls** (`conclude`): every reviewer failed, or a goal or non-goal has no look by anybody. All else is a line in `Audit.degraded`: a look at the branch that did not finish and who did it instead, the sentences that only that look covers, and the ones that nobody looked at.
+- **Money:** `audit.replacement-cost-usd`, default 2.5. In operator step 5, nine whole-plan audits by Sonnet cost between $0.39 and $1.70, with 60 rounds as the limit. The first measurement had $1.24 on average. So 2.5 ends none of them, and of the $7 of the first round at least $4.50 are left for the first reviewer. The replacement also never gets more than half of what is left (`replacement_micros`), because in the second round 2.5 of $3 would starve the first one.
+- `audit.replacement-rounds` is 60 and `audit.timeout-secs` 1200, both as in step 5. The time limit holds for the replacement too: when it is over, the model has to report.
+- `audit.time-limit-secs` has to be at least four times `timeout-secs`, or the daemon does not start. Three of them are for Codex twice and its replacement, and the fourth is for the first reviewer. The defaults (7200 and 1200) fit.
+- **After a restart** nobody runs again that has finished, and a replacement that has begun goes on. After a stall, Codex is asked again, because the operator may have repaired it.
+- `AuditReviewer.unpriced_tokens` has the tokens of Codex, and `spent_micros` stays 0. That is the record of "not priced". Tokens of a try that the time limit ended count too: the jail reads them from the record that Codex keeps itself.
+- New config keys: `timeout-secs`, `codex-program`, `codex-home`, `replacement`, `replacement-rounds`, `replacement-cost-usd`. `reviewers` is `[claude-opus-4-7, codex]` by default. Haiku is refused for the replacement too.
+- `agents/auditor/whole.pmt` is the prompt for the whole branch, made from the one of step 5. The rules for a proof are in `partials/proof.pmt`, so that both prompts have the same.
+- `Audit::go_on_at` clears the outcomes of the reviewers when the branch has moved. Without that, a Codex that finished on the old commit would be skipped on the new one.
+
+### Deviations
+
+- **A config with one reviewer is legal,** and every audit is degraded then. The plan has two reviewers. For somebody without Codex this is cheaper than a failure and a replacement each time, and the record says it.
+- **Sonnet as a chosen second reviewer is not built.** Only `codex` is legal there. Operator step 5 chose it, and Sonnet comes in as its replacement.
+- **"Runs out of time" ends Codex at the first try.** The plan names it beside "fails twice", so I read it as its own case. A second try could take another 20 minutes for the same result.
+- The time limit covers Codex and not the proofs, as in step 5. Proofs that all use up their 90 seconds could take an audit past `time-limit-secs`. Then it counts as cut short and begins again.
+- **Differences from the measured setup of step 5,** which can change what Codex finds:
+  - The report names a sentence by its number in the plan. In the harness it copied the sentence.
+  - The two versions are at `/work/checkout` and `/work/other`, and both were built for the first path. In the harness each had its own path. The prompt warns of it. The proofs do not depend on it, because each one runs at `/work/checkout`.
+  - The jail shows all toolchains and system folders that the other jails of loopr show, and not the short list of the harness.
+  - The login has only the fields that Codex needs, and the harness copied the others too.
+  - One jail holds a whole conversation. In the harness each run had its own, with the same folder.
+
+### Tradeoffs
+
+- `socat` in the jail vs a relay of our own: it was measured in step 5. The price is one more program to install. Without it, Codex counts as failed and the reason says so.
+- `Login::hide` finds a token as it is. A command that prints it in another form, such as base64, gets it past that. The harness had the same limit. What gets out is an access token that ends by itself.
+- A home folder in memory vs on the disk of the audit: a killed daemon leaves no login behind. The price is that Codex's own record of the session is gone. The commands that it ran are in the log at debug level.
+- A poll of the Plan's status every two seconds vs the end of the try: a stall by the operator would otherwise keep Codex running for up to 20 minutes.
+
+### Open questions
+
+- **Codex has not run with this code.** Every test uses a stand-in, and the prompt is not measured. The report of this phase lists what to check by hand.
+- The same defect can be found by both reviewers, and is recorded twice then. Phase 20 has to expect that when it orders the fix.
+- For a proven defect of a finished Codex, `blocking` is still `false`, as for the first reviewer. Phase 20 decides it.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a look that was cut off counts for everything",
+    "file": "crates/domain/src/audit.rs",
+    "old": "if cut_off.is_none() || reported",
+    "new": "if true || reported",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_look_at_the_branch_counts_for_all_sentences_unless_it_was_cut_off"
+    ]
+  },
+  {
+    "break": "a model has one entry for both jobs",
+    "file": "crates/domain/src/audit.rs",
+    "old": "r.model == model && r.job == job",
+    "new": "r.model == model",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_reviewer_is_a_model_and_its_job"
+    ]
+  },
+  {
+    "break": "an old reviewer looked at the branch",
+    "file": "crates/domain/src/audit.rs",
+    "old": "    #[default]\n    Sentences,\n    /// The whole branch in one go.\n    Branch,",
+    "new": "    Sentences,\n    /// The whole branch in one go.\n    #[default]\n    Branch,",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::an_old_reviewer_and_an_old_look_were_about_sentences"
+    ]
+  },
+  {
+    "break": "a reviewer of another commit has finished",
+    "file": "crates/domain/src/audit.rs",
+    "old": "            self.reviewers.iter_mut().for_each(|r| r.outcome = None);\n",
+    "new": "",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::an_audit_that_goes_on_keeps_what_it_saw_of_the_same_commit"
+    ]
+  },
+  {
+    "break": "the tokens are not stored",
+    "file": "crates/domain/src/audit.rs",
+    "old": "    #[serde(default)]\n    pub unpriced_tokens",
+    "new": "    #[serde(skip)]\n    pub unpriced_tokens",
+    "run": "cargo test -p store --test audits",
+    "tests": [
+      "a_finished_audit_survives_a_reopened_store"
+    ]
+  },
+  {
+    "break": "the program sees the rules of the tools",
+    "file": "crates/context/src/auditor.rs",
+    "old": "whole(true, None, Some(time), rules)",
+    "new": "whole(false, None, Some(time), rules)",
+    "run": "cargo test -p context --lib auditor",
+    "tests": [
+      "auditor::tests::the_rules_for_the_whole_branch_fit_whoever_looks"
+    ]
+  },
+  {
+    "break": "a question has no end",
+    "file": "crates/tools/src/jail/session.rs",
+    "old": "            self.questions.write_all(b\"\\0\").await?;\n",
+    "new": "",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_session_goes_on_between_two_questions",
+      "jail::tests::a_line_is_whole_also_when_the_wait_for_it_was_given_up"
+    ]
+  },
+  {
+    "break": "half a line is lost with the wait",
+    "file": "crates/tools/src/jail/session.rs",
+    "old": "        let room = (MAX",
+    "new": "        self.line.clear();\n        let room = (MAX",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_line_is_whole_also_when_the_wait_for_it_was_given_up"
+    ]
+  },
+  {
+    "break": "a line has no limit",
+    "file": "crates/tools/src/jail/session.rs",
+    "old": "if self.line.len() >= MAX_LINE_BYTES",
+    "new": "if false",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_line_without_an_end_is_an_error"
+    ]
+  },
+  {
+    "break": "a secret has no limit",
+    "file": "crates/tools/src/jail/session.rs",
+    "old": "if secret.content.len() > MAX_SECRET_BYTES",
+    "new": "if false",
+    "run": "cargo test -p tools --lib jail",
+    "tests": [
+      "jail::tests::a_secret_that_does_not_fit_is_refused"
+    ]
+  },
+  {
+    "break": "Codex may report as few defects as the other one",
+    "file": "crates/agents/src/auditor/report.rs",
+    "old": "ReviewerJob::Branch => 20,",
+    "new": "ReviewerJob::Branch => 10,",
+    "run": "cargo test -p agents --lib auditor::report",
+    "tests": [
+      "auditor::report::tests::a_look_at_the_whole_branch_may_report_more"
+    ]
+  },
+  {
+    "break": "a look at the branch is enough for a goal",
+    "file": "crates/agents/src/auditor.rs",
+    "old": ".any(|look| look.job == ReviewerJob::Sentences)",
+    "new": ".next().is_some()",
+    "run": "cargo test -p agents --lib auditor::tests::a_look",
+    "tests": [
+      "auditor::tests::a_look_at_the_whole_branch_counts_for_every_sentence"
+    ]
+  },
+  {
+    "break": "nobody says that the look at the branch was cut off",
+    "file": "crates/agents/src/auditor.rs",
+    "old": "audit.branch_was_seen(model, findings, cut_off.clone());",
+    "new": "audit.branch_was_seen(model, findings, None);",
+    "run": "cargo test -p agents --lib auditor::tests::a_look",
+    "tests": [
+      "auditor::tests::a_look_at_the_branch_that_was_cut_off_counts_only_for_what_it_reported"
+    ]
+  },
+  {
+    "break": "the time does not end a look",
+    "file": "crates/agents/src/auditor/look.rs",
+    "old": ".filter(|time| begun.elapsed() >= *time)",
+    "new": ".filter(|time| begun.elapsed() < *time && time.is_zero())",
+    "run": "cargo test -p agents --lib auditor::tests::a_look",
+    "tests": [
+      "auditor::tests::a_look_at_the_branch_that_was_cut_off_counts_only_for_what_it_reported"
+    ]
+  },
+  {
+    "break": "no report is a finished look",
+    "file": "crates/agents/src/auditor.rs",
+    "old": "Looked::Unseen(why) => Err(Stop::Failed(why)),",
+    "new": "Looked::Unseen(_) => Ok(ReviewerOutcome::Finished),",
+    "run": "cargo test -p agents --lib auditor::tests::a_reviewer_of",
+    "tests": [
+      "auditor::tests::a_reviewer_of_the_branch_without_a_report_has_failed"
+    ]
+  },
+  {
+    "break": "the jail gets the refresh token",
+    "file": "crates/agents/src/auditor/codex/login.rs",
+    "old": "\"refresh_token\": \"not-in-the-jail\",",
+    "new": "\"refresh_token\": tokens[\"refresh_token\"],",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::login::tests::the_jail_gets_a_login_that_cannot_be_refreshed",
+      "auditor::codex::tests::the_login_that_it_sees_cannot_be_refreshed_and_the_original_stays"
+    ]
+  },
+  {
+    "break": "the refresh token is not hidden",
+    "file": "crates/agents/src/auditor/codex/login.rs",
+    "old": "const TOKENS: [&str; 3] = [\"access_token\", \"id_token\", \"refresh_token\"];",
+    "new": "const TOKENS: [&str; 2] = [\"access_token\", \"id_token\"];",
+    "run": "cargo test -p agents --lib auditor::codex::login",
+    "tests": [
+      "auditor::codex::login::tests::no_part_of_the_login_is_left_in_a_text"
+    ]
+  },
+  {
+    "break": "a login may end during a try",
+    "file": "crates/agents/src/auditor/codex/login.rs",
+    "old": "if left < needed.as_secs() as i64",
+    "new": "if left < 0",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::login::tests::a_login_that_is_no_use_says_why_and_never_what_it_has",
+      "auditor::codex::tests::what_is_missing_gets_no_second_try"
+    ]
+  },
+  {
+    "break": "what leaves the jail has the login in it",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "Ok(Some(line)) => self.login.hide(&line),",
+    "new": "Ok(Some(line)) => line,",
+    "run": "cargo test -p agents --lib auditor::codex::tests::the_login_is",
+    "tests": [
+      "auditor::codex::tests::the_login_is_taken_out_of_everything_that_is_recorded"
+    ]
+  },
+  {
+    "break": "a folder is a program",
+    "file": "crates/agents/src/auditor/codex/program.rs",
+    "old": ".find(|file| file.is_file())",
+    "new": ".next()",
+    "run": "cargo test -p agents --lib auditor::codex::program",
+    "tests": [
+      "auditor::codex::program::tests::a_program_is_a_path_or_a_name_in_the_search_path"
+    ]
+  },
+  {
+    "break": "the script of npm runs in the jail",
+    "file": "crates/agents/src/auditor/codex/program.rs",
+    "old": "is_some_and(|e| e == \"js\")",
+    "new": "is_some_and(|e| e == \"none\")",
+    "run": "cargo test -p agents --lib auditor::codex::program",
+    "tests": [
+      "auditor::codex::program::tests::the_package_of_npm_leads_to_the_real_program"
+    ]
+  },
+  {
+    "break": "the web search is on",
+    "file": "crates/agents/src/auditor/codex/program.rs",
+    "old": "Setting::from(\"disabled\")",
+    "new": "Setting::from(\"live\")",
+    "run": "cargo test -p agents --lib auditor::codex::program",
+    "tests": [
+      "auditor::codex::program::tests::the_jail_gets_the_model_of_the_user_and_nothing_that_reaches_out"
+    ]
+  },
+  {
+    "break": "the refusal of the API is not read",
+    "file": "crates/agents/src/auditor/codex/events.rs",
+    "old": "Some(\"turn.failed\") =>",
+    "new": "Some(\"turn.broken\") =>",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::events::tests::the_events_of_codex_are_read",
+      "auditor::codex::tests::a_failure_gets_a_second_try_and_no_third"
+    ]
+  },
+  {
+    "break": "noise has no limit",
+    "file": "crates/agents/src/auditor/codex/events.rs",
+    "old": ".take(SHOWN_CHARS)",
+    "new": ".take(usize::MAX)",
+    "run": "cargo test -p agents --lib auditor::codex::events",
+    "tests": [
+      "auditor::codex::events::tests::what_is_no_event_is_kept_short_and_what_is_broken_says_nothing"
+    ]
+  },
+  {
+    "break": "the proxy reaches every host",
+    "file": "crates/agents/src/auditor/codex/proxy.rs",
+    "old": "!allowed.iter().any(|a| a == host)",
+    "new": "allowed.is_empty()",
+    "run": "cargo test -p agents --lib auditor::codex::",
+    "tests": [
+      "auditor::codex::proxy::tests::only_the_allowed_host_and_port_can_be_reached",
+      "auditor::codex::tests::the_proxy_is_its_only_way_out"
+    ]
+  },
+  {
+    "break": "the server that refreshes a login is allowed",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "vec![\"chatgpt.com:443\".to_string()]",
+    "new": "vec![\"chatgpt.com:443\".to_string(), \"auth.openai.com:443\".to_string()]",
+    "run": "cargo test -p agents --lib auditor::codex::tests::only_the_server",
+    "tests": [
+      "auditor::codex::tests::only_the_server_of_codex_is_allowed"
+    ]
+  },
+  {
+    "break": "a report covers nothing",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "audit.branch_was_seen(CODEX, findings, None);",
+    "new": "audit.branch_was_seen(CODEX, findings, Some(String::new()));",
+    "run": "cargo test -p agents --lib auditor::codex::tests::a_report_of",
+    "tests": [
+      "auditor::codex::tests::a_report_of_codex_counts_for_every_sentence"
+    ]
+  },
+  {
+    "break": "a proof that could not tell is final",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "if let Some(question) = give_back(&findings)",
+    "new": "if let Some(question) = give_back(&[])",
+    "run": "cargo test -p agents --lib auditor::codex::tests::a_proof",
+    "tests": [
+      "auditor::codex::tests::a_proof_that_could_not_tell_goes_back_to_the_same_conversation"
+    ]
+  },
+  {
+    "break": "there is no second try",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "const TRIES: u32 = 2;",
+    "new": "const TRIES: u32 = 1;",
+    "run": "cargo test -p agents --lib auditor::codex::tests::a_",
+    "tests": [
+      "auditor::codex::tests::a_failure_gets_a_second_try_and_no_third",
+      "auditor::codex::tests::a_second_try_can_finish",
+      "auditor::codex::tests::a_report_that_cannot_be_read_is_asked_for_once_more"
+    ]
+  },
+  {
+    "break": "nobody sees that Codex has not looked",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "reported.is_empty() && answer.commands == 0",
+    "new": "reported.is_empty() && answer.commands == 99",
+    "run": "cargo test -p agents --lib auditor::codex::tests::an_empty",
+    "tests": [
+      "auditor::codex::tests::an_empty_report_without_a_command_is_no_look"
+    ]
+  },
+  {
+    "break": "what runs in the jail outlives it",
+    "file": "crates/tools/src/jail.rs",
+    "old": "\"--die-with-parent\"",
+    "new": "\"--unshare-uts\"",
+    "run": "cargo test -p agents --lib auditor::codex::tests",
+    "tests": [
+      "auditor::codex::tests::at_its_time_limit_all_its_processes_end_and_there_is_no_second_try",
+      "auditor::codex::tests::a_dropped_codex_ends_its_processes_and_its_folder_goes",
+      "auditor::codex::tests::it_ends_when_the_plan_has_left_its_audit"
+    ]
+  },
+  {
+    "break": "a slow try gets another one",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "    Fault::Final(format!(\n        \"it was not done",
+    "new": "    Fault::Once(format!(\n        \"it was not done",
+    "run": "cargo test -p agents --lib auditor::codex::tests::at_its",
+    "tests": [
+      "auditor::codex::tests::at_its_time_limit_all_its_processes_end_and_there_is_no_second_try"
+    ]
+  },
+  {
+    "break": "nobody asks whether Codex may go on",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "                codex.permitted().await.map_err(Fault::Stop)?;\n",
+    "new": "",
+    "run": "cargo test -p agents --lib auditor::codex::tests::it_ends",
+    "tests": [
+      "auditor::codex::tests::it_ends_when_the_plan_has_left_its_audit"
+    ]
+  },
+  {
+    "break": "the jail has the variables of the daemon",
+    "file": "crates/tools/src/jail.rs",
+    "old": "cmd.env_clear().envs(self.variables());",
+    "new": "cmd.envs(self.variables());",
+    "run": "cargo test -p agents --lib auditor::codex::tests::it_sees_no",
+    "tests": [
+      "auditor::codex::tests::it_sees_no_variable_with_a_secret"
+    ]
+  },
+  {
+    "break": "the jail shows the folder of the login",
+    "file": "crates/agents/src/auditor/codex.rs",
+    "old": "        jail.show(&net, NET);\n",
+    "new": "        jail.show(&net, NET);\n        jail.show(&config.home, &config.home.to_string_lossy());\n",
+    "run": "cargo test -p agents --lib auditor::codex::tests::it_sees_nothing",
+    "tests": [
+      "auditor::codex::tests::it_sees_nothing_of_the_home_folder_but_its_own_folder"
+    ]
+  },
+  {
+    "break": "the jail of Codex has a network",
+    "file": "crates/tools/src/jail.rs",
+    "old": "            network: false,\n            head_bytes: REVIEW_BYTES,",
+    "new": "            network: true,\n            head_bytes: REVIEW_BYTES,",
+    "run": "cargo test -p agents --lib auditor::codex::tests::the_proxy",
+    "tests": [
+      "auditor::codex::tests::the_proxy_is_its_only_way_out"
+    ]
+  },
+  {
+    "break": "the time limit does not count the replacement",
+    "file": "crates/loopr/src/config.rs",
+    "old": "const BRANCH_LOOKS: u64 = 3;",
+    "new": "const BRANCH_LOOKS: u64 = 2;",
+    "run": "cargo test -p loopr --lib config::tests::the_time_limit_has",
+    "tests": [
+      "config::tests::the_time_limit_has_room_for_both_reviewers"
+    ]
+  },
+  {
+    "break": "the time limit of Codex is not used",
+    "file": "crates/loopr/src/config.rs",
+    "old": "            timeout: Duration::from_secs(self.timeout_secs),\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib config::tests::the_config_says_how_codex",
+    "tests": [
+      "config::tests::the_config_says_how_codex_runs"
+    ]
+  },
+  {
+    "break": "the replacement may take all",
+    "file": "crates/loopr/src/config.rs",
+    "old": "cap.min(left / 2)",
+    "new": "cap.min(left)",
+    "run": "cargo test -p loopr --lib config::tests::the_replacement",
+    "tests": [
+      "config::tests::the_replacement_leaves_at_least_half_for_the_first_reviewer"
+    ]
+  },
+  {
+    "break": "any second reviewer is legal",
+    "file": "crates/loopr/src/config.rs",
+    "old": "first != CODEX && second == CODEX",
+    "new": "first != CODEX && !second.is_empty()",
+    "run": "cargo test -p loopr --lib config::tests::the_reviewer",
+    "tests": [
+      "config::tests::the_reviewer_and_the_money_of_the_audit_are_read_and_nonsense_is_refused"
+    ]
+  },
+  {
+    "break": "the template names another replacement",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "replacement-rounds: 60",
+    "new": "replacement-rounds: 20",
+    "run": "cargo test -p loopr --lib commands::init::tests::the_audit",
+    "tests": [
+      "commands::init::tests::the_audit_is_in_the_template_with_its_defaults"
+    ]
+  },
+  {
+    "break": "nobody says what only Codex saw",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "        if was_audited_alone(sentence) {\n            continue;",
+    "new": "        if !sentence.looks.is_empty() {\n            continue;",
+    "run": "cargo test -p loopr --lib daemon::runner::audit::reviewers",
+    "tests": [
+      "daemon::runner::audit::reviewers::tests::what_only_the_second_reviewer_saw_is_a_gap_and_no_stall"
+    ]
+  },
+  {
+    "break": "a missing second look is not said",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "let mut degraded = without_a_full_look(audit);",
+    "new": "let mut degraded = Vec::new();",
+    "run": "cargo test -p loopr --lib daemon::runner::audit::reviewers",
+    "tests": [
+      "daemon::runner::audit::reviewers::tests::a_missing_look_at_the_whole_branch_degrades_the_audit"
+    ]
+  },
+  {
+    "break": "one failed reviewer stalls the Plan",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "failures.len() == ended",
+    "new": "!failures.is_empty()",
+    "run": "cargo test -p loopr --lib daemon::runner::audit::reviewers",
+    "tests": [
+      "daemon::runner::audit::reviewers::tests::only_an_audit_that_nobody_finished_stalls_for_its_reviewers"
+    ]
+  },
+  {
+    "break": "Codex never runs",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "let branch_is_due = config.has_codex() && !branch_was_audited(audit);",
+    "new": "let branch_is_due = config.has_codex() && branch_was_audited(audit);",
+    "run": "cargo test -p loopr --test audit_by_branch codex_looks",
+    "tests": [
+      "codex_looks_before_anybody_spends_money"
+    ]
+  },
+  {
+    "break": "nobody takes the place of Codex",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "            if branch_was_audited(audit) {\n                return Ok(());\n            }\n",
+    "new": "            return Ok(());\n        }\n        if is_replaced {\n",
+    "run": "cargo test -p loopr --test audit_by_branch sonnet_looks",
+    "tests": [
+      "sonnet_looks_when_codex_cannot_and_the_audit_is_degraded"
+    ]
+  },
+  {
+    "break": "a Codex that failed before is not asked again",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "r.model != CODEX && r.outcome.is_none()",
+    "new": "r.model != CODEX",
+    "run": "cargo test -p loopr --test audit_by_branch without_any",
+    "tests": [
+      "without_any_reviewer_the_plan_stalls_until_one_can_look"
+    ]
+  },
+  {
+    "break": "the replacement has all the money",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "let share = config.replacement_micros(allowance.saturating_sub(others));",
+    "new": "let share = allowance.saturating_sub(others);",
+    "run": "cargo test -p loopr --test audit_by_branch the_replacement",
+    "tests": [
+      "the_replacement_leaves_money_for_the_first_reviewer"
+    ]
+  },
+  {
+    "break": "a restart runs Codex again",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "has_codex() && !branch_was_audited(audit);",
+    "new": "has_codex();",
+    "run": "cargo test -p loopr --test audit_by_branch a_restart_runs",
+    "tests": [
+      "a_restart_runs_nobody_again_that_has_finished"
+    ]
+  },
+  {
+    "break": "a restart gives up the replacement",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "let is_replaced = codex_failed && ",
+    "new": "let is_replaced = !codex_failed && ",
+    "run": "cargo test -p loopr --test audit_by_branch a_restart_goes",
+    "tests": [
+      "a_restart_goes_on_with_the_replacement"
+    ]
+  }
+]
+```

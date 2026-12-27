@@ -6,7 +6,7 @@ use tempfile::TempDir;
 
 use domain::{
     Audit, AuditFinding, AuditId, AuditLook, AuditOutcome, AuditSentence, PlanId, Proof, ProofRun, ProofRuns,
-    ReviewerOutcome, SentenceKind, Work,
+    ReviewerJob, ReviewerOutcome, SentenceKind, TokenCount, Work,
 };
 use store::{AuditsStore, Store, StoreError, TASKSTORE_SUBPATH};
 
@@ -56,8 +56,15 @@ async fn a_finished_audit_survives_a_reopened_store() {
         sentence: Some(7),
         found_by: Some("opus".to_string()),
     }];
-    saved.reviewer("opus").spent_micros = 120;
-    saved.reviewer("opus").outcome = Some(ReviewerOutcome::Failed("no answer".to_string()));
+    saved.reviewer("opus", ReviewerJob::Sentences).spent_micros = 120;
+    saved.reviewer("opus", ReviewerJob::Sentences).outcome = Some(ReviewerOutcome::Failed("no answer".to_string()));
+    let codex = saved.reviewer("codex", ReviewerJob::Branch);
+    codex.outcome = Some(ReviewerOutcome::CutOff("60 rounds".to_string()));
+    codex.unpriced_tokens = Some(TokenCount {
+        input: 7,
+        cached_input: 5,
+        output: 3,
+    });
     saved.sentences = vec![AuditSentence {
         number: 7,
         kind: SentenceKind::Criterion,
@@ -65,6 +72,7 @@ async fn a_finished_audit_survives_a_reopened_store() {
         text: "| a |\n|---|".to_string(),
         looks: vec![AuditLook {
             model: "opus".to_string(),
+            job: ReviewerJob::Branch,
             cut_off: Some("20 rounds".to_string()),
         }],
         unseen: Some("no".to_string()),

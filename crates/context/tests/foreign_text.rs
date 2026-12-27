@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use context::{
-    AssembledContext, AuditChanges, AuditRequest, BreaksRequest, BundleLine, ContextBuilder, DirectorState,
+    AssembledContext, AuditChanges, AuditJob, AuditRequest, BreaksRequest, BundleLine, ContextBuilder, DirectorState,
     EarlierBreak, InlineContextBuilder, PriorWork, PriorWorkSource, PriorWorkState, ResearchQuery, StateSummary,
     WorkLine,
 };
@@ -169,8 +169,10 @@ fn no_text_opens_a_section_of_the_auditor() {
             build_commands: &texts,
             old_unusable: Some(FORGED),
             given_up: &texts,
-            sentences: std::slice::from_ref(&sentence),
-            rounds: 20,
+            job: AuditJob::Sentences {
+                sentences: std::slice::from_ref(&sentence),
+                rounds: 20,
+            },
             command_seconds: 1,
             proof_seconds: 1,
             start_seconds: 1,

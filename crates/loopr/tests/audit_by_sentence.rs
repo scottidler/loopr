@@ -9,28 +9,19 @@ mod common;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
-use domain::{
-    Audit, AuditOutcome, Plan, PlanId, PlanStatus, ProofVerdict, ReviewerOutcome, Role, SentenceKind, TargetKind, Work,
-    WorkStatus,
-};
+use domain::{AuditOutcome, PlanStatus, ProofVerdict, ReviewerOutcome, Role, SentenceKind, TargetKind};
 use llm::{LlmClient, LlmError, Message, MessageContent, ToolCall, ToolSchema, Turn, Usage, asks};
 use loopr::config::Config;
-use loopr::daemon::{DaemonContext, DaemonHandle, build_context, serve_core};
 use serde_json::{Value, json};
-use store::Store;
-use telemetry::digest::process::ProcessSnapshot;
-use telemetry::{ProcessId, SessionId};
-use tempfile::TempDir;
-use tokio::task::JoinHandle;
-use tools::SandboxMode;
 
-use common::{init_git_repo, test_trace};
+use common::audited::{Target, wait_until};
+
+/// Every audit here has one reviewer, and says so.
+const ALONE: &str = "`audit.reviewers` has no second reviewer, so nobody looked at the branch as a whole";
 
 /// The plan of the fourth `whitespace` run.
 const WHITESPACE: &str = include_str!("../../decomposer/tests/fixtures/whitespace-goal.md");
-const LONG_ENOUGH: Duration = Duration::from_secs(30);
 
 /// 4,000 output tokens of Opus.
 const CALL_MICROS: u64 = 100_000;
@@ -104,117 +95,6 @@ impl LlmClient for Model {
     }
 }
 
-/// A target whose Plan waits for its audit.
-struct Target {
-    dir: TempDir,
-    plan_id: PlanId,
-}
-
-struct Daemon {
-    ctx: Arc<DaemonContext<Model>>,
-    handle: DaemonHandle,
-    served: JoinHandle<()>,
-}
-
-impl Target {
-    /// `None` on a host that cannot make a sandbox.
-    async fn new(goal: &str) -> Option<Self> {
-        if !tools::detect_bwrap_functional() {
-            eprintln!("skipped: bwrap is not functional on this host");
-            return None;
-        }
-        let dir = TempDir::new().unwrap();
-        init_git_repo(dir.path());
-        let head = std::fs::read_to_string(dir.path().join(".git/refs/heads/main")).unwrap();
-        let mut plan = Plan::new(goal.to_string());
-        plan.branch = Some("main".to_string());
-        plan.base_commit = Some(head.trim().to_string());
-        plan.status = PlanStatus::Auditing;
-        let mut work = Work::new(plan.id.clone(), "Build it".to_string());
-        work.status = WorkStatus::Done;
-        let plan_id = plan.id.clone();
-        let store = Store::open(dir.path()).await.unwrap();
-        store.works().create(work).await.unwrap();
-        store.plans().create(plan).await.unwrap();
-        store.close().await.unwrap();
-        Some(Self { dir, plan_id })
-    }
-
-    async fn start(&self, model: &Model, customize: impl FnOnce(&mut Config)) -> Daemon {
-        let path = self.dir.path().to_path_buf();
-        let mut config = Config::default();
-        config.tools.sandbox = SandboxMode::Off;
-        config.integrator.require_validation = false;
-        customize(&mut config);
-        config.audit.validate().unwrap();
-        let mut snapshot = ProcessSnapshot::new("test-stub-model");
-        snapshot.llm_cost_micros = 1_000_000;
-        let ctx = build_context(
-            path.clone(),
-            SessionId::parse("20260422-000000").unwrap(),
-            "-test-audit".to_string(),
-            ProcessId::parse("pc-audit1").unwrap(),
-            0,
-            model.clone(),
-            config,
-            false,
-            Arc::new(Mutex::new(snapshot)),
-            test_trace(&path),
-        )
-        .await
-        .unwrap();
-        let handle = DaemonHandle::from_context(&ctx);
-        let serving = Arc::clone(&ctx);
-        let served = tokio::spawn(async move { drop(serve_core(serving).await.unwrap()) });
-        Daemon { ctx, handle, served }
-    }
-
-    /// The Plan and its only audit, once the Plan is `status`. Its daemon is gone then.
-    async fn ends(&self, daemon: Daemon, status: PlanStatus) -> (Plan, Audit) {
-        wait_until(&format!("the Plan is {status}"), async || {
-            daemon.plan(&self.plan_id).await.status == status
-        })
-        .await;
-        let plan = daemon.plan(&self.plan_id).await;
-        let mut audits = daemon.ctx.store.audits().list_by_plan_id(&self.plan_id).await.unwrap();
-        assert_eq!(audits.len(), 1);
-        daemon.stop().await;
-        (plan, audits.pop().unwrap())
-    }
-
-    /// `loopr plan override --to active`, with the daemon that starts next.
-    async fn revive(&self) {
-        let store = Store::open(self.dir.path()).await.unwrap();
-        let mut plan = store.plans().get(&self.plan_id).await.unwrap();
-        let version = plan.updated_at;
-        plan.override_status(PlanStatus::Active, Role::Director).unwrap();
-        let (role, kind) = (Role::Director, TargetKind::Override);
-        store.plans().update(plan, version, role, kind).await.unwrap();
-        store.close().await.unwrap();
-    }
-}
-
-impl Daemon {
-    async fn plan(&self, id: &PlanId) -> Plan {
-        self.ctx.store.plans().get(id).await.unwrap()
-    }
-
-    async fn stop(self) {
-        drop(self.ctx);
-        self.handle.shutdown();
-        let ended = tokio::time::timeout(LONG_ENOUGH, self.served).await;
-        ended.expect("the daemon ends").unwrap();
-    }
-}
-
-async fn wait_until(what: &str, done: impl AsyncFn() -> bool) {
-    let start = Instant::now();
-    while !done().await {
-        assert!(start.elapsed() < LONG_ENOUGH, "timed out waiting until {what}");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
 fn lines(plan: &str, range: RangeInclusive<usize>) -> Vec<&str> {
     let lines = plan.lines().skip(range.start() - 1).take(range.count());
     lines.map(|line| line.trim_start_matches("- ")).collect()
@@ -248,7 +128,8 @@ async fn each_goal_has_its_own_audit_and_the_rest_is_in_groups() {
     assert_eq!(audit.outcome, Some(AuditOutcome::Reviewed));
     assert_eq!((audit.sentences.len(), audit.unseen().count()), (22, 0));
     assert!(audit.sentences.iter().all(|s| s.looks.len() == 1 && s.unseen.is_none()));
-    assert!(audit.degraded.is_empty() && audit.findings.is_empty());
+    assert_eq!(audit.degraded, [ALONE]);
+    assert!(audit.findings.is_empty());
     assert_eq!(audit.reviewers[0].outcome, Some(ReviewerOutcome::Finished));
     assert_eq!(audit.spent_micros(), 26 * CALL_MICROS);
 }
@@ -269,8 +150,8 @@ async fn without_money_for_the_rest_the_audit_is_degraded() {
     let unseen: Vec<_> = audit.unseen().collect();
     assert_eq!(unseen.len(), 12);
     assert!(unseen.iter().all(|s| s.kind != SentenceKind::Rule));
-    assert_eq!(audit.degraded.len(), 12);
-    for (line, sentence) in audit.degraded.iter().zip(unseen) {
+    assert_eq!((audit.degraded.len(), audit.degraded[0].as_str()), (13, ALONE));
+    for (line, sentence) in audit.degraded[1..].iter().zip(unseen) {
         assert!(
             line.starts_with(&format!("nobody looked at [{}] ", sentence.number)),
             "{line}"
@@ -312,7 +193,8 @@ async fn without_money_for_a_goal_the_plan_stalls_and_goes_on_from_there() {
     let (_, audit) = target.ends(daemon, PlanStatus::Complete).await;
     assert_eq!(model.asked().len(), 13);
     assert_eq!(audit.spent_micros(), 26 * CALL_MICROS);
-    assert!(audit.interruptions.is_empty() && audit.degraded.is_empty());
+    assert!(audit.interruptions.is_empty());
+    assert_eq!(audit.degraded, [ALONE]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

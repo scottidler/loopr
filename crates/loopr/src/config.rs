@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use agents::AgentsConfig;
+use agents::auditor::{CODEX, CodexConfig, default_home};
 use agents::proof::ProofConfig;
 use llm::{LlmConfig, ModelTiers};
 use telemetry::digest::cost::rate_for;
@@ -28,6 +29,10 @@ const CONFIG_SUBPATH: &str = ".loopr/config.yml";
 
 /// Below this the list of the changed files does not fit either.
 const MIN_DIFF_BYTES: usize = 1000;
+
+/// How many looks at the whole branch one audit can need: two of Codex, and one of its
+/// replacement.
+const BRANCH_LOOKS: u64 = 3;
 
 /// YAML-facing integrator knobs. Only the user-configurable fields are
 /// exposed here; `IntegratorConfig::git_timeout` stays internal (not
@@ -120,9 +125,25 @@ pub struct AuditSection {
     /// `false`: every Plan goes through its audit without a look at the branch, and
     /// the record says "skipped".
     pub enabled: bool,
-    /// The models that look at the branch: a tier name or a model id. The first one
-    /// takes the plan sentence by sentence, and there is no other one yet.
+    /// The first one takes the plan sentence by sentence: a tier name or a model id.
+    /// The second one looks at the whole branch, and only `codex` can do that. Without
+    /// it every audit is degraded.
     pub reviewers: Vec<String>,
+    /// How long one look at the whole branch may take, in seconds. Codex has two of
+    /// them, and its replacement one.
+    pub timeout_secs: u64,
+    /// The program of Codex: a path, or a name in `PATH`.
+    pub codex_program: PathBuf,
+    /// The folder with the login of Codex. Default: `$CODEX_HOME`, or `~/.codex`.
+    pub codex_home: Option<PathBuf>,
+    /// The model that looks at the whole branch when Codex cannot: a tier name or a
+    /// model id.
+    pub replacement: String,
+    /// How many replies it has.
+    pub replacement_rounds: u32,
+    /// What it may cost in one audit, in U.S. dollars. It never gets more than half of
+    /// what is left for the audit.
+    pub replacement_cost_usd: f64,
     /// How many replies the first reviewer has for one goal, or for one group of
     /// other sentences. The last one is for its report.
     pub sentence_rounds: u32,
@@ -151,7 +172,13 @@ impl Default for AuditSection {
     fn default() -> Self {
         Self {
             enabled: true,
-            reviewers: vec!["claude-opus-4-7".to_string()],
+            reviewers: vec!["claude-opus-4-7".to_string(), CODEX.to_string()],
+            timeout_secs: 1200,
+            codex_program: PathBuf::from(CODEX),
+            codex_home: None,
+            replacement: "claude-sonnet-4-6".to_string(),
+            replacement_rounds: 60,
+            replacement_cost_usd: 2.5,
             sentence_rounds: 20,
             max_cost_usd: 10.0,
             second_round_cost_usd: 3.0,
@@ -165,6 +192,17 @@ impl Default for AuditSection {
     }
 }
 
+#[cfg(test)]
+impl AuditSection {
+    /// Codex would run for real, with the login of whoever runs the tests.
+    pub(crate) fn without_codex() -> Self {
+        Self {
+            reviewers: vec!["claude-opus-4-7".to_string()],
+            ..Self::default()
+        }
+    }
+}
+
 impl AuditSection {
     /// With one of them at 0, no audit could end well. With an empty command, a
     /// target that needs a build would pass for one that has none.
@@ -174,6 +212,7 @@ impl AuditSection {
             ("time-limit-secs", self.time_limit_secs == 0),
             ("build-timeout-secs", self.build_timeout_secs == 0),
             ("proof-timeout-secs", self.proof_timeout_secs == 0),
+            ("timeout-secs", self.timeout_secs == 0),
         ] {
             if is_zero {
                 return Err(LooprError::DaemonStartup(format!("audit.{key} must be at least 1")));
@@ -185,16 +224,43 @@ impl AuditSection {
             ));
         }
         let refused = |text: String| Err(LooprError::DaemonStartup(format!("audit.{text}")));
-        let [reviewer] = &self.reviewers[..] else {
+        match &self.reviewers[..] {
+            [first] if first != CODEX => {}
+            [first, second] if first != CODEX && second == CODEX => {}
+            _ => {
+                return refused(format!(
+                    "reviewers: the first one is a model that takes the plan sentence by sentence, and the second one \
+                     is `{CODEX}` or missing. To run no audit, set audit.enabled: false"
+                ));
+            }
+        }
+        for (key, model) in [("reviewers", &self.reviewers[0]), ("replacement", &self.replacement)] {
+            if rate_for(model).is_none() {
+                return refused(format!(
+                    "{key}: the price of {model} is not known, so audit.max-cost-usd could not limit it"
+                ));
+            }
+        }
+        if self.has_codex() && self.time_limit_secs < self.timeout_secs.saturating_mul(BRANCH_LOOKS + 1) {
             return refused(format!(
-                "reviewers has {} entries, and this version has exactly one reviewer. To run no audit, set audit.enabled: false",
-                self.reviewers.len()
+                "time-limit-secs must be at least {} times timeout-secs: Codex can need two tries and then a \
+                 replacement, and the first reviewer has to fit in too",
+                BRANCH_LOOKS + 1
             ));
-        };
-        if rate_for(reviewer).is_none() {
-            return refused(format!(
-                "reviewers: the price of {reviewer} is not known, so audit.max-cost-usd could not limit it"
-            ));
+        }
+        let is_name = self.codex_program.components().count() == 1;
+        if !(self.codex_program.is_absolute() || is_name) {
+            return refused("codex-program must be a name in PATH or an absolute path".to_string());
+        }
+        if self.codex_home.as_ref().is_some_and(|home| !home.is_absolute()) {
+            return refused("codex-home must be an absolute path".to_string());
+        }
+        if self.replacement_rounds < 2 {
+            return refused("replacement-rounds must be at least 2: one to look and one to report".to_string());
+        }
+        let replacement = self.replacement_cost_usd;
+        if !(replacement.is_finite() && replacement > 0.0) {
+            return refused(format!("replacement-cost-usd must be more than 0, got {replacement}"));
         }
         if self.sentence_rounds < 2 {
             return refused("sentence-rounds must be at least 2: one to look and one to report".to_string());
@@ -220,6 +286,27 @@ impl AuditSection {
         let kept = if round == 1 && self.max_rounds > 1 { self.second_round_cost_usd } else { 0.0 };
         let micros = (self.max_cost_usd - kept) * 1_000_000.0;
         (micros.round() as u64).saturating_sub(others)
+    }
+
+    /// What the replacement of Codex may spend in all, when the audit has `left` without
+    /// it, both in millionths of a dollar. The rest is for the first reviewer.
+    pub fn replacement_micros(&self, left: u64) -> u64 {
+        let cap = (self.replacement_cost_usd * 1_000_000.0).round() as u64;
+        cap.min(left / 2)
+    }
+
+    pub fn has_codex(&self) -> bool {
+        self.reviewers.iter().any(|reviewer| reviewer == CODEX)
+    }
+
+    pub fn codex_config(&self) -> CodexConfig {
+        // Without a home folder there is no login, and Codex says so.
+        let home = self.codex_home.clone().or_else(default_home).unwrap_or_default();
+        CodexConfig {
+            timeout: Duration::from_secs(self.timeout_secs),
+            diff_byte_cap: self.diff_byte_cap,
+            ..CodexConfig::new(self.codex_program.clone(), home)
+        }
     }
 
     pub fn proof_config(&self) -> ProofConfig {
@@ -535,12 +622,14 @@ impl Config {
             .models
             .resolve_checked(&self.agents.reviewer.model)
             .map_err(|e| LooprError::DaemonStartup(format!("agents.reviewer.model: {e}")))?;
-        for reviewer in &mut self.audit.reviewers {
-            *reviewer = self
+        let reviewers = self.audit.reviewers.iter_mut().filter(|reviewer| **reviewer != CODEX);
+        let audit = reviewers.map(|reviewer| ("audit.reviewers", reviewer));
+        for (key, model) in audit.chain([("audit.replacement", &mut self.audit.replacement)]) {
+            *model = self
                 .models
-                .resolve_checked(reviewer)
-                .map_err(|e| LooprError::DaemonStartup(format!("audit.reviewers: {e}")))?;
-            reject_haiku("audit.reviewers", reviewer)?;
+                .resolve_checked(model)
+                .map_err(|e| LooprError::DaemonStartup(format!("{key}: {e}")))?;
+            reject_haiku(key, model)?;
         }
         reject_haiku("agents.implementer.model", &self.agents.implementer.model)?;
         reject_haiku("agents.reviewer.model", &self.agents.reviewer.model)?;

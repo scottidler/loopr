@@ -27,8 +27,7 @@ fn request<'a>(changes: &'a AuditChanges, sentences: &'a [AuditSentence]) -> Aud
         build_commands: &[],
         old_unusable: None,
         given_up: &[],
-        sentences,
-        rounds: 20,
+        job: AuditJob::Sentences { sentences, rounds: 20 },
         command_seconds: 240,
         proof_seconds: 90,
         start_seconds: 21,
@@ -80,6 +79,56 @@ fn it_shows_the_branch_and_then_the_sentences() {
         "# Your sentences\n\n## [1] Goals\n\n```\na list\n```\n\n\n## [4] Goals\n\n```\na table\n```\n\n\n\
          You have 20 rounds. One round is one of your replies with the results of its commands. The last one is for the report.\n"
     );
+}
+
+/// The rules and the message of a look at the whole branch.
+fn whole(job: AuditJob<'_>) -> [String; 2] {
+    let diff = AuditChanges::Diff("+a".to_string());
+    let request = AuditRequest {
+        job,
+        ..request(&diff, &[])
+    };
+    let built = InlineContextBuilder::new().build_for_auditor(&request).unwrap();
+    let [MessageContent::Text { text }] = &built.messages[0].content[..] else {
+        panic!("one block")
+    };
+    [built.system_prompt, text.clone()]
+}
+
+#[test]
+fn the_rules_for_the_whole_branch_fit_whoever_looks() {
+    let time = Duration::from_secs(1200);
+    let [tools, message] = whole(AuditJob::Branch {
+        rounds: 60,
+        time: Some(time),
+    });
+    assert!(
+        message.contains("- [1] a list") && message.contains("```\n+a\n```"),
+        "{message}"
+    );
+    for words in [
+        "You audit the whole plan in one go.",
+        "`bash` runs a command in a sandbox",
+        "stopped after 240 seconds",
+        "- Call `report` once",
+        "within 21 seconds",
+        "- You have 20 minutes and 60 rounds in all. One round is",
+    ] {
+        assert!(tools.contains(words), "{words}: {tools}");
+    }
+    let [alone, same] = whole(AuditJob::BranchAlone { time });
+    assert_eq!(same, message);
+    for words in [
+        "/work/other has the code before it",
+        "Your last message is the report",
+        "within 21 seconds",
+        "- You have 20 minutes in all. A finding",
+    ] {
+        assert!(alone.contains(words), "{words}: {alone}");
+    }
+    assert!(!alone.contains("`bash` runs") && !alone.contains("Call `report`") && !alone.contains("rounds"));
+    let [untimed, _] = whole(AuditJob::Branch { rounds: 60, time: None });
+    assert!(untimed.contains("- You have 60 rounds in all."), "{untimed}");
 }
 
 #[test]

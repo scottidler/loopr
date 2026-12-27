@@ -287,6 +287,18 @@ fn the_audit_is_in_the_template_with_its_defaults() {
     );
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     let lines = format!(
+        "#     timeout-secs: {}\n#     codex-program: {}\n",
+        defaults.timeout_secs,
+        defaults.codex_program.display()
+    );
+    assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
+    assert!(super::CONFIG_TEMPLATE.contains("`codex-home`") && defaults.codex_home.is_none());
+    let lines = format!(
+        "#     replacement: {}\n#     replacement-rounds: {}\n#     replacement-cost-usd: {}\n",
+        defaults.replacement, defaults.replacement_rounds, defaults.replacement_cost_usd
+    );
+    assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
+    let lines = format!(
         "#     max-cost-usd: {}\n#     second-round-cost-usd: {}\n",
         defaults.max_cost_usd, defaults.second_round_cost_usd
     );

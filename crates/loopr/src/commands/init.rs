@@ -173,22 +173,44 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #     max-rounds: 2
 #     time-limit-secs: 7200
 #
-#   A reviewer compares the branch with the plan, one goal or non-goal at a time,
-#   then the decisions and the acceptance criteria in groups. `reviewers` has its
-#   model, a tier name or a model id. Haiku is refused. It has `sentence-rounds`
-#   replies each time. A diff of more than `diff-byte-cap` bytes is replaced by the
-#   list of the changed files. With `enabled: false` no model looks at the branch,
-#   and the Plan completes with an audit that says \"skipped\":
+#   Two reviewers compare the branch with the plan. The first one of `reviewers`
+#   is a model, a tier name or a model id, and Haiku is refused. It looks at one
+#   goal or non-goal at a time, then at the decisions and the acceptance criteria
+#   in groups, and has `sentence-rounds` replies each time. The second one, `codex`,
+#   looks at the whole branch in one go. Without it every audit is marked as
+#   degraded. A diff of more than `diff-byte-cap` bytes is replaced by the list of
+#   the changed files. With `enabled: false` nobody looks at the branch, and the
+#   Plan completes with an audit that says \"skipped\":
 #
 #     enabled: true
-#     reviewers: [claude-opus-4-7]
+#     reviewers: [claude-opus-4-7, codex]
 #     sentence-rounds: 20
 #     diff-byte-cap: 100000
 #
+#   Codex runs with your login in a sandbox, without the part of the login that
+#   can renew it, and it reaches only chatgpt.com. Its commands can read the rest
+#   of the login. It needs the programs `codex` and `socat`. `codex-program` is a
+#   name in PATH or an absolute path. `codex-home` is the folder with the login, as
+#   an absolute path; without it, $CODEX_HOME or ~/.codex counts. One try takes at
+#   most `timeout-secs`, and a try that fails gets a second one. `time-limit-secs`
+#   has to be at least 4 times as long:
+#
+#     timeout-secs: 1200
+#     codex-program: codex
+#
+#   When Codex is missing, fails twice or takes too long, the model `replacement`
+#   looks at the whole branch in its place, and the audit is degraded. It may cost
+#   `replacement-cost-usd` per audit, and never more than half of the money that
+#   the audit has left:
+#
+#     replacement: claude-sonnet-4-6
+#     replacement-rounds: 60
+#     replacement-cost-usd: 2.5
+#
 #   All audits of a Plan together may cost `max-cost-usd`. That counts against
 #   `budgets.per-run-cost-usd` too. The first one leaves `second-round-cost-usd`
-#   of it for the audit after a fix. When the money ends before every goal and
-#   non-goal was looked at, the Plan stalls:
+#   of it for the audit after a fix. Codex is not in it: loopr does not know its
+#   price. When nobody has looked at a goal or a non-goal, the Plan stalls:
 #
 #     max-cost-usd: 10
 #     second-round-cost-usd: 3

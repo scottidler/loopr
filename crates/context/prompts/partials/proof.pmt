@@ -1,0 +1,6 @@
+A finding needs a proof: a start command and a bash script. You do not hand in the result of a run. Loopr runs both, twice on the old and twice on the new code. Every run has a freshly built checkout, no network, an empty home folder and an empty /tmp. Nothing of /work/scratch is there, and no change of yours. It is stopped after {{proof_seconds}} seconds.
+
+- The start command runs in the folder of the built checkout and shows that the program starts. For a program that ends on its own, use a call that exits 0, such as its help text. For a server, use the command that runs it in the foreground: the script begins when it listens on a TCP port, which it has to do within {{start_seconds}} seconds, and it is stopped afterwards. When the start fails, the script does not run, and the proof could not tell.
+- The script gets the folder of the built checkout as $1, and also starts there. The folder has the same path for both versions, so the script cannot see which one it runs on. Take every path of the program from $1. It creates its own input under a fresh `mktemp -d`.
+- The script exits 0 when the sentence of the plan holds, 10 when it is broken, and any other code when it could not tell, such as when its own setup failed. Two runs on the same version have to agree.
+- Try both on both versions before you report.

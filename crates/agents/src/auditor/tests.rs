@@ -20,7 +20,7 @@ use crate::proof::tests::{Target, dropped_while_running, quick, runs, soon};
 const CALL_MICROS: u64 = 100_000;
 
 /// Holds on the old code and is broken on the new one.
-const PROOF: &str = "test ! -e feature || exit 10";
+pub(super) const PROOF: &str = "test ! -e feature || exit 10";
 
 type Replies = VecDeque<Result<Turn, LlmError>>;
 
@@ -121,13 +121,13 @@ impl LlmClient for Model {
 }
 
 /// Permits everything until its permits are used up.
-struct Desk {
+pub(super) struct Desk {
     permits: Mutex<VecDeque<Permit>>,
     spent: Mutex<Vec<u64>>,
 }
 
 impl Desk {
-    fn new(permits: impl IntoIterator<Item = Permit>) -> Self {
+    pub(super) fn new(permits: impl IntoIterator<Item = Permit>) -> Self {
         Self {
             permits: Mutex::new(permits.into_iter().collect()),
             spent: Mutex::default(),
@@ -154,7 +154,7 @@ fn report(findings: Value) -> Turn {
     asks([("report", json!({ "findings": findings }))])
 }
 
-fn finding(script: &str) -> Value {
+pub(super) fn finding(script: &str) -> Value {
     json!({ "sentence": 1, "defect": format!("shown by {script}"), "start_command": "true", "script": script })
 }
 
@@ -179,16 +179,17 @@ fn sentences(kinds: &[SentenceKind]) -> Vec<AuditSentence> {
 }
 
 /// One target with its checkouts, and an audit of some sentences.
-struct Room {
-    target: Target,
-    checkouts: Checkouts,
-    audit: Audit,
+pub(super) struct Room {
+    pub(super) target: Target,
+    pub(super) checkouts: Checkouts,
+    pub(super) audit: Audit,
     max_rounds: u32,
+    max_time: Option<Duration>,
     max_spent_micros: u64,
 }
 
 impl Room {
-    async fn new(kinds: &[SentenceKind]) -> Option<Self> {
+    pub(super) async fn new(kinds: &[SentenceKind]) -> Option<Self> {
         let target = Target::new()?;
         let checkouts = target.checkouts(quick(&[])).await;
         let mut audit = target.audit.clone();
@@ -198,16 +199,24 @@ impl Room {
             checkouts,
             audit,
             max_rounds: 20,
+            max_time: None,
             max_spent_micros: 10_000_000,
         })
     }
 
-    async fn run_at(&mut self, model: &Model, desk: &Desk) -> AuditorEnd {
-        let plan = AuditedPlan {
+    pub(super) fn plan() -> AuditedPlan {
+        AuditedPlan {
             numbered: "- [1] sentence 1".to_string(),
             item_count: 9,
             given_up: Vec::new(),
-        };
+        }
+    }
+
+    async fn run_at(&mut self, model: &Model, desk: &Desk) -> AuditorEnd {
+        self.run_job(model, desk, ReviewerJob::Sentences).await
+    }
+
+    async fn run_job(&mut self, model: &Model, desk: &Desk, job: ReviewerJob) -> AuditorEnd {
         let deps = AuditorDeps {
             llm: model,
             context: &InlineContextBuilder::new(),
@@ -215,11 +224,16 @@ impl Room {
             config: AuditorConfig {
                 model: "claude-opus-4-7".to_string(),
                 max_rounds: self.max_rounds,
+                max_time: self.max_time,
                 max_spent_micros: self.max_spent_micros,
                 diff_byte_cap: 100_000,
             },
         };
-        run_auditor(self.target.path(), &plan, &mut self.audit, &self.checkouts, &deps).await
+        let (target, plan, audit) = (self.target.path(), Self::plan(), &mut self.audit);
+        match job {
+            ReviewerJob::Sentences => run_auditor(target, &plan, audit, &self.checkouts, &deps).await,
+            ReviewerJob::Branch => run_branch_auditor(target, &plan, audit, &self.checkouts, &deps).await,
+        }
     }
 
     /// With nothing in its way.
@@ -229,8 +243,17 @@ impl Room {
         self.audit.reviewers[0].outcome.clone().unwrap()
     }
 
+    /// One look at the whole branch, with nothing in its way.
+    async fn run_branch(&mut self, model: &Model) -> ReviewerOutcome {
+        let end = self.run_job(model, &Desk::new([]), ReviewerJob::Branch).await;
+        assert_eq!(end, AuditorEnd::Ended);
+        assert!(model.replies.lock().unwrap().is_empty(), "replies are left");
+        let entry = self.audit.reviewer("claude-opus-4-7", ReviewerJob::Branch);
+        entry.outcome.clone().unwrap()
+    }
+
     /// The limits of the looks at a sentence.
-    fn looks(&self, at: usize) -> Vec<Option<&str>> {
+    pub(super) fn looks(&self, at: usize) -> Vec<Option<&str>> {
         let looks = self.audit.sentences[at].looks.iter();
         looks.map(|look| look.cut_off.as_deref()).collect()
     }
@@ -239,14 +262,14 @@ impl Room {
         self.audit.sentences[at].unseen.as_deref().unwrap()
     }
 
-    fn verdicts(&self) -> Vec<(ProofVerdict, ProofVerdict)> {
+    pub(super) fn verdicts(&self) -> Vec<(ProofVerdict, ProofVerdict)> {
         let proofs = self.audit.findings.iter().map(|f| f.proof.as_ref().unwrap());
         proofs.map(|p| (p.old.verdict(), p.new.verdict())).collect()
     }
 }
 
 use SentenceKind::{Criterion, Decision, Rule};
-const BROKEN: (ProofVerdict, ProofVerdict) = (ProofVerdict::Holds, ProofVerdict::Broken);
+pub(super) const BROKEN: (ProofVerdict, ProofVerdict) = (ProofVerdict::Holds, ProofVerdict::Broken);
 
 #[test]
 fn rules_are_alone_and_others_are_in_groups_of_one_kind() {
@@ -258,6 +281,7 @@ fn rules_are_alone_and_others_are_in_groups_of_one_kind() {
     for seen in [0, 3, 9] {
         audit.sentences[seen].looks.push(AuditLook {
             model: "opus".to_string(),
+            job: ReviewerJob::Sentences,
             cut_off: None,
         });
     }
@@ -551,6 +575,78 @@ async fn an_answer_without_a_price_costs_what_was_asked_for() {
     model.answers_as = Some("claude-opus-4-7-20260101".to_string());
     room.run(&model).await;
     assert_eq!(room.audit.spent_micros(), 2 * CALL_MICROS);
+}
+
+// ---------- The whole branch ----------
+
+#[tokio::test]
+async fn a_look_at_the_whole_branch_counts_for_every_sentence() {
+    let Some(mut room) = Room::new(&[Rule, Decision]).await else {
+        return;
+    };
+    let model = Model::new([bash("cat feature"), report(json!([finding(PROOF)]))]);
+    assert_eq!(room.run_branch(&model).await, ReviewerOutcome::Finished);
+    let first = model.told(0);
+    assert!(first.contains("- [1] sentence 1") && first.contains("+text"), "{first}");
+    assert!(!first.contains("# Your sentences"), "it has no sentences of its own");
+    assert_eq!((room.looks(0), room.looks(1)), (vec![None], vec![None]));
+    assert_eq!(room.verdicts(), [BROKEN]);
+    assert_eq!(room.audit.unseen().count(), 0);
+
+    // The other reviewer looks at each of them all the same.
+    let model = Model::new([bash("true"), report(json!([])), bash("true"), report(json!([]))]);
+    assert_eq!(room.run_at(&model, &Desk::new([])).await, AuditorEnd::Ended);
+    let jobs = |at: usize| room.audit.sentences[at].looks.iter().map(|l| l.job).collect::<Vec<_>>();
+    assert_eq!(jobs(0), [ReviewerJob::Branch, ReviewerJob::Sentences]);
+    assert_eq!(jobs(1), [ReviewerJob::Branch, ReviewerJob::Sentences]);
+    let spent: Vec<_> = room.audit.reviewers.iter().map(|r| r.spent_micros).collect();
+    assert_eq!(spent, [2 * CALL_MICROS, 4 * CALL_MICROS]);
+}
+
+#[tokio::test]
+async fn a_look_at_the_branch_that_was_cut_off_counts_only_for_what_it_reported() {
+    let cut = |room: &Room| (room.looks(0).len(), room.looks(1).len());
+    let Some(mut room) = Room::new(&[Rule, Rule]).await else {
+        return;
+    };
+    room.max_rounds = 2;
+    let model = Model::new([bash("true"), report(json!([finding(PROOF)]))]);
+    let why = "it used all its 2 rounds";
+    assert_eq!(room.run_branch(&model).await, ReviewerOutcome::CutOff(why.to_string()));
+    assert_eq!((room.looks(0), cut(&room)), (vec![Some(why)], (1, 0)));
+
+    let Some(mut room) = Room::new(&[Rule, Rule]).await else {
+        return;
+    };
+    room.max_time = Some(Duration::ZERO);
+    let model = Model::new([bash("true"), report(json!([]))]);
+    let why = "it used all its 0 seconds".to_string();
+    assert_eq!(room.run_branch(&model).await, ReviewerOutcome::CutOff(why));
+    assert!(model.told(1).contains("last round"));
+    assert_eq!(cut(&room), (0, 0));
+
+    let Some(mut room) = Room::new(&[Rule, Rule]).await else {
+        return;
+    };
+    room.max_spent_micros = 3 * CALL_MICROS;
+    let model = Model::new([bash("true"), report(json!([finding(PROOF)]))]);
+    assert_eq!(room.run_branch(&model).await, ReviewerOutcome::OutOfMoney);
+    assert_eq!((cut(&room), room.audit.findings.len()), ((1, 0), 1));
+    // Not enough for another one.
+    assert_eq!(room.run_branch(&Model::new([])).await, ReviewerOutcome::OutOfMoney);
+}
+
+#[tokio::test]
+async fn a_reviewer_of_the_branch_without_a_report_has_failed() {
+    let Some(mut room) = Room::new(&[Rule]).await else {
+        return;
+    };
+    let model = Model::new([says("No.", StopReason::Refusal)]);
+    let ReviewerOutcome::Failed(why) = room.run_branch(&model).await else {
+        panic!("it finished")
+    };
+    assert!(why.contains("refused"), "{why}");
+    assert!(room.looks(0).is_empty());
 }
 
 #[tokio::test]

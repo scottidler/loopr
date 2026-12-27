@@ -1,7 +1,7 @@
 //! The two tools of a reviewer, and what it reports.
 
 use context::dynamic_fence;
-use domain::{AuditFinding, ProofRuns, ProofVerdict};
+use domain::{AuditFinding, ProofRuns, ProofVerdict, ReviewerJob};
 use llm::ToolSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,12 +9,22 @@ use serde_json::{Value, json};
 use crate::proof::{Checkouts, Version};
 
 /// Each one costs loopr four runs.
-const MAX_FINDINGS: usize = 10;
+pub(super) fn max_findings(job: ReviewerJob) -> usize {
+    match job {
+        ReviewerJob::Sentences => 10,
+        // Codex proved up to 11 on one branch.
+        ReviewerJob::Branch => 20,
+    }
+}
 
-pub(super) fn tools() -> Vec<ToolSchema> {
-    let text = |what: &str| json!({ "type": "string", "description": what });
-    let finding = json!({
+fn text(what: &str) -> Value {
+    json!({ "type": "string", "description": what })
+}
+
+pub(super) fn finding_schema() -> Value {
+    json!({
         "type": "object",
+        "additionalProperties": false,
         "required": ["sentence", "defect", "start_command", "script"],
         "properties": {
             "sentence": {
@@ -25,7 +35,12 @@ pub(super) fn tools() -> Vec<ToolSchema> {
             "start_command": text("Shows that the built program starts."),
             "script": text("The bash script that proves the defect."),
         },
-    });
+    })
+}
+
+pub(super) fn tools(job: ReviewerJob) -> Vec<ToolSchema> {
+    let finding = finding_schema();
+    let max_findings = max_findings(job);
     vec![
         ToolSchema {
             name: "bash".to_string(),
@@ -49,7 +64,7 @@ pub(super) fn tools() -> Vec<ToolSchema> {
             input_schema: json!({
                 "type": "object",
                 "required": ["findings"],
-                "properties": { "findings": { "type": "array", "maxItems": MAX_FINDINGS, "items": finding } },
+                "properties": { "findings": { "type": "array", "maxItems": max_findings, "items": finding } },
             }),
         },
     ]
@@ -81,12 +96,13 @@ pub(super) struct Reported {
 /// The findings of a report, or what is wrong with it. One finding that cannot be
 /// read makes all of it unreadable: a finding that is dropped would be lost without
 /// a word.
-pub(super) fn read_report(input: &Value, item_count: usize) -> Result<Vec<Reported>, String> {
+pub(super) fn read_report(input: &Value, item_count: usize, job: ReviewerJob) -> Result<Vec<Reported>, String> {
     let findings = input["findings"].as_array().ok_or("`findings` is not a list")?;
-    if findings.len() > MAX_FINDINGS {
+    let max_findings = max_findings(job);
+    if findings.len() > max_findings {
         let got = findings.len();
         return Err(format!(
-            "it has {got} findings, and at most {MAX_FINDINGS} are read. Send the worst ones"
+            "it has {got} findings, and at most {max_findings} are read. Send the worst ones"
         ));
     }
     let read = findings.iter().enumerate().map(|(at, finding)| {
@@ -142,6 +158,13 @@ pub(super) fn could_not_tell(finding: &AuditFinding) -> bool {
     finding.proof.as_ref().is_some_and(|p| failed(&p.old) || failed(&p.new))
 }
 
+/// The findings of both reports. The second one replaces what could not tell in the
+/// first one.
+pub(super) fn repaired(first: &[AuditFinding], second: Vec<AuditFinding>) -> Vec<AuditFinding> {
+    let decided = first.iter().filter(|f| !could_not_tell(f)).cloned();
+    decided.chain(second).collect()
+}
+
 /// What the reviewer reads about the findings whose proof could not tell. `None` when
 /// there are none.
 pub(super) fn give_back(findings: &[AuditFinding]) -> Option<String> {
@@ -150,7 +173,7 @@ pub(super) fn give_back(findings: &[AuditFinding]) -> Option<String> {
     (!shown.is_empty()).then(|| {
         format!(
             "The proofs of these findings could not tell. The other findings of your report are recorded. You get one \
-             more try: repair the start command or the script, and call `report` again, with these findings only. Leave \
+             more try: repair the start command or the script, and report again, with these findings only. Leave \
              one out to withdraw it.\n\n{}",
             shown.join("\n")
         )

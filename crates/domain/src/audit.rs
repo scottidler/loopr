@@ -51,13 +51,42 @@ pub struct Audit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuditReviewer {
+    /// A model id, or `codex`.
     pub model: String,
+    #[serde(default)]
+    pub job: ReviewerJob,
     /// Written after every model call, so that a restart does not start from 0.
     /// In millionths of a dollar.
     pub spent_micros: u64,
+    /// What Codex used in all its tries. Loopr does not know its price, so
+    /// `spent_micros` is 0 then. `None` for a model that is priced.
+    #[serde(default)]
+    pub unpriced_tokens: Option<TokenCount>,
     /// `None` while it looks, and when it was cut short.
     #[serde(default)]
     pub outcome: Option<ReviewerOutcome>,
+}
+
+/// What a reviewer of an audit does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewerJob {
+    /// The sentences of the plan, one by one or in small groups.
+    #[default]
+    Sentences,
+    /// The whole branch in one go.
+    Branch,
+}
+
+/// The tokens of a program that loopr does not pay by itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenCount {
+    /// With the cached ones.
+    pub input: u64,
+    pub cached_input: u64,
+    /// With those for reasoning.
+    pub output: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +96,9 @@ pub enum ReviewerOutcome {
     /// them it could not look at.
     Finished,
     OutOfMoney,
+    /// It reached this limit in its look at the whole branch, and reported what it
+    /// had.
+    CutOff(String),
     /// It could not go on, for this reason.
     Failed(String),
 }
@@ -107,6 +139,8 @@ pub enum SentenceKind {
 #[serde(deny_unknown_fields)]
 pub struct AuditLook {
     pub model: String,
+    #[serde(default)]
+    pub job: ReviewerJob,
     /// It reached this limit, so it may have missed more than usual.
     #[serde(default)]
     pub cut_off: Option<String>,
@@ -224,6 +258,7 @@ impl Audit {
             self.head_commit = head_commit;
             self.sentences.clear();
             self.findings.clear();
+            self.reviewers.iter_mut().for_each(|r| r.outcome = None);
         }
     }
 
@@ -232,19 +267,37 @@ impl Audit {
         self.reviewers.iter().map(|r| r.spent_micros).sum()
     }
 
-    /// The entry of the reviewer that uses `model`. An audit that goes on finds the
-    /// one from before.
-    pub fn reviewer(&mut self, model: &str) -> &mut AuditReviewer {
-        let known = self.reviewers.iter().position(|r| r.model == model);
+    /// The entry of the reviewer that does `job` with `model`. An audit that goes on
+    /// finds the one from before.
+    pub fn reviewer(&mut self, model: &str, job: ReviewerJob) -> &mut AuditReviewer {
+        let known = self.reviewers.iter().position(|r| r.model == model && r.job == job);
         let at = known.unwrap_or_else(|| {
             self.reviewers.push(AuditReviewer {
                 model: model.to_string(),
+                job,
                 spent_micros: 0,
+                unpriced_tokens: None,
                 outcome: None,
             });
             self.reviewers.len() - 1
         });
         &mut self.reviewers[at]
+    }
+
+    /// The end of a look at the whole branch, with `findings`. When it was cut off
+    /// at a limit, it counts only for the sentences that it reported on.
+    pub fn branch_was_seen(&mut self, model: &str, findings: Vec<AuditFinding>, cut_off: Option<String>) {
+        let reported: Vec<usize> = findings.iter().filter_map(|f| f.sentence).collect();
+        for sentence in &mut self.sentences {
+            if cut_off.is_none() || reported.contains(&sentence.number) {
+                sentence.looks.push(AuditLook {
+                    model: model.to_string(),
+                    job: ReviewerJob::Branch,
+                    cut_off: cut_off.clone(),
+                });
+            }
+        }
+        self.findings.extend(findings);
     }
 
     /// The sentences that nobody has looked at.

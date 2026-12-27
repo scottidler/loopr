@@ -33,7 +33,7 @@ pub use attempt::{
 };
 pub use audit::{
     Audit, AuditFinding, AuditLook, AuditOutcome, AuditReviewer, AuditSentence, Proof, ProofRun, ProofRuns,
-    ProofVerdict, ReviewerOutcome, SentenceKind,
+    ProofVerdict, ReviewerJob, ReviewerOutcome, SentenceKind, TokenCount,
 };
 pub use background::BackgroundItem;
 pub use breaks::{BreakCheck, BreakOutcome, BreakResult};
