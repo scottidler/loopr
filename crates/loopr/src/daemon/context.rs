@@ -1259,7 +1259,8 @@ pub(crate) mod calls;
 mod stages;
 
 mod completion;
-pub(crate) use completion::{complete_plan_if_finished, finish_done_work, is_finished};
+use completion::finish_done_work;
+pub(crate) use completion::{complete_plan_if_finished, follow_override, is_finished};
 
 #[cfg(test)]
 mod tests;

@@ -20,8 +20,8 @@ use llm::LlmClient;
 use tracing::{debug, info, warn};
 
 use super::{
-    BundleTransitionError, DaemonContext, Failure, NextStatus, TransitionError, block_dependent_siblings,
-    discriminate_stale_bundle_write, finish_done_work, transition_and_persist_bundle, transition_and_persist_work,
+    BundleTransitionError, DaemonContext, Failure, NextStatus, TransitionError, discriminate_stale_bundle_write,
+    follow_override, transition_and_persist_bundle, transition_and_persist_work,
 };
 
 // ---------------------------------------------------------------------------
@@ -278,9 +278,7 @@ where
                 )
                 .await
                 {
-                    // An override to the status the Work already has writes
-                    // nothing: its follow-up ran when that status was written.
-                    Ok(()) => work.status != prior_status,
+                    Ok(()) => true,
                     // The Director's reconcile sweep and the integrator both
                     // write `Integrated -> Done`. Whichever persists it runs
                     // `finish_done_work`, so the loser has nothing left to do.
@@ -293,30 +291,8 @@ where
                         false
                     }
                 };
-                // If the override persisted AND pushed the Work to Ready,
-                // kick the Implementer pipeline. Without this spawn, the
-                // Work would sit Ready forever until a sibling completion
-                // triggered `promote_unblocked_siblings`.
-                if persisted
-                    && work.status == WorkStatus::Ready
-                    && !ctx.shutting_down.load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    ctx.spawn_implementer_registered(work).await;
-                } else if persisted && work.status == WorkStatus::Done {
-                    finish_done_work(Arc::clone(&ctx), &work).await;
-                } else if persisted && matches!(work.status, WorkStatus::Abandoned | WorkStatus::Superseded) {
-                    // F7: a Director override that terminalizes the Work
-                    // (Abandoned/Superseded) at runtime must block its
-                    // transitive Pending dependents now — otherwise they
-                    // strand until the next daemon restart's reconcile.
-                    block_dependent_siblings(Arc::clone(&ctx), work.parent_id.clone(), work.id.clone(), work.status)
-                        .await;
-                    // Phase 19: the Work just landed on a terminal-failed
-                    // status (an IntegrationFailed-caused Blocked Work that
-                    // the Director gave up on, or an operator abandon) --
-                    // reap its warm worktree + branch now rather than
-                    // waiting on the next daemon restart's reconcile sweep.
-                    super::reap_terminal_work_worktree(&ctx.target, &work.id, work.status).await;
+                if persisted {
+                    follow_override(&ctx, &work, prior_status).await;
                 }
             });
         });

@@ -1,4 +1,5 @@
-//! What follows a Work reaching `Done`. Three writers can persist that edge
+//! What follows a Work that somebody moved from outside: [`follow_override`]. And
+//! what follows a Work reaching `Done`. Three writers can persist that edge
 //! (the integrator, the Director's sweep, the operator's
 //! `work.override`), and OCC lets exactly one of them win. The one that wins
 //! calls `finish_done_work`. What a crash or a failed write leaves undone,
@@ -12,8 +13,8 @@ use llm::LlmClient;
 use tracing::{info, instrument, warn};
 
 use super::{
-    DaemonContext, compute_plan_summary_extras, promote_unblocked_siblings, reap_terminal_work_worktree,
-    transition_and_persist_plan,
+    DaemonContext, block_dependent_siblings, compute_plan_summary_extras, promote_unblocked_siblings,
+    reap_terminal_work_worktree, transition_and_persist_plan,
 };
 use crate::daemon::runner;
 
@@ -32,6 +33,39 @@ pub(crate) async fn finish_done_work<L: LlmClient + Send + Sync + 'static>(ctx: 
     if let Err(e) = complete_plan_if_finished(&ctx, &work.parent_id).await {
         warn!(error = %e, "the Plan could not be completed; its runner tries again");
         runner::start(&ctx, &work.parent_id).await;
+    }
+}
+
+/// What follows an override of `work` that was saved, by the Director's sweep or by
+/// the operator. `prior` is its status before. An override to the same status has
+/// nothing to follow: that ran when the status was written.
+pub(crate) async fn follow_override<L: LlmClient + Send + Sync + 'static>(
+    ctx: &Arc<DaemonContext<L>>,
+    work: &Work,
+    prior: WorkStatus,
+) {
+    if work.status == prior {
+        return;
+    }
+    match work.status {
+        // Else it would wait until some other Work is done.
+        WorkStatus::Ready => {
+            if !ctx.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
+                ctx.spawn_implementer_registered(work.clone()).await;
+            }
+        }
+        WorkStatus::Done => finish_done_work(Arc::clone(ctx), work).await,
+        // Nothing that depends on it can start any more.
+        WorkStatus::Abandoned | WorkStatus::Superseded => {
+            block_dependent_siblings(Arc::clone(ctx), work.parent_id.clone(), work.id.clone(), work.status).await;
+            reap_terminal_work_worktree(&ctx.target, &work.id, work.status).await;
+        }
+        WorkStatus::Draft
+        | WorkStatus::Pending
+        | WorkStatus::InProgress
+        | WorkStatus::Blocked
+        | WorkStatus::InReview
+        | WorkStatus::Integrated => {}
     }
 }
 

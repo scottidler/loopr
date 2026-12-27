@@ -166,6 +166,8 @@ The newest Bundle (highest attempt number in `branch_name`):
 
 `daemon/context/completion.rs:finish_done_work` reaps the worktree, starts the dependents and completes the Plan. The integrator, the Director's sweep (`override_work`) and the operator's `work.override` can all write `Integrated -> Done`. The one whose write persists must call it; a writer that gets `Stale` must not.
 
+`follow_override` next to it is what follows every override, by the sweep and by the operator over IPC: `Ready` starts the attempt, `Done` runs `finish_done_work`, and `Abandoned` or `Superseded` blocks the dependents and reaps the worktree. A new writer of an override calls it and copies nothing.
+
 ## What a person sees of a review
 
 - `loopr show <bundle-id>` answers with `ipc::ShownBundle`: the Bundle and its last Review. When the reviews cannot be read, the request fails.

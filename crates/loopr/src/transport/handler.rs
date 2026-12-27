@@ -1062,8 +1062,8 @@ where
 ///   `promote_unblocked_siblings`. On a Plan that is not active the
 ///   Implementer does not start, and the revival of the Plan starts it.
 ///
-/// `Integrated -> Done` runs `finish_done_work`, as every writer of that edge
-/// must.
+/// What follows any saved override is in `follow_override`, which the Director's
+/// sweep uses too.
 ///
 /// Phase 18 of `docs/design/2026-07-11-verified-swarm.md`.
 #[instrument(
@@ -1183,26 +1183,7 @@ where
         "work.override: persisted"
     );
 
-    // Phase 19 (verified-swarm): an operator override can itself land the
-    // Work on a terminal status (e.g. `loopr work override <id> --status
-    // abandoned` on a Work stuck `Blocked` after an `IntegrationFailed`
-    // Bundle) -- reap its warm worktree + branch now instead of waiting on
-    // the next daemon restart's reconcile sweep. No-op (guarded inside) for
-    // every non-terminal target, including this handler's own `Ready` retry
-    // and `Blocked` abort edges.
-    crate::daemon::context::reap_terminal_work_worktree(&ctx.target, &work.id, work.status).await;
-
-    if work.status == domain::WorkStatus::Done && prior_status != domain::WorkStatus::Done {
-        crate::daemon::context::finish_done_work(Arc::clone(ctx), &work).await;
-    }
-
-    // Retry path: a Blocked -> Ready override re-dispatches the Implementer.
-    if prior_status == domain::WorkStatus::Blocked
-        && target_status == domain::WorkStatus::Ready
-        && !ctx.shutting_down.load(std::sync::atomic::Ordering::Relaxed)
-    {
-        ctx.spawn_implementer_registered(work.clone()).await;
-    }
+    crate::daemon::context::follow_override(ctx, &work, prior_status).await;
 
     // Abort landed the Work at Blocked: wake the Director so recovery runs
     // now instead of waiting out its idle poll.

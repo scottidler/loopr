@@ -1284,6 +1284,8 @@ fn remint_work_batch_remaps_ids_and_dependency_edges() {
 
 // --- work.override (Phase 18 of verified-swarm) ---
 
+mod overrides;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn work_override_abort_inprogress_fires_handle_and_stamps_operator_abort() {
     let (_td, ctx) = stub_ctx().await;
