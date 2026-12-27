@@ -128,7 +128,7 @@ async fn base_sizes(worktree: &Path, snapshot: &Snapshot) -> io::Result<Vec<u64>
 }
 
 /// A copy of the worktree's index, in the same git directory.
-async fn index_copy(worktree: &Path) -> io::Result<PathBuf> {
+pub(super) async fn index_copy(worktree: &Path) -> io::Result<PathBuf> {
     let index = index_path(worktree).await?;
     let copy = index.with_extension("loopr-patch");
     tokio::fs::copy(&index, &copy).await?;

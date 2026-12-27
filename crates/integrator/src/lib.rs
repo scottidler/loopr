@@ -26,7 +26,7 @@ use domain::{Bundle, BundleId, BundleStatus, CheckRun, Plan, Role, TargetKind, T
 use store::{BundleUpdateSink, CheckRunSink, StoreError};
 
 pub use config::IntegratorConfig;
-pub use error::IntegrationError;
+pub use error::{IntegrationError, VALIDATION_FAILED};
 pub use landed::{Landed, Validation, adopt, branch_of, find_landed, how_it_ended, validation_of};
 
 use crate::classify::{ConflictKind, classify_conflict, is_merge_conflict};

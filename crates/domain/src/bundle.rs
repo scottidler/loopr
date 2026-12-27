@@ -139,6 +139,11 @@ pub struct Bundle {
     /// (`Panic`) and the reviewer/integrator failure routing.
     #[serde(default)]
     pub failure_reason: Option<crate::FailureReason>,
+    /// Why the attempt failed, when the Bundle ended with it: the Work is
+    /// written after the Bundle, and a crash in between leaves only this. A
+    /// `Rejected` Bundle has its Review instead.
+    #[serde(default)]
+    pub failure_cause: Option<crate::FailureCause>,
     /// Concrete model ID the implementer's LLM calls actually ran (the
     /// model the provider echoed on its responses, not the floating tag
     /// configured). `None` for noop bundles, fake/stub-produced bundles,
@@ -159,6 +164,13 @@ pub struct Bundle {
     /// these files; the Bundle does not contain them.
     #[serde(default)]
     pub dropped_paths: Vec<String>,
+    /// The daemon process that the Implementer ran in. The review can end in a
+    /// later one.
+    #[serde(default)]
+    pub implementer_run: Option<String>,
+    /// What the attempt did to the Work's files.
+    #[serde(default)]
+    pub changed_files: crate::ChangedFiles,
     #[record(indexed)]
     pub status: BundleStatus,
 }
@@ -186,9 +198,12 @@ impl Bundle {
             base_commit: None,
             force_proposed: false,
             failure_reason: None,
+            failure_cause: None,
             model: None,
             recorded_runs: RecordedRuns::default(),
             dropped_paths: Vec::new(),
+            implementer_run: None,
+            changed_files: crate::ChangedFiles::Unknown,
             status: BundleStatus::Proposed,
         }
     }

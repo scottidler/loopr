@@ -5050,3 +5050,342 @@ By the orchestrator, with these reasons:
   }
 ]
 ```
+
+## Phase 9: Store every failed attempt
+### Design decisions
+- `domain/src/cause.rs:FailureCause` is the closed set of the plan, with `operator-abort` and `dependency-gave-up` as the two that add no entry. A limit, a tool, a check and the kind of an integration error are fields of the cause, so that "the same failure twice" in Phase 12 is one comparison and reads no text.
+- `loopr/src/daemon/context/failure.rs:Failure` cannot be made without a cause. `transition.rs:block_and_persist_work` takes one, writes `blocked_cause`, `blocked_reason`, `failure_reason` and the entry in one write, and is the only way to `Blocked`: `transition_and_persist_work` refuses that status (`TransitionError::NoCause`).
+- A new way to end an attempt does not compile without a cause: `ImplementerError::cause`, `ReviewerError::cause`, `BreaksError::check` and `IntegrationError::kind` have no wildcard, and `EscalationNeeded` of the Implementer has a cause as a field.
+- `ReviewerError::Breaks` is `environment`: the checkout could not be trusted, and neither the code nor the model is to blame. The check names what went wrong, without commits and paths of the checkout, because these differ each time. `ReviewerError::History` is `environment` with the check "the store", like every other record that cannot be read or saved. Prompts that cannot be built and files that cannot be read are `environment` too.
+- `rounds-used-up` and `no-tool-used` stay the cause when the forced proposal then finds too much to commit or nothing at all. `nothing-to-propose` is only for commits that cancel each other out, and `out-of-scope` for commits outside of the Work's files.
+- The changed files come from the snapshots that the trace already takes (`agents/src/changes/counted.rs`). A file that this attempt edited itself is told from one that was carried into it (`own_edit`). Phase 12 needs "neither made an edit of its own".
+- A file without readable content, such as a nested repository, and a failed snapshot make the whole list `Unknown`. At most 200 files are named, own edits first, and `more` counts the rest.
+- An attempt whose Implementer never started has a certain "no change" (`attempt.rs:block_unstarted`).
+- A Bundle that ends before its Work is written holds the cause (`Bundle.failure_cause`), so a repair after a crash writes the same entry. A `Rejected` one has its Review for that (`Failure::from_records`).
+- An `interrupted` attempt goes to `Ready` and not to `Blocked`. Its entry is part of that write.
+### Deviations
+- "Which of them differ from the attempt before" is not stored. The entry stores a hash of each file's content and mode, and `FailedAttempt::differs_from` compares two entries. So no second record can contradict the first, and it can also compare entries that do not follow each other. It names files that the later attempt has, as the plan says: a file that only the earlier one had is not in it.
+- `Work` got two fields more than the plan names: `blocked_cause`, because an abort and a dependency that gave up are shown and have no entry, and `implementer_run`, because an attempt that a kill cut short often has no Bundle that could name the run. `Bundle` got `changed_files` and `failure_cause` beside the run, because the review and the repair can happen in a later daemon.
+- `blocked_reason` keeps the whole reason. Only the entry is cut at 2,000 bytes, and the cut says how long the reason was.
+- `failure_reason` stays as it was, the start of the daemon that overwrites it included.
+- `guidance` and `carry_after` are stored and loaded, and nothing sets them: that is Phase 11. The limit of 2,000 bytes for the guidance belongs to the code that writes it, so to Phase 11 too.
+- The kind of an integration error is `None` in a repair when the crash came before it was written. Two unknown kinds are equal as values and are not known to be the same failure. Phase 12 has to ask for `Some`.
+- A `Superseded` Bundle from before this phase, whose Work was never written, becomes `interrupted`: its true cause is not recorded, and `interrupted` never counts as the same failure.
+- `block_dependent_siblings` blocks with an override now, like every other caller. An override also accepts the ordinary edge `Pending -> Blocked`, and the store still refuses a stale version.
+- This phase changed three lines that breaks of Phase 2 name, all in `attempt.rs`, and moved `the_cause_of_a_repaired_work_comes_from_the_records` to `context/failure/tests.rs`. The last three breaks of the block below replace these three. The block of Phase 2 stays as it was written, for its own commits.
+### Tradeoffs
+- A refusal at run time in `transition_and_persist_work` vs. a type for "every status but `Blocked`": the status also comes from an order of the operator as text, and such a type would only move the check there. The FSM functions of `domain` still allow `Blocked`, because the store checks the edge with them.
+- One write for the status and the entry vs. a table of its own: a crash cannot separate them. The Work's row grows with each attempt, and the attempts have a limit.
+- Hashes vs. the content: the patch is in the trace already.
+### Open questions
+- None.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a dependency that gave up counts as a failed attempt",
+    "file": "crates/domain/src/cause.rs",
+    "old": "Self::OperatorAbort | Self::DependencyGaveUp",
+    "new": "Self::OperatorAbort",
+    "run": "cargo test -p domain --lib cause",
+    "tests": [
+      "every_cause_keeps_its_stored_form"
+    ]
+  },
+  {
+    "break": "unknown means no edit",
+    "file": "crates/domain/src/attempt.rs",
+    "old": "Self::Unknown => None,",
+    "new": "Self::Unknown => Some(false),",
+    "run": "cargo test -p domain --lib attempt",
+    "tests": [
+      "unknown_is_not_the_same_as_no_edit"
+    ]
+  },
+  {
+    "break": "a file that was cut from the list before counts as new",
+    "file": "crates/domain/src/attempt.rs",
+    "old": "None if *more > 0 => return None,",
+    "new": "None if *more > 99 => return None,",
+    "run": "cargo test -p domain --lib attempt",
+    "tests": [
+      "an_attempt_names_the_files_that_differ_from_the_attempt_before"
+    ]
+  },
+  {
+    "break": "carry_after is not stored",
+    "file": "crates/domain/src/work.rs",
+    "old": "#[serde(default)]\n    pub carry_after",
+    "new": "#[serde(skip)]\n    pub carry_after",
+    "run": "cargo test -p domain --lib attempt",
+    "tests": [
+      "a_work_with_failed_attempts_survives_the_store"
+    ]
+  },
+  {
+    "break": "a Work needs the list to load",
+    "file": "crates/domain/src/work.rs",
+    "old": "#[serde(default)]\n    pub failed_attempts",
+    "new": "pub failed_attempts",
+    "run": "cargo test -p domain --lib attempt",
+    "tests": [
+      "an_old_work_and_an_old_bundle_load_without_the_fields"
+    ]
+  },
+  {
+    "break": "carried code counts as an edit",
+    "file": "crates/agents/src/changes/counted.rs",
+    "old": "own_edit: edited.contains(&path),",
+    "new": "own_edit: true,",
+    "run": "cargo test -p agents --lib attempt::tests::changed",
+    "tests": [
+      "the_changed_files_tell_an_edit_from_carried_code",
+      "an_attempt_without_an_edit_says_so_and_does_not_differ"
+    ]
+  },
+  {
+    "break": "a file that is not read counts as unchanged content",
+    "file": "crates/agents/src/changes/counted.rs",
+    "old": "OnDisk::Other => None,",
+    "new": "OnDisk::Other => Some(String::new()),",
+    "run": "cargo test -p agents --lib attempt::tests::changed",
+    "tests": [
+      "what_git_cannot_tell_is_unknown"
+    ]
+  },
+  {
+    "break": "the cut takes the files by name",
+    "file": "crates/agents/src/changes/counted.rs",
+    "old": "files.sort_by_key(|file| !file.own_edit);",
+    "new": "files.sort_by_key(|file| file.path.clone());",
+    "run": "cargo test -p agents --lib attempt::tests::changed",
+    "tests": [
+      "a_long_list_is_cut_and_keeps_the_edits"
+    ]
+  },
+  {
+    "break": "a Bundle does not say what was changed",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "bundle.changed_files = self.files.changed_files(&self.work.files).await;",
+    "new": "bundle.changed_files = Default::default();",
+    "run": "cargo test -p agents --lib attempt::tests::changed",
+    "tests": [
+      "every_bundle_has_the_files_and_the_run_of_its_implementer"
+    ]
+  },
+  {
+    "break": "two stops without a tool are recorded as the last round",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "FailureCause::NoToolUsed",
+    "new": "FailureCause::RoundsUsedUp { limit: 0 }",
+    "run": "cargo test -p agents --lib rounds::tests::cause",
+    "tests": [
+      "every_end_of_an_attempt_has_its_cause"
+    ]
+  },
+  {
+    "break": "a tripped guard hides the limit",
+    "file": "crates/agents/src/implementer/forced.rs",
+    "old": "cause,\n            format!(\"{reason}, and the force-propose",
+    "new": "FailureCause::OutOfScope,\n            format!(\"{reason}, and the force-propose",
+    "run": "cargo test -p agents --lib rounds::tests::cause",
+    "tests": [
+      "a_tripped_guard_keeps_the_limit_that_ended_the_attempt"
+    ]
+  },
+  {
+    "break": "a Bundle that cannot be saved is a git error",
+    "file": "crates/agents/src/implementer.rs",
+    "old": "Self::Sink(_) => FailureCause::environment(THE_STORE),",
+    "new": "Self::Sink(_) => FailureCause::GitError,",
+    "run": "cargo test -p agents --lib rounds::tests::cause",
+    "tests": [
+      "what_loopr_itself_cannot_do_is_the_environment"
+    ]
+  },
+  {
+    "break": "a git error of the review is one of the model",
+    "file": "crates/agents/src/reviewer.rs",
+    "old": "Self::Git(_) => FailureCause::GitError,",
+    "new": "Self::Git(_) => FailureCause::LlmError,",
+    "run": "cargo test -p agents --lib reviewer::tests::cause",
+    "tests": [
+      "every_end_of_a_review_has_its_cause"
+    ]
+  },
+  {
+    "break": "the found commit is part of the cause",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "Self::WrongHead { .. } => \"the breaks: the checkout is at another commit\".to_string(),",
+    "new": "Self::WrongHead { found, .. } => format!(\"the breaks: the checkout is at {found}\"),",
+    "run": "cargo test -p agents --lib reviewer::tests::cause",
+    "tests": [
+      "a_checkout_that_cannot_be_trusted_is_the_environment"
+    ]
+  },
+  {
+    "break": "a moved branch has the kind of another error",
+    "file": "crates/integrator/src/error.rs",
+    "old": "Self::BranchMoved { .. } => \"branch-moved\",",
+    "new": "Self::BranchMoved { .. } => \"git\",",
+    "run": "cargo test -p integrator --lib error",
+    "tests": [
+      "the_kind_of_an_error_is_the_same_for_every_bundle"
+    ]
+  },
+  {
+    "break": "a repair takes a change request for a rejection",
+    "file": "crates/loopr/src/daemon/context/failure.rs",
+    "old": "=> FailureCause::ChangesRequested,",
+    "new": "=> FailureCause::Rejected,",
+    "run": "cargo test -p loopr --lib context::failure",
+    "tests": [
+      "the_cause_of_a_repaired_work_comes_from_the_records"
+    ]
+  },
+  {
+    "break": "the reason of an entry has no limit",
+    "file": "crates/loopr/src/daemon/context/failure.rs",
+    "old": "reason: capped(&self.reason),",
+    "new": "reason: self.reason.clone(),",
+    "run": "cargo test -p loopr --lib context::failure",
+    "tests": [
+      "a_failure_writes_the_cause_the_reason_and_the_entry"
+    ]
+  },
+  {
+    "break": "a bare transition may block a Work",
+    "file": "crates/loopr/src/daemon/context/transition.rs",
+    "old": "if target == WorkStatus::Blocked && work.status != WorkStatus::Blocked {",
+    "new": "if false {",
+    "run": "cargo test -p loopr --lib context::failure",
+    "tests": [
+      "no_other_function_blocks_a_work"
+    ]
+  },
+  {
+    "break": "a change request is recorded as a rejection",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "Failure::new(FailureCause::ChangesRequested, detail)",
+    "new": "Failure::new(FailureCause::Rejected, detail)",
+    "run": "cargo test -p loopr --test attempt_causes every_end_of_a_review",
+    "tests": [
+      "every_end_of_a_review_or_an_integration_is_on_the_work"
+    ]
+  },
+  {
+    "break": "the daemon ignores the cause of the Implementer",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "Failure::new(cause, reason).with_changed_files(changed_files)",
+    "new": "Failure::new(FailureCause::Crashed, reason).with_changed_files(changed_files.filter(|_| cause != FailureCause::Crashed))",
+    "run": "cargo test -p loopr --test attempt_causes every",
+    "tests": [
+      "every_limit_of_an_attempt_is_on_the_work",
+      "every_other_end_of_an_attempt_is_on_the_work"
+    ]
+  },
+  {
+    "break": "only the last attempt stays in the list",
+    "file": "crates/loopr/src/daemon/context/failure.rs",
+    "old": "work.failed_attempts.push(FailedAttempt {",
+    "new": "work.failed_attempts.clear();\n        work.failed_attempts.push(FailedAttempt {",
+    "run": "cargo test -p loopr --test attempt_causes the_list_grows",
+    "tests": [
+      "the_list_grows_by_one_with_every_attempt"
+    ]
+  },
+  {
+    "break": "the reason of an older attempt stays on the Work",
+    "file": "crates/loopr/src/daemon/context/failure.rs",
+    "old": "work.blocked_reason = Some(self.reason.clone());",
+    "new": "work.blocked_reason.get_or_insert(self.reason.clone());",
+    "run": "cargo test -p loopr --test attempt_causes the_list_grows",
+    "tests": [
+      "the_list_grows_by_one_with_every_attempt"
+    ]
+  },
+  {
+    "break": "a dependency that gave up is an order of the operator",
+    "file": "crates/loopr/src/daemon/context/siblings.rs",
+    "old": "FailureCause::DependencyGaveUp,",
+    "new": "FailureCause::OperatorAbort,",
+    "run": "cargo test -p loopr --test attempt_causes a_dependency",
+    "tests": [
+      "a_dependency_that_gave_up_adds_no_entry"
+    ]
+  },
+  {
+    "break": "an interrupted attempt is not on the list",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "failure.end_attempt(work, bundle.as_ref());",
+    "new": "let _ = &bundle;",
+    "run": "cargo test -p loopr --test attempt_ownership an_attempt_that_is_stopped",
+    "tests": [
+      "an_attempt_that_is_stopped_settles_the_bundle_it_had_saved"
+    ]
+  },
+  {
+    "break": "a superseded Bundle does not say the cause",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "bundle.failure_cause = cause.cloned();",
+    "new": "bundle.failure_cause = cause.cloned().filter(|_| false);",
+    "run": "cargo test -p loopr --test attempt_ownership a_bundle_that_has_not_landed",
+    "tests": [
+      "a_bundle_that_has_not_landed_is_superseded_and_never_merged"
+    ]
+  },
+  {
+    "break": "the files of an attempt that never started are unknown",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "failure.with_changed_files(Some(ChangedFiles::none()))",
+    "new": "failure.with_changed_files(None::<ChangedFiles>)",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "a_worktree_that_cannot_be_cleaned_blocks_the_work",
+      "a_retry_whose_bundles_cannot_be_read_blocks_the_work"
+    ]
+  },
+  {
+    "break": "a failed Bundle does not say the cause",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "bundle.failure_cause = Some(cause.clone());",
+    "new": "let _ = cause;",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "integration_failure_reason_is_recorded_only_on_a_failed_bundle"
+    ]
+  },
+  {
+    "break": "a failed validation without a reason is not named",
+    "file": "crates/loopr/src/daemon/context/failure.rs",
+    "old": ".filter(|r| !r.passed())",
+    "new": ".filter(|r| r.passed())",
+    "run": "cargo test -p loopr --lib context::failure",
+    "tests": [
+      "the_cause_of_a_repaired_work_comes_from_the_records"
+    ]
+  },
+  {
+    "break": "a failed attempt leaves its Bundles open",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "if !bundles.iter().any(is_open) =>",
+    "new": "if !bundles.iter().any(is_open) || true =>",
+    "run": "cargo test -p loopr --test attempt_ownership -- a_bundle_that_has_not_landed_is_superseded_and_never_merged an_attempt_that_is_stopped_settles_the_bundle_it_had_saved",
+    "tests": [
+      "a_bundle_that_has_not_landed_is_superseded_and_never_merged",
+      "an_attempt_that_is_stopped_settles_the_bundle_it_had_saved"
+    ]
+  },
+  {
+    "break": "a Bundle that landed and was given up is brought again",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "self.supersede(bundle, &reason, None).await",
+    "new": "Settled::No",
+    "run": "cargo test -p loopr --test attempt_ownership a_landed_bundle_of_a_work_that_was_given_up",
+    "tests": [
+      "a_landed_bundle_of_a_work_that_was_given_up_stalls_the_plan_once"
+    ]
+  }
+]
+```

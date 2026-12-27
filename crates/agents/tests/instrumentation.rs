@@ -200,7 +200,7 @@ async fn agents_smoke_spans_lifeguard_escalation() {
 
     let err = result.expect_err("lifeguard should escalate after max_repeat hits");
     let escalation_msg = match err {
-        ImplementerError::EscalationNeeded(s) => s,
+        ImplementerError::EscalationNeeded { reason, .. } => reason,
         other => panic!("expected EscalationNeeded, got {other:?}"),
     };
     assert!(

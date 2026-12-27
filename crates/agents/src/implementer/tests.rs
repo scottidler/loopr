@@ -215,7 +215,7 @@ async fn force_propose_with_an_empty_net_diff_escalates_and_persists_nothing() {
             .await
             .unwrap_err()
         {
-            ImplementerError::EscalationNeeded(reason) => assert!(
+            ImplementerError::EscalationNeeded { reason, .. } => assert!(
                 reason.contains("no in-scope change against the base") && reason.contains("stray.txt"),
                 "revert={revert}: {reason}"
             ),
@@ -239,7 +239,7 @@ async fn need_help_escalates_and_leaves_the_edits_to_its_caller() {
         .await
         .unwrap_err();
     match err {
-        ImplementerError::EscalationNeeded(reason) => assert_eq!(reason, "blocked on specs"),
+        ImplementerError::EscalationNeeded { reason, .. } => assert_eq!(reason, "blocked on specs"),
         other => panic!("expected EscalationNeeded, got {other:?}"),
     }
     assert_eq!(run_capture(wt.path(), &["rev-parse", "HEAD"]), base);
@@ -277,7 +277,7 @@ async fn force_propose_guard_escalates_when_too_many_files() {
         .await
         .unwrap_err();
     match err {
-        ImplementerError::EscalationNeeded(reason) => {
+        ImplementerError::EscalationNeeded { reason, .. } => {
             assert!(
                 reason.contains("force-propose guard"),
                 "unexpected escalation reason: {reason}"

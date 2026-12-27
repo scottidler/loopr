@@ -10,6 +10,7 @@ mod attempt;
 mod background;
 mod breaks;
 mod bundle;
+mod cause;
 mod check;
 mod criteria;
 mod failure;
@@ -25,10 +26,13 @@ mod tick;
 mod verdict;
 mod work;
 
-pub use attempt::{UnfinishedAttempt, UnfinishedChanges};
+pub use attempt::{
+    ChangedFile, ChangedFiles, FailedAttempt, FileState, Guidance, RetryStart, UnfinishedAttempt, UnfinishedChanges,
+};
 pub use background::BackgroundItem;
 pub use breaks::{BreakCheck, BreakOutcome, BreakResult};
 pub use bundle::{Bundle, BundleStatus, RecordedRun, RecordedRuns};
+pub use cause::FailureCause;
 pub use check::CheckRun;
 pub use criteria::{AcceptanceCriteria, Criterion};
 pub use failure::FailureReason;

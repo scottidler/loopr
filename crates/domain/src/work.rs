@@ -143,12 +143,15 @@ pub struct Work {
     pub attempt_count: u32,
     #[serde(default)]
     pub session_failure_count: u32,
-    /// Set when a dep Work reaches a terminal non-Done state, explaining
-    /// why this Work was blocked by the dep gate rather than by an agent.
-    /// Written by `block_dependent_siblings` in `loopr`; read by 1.3's
-    /// recovery loop and by the Work summary renderer.
+    /// Why the Work was blocked the last time, as text. It stays when the Work
+    /// goes on, so it means something only while the Work is `Blocked`.
     #[serde(default)]
     pub blocked_reason: Option<String>,
+    /// The cause for `blocked_reason`, written with it. Not `failure_reason`:
+    /// the start of the daemon overwrites that one. `None` on rows from before
+    /// the field.
+    #[serde(default)]
+    pub blocked_cause: Option<crate::FailureCause>,
     /// Typed reason this Work last failed (Blocked / Abandoned). `None`
     /// on the success path. The companion free-text detail lives in
     /// `blocked_reason`; this is the machine-matchable discriminant.
@@ -162,6 +165,20 @@ pub struct Work {
     /// Written with the transition to `Blocked`, read by the next attempt.
     #[serde(default)]
     pub unfinished_attempt: Option<crate::UnfinishedAttempt>,
+    /// Every attempt that failed, oldest first. Only added to. Shorter than
+    /// `attempt_count` when attempts failed before the field existed.
+    #[serde(default)]
+    pub failed_attempts: Vec<crate::FailedAttempt>,
+    /// What the Director says for the next attempt, or said for the running one.
+    #[serde(default)]
+    pub guidance: Option<crate::Guidance>,
+    /// No code of this attempt or an earlier one may be carried. 0 allows all.
+    #[serde(default)]
+    pub carry_after: u32,
+    /// The daemon process that the Implementer of the current attempt runs or
+    /// ran in. Written when the attempt starts, so it survives a kill.
+    #[serde(default)]
+    pub implementer_run: Option<String>,
     /// The numbers of the plan items that this Work has to meet, ascending.
     /// Their text is in `brief`. Empty for a goal of one item, and on rows from
     /// before the field.
@@ -201,8 +218,13 @@ impl Work {
             attempt_count: 0,
             session_failure_count: 0,
             blocked_reason: None,
+            blocked_cause: None,
             failure_reason: None,
             unfinished_attempt: None,
+            failed_attempts: Vec::new(),
+            guidance: None,
+            carry_after: 0,
+            implementer_run: None,
             plan_requirements: Vec::new(),
             plan_criteria: Vec::new(),
             rules: Vec::new(),

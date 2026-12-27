@@ -5,6 +5,7 @@
 //! Files that git ignores are not in it, and neither is the harness's own
 //! store. A file that becomes ignored on the way looks deleted.
 
+pub(crate) mod counted;
 pub(crate) mod git;
 pub(crate) mod patch;
 

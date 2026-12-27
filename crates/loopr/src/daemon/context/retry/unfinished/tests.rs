@@ -12,6 +12,7 @@ fn kept(changed: bool) -> KeptAttempt {
         changed,
         equals_base: false,
         not_kept: None,
+        changed_files: domain::ChangedFiles::Unknown,
     }
 }
 

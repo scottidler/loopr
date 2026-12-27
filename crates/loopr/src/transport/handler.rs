@@ -19,6 +19,7 @@ use ipc::{
 use llm::LlmClient;
 use store::{PlanUpdateError, PlanUpdateSink, StoreError};
 
+use crate::daemon::context::{Failure, NextStatus};
 use crate::daemon::git::{self, NewBranch};
 use crate::daemon::runner::{self, Ended};
 use crate::daemon::{DAEMON_VERSION, DaemonContext};
@@ -1128,19 +1129,13 @@ where
                     );
                 }
             }
-            work.failure_reason = Some(domain::FailureReason::OperatorAbort);
-            work.blocked_reason = Some("operator abort via work.override".to_string());
         }
 
         let written = if is_abort {
             // The Implementer can have saved a Bundle right before the abort.
-            ctx.end_attempt(
-                &mut work,
-                "the operator stopped the attempt",
-                target_status,
-                domain::Role::Director,
-            )
-            .await
+            let failure = Failure::new(domain::FailureCause::OperatorAbort, "operator abort via work.override");
+            ctx.end_attempt(&mut work, &failure, NextStatus::Blocked, domain::Role::Director)
+                .await
         } else {
             crate::daemon::context::transition_and_persist_work(
                 &*ctx.summary_fanout,

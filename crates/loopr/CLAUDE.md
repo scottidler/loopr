@@ -102,7 +102,9 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 `daemon/context/attempt.rs`. `Work.attempt_count` is the only number of an attempt: the branch, the Bundle (through its branch name) and the trace use it.
 
 - **Start.** `start_attempt` makes the worktree on the tip of the Plan's branch (`integrator::branch_of`), never on what the target has checked out. The git lock is held from reading the branch until the worktree exists, and never across a model call. The blocking task owns the guard, so an abort of the Implementer does not free the lock while git still writes. A Work that starts during a validation waits for it.
-- **End.** An attempt that can have a Bundle ends through `fail_attempt` or `end_attempt`, never through a bare transition to `Blocked` or `Ready`. Its open Bundles are settled first and then the Work is written, both under the git lock:
+- **Why it ended.** `block_and_persist_work` is the only way to `Blocked`, and it takes a `Failure` (`daemon/context/failure.rs`), which has a `FailureCause`. `transition_and_persist_work` refuses `Blocked`. The entry in `Work.failed_attempts` is part of the same write, and so is the one of an `interrupted` attempt, whose Work goes to `Ready`. `block_unstarted` is for an attempt whose Implementer did not start. An abort and a dependency that gave up set `blocked_cause` and add no entry.
+- A Bundle that ends with its attempt gets `failure_cause` first, so that `Failure::from_records` can repair the Work after a crash. A `Rejected` one has its Review for that.
+- **End.** An attempt that can have a Bundle ends through `fail_attempt` or `end_attempt`, never through a bare transition to `Ready`. Its open Bundles are settled first and then the Work is written, both under the git lock:
 
   | The merge | Result |
   |---|---|

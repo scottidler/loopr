@@ -21,6 +21,8 @@ use domain::{Bundle, BundleId, BundleStatus, Plan, PlanId, PlanStatus, Role, Wor
 use store::Store;
 use telemetry::digest::process::ProcessSnapshot;
 
+use super::Failure;
+
 /// Spawner-layer hard cap on `Work.attempt_count` — defense-in-depth
 /// circuit breaker. The Director-layer soft cap
 /// (`DirectorConfig.max_work_attempts`, default 3) is the well-behaved
@@ -56,6 +58,30 @@ pub enum TransitionError {
     /// Underlying store write failed (non-OCC).
     #[error("works().update: {0}")]
     Persist(String),
+    /// Only `block_and_persist_work` writes `Blocked`.
+    #[error("a Work is not blocked without a cause")]
+    NoCause,
+}
+
+/// The one way to `Blocked`: `failure` says why, and the attempt that it ends
+/// goes on the Work's list in the same write. `bundle` is what that attempt
+/// made.
+pub async fn block_and_persist_work<S>(
+    sink: &S,
+    work: &mut Work,
+    failure: &Failure,
+    bundle: Option<&Bundle>,
+    role: Role,
+    snapshot: &Arc<StdMutex<ProcessSnapshot>>,
+) -> Result<(), TransitionError>
+where
+    S: store::WorkUpdateSink,
+{
+    if work.status == WorkStatus::Blocked {
+        return Ok(());
+    }
+    failure.block(work, bundle);
+    write_transition(sink, work, WorkStatus::Blocked, role, true, snapshot).await
 }
 
 /// Transition a Work via the FSM (transition or override) and persist via
@@ -83,7 +109,26 @@ pub enum TransitionError {
 /// counter field yet, so they are not counted. Every call site threads its
 /// own `&self.snapshot` / `&ctx.snapshot`, so the counters stay live
 /// regardless of which caller drives the transition.
+///
+/// `Blocked` is refused: see `block_and_persist_work`.
 pub async fn transition_and_persist_work<S>(
+    sink: &S,
+    work: &mut Work,
+    target: WorkStatus,
+    role: Role,
+    override_: bool,
+    snapshot: &Arc<StdMutex<ProcessSnapshot>>,
+) -> Result<(), TransitionError>
+where
+    S: store::WorkUpdateSink,
+{
+    if target == WorkStatus::Blocked && work.status != WorkStatus::Blocked {
+        return Err(TransitionError::NoCause);
+    }
+    write_transition(sink, work, target, role, override_, snapshot).await
+}
+
+async fn write_transition<S>(
     sink: &S,
     work: &mut Work,
     target: WorkStatus,

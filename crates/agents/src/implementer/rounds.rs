@@ -8,7 +8,7 @@ use std::time::Instant;
 use tracing::{info, warn};
 
 use context::{ContextBuilder, ContextError};
-use domain::{Bundle, Work};
+use domain::{Bundle, FailureCause, Work};
 use llm::{CallContext, LlmClient, Message, StopReason, Usage};
 use worktree::Worktree;
 
@@ -148,8 +148,9 @@ where
             let stop_reason = reply.stop_reason();
             summary_is_due = stop_reason == StopReason::ContextFull || input_tokens(&usage) > config.compact_at_tokens;
             if stop_reason == StopReason::Refusal {
-                return Err(ImplementerError::EscalationNeeded(
-                    "the model refused to go on with this Work (stop reason `refusal`)".to_string(),
+                return Err(ImplementerError::ended(
+                    FailureCause::ModelRefused,
+                    "the model refused to go on with this Work (stop reason `refusal`)",
                 ));
             }
 
@@ -161,13 +162,15 @@ where
             conversation.add_round(reply, results, config.result_limits());
             match after {
                 After::GoOn(texts) => texts.into_iter().for_each(|text| conversation.add_text(text)),
-                After::Propose(reason) => return self.force_propose(reason).await,
+                After::Propose(reason, cause) => return self.force_propose(reason, cause).await,
             }
             if config.max_iterations - round == ROUNDS_LEFT_NOTICE {
                 conversation.add_text(format!("{ROUNDS_LEFT_NOTICE} rounds are left in this attempt."));
             }
         }
-        self.force_propose("iteration cap reached").await
+        let limit = config.max_iterations;
+        self.force_propose("iteration cap reached", FailureCause::RoundsUsedUp { limit })
+            .await
     }
 
     /// Run the tools of a reply, one at a time and in order, because evidence
@@ -179,7 +182,8 @@ where
         for (tool, input) in reply.requests() {
             let Request { action, refusal } = Request::new(tool, input);
             if let Decision::Escalate(reason) = self.lifeguard.check_action(&action) {
-                return Err(ImplementerError::EscalationNeeded(reason));
+                let tool = tool.to_string();
+                return Err(ImplementerError::ended(FailureCause::ActionRepeated { tool }, reason));
             }
             let refusal = refusal.or_else(|| match failed {
                 Some(earlier) if builds_on_the_earlier_tools(&action) => Some(format!(
@@ -196,7 +200,9 @@ where
                     Ok(ActionResult::BundleCreated { bundle, .. } | ActionResult::Done(bundle)) => {
                         return Ok(Ran::Ended(Box::new(self.persist(bundle).await?)));
                     }
-                    Ok(ActionResult::NeedHelp(reason)) => return Err(ImplementerError::EscalationNeeded(reason)),
+                    Ok(ActionResult::NeedHelp(reason)) => {
+                        return Err(ImplementerError::ended(FailureCause::AskedForHelp, reason));
+                    }
                     Ok(ActionResult::ToolOutput(output)) => ResultText::of_tool(tool, input, &output),
                     Ok(ActionResult::Committed { sha, dropped }) => {
                         self.of_commit(&format!("committed {sha}"), &dropped)
@@ -264,7 +270,7 @@ where
     fn after_round(&mut self, reply: &Reply, results: &[ResultText], usage: &Usage) -> Result<After, ImplementerError> {
         let mut texts = Vec::new();
 
-        if let Some(why) = cut_off(reply.stop_reason(), usage) {
+        if let Some((limit, why)) = cut_off(reply.stop_reason(), usage) {
             self.in_a_row.cut_off += 1;
             warn!(
                 in_a_row = self.in_a_row.cut_off,
@@ -273,9 +279,12 @@ where
                 "implementer: {why}"
             );
             if self.in_a_row.cut_off == MAX_CUT_OFF {
-                return Err(ImplementerError::EscalationNeeded(format!(
-                    "{MAX_CUT_OFF} replies in a row were cut off. The last one: {why}"
-                )));
+                return Err(ImplementerError::ended(
+                    FailureCause::RepliesCutOff {
+                        limit: limit.to_string(),
+                    },
+                    format!("{MAX_CUT_OFF} replies in a row were cut off. The last one: {why}"),
+                ));
             }
             texts.push(cut_off_text(&why, reply.dropped_request()));
         } else {
@@ -290,10 +299,16 @@ where
                 self.in_a_row.failed_rounds = 0;
             }
             if self.in_a_row.failed_rounds == MAX_FAILED_ROUNDS {
-                return Err(ImplementerError::EscalationNeeded(format!(
-                    "every tool failed in {MAX_FAILED_ROUNDS} rounds in a row. The last error: {}",
-                    last.shown(LAST_ERROR_CHARS)
-                )));
+                let last_tool = reply.requests().last().map_or("not named", |(tool, _)| tool);
+                return Err(ImplementerError::ended(
+                    FailureCause::ToolsFailed {
+                        tool: last_tool.to_string(),
+                    },
+                    format!(
+                        "every tool failed in {MAX_FAILED_ROUNDS} rounds in a row. The last error: {}",
+                        last.shown(LAST_ERROR_CHARS)
+                    ),
+                ));
             }
             if self.in_a_row.failed_rounds == FAILED_ROUNDS_HINT {
                 texts.push(CHANGE_APPROACH.to_string());
@@ -303,7 +318,7 @@ where
         if results.is_empty() && self.in_a_row.cut_off == 0 {
             self.in_a_row.stops += 1;
             if self.in_a_row.stops == MAX_STOPS {
-                return Ok(After::Propose("the model stopped twice"));
+                return Ok(After::Propose("the model stopped twice", FailureCause::NoToolUsed));
             }
             texts.push(REMINDER.to_string());
         } else {
@@ -336,22 +351,36 @@ where
     async fn persist(&mut self, mut bundle: Bundle) -> Result<Bundle, ImplementerError> {
         bundle.model = self.spend.model.clone();
         bundle.recorded_runs = std::mem::take(&mut self.run_log).into_recorded();
+        self.save(bundle).await
+    }
+
+    /// Every Bundle of an attempt is saved here. The review can end in a later
+    /// daemon, so the Bundle itself says where its Implementer ran and what that
+    /// changed.
+    async fn save(&self, mut bundle: Bundle) -> Result<Bundle, ImplementerError> {
+        bundle.implementer_run = self.deps.run_id.clone();
+        bundle.changed_files = self.files.changed_files(&self.work.files).await;
         bundle.id = self.deps.bundles.persist(bundle.clone()).await?;
         Ok(bundle)
     }
 
-    async fn force_propose(self, reason: &str) -> Result<Bundle, ImplementerError> {
+    async fn force_propose(mut self, reason: &str, cause: FailureCause) -> Result<Bundle, ImplementerError> {
         self.files.end_turn().await;
         let started = Instant::now();
-        let result = forced::propose(
+        let proposed = forced::propose(
             self.work,
             self.worktree,
             self.deps,
             &self.commit_ctx,
-            self.run_log,
+            std::mem::take(&mut self.run_log),
             reason,
+            cause,
         )
         .await;
+        let result = match proposed {
+            Ok(bundle) => self.save(bundle).await,
+            Err(e) => Err(e),
+        };
         self.files.force_proposed(&result, started.elapsed());
         result
     }
@@ -361,8 +390,9 @@ where
 enum After {
     /// With these texts at the end of the user message.
     GoOn(Vec<String>),
-    /// It is over, for this reason, and the model did not end it.
-    Propose(&'static str),
+    /// It is over, for this reason, and the model did not end it. The cause is
+    /// for the records, when there is nothing to propose.
+    Propose(&'static str, FailureCause),
 }
 
 /// These say that the tools before them did what they should. The model cannot
@@ -389,17 +419,22 @@ fn input_tokens(usage: &Usage) -> u64 {
     usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens
 }
 
-/// Why the reply is unfinished, or `None` when it is not. A reply that reached
-/// `llm.max-tokens` has exactly that many output tokens.
-fn cut_off(stop_reason: StopReason, usage: &Usage) -> Option<String> {
+/// The limit that cut the reply off, and why it is unfinished. `None` when it is
+/// complete. A reply that reached `llm.max-tokens` has exactly that many output
+/// tokens.
+fn cut_off(stop_reason: StopReason, usage: &Usage) -> Option<(&'static str, String)> {
     match stop_reason {
-        StopReason::MaxTokens => Some(format!(
-            "your reply was cut off at the limit of {} output tokens (`llm.max-tokens`)",
-            usage.output_tokens
+        StopReason::MaxTokens => Some((
+            "llm.max-tokens",
+            format!(
+                "your reply was cut off at the limit of {} output tokens (`llm.max-tokens`)",
+                usage.output_tokens
+            ),
         )),
-        StopReason::ContextFull => {
-            Some("your reply was cut off, because this conversation filled the model's context window".to_string())
-        }
+        StopReason::ContextFull => Some((
+            "the context window",
+            "your reply was cut off, because this conversation filled the model's context window".to_string(),
+        )),
         StopReason::ToolUse | StopReason::EndTurn | StopReason::Refusal => None,
     }
 }

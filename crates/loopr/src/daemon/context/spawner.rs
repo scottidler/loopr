@@ -15,13 +15,13 @@
 use std::sync::Arc;
 
 use agents::WorkSpawner;
-use domain::{BundleId, BundleStatus, Role, WorkId, WorkStatus, decide_accept};
+use domain::{BundleId, BundleStatus, FailureCause, Role, WorkId, WorkStatus, decide_accept};
 use llm::LlmClient;
 use tracing::{debug, info, warn};
 
 use super::{
-    BundleTransitionError, DaemonContext, TransitionError, block_dependent_siblings, discriminate_stale_bundle_write,
-    finish_done_work, transition_and_persist_bundle, transition_and_persist_work,
+    BundleTransitionError, DaemonContext, Failure, NextStatus, TransitionError, block_dependent_siblings,
+    discriminate_stale_bundle_write, finish_done_work, transition_and_persist_bundle, transition_and_persist_work,
 };
 
 // ---------------------------------------------------------------------------
@@ -580,8 +580,12 @@ where
                     "recover_in_progress_work: applying Reactor-role InProgress -> Ready override"
                 );
                 // The Implementer can have saved a Bundle before it went away.
+                let failure = Failure::new(
+                    FailureCause::Interrupted,
+                    format!("the attempt was cut short: {reason}"),
+                );
                 if let Err(e) = ctx
-                    .end_attempt(&mut work, &reason, WorkStatus::Ready, Role::Reactor)
+                    .end_attempt(&mut work, &failure, NextStatus::Ready, Role::Reactor)
                     .await
                 {
                     warn!(error = %e, work_id = %work_id, "recover_in_progress_work: persist failed");

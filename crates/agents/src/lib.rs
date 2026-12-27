@@ -31,7 +31,7 @@ pub use director::{
     reconcile_director, restart_backoff, run_director,
 };
 pub use dispatch::{ActionResult, CommitContext, DispatchError, RealTools, ToolExecutor, dispatch_action};
-pub use implementer::{BundleSink, BundleSinkError, Deps, ImplementerError, list_paths, run_implementer};
+pub use implementer::{BundleSink, BundleSinkError, Deps, ImplementerError, THE_STORE, list_paths, run_implementer};
 pub use lifeguard::{Decision, Lifeguard, ParseFailures, canonical_hash};
 pub use parse::{DropReport, Parsed};
 pub use retry::{RETRY_BASE_DELAY_MS, RETRY_MAX_ATTEMPTS, RETRY_MAX_DELAY_MS, RetryPolicy, with_llm_retry};

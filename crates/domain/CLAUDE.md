@@ -8,6 +8,10 @@ Records + FSM transition tables. The pure symbol layer of v5. No I/O, no persist
 - Const transition tables with role guards via `#[derive(Fsm)]` from `crates/derive/`
 - `Record` trait impls (the trait itself lives in `taskstore-traits`)
 - `UnfinishedAttempt` on `Work`: why the last attempt without a Bundle ended, and where its changes are
+- `FailureCause`: why a Work is blocked or an attempt failed. A closed set, and two equal causes are the same failure. `IntegrationFailed` with an unknown `kind` or `validated` is the exception: "not recorded" twice is not known to be the same. `Work.blocked_cause` has the cause of the last block, also `operator-abort` and `dependency-gave-up`, which end no attempt. Never derive it from `failure_reason`: the start of the daemon overwrites that one.
+- `FailedAttempt` on `Work.failed_attempts`: a list that only grows. `ChangedFiles::Unknown` never means "no edit": ask `own_edit`, which answers `None` then. Which files differ from the attempt before is not stored: `FailedAttempt::differs_from` compares the stored content hashes.
+- `Work.guidance` and `Work.carry_after` are what the Director said for the next attempt, and up to which attempt no code is carried. Nothing writes or reads them yet, except that an entry of the list copies the guidance.
+- `Work.implementer_run` is the daemon process of the current attempt, written when it starts. `Bundle.implementer_run` is the same for the attempt that made the Bundle.
 - `BackgroundItem` on `Plan`: an item of the plan that no Work owns, with its headings, its lead-ins and parent bullets, and the reason. `Plan.background` is `None` when it was not recorded, and an empty list when there is none.
 - `Plan.branch` is the branch that its Works start from and are merged into, and `Plan.base_commit` where that branch was at the start. Both are `None` on a Plan from before them. `own_plan_branch` makes the name of a branch that loopr creates.
 - Stalling a Plan goes through `Plan::stall`, which takes the reason. `transition` would leave `stalled_reason` empty. The reason goes when the Plan is active again.

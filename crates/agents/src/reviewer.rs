@@ -41,14 +41,15 @@ use tracing::{debug, info, instrument, warn};
 
 use context::ContextBuilder;
 use domain::{
-    Bundle, BundleStatus, CheckRun, CheckRunId, CriterionResult, CriterionStatus, Review, ReviewIssue, Role, Severity,
-    TargetKind, Verdict, Work, verdict_kind,
+    Bundle, BundleStatus, CheckRun, CheckRunId, CriterionResult, CriterionStatus, FailureCause, Review, ReviewIssue,
+    Role, Severity, TargetKind, Verdict, Work, verdict_kind,
 };
 use llm::{CallContext, LlmClient, Message};
 use store::{BundleUpdateError, BundleUpdateSink, CheckRunSink, ReviewSink, StoreError, WorkHistory};
 
 use crate::check::{CheckOutcome, CheckRunner};
 use crate::config::ReviewerConfig;
+use crate::implementer::THE_STORE;
 use crate::reply::{self, Reply, ask_again, cut_off};
 
 pub mod breaks;
@@ -110,6 +111,25 @@ pub enum ReviewerError {
     /// Without the earlier reviews a weak test would be forgotten.
     #[error("the earlier reviews or the other Works could not be read: {0}")]
     History(#[source] StoreError),
+}
+
+impl ReviewerError {
+    /// Why the attempt failed. No wildcard: a new way to end a review needs a
+    /// cause.
+    pub fn cause(&self) -> FailureCause {
+        match self {
+            Self::Mismatch(..) | Self::EscalationNeeded(_) | Self::Transition(_) => FailureCause::ReviewerGaveUp,
+            Self::Llm(_) => FailureCause::LlmError,
+            Self::Context(_) => FailureCause::environment("the prompt of the reviewer"),
+            Self::Git(_) => FailureCause::GitError,
+            Self::Io(_) => FailureCause::environment("the files of the checkout"),
+            Self::CheckEnvironment { command, .. } => FailureCause::environment(command.as_str()),
+            Self::Breaks(e) => FailureCause::environment(e.check()),
+            Self::Update(_) | Self::CheckPersist(_) | Self::ReviewPersist(_) | Self::History(_) => {
+                FailureCause::environment(THE_STORE)
+            }
+        }
+    }
 }
 
 /// The one-line human summary carried on the persisted `Review` (mirrors the

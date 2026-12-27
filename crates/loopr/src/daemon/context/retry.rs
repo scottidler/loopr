@@ -3,10 +3,10 @@
 //! attempt number. The feedback is chosen on its own: what became of the newest
 //! Bundle, then why a later attempt ended without one.
 
-use agents::list_paths;
+use agents::{THE_STORE, list_paths};
 use context::{PriorWork, PriorWorkSource, PriorWorkState};
 use domain::{
-    Bundle, BundleId, BundleStatus, CheckRun, FailureReason, Review, Role, TargetKind, UnfinishedAttempt,
+    Bundle, BundleId, BundleStatus, CheckRun, FailureCause, FailureReason, Review, Role, TargetKind, UnfinishedAttempt,
     UnfinishedChanges, Verdict, Work,
 };
 use llm::LlmClient;
@@ -14,7 +14,7 @@ use store::{BundleUpdateSink, StoreError};
 use tracing::{debug, info, instrument, warn};
 use worktree::{CarryOutcome, Worktree, WorktreeError, attempt_number, newest_bundle};
 
-use super::DaemonContext;
+use super::{DaemonContext, Failure};
 
 mod unfinished;
 pub(super) use unfinished::unfinished_attempt;
@@ -232,11 +232,14 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// Bundles cannot be read, a retry would pass for a first attempt and lose
     /// the prior work without a word.
     #[instrument(name = "daemon.retry_plan", level = "debug", skip_all, fields(work_id = %work.id))]
-    pub(super) async fn retry_plan(&self, work: &Work) -> Result<Option<RetryPlan>, String> {
+    pub(super) async fn retry_plan(&self, work: &Work) -> Result<Option<RetryPlan>, Failure> {
         let bundles = match self.store.bundles().list_by_work_id(&work.id).await {
             Ok(bundles) => bundles,
             Err(e) => {
-                return Err(format!("cannot read this Work's prior Bundles: {e}"));
+                return Err(Failure::new(
+                    FailureCause::environment(THE_STORE),
+                    format!("cannot read this Work's prior Bundles: {e}"),
+                ));
             }
         };
         let judged = match newest_bundle(bundles) {
@@ -286,7 +289,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         &self,
         mut worktree: Worktree,
         plan: &RetryPlan,
-    ) -> Result<(Worktree, Option<PriorWork>), String> {
+    ) -> Result<(Worktree, Option<PriorWork>), Failure> {
         let prior_work = |state| {
             Some(PriorWork {
                 source: plan.source.clone(),
@@ -314,20 +317,31 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             Ok((worktree, state))
         })
         .await
-        .map_err(|e| format!("carrying the prior attempt's work broke off: {e}"))?;
-        let (worktree, state) = carried.map_err(|reason| format!("retry worktree unusable: {reason}"))?;
+        .map_err(|e| {
+            Failure::new(
+                FailureCause::Crashed,
+                format!("carrying the prior attempt's work broke off: {e}"),
+            )
+        })?;
+        let (worktree, state) = carried
+            .map_err(|reason| Failure::new(FailureCause::GitError, format!("retry worktree unusable: {reason}")))?;
         Ok((worktree, prior_work(state)))
     }
 
     /// Record on an `IntegrationFailed` Bundle why it failed, for the retry to
     /// read. A Bundle in any other state is left alone.
-    pub(super) async fn record_integration_failure(&self, bundle_id: &BundleId, error: &str) {
-        if let Err(e) = self.try_record_integration_failure(bundle_id, error).await {
+    pub(super) async fn record_integration_failure(&self, bundle_id: &BundleId, error: &str, cause: &FailureCause) {
+        if let Err(e) = self.try_record_integration_failure(bundle_id, error, cause).await {
             warn!(error = %e, bundle_id = %bundle_id, "integration failure reason not recorded; the retry will not see it");
         }
     }
 
-    async fn try_record_integration_failure(&self, bundle_id: &BundleId, error: &str) -> Result<(), String> {
+    async fn try_record_integration_failure(
+        &self,
+        bundle_id: &BundleId,
+        error: &str,
+        cause: &FailureCause,
+    ) -> Result<(), String> {
         let mut bundle = self
             .store
             .bundles()
@@ -339,6 +353,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             return Ok(());
         }
         let expected = bundle.updated_at;
+        bundle.failure_cause = Some(cause.clone());
         bundle.failure_reason = Some(FailureReason::Other(
             head(error, INTEGRATION_REASON_BYTES).trim_end().to_string(),
         ));

@@ -175,6 +175,20 @@ pub enum BreaksError {
     Io(#[from] io::Error),
 }
 
+impl BreaksError {
+    /// What did not work, without what differs from review to review: two that
+    /// are equal are the same failure.
+    pub(super) fn check(&self) -> String {
+        match self {
+            Self::WrongHead { .. } => "the breaks: the checkout is at another commit".to_string(),
+            Self::FilesChanged(files) => format!("the breaks: the checks change {}", files.join(", ")),
+            Self::NotRestored { file, .. } => format!("the breaks: {file} cannot be restored"),
+            Self::Leftover(_) | Self::BadLeftover { .. } => "the breaks: a leftover is in the way".to_string(),
+            Self::Io(_) => "the breaks: the files of the checkout".to_string(),
+        }
+    }
+}
+
 /// Runs the breaks of one review, one at a time.
 pub struct Breaks<'a> {
     checkout: &'a Path,

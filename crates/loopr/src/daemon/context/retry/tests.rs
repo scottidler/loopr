@@ -357,10 +357,21 @@ async fn a_worktree_that_cannot_be_cleaned_blocks_the_work() {
 
     let after = ctx.store.works().get(&work.id).await.unwrap();
     assert_eq!(after.status, WorkStatus::Blocked);
+    check_unstarted(&after, FailureCause::GitError);
     let reason = after.blocked_reason.unwrap();
     assert!(reason.contains("debris.txt"), "{reason}");
     let left = worktree::list(&target, &target.join(".loopr").join("worktrees")).unwrap();
     assert!(left.is_empty(), "the unusable worktree is removed");
+}
+
+/// The attempt counts, and it certainly made no edit.
+fn check_unstarted(work: &Work, cause: FailureCause) {
+    let [entry] = work.failed_attempts.as_slice() else {
+        panic!("{:?}", work.failed_attempts);
+    };
+    assert_eq!((entry.attempt, &entry.cause), (2, &cause));
+    assert_eq!(entry.changed_files, domain::ChangedFiles::none());
+    assert_eq!(work.blocked_cause, Some(cause));
 }
 
 /// A Bundle row that does not decode makes the lookup fail. The retry must not
@@ -398,6 +409,7 @@ async fn a_retry_whose_bundles_cannot_be_read_blocks_the_work() {
 
     let after = ctx.store.works().get(&work.id).await.unwrap();
     assert_eq!(after.status, WorkStatus::Blocked);
+    check_unstarted(&after, FailureCause::environment("the store"));
     let reason = after.blocked_reason.unwrap();
     assert!(reason.contains("prior Bundles"), "{reason}");
     let left = worktree::list(&target, &target.join(".loopr").join("worktrees")).unwrap();
@@ -412,13 +424,19 @@ async fn integration_failure_reason_is_recorded_only_on_a_failed_bundle() {
     let integrating = bundle(BundleStatus::Integrating);
     for b in [&failed, &integrating] {
         ctx.store.bundles().create(b.clone()).await.unwrap();
-        ctx.record_integration_failure(&b.id, "merge conflict").await;
+        let cause = FailureCause::IntegrationFailed {
+            kind: Some("conflict-retryable".to_string()),
+            validated: Some(false),
+        };
+        ctx.record_integration_failure(&b.id, "merge conflict", &cause).await;
     }
     let recorded = ctx.store.bundles().get(&failed.id).await.unwrap();
     assert_eq!(
         recorded.failure_reason,
         Some(FailureReason::Other("merge conflict".to_string()))
     );
+    let cause = recorded.failure_cause.unwrap();
+    assert_eq!(cause.to_string(), "integration-failed");
     let untouched = ctx.store.bundles().get(&integrating.id).await.unwrap();
-    assert_eq!(untouched.failure_reason, None);
+    assert_eq!((untouched.failure_reason, untouched.failure_cause), (None, None));
 }

@@ -23,6 +23,8 @@ use crate::config::ImplementerConfig;
 use crate::dispatch::RealTools;
 use crate::implementer::{BundleSink, BundleSinkError, Deps, run_implementer};
 
+mod changed;
+
 /// A tool that the model asks for: its name and input.
 type Tool = (&'static str, Value);
 
@@ -68,11 +70,14 @@ impl LlmClient for Script {
     }
 }
 
-struct NoStore;
+#[derive(Clone, Default)]
+struct Saved(Arc<Mutex<Vec<Bundle>>>);
 
-impl BundleSink for NoStore {
+impl BundleSink for Saved {
     async fn persist(&self, bundle: Bundle) -> Result<BundleId, BundleSinkError> {
-        Ok(bundle.id)
+        let id = bundle.id.clone();
+        self.0.lock().unwrap().push(bundle);
+        Ok(id)
     }
 }
 
@@ -103,6 +108,7 @@ struct Rig {
     work: Work,
     worktree: Worktree,
     base: String,
+    saved: Saved,
 }
 
 impl Rig {
@@ -128,6 +134,7 @@ impl Rig {
             work,
             worktree,
             base,
+            saved: Saved::default(),
         }
     }
 
@@ -155,12 +162,12 @@ impl Rig {
                 Vec::new(),
                 Some(self.dir.path().join("output")),
             ),
-            bundles: NoStore,
+            bundles: self.saved.clone(),
             context: InlineContextBuilder::new(),
             config,
             tool_schemas: Vec::new(),
             state: StateSummary::default(),
-            run_id: None,
+            run_id: Some("pc-tests".to_string()),
         };
         let mut files = AttemptFiles::begin(context.clone(), &self.worktree).await;
         let agent = run_implementer(&self.work, &self.worktree, &deps, &mut files);

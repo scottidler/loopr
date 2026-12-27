@@ -14,8 +14,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use domain::{AcceptanceCriteria, Plan, Role, Work, WorkStatus};
-use loopr::daemon::context::{MAX_WORK_ATTEMPTS_HARD_CAP, transition_and_persist_work};
+use domain::{AcceptanceCriteria, FailureCause, Plan, Role, Work, WorkStatus};
+use loopr::daemon::context::{
+    Failure, MAX_WORK_ATTEMPTS_HARD_CAP, block_and_persist_work, transition_and_persist_work,
+};
 use store::Store;
 use telemetry::digest::process::ProcessSnapshot;
 use tempfile::TempDir;
@@ -41,6 +43,13 @@ async fn seed_plan_and_work(store: &Store) -> Work {
     work.acceptance_criteria = AcceptanceCriteria::from_texts(vec!["does the thing".to_string()]);
     store.works().create(work.clone()).await.unwrap();
     work
+}
+
+async fn block(store: &Store, work: &mut Work) {
+    let failure = Failure::new(FailureCause::LlmError, "no");
+    block_and_persist_work(store, work, &failure, None, Role::Implementer, &fresh_snapshot())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -91,16 +100,7 @@ async fn blocked_to_ready_via_override_increments_each_call() {
     )
     .await
     .unwrap();
-    transition_and_persist_work::<Store>(
-        &store,
-        &mut work,
-        WorkStatus::Blocked,
-        Role::Implementer,
-        false,
-        &fresh_snapshot(),
-    )
-    .await
-    .unwrap();
+    block(&store, &mut work).await;
     assert_eq!(work.attempt_count, 1, "after one Pending->Ready dispatch");
 
     // Director override: Blocked -> Ready. Cross-iteration retry, ++.
@@ -127,16 +127,7 @@ async fn blocked_to_ready_via_override_increments_each_call() {
     )
     .await
     .unwrap();
-    transition_and_persist_work::<Store>(
-        &store,
-        &mut work,
-        WorkStatus::Blocked,
-        Role::Implementer,
-        false,
-        &fresh_snapshot(),
-    )
-    .await
-    .unwrap();
+    block(&store, &mut work).await;
     transition_and_persist_work::<Store>(
         &store,
         &mut work,

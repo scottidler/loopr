@@ -13,11 +13,12 @@ use serde_json::{Value, json};
 use tracing::{instrument, warn};
 
 use context::ContextBuilder;
-use domain::{Bundle, Work};
+use domain::{Bundle, ChangedFiles, Work};
 use llm::{CallContext, LlmClient, PanicPayload, panic_message};
 use worktree::Worktree;
 
 use crate::action::AgentAction;
+use crate::changes::counted;
 use crate::changes::patch::Patch;
 use crate::changes::{FileLists, Snapshot};
 use crate::dispatch::{ActionResult, DispatchError, ToolExecutor};
@@ -112,6 +113,22 @@ impl AttemptFiles {
         self.context.record(TURN_KIND, files(&touched, &lists));
         if now.is_ok() || self.last.is_err() {
             self.last = now;
+        }
+    }
+
+    /// What the attempt did to the Work's files, up to now.
+    pub(crate) async fn changed_files(&self, scope_files: &[String]) -> ChangedFiles {
+        let now = snapshot(self.worktree.clone(), &self.base).await;
+        self.changed_files_at(&now, scope_files).await
+    }
+
+    async fn changed_files_at(&self, now: &Result<Snapshot, String>, scope_files: &[String]) -> ChangedFiles {
+        match (&self.start, now) {
+            (Ok(start), Ok(now)) => counted::changed_files(&self.worktree, &self.base, scope_files, start, now).await,
+            (Err(e), _) | (_, Err(e)) => {
+                warn!(error = %e, "it is not known what the attempt changed");
+                ChangedFiles::Unknown
+            }
         }
     }
 
@@ -318,6 +335,8 @@ pub struct KeptAttempt {
     /// scope could not be put back. The patch in the trace is then the only
     /// copy of the edits that were not committed.
     pub not_kept: Option<String>,
+    /// The same for the records, without the files out of scope.
+    pub changed_files: ChangedFiles,
 }
 
 /// End an attempt: write its `attempt` line, and when it ended without a
@@ -341,7 +360,12 @@ where
     files.end_turn().await;
     let now = snapshot(files.worktree.clone(), &files.base).await;
     let lists = lists(&files.start, &now);
-    // Before the commit, which must not decide what the patch shows.
+    // Before the commit, which must not decide what these show.
+    let changed_files = match &end {
+        // The Bundle has them.
+        AttemptEnd::Bundle => ChangedFiles::Unknown,
+        AttemptEnd::Error(_) | AttemptEnd::Panic(_) => files.changed_files_at(&now, &work.files).await,
+    };
     let patch = match &now {
         Ok(now) => Patch::take(&files.worktree, &files.base, now)
             .await
@@ -391,6 +415,7 @@ where
         changed,
         equals_base,
         not_kept: commit.not_kept,
+        changed_files,
     })
 }
 

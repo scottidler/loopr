@@ -5,7 +5,7 @@ use std::time::Duration;
 use domain::{Plan, PlanStatus, Role, TargetKind, Work, WorkStatus};
 
 use super::*;
-use crate::daemon::context::{transition_and_persist_plan, transition_and_persist_work};
+use crate::daemon::context::{Failure, block_and_persist_work, transition_and_persist_plan};
 
 /// Taskstore appends to the JSONL file first and commits to SQLite after that.
 /// Whoever reads in between gets the old version. Holding the write lock of
@@ -56,7 +56,8 @@ async fn an_override_of_a_work_does_not_lose_against_a_write_of_loopr() {
 
         let blocks = async {
             let (sink, snapshot) = (&*ctx.store, &ctx.snapshot);
-            transition_and_persist_work(sink, &mut work, WorkStatus::Blocked, Role::Reactor, true, snapshot)
+            let failure = Failure::new(domain::FailureCause::GitError, "no worktree");
+            block_and_persist_work(sink, &mut work, &failure, None, Role::Reactor, snapshot)
                 .await
                 .unwrap();
             let version = work.updated_at;

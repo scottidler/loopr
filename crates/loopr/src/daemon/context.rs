@@ -25,7 +25,7 @@ use agents::{
 };
 use context::{InlineContextBuilder, StateSummary};
 use domain::{
-    Bundle, BundleId, BundleStatus, FailureReason, PlanId, PlanStatus, Role, Verdict, Work, WorkId, WorkStatus,
+    Bundle, BundleId, BundleStatus, FailureCause, PlanId, PlanStatus, Role, Verdict, Work, WorkId, WorkStatus,
 };
 use futures_util::FutureExt;
 // Stage 8 used to consume `BundleUpdateError` here; Director Phase 3
@@ -667,6 +667,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             error!(error = %e, "Pending -> Ready transition failed; abandoning task");
             return;
         }
+        work.implementer_run = Some(self.process_id.to_string());
         if work.status == WorkStatus::Ready
             && let Err(e) = transition_and_persist_work(
                 &*self.summary_fanout,
@@ -698,11 +699,10 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
 
         let worktree = match self.start_attempt(&work).await {
             Ok(worktree) => worktree,
-            Err(reason) => {
-                error!(%reason, "the attempt could not start; marking Work Blocked");
-                stage.fail(&reason);
-                self.block_work(&mut work, FailureReason::Other(reason.clone()), reason)
-                    .await;
+            Err(failure) => {
+                error!(reason = %failure.reason, "the attempt could not start; marking Work Blocked");
+                stage.fail(&failure.reason);
+                self.block_unstarted(&mut work, failure).await;
                 return;
             }
         };
@@ -728,20 +728,19 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                     };
                     (worktree, state)
                 }),
-            Err(reason) => {
+            Err(failure) => {
                 if let Err(e) = worktree.cleanup() {
                     warn!(error = %e, "cleanup of an unused worktree failed (reconcile will sweep)");
                 }
-                Err(reason)
+                Err(failure)
             }
         };
         let (worktree, state) = match prepared {
             Ok(prepared) => prepared,
-            Err(reason) => {
-                error!(%reason, "retry cannot start; marking Work Blocked");
-                stage.fail(&reason);
-                self.block_work(&mut work, FailureReason::Other(reason.clone()), reason)
-                    .await;
+            Err(failure) => {
+                error!(reason = %failure.reason, "retry cannot start; marking Work Blocked");
+                stage.fail(&failure.reason);
+                self.block_unstarted(&mut work, failure).await;
                 return;
             }
         };
@@ -802,7 +801,9 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
 
         // Before the Work goes `Blocked`, because the Director may retry at
         // once, and before the cleanup below, which deletes the edits.
+        let mut changed_files = None;
         if let Some(kept) = finish_attempt(&work, &worktree, &deps, files, AttemptEnd::of(&result)).await {
+            changed_files = Some(kept.changed_files.clone());
             // Saved with the transition to `Blocked` below.
             work.unfinished_attempt = Some(unfinished_attempt(work.unfinished_attempt.take(), kept));
         }
@@ -812,7 +813,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 let msg = panic_message(&*panic);
                 error!(panic = %msg, "implementer panicked; marking Work Blocked (FailureReason::Panic)");
                 work.session_failure_count = work.session_failure_count.saturating_add(1);
-                self.fail_attempt(&mut work, FailureReason::Panic, format!("implementer panicked: {msg}"))
+                let failure = Failure::new(FailureCause::Crashed, format!("implementer panicked: {msg}"));
+                self.fail_attempt(&mut work, failure.with_changed_files(changed_files))
                     .await;
             }
             Ok(Ok(bundle)) => {
@@ -861,18 +863,21 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                     rts.spawn(reviewer_ctx.spawn_reviewer_for_bundle(bundle));
                 }
             }
-            Ok(Err(ImplementerError::EscalationNeeded(reason))) => {
-                warn!(%reason, "implementer escalated; marking Work Blocked");
+            Ok(Err(error)) => {
+                let cause = error.cause();
+                let reason = match error {
+                    ImplementerError::EscalationNeeded { reason, .. } => {
+                        warn!(%cause, %reason, "implementer escalated; marking Work Blocked");
+                        reason
+                    }
+                    other => {
+                        error!(%cause, error = %other, "implementer error; marking Work Blocked");
+                        other.to_string()
+                    }
+                };
                 work.session_failure_count = work.session_failure_count.saturating_add(1);
-                self.fail_attempt(&mut work, FailureReason::Other(reason.clone()), reason)
-                    .await;
-            }
-            Ok(Err(other)) => {
-                let detail = other.to_string();
-                error!(error = %detail, "implementer error; marking Work Blocked");
-                work.session_failure_count = work.session_failure_count.saturating_add(1);
-                self.fail_attempt(&mut work, FailureReason::Other(detail.clone()), detail)
-                    .await;
+                let failure = Failure::new(cause, reason).with_changed_files(changed_files);
+                self.fail_attempt(&mut work, failure).await;
             }
         }
 
@@ -1081,36 +1086,11 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             Err(panic) => {
                 let msg = panic_message(&*panic);
                 error!(panic = %msg, "reviewer panicked; marking Work Blocked (FailureReason::Panic)");
-                self.fail_attempt(&mut work, FailureReason::Panic, format!("reviewer panicked: {msg}"))
-                    .await;
+                let failure = Failure::new(FailureCause::Crashed, format!("reviewer panicked: {msg}"));
+                self.fail_attempt(&mut work, failure).await;
                 return;
             }
             Ok(Ok(v)) => v,
-            // Phase 10 failure taxonomy: a check with no verdict (command
-            // not found / exec failure / timeout) is an ENVIRONMENT problem, not a code
-            // signal. The Work goes Blocked with a `blocked_reason` naming the
-            // command; there was no LLM turn and no ChangeRequested — asking
-            // the LLM to fix infra would burn `max_work_attempts` at max cost.
-            Ok(Err(ReviewerError::CheckEnvironment { command, detail })) => {
-                warn!(
-                    %command,
-                    %detail,
-                    "reviewer: check environment failure; Work -> Blocked (no LLM turn, no ChangeRequested)"
-                );
-                self.fail_attempt(
-                    &mut work,
-                    FailureReason::Other(format!("check environment failure: {command}")),
-                    format!("configured check `{command}` gave no verdict (environment): {detail}"),
-                )
-                .await;
-                return;
-            }
-            Ok(Err(ReviewerError::EscalationNeeded(reason))) => {
-                warn!(%reason, "reviewer escalated; marking Work Blocked");
-                self.fail_attempt(&mut work, FailureReason::Other(reason.clone()), reason)
-                    .await;
-                return;
-            }
             // F6: an OCC Stale on the reviewer's `Triaged -> Reviewed/Rejected`
             // write. Re-read the Bundle and discriminate the three real cases
             // rather than blanket-swallowing every Stale as "another reviewer
@@ -1125,11 +1105,32 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 discriminate_stale_bundle_write(&self.store, &bundle.id, BundleStatus::Triaged, expected, actual).await;
                 return;
             }
-            Ok(Err(other)) => {
-                let detail = other.to_string();
-                error!(error = %detail, "reviewer error; marking Work Blocked");
-                self.fail_attempt(&mut work, FailureReason::Other(detail.clone()), detail)
-                    .await;
+            Ok(Err(error)) => {
+                let cause = error.cause();
+                let reason = match error {
+                    // Phase 10 failure taxonomy: a check with no verdict (command
+                    // not found / exec failure / timeout) is an ENVIRONMENT
+                    // problem, not a code signal. There was no LLM turn and no
+                    // ChangeRequested: asking the LLM to fix infra would burn
+                    // `max_work_attempts` at max cost.
+                    ReviewerError::CheckEnvironment { command, detail } => {
+                        warn!(
+                            %command,
+                            %detail,
+                            "reviewer: check environment failure; Work -> Blocked (no LLM turn, no ChangeRequested)"
+                        );
+                        format!("configured check `{command}` gave no verdict (environment): {detail}")
+                    }
+                    ReviewerError::EscalationNeeded(reason) => {
+                        warn!(%reason, "reviewer escalated; marking Work Blocked");
+                        reason
+                    }
+                    other => {
+                        error!(%cause, error = %other, "reviewer error; marking Work Blocked");
+                        other.to_string()
+                    }
+                };
+                self.fail_attempt(&mut work, Failure::new(cause, reason)).await;
                 return;
             }
         };
@@ -1153,14 +1154,13 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             Verdict::ChangeRequested { summary, reasons } => {
                 warn!(summary = %summary, reason_count = reasons.len(), "reviewer requested changes; Work -> Blocked");
                 let detail = agents::render_issue_summary(&summary, &reasons);
-                self.fail_attempt(&mut work, FailureReason::ReviewerRejection, detail)
-                    .await;
+                let failure = Failure::new(FailureCause::ChangesRequested, detail);
+                self.fail_attempt(&mut work, failure).await;
             }
             Verdict::Reject { reason } => {
                 warn!(reason = %reason, "reviewer rejected bundle; Work -> Blocked");
-                let detail = format!("Rejected: {reason}");
-                self.fail_attempt(&mut work, FailureReason::ReviewerRejection, detail)
-                    .await;
+                let failure = Failure::new(FailureCause::Rejected, format!("Rejected: {reason}"));
+                self.fail_attempt(&mut work, failure).await;
             }
         }
         // Phase A: the verdict just moved the Bundle to Reviewed (Accept) or
@@ -1211,7 +1211,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
 mod transition;
 pub(crate) use transition::compute_plan_summary_extras;
 pub use transition::{
-    BundleTransitionError, MAX_WORK_ATTEMPTS_HARD_CAP, PlanSummaryExtras, TransitionError,
+    BundleTransitionError, MAX_WORK_ATTEMPTS_HARD_CAP, PlanSummaryExtras, TransitionError, block_and_persist_work,
     discriminate_stale_bundle_write, stall_and_persist_plan, transition_and_persist_bundle,
     transition_and_persist_plan, transition_and_persist_work,
 };
@@ -1242,6 +1242,10 @@ mod reap;
 pub(crate) use reap::reap_terminal_work_worktree;
 
 mod attempt;
+pub(crate) use attempt::NextStatus;
+
+mod failure;
+pub use failure::Failure;
 
 mod retry;
 use retry::unfinished_attempt;

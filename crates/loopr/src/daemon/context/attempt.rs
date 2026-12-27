@@ -8,21 +8,31 @@
 
 use std::sync::Arc;
 
+use agents::THE_STORE;
 use domain::{
-    Bundle, BundleId, BundleStatus, CheckRun, FailureReason, PlanId, PlanStatus, Role, Work, WorkId, WorkStatus,
+    Bundle, BundleId, BundleStatus, ChangedFiles, FailureCause, FailureReason, PlanId, PlanStatus, Role, Work, WorkId,
+    WorkStatus,
 };
-use integrator::{IntegratorDeps, Landed, Validation, adopt, branch_of, find_landed, how_it_ended, validation_of};
+use integrator::{IntegratorDeps, Landed, Validation, adopt, branch_of, find_landed, validation_of};
 use llm::LlmClient;
 use store::{Store, StoreError};
 use tokio::sync::MutexGuard;
 use tracing::{debug, error, info, instrument, warn};
-use worktree::{Worktree, is_current_attempt, newest_bundle};
+use worktree::{Worktree, attempt_number, is_current_attempt, newest_bundle};
 
 use super::{
-    DaemonContext, TransitionError, finish_done_work, stall_and_persist_plan, transition_and_persist_bundle,
-    transition_and_persist_work,
+    DaemonContext, Failure, TransitionError, block_and_persist_work, finish_done_work, stall_and_persist_plan,
+    transition_and_persist_bundle, transition_and_persist_work,
 };
 use crate::daemon::summary_fanout::SummaryFanout;
+
+/// Where a Work goes when its attempt has failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NextStatus {
+    Blocked,
+    /// The next attempt starts at once, because nobody has to decide anything.
+    Ready,
+}
 
 /// What became of the open Bundles of an attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,32 +45,6 @@ enum Settled {
     No,
 }
 
-/// Why a Work whose newest Bundle ended is blocked, from the records alone.
-fn cause_of(bundle: &Bundle, check_runs: &[CheckRun]) -> (FailureReason, String) {
-    if bundle.status == BundleStatus::Rejected {
-        let verdict = match bundle.verification.trim() {
-            "" => "the Reviewer rejected the Bundle, and no reason is recorded".to_string(),
-            verdict => verdict.to_string(),
-        };
-        return (FailureReason::ReviewerRejection, verdict);
-    }
-    let failed_run = check_runs
-        .iter()
-        .filter(|r| r.executor == Role::Integrator && !r.passed())
-        .max_by_key(|r| r.created_at);
-    let detail = match (&bundle.failure_reason, failed_run) {
-        (Some(FailureReason::Other(detail)), _) => detail.clone(),
-        (Some(reason), _) => format!("{reason:?}"),
-        (None, Some(run)) => format!(
-            "the integration failed: the validation command `{}` {}",
-            run.command,
-            how_it_ended(run)
-        ),
-        (None, None) => format!("the Bundle is {}, and no reason is recorded", bundle.status),
-    };
-    (FailureReason::Other(detail.clone()), detail)
-}
-
 impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// The worktree of the current attempt of `work`, on the tip of its Plan's
     /// branch, whatever the target has checked out.
@@ -69,20 +53,21 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// also when this future is dropped in between: then git still runs. It is not
     /// held afterwards, so never across a model call.
     #[instrument(name = "daemon.start_attempt", level = "debug", skip_all, fields(work_id = %work.id, attempt = work.attempt_count))]
-    pub(super) async fn start_attempt(&self, work: &Work) -> Result<Worktree, String> {
-        let plan = self
-            .store
-            .plans()
-            .get(&work.parent_id)
-            .await
-            .map_err(|e| format!("the Plan could not be read: {e}"))?;
+    pub(super) async fn start_attempt(&self, work: &Work) -> Result<Worktree, Failure> {
+        let in_git = |reason: String| Failure::new(FailureCause::GitError, reason);
+        let plan = self.store.plans().get(&work.parent_id).await.map_err(|e| {
+            Failure::new(
+                FailureCause::environment(THE_STORE),
+                format!("the Plan could not be read: {e}"),
+            )
+        })?;
         let target = self.target.clone();
         let (work_id, attempt) = (work.id.clone(), work.attempt_count);
 
         let git = Arc::clone(&self.git_lock).lock_owned().await;
         let branch = branch_of(&plan, &self.target, &self.integrator_config)
             .await
-            .map_err(|e| format!("the branch of the Plan is not known: {e}"))?;
+            .map_err(|e| in_git(format!("the branch of the Plan is not known: {e}")))?;
         // `HEAD` is what an old Plan gets on a target without a branch.
         let start = if branch == "HEAD" { branch.clone() } else { format!("refs/heads/{branch}") };
         tokio::task::spawn_blocking(move || {
@@ -94,7 +79,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 .map_err(|e| format!("the worktree could not be created on {sha}: {e}"))
         })
         .await
-        .map_err(|e| format!("creating the worktree broke off: {e}"))?
+        .map_err(|e| Failure::new(FailureCause::Crashed, format!("creating the worktree broke off: {e}")))?
+        .map_err(in_git)
     }
 
     pub(super) fn integrator_deps(&self) -> IntegratorDeps<&SummaryFanout<Arc<Store>>, &Store, &Store> {
@@ -109,12 +95,12 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         }
     }
 
-    /// Block `work` with the reason, and wake the Director. For an attempt that
-    /// never got to a Bundle; the others need [`fail_attempt`](Self::fail_attempt).
-    pub(super) async fn block_work(&self, work: &mut Work, reason: FailureReason, detail: String) {
-        work.failure_reason = Some(reason);
-        work.blocked_reason = Some(detail);
-        let ended = self.move_work(work, WorkStatus::Blocked, Role::Reactor).await;
+    /// Block `work` and wake the Director, for an attempt whose Implementer did
+    /// not start. The others need [`fail_attempt`](Self::fail_attempt).
+    pub(super) async fn block_unstarted(&self, work: &mut Work, failure: Failure) {
+        let failure = failure.with_changed_files(Some(ChangedFiles::none()));
+        let sink = &*self.summary_fanout;
+        let ended = block_and_persist_work(sink, work, &failure, None, Role::Reactor, &self.snapshot).await;
         self.log_end(&work.id, ended);
         self.wake_director(&work.parent_id).await;
     }
@@ -122,11 +108,9 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// The current attempt of `work` failed: settle its open Bundles, then block
     /// the Work with the reason, and wake the Director. When a Bundle cannot be
     /// settled, the Work keeps its status, and the next sweep tries again.
-    pub(super) async fn fail_attempt(self: &Arc<Self>, work: &mut Work, reason: FailureReason, detail: String) {
-        work.failure_reason = Some(reason);
-        work.blocked_reason = Some(detail.clone());
+    pub(super) async fn fail_attempt(self: &Arc<Self>, work: &mut Work, failure: Failure) {
         // Boxed for the same reason as `run_implementer`.
-        let ended = Box::pin(self.end_attempt(work, &detail, WorkStatus::Blocked, Role::Reactor)).await;
+        let ended = Box::pin(self.end_attempt(work, &failure, NextStatus::Blocked, Role::Reactor)).await;
         self.log_end(&work.id, ended);
         self.wake_director(&work.parent_id).await;
     }
@@ -141,57 +125,71 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         }
     }
 
-    /// Settle the open Bundles of `work` and move it to `target`. `work` has to be
-    /// as it is in the store, or this is `Stale` and nothing changes. The caller
-    /// reads from `work.status` whether the attempt has ended.
+    /// Settle the open Bundles of `work`, put the attempt on the list of the
+    /// failed ones and move the Work on. `work` has to be as it is in the store,
+    /// or this is `Stale` and nothing changes. The caller reads from
+    /// `work.status` whether the attempt has ended.
     pub(crate) async fn end_attempt(
         self: &Arc<Self>,
         work: &mut Work,
-        detail: &str,
-        target: WorkStatus,
+        failure: &Failure,
+        next: NextStatus,
         role: Role,
     ) -> Result<(), TransitionError> {
         // Held until the Work has moved: the integrator looks at the Work under
         // the same lock.
-        let (git, settled) = self.settle(work, detail).await?;
+        let (git, settled, bundle) = self.settle(work, failure).await?;
+        let (sink, snapshot) = (&*self.summary_fanout, &self.snapshot);
         match settled {
-            Settled::All => self.move_work(work, target, role).await,
+            Settled::All => match next {
+                NextStatus::Blocked => {
+                    block_and_persist_work(sink, work, failure, bundle.as_ref(), role, snapshot).await
+                }
+                NextStatus::Ready => {
+                    failure.end_attempt(work, bundle.as_ref());
+                    transition_and_persist_work(sink, work, WorkStatus::Ready, role, true, snapshot).await
+                }
+            },
             Settled::Adopted => {
                 drop(git);
                 self.finish_merged_work(work).await;
                 Ok(())
             }
             Settled::No => {
-                warn!(work_id = %work.id, detail, "a Bundle of the attempt is still open; the Work keeps its status");
+                warn!(work_id = %work.id, detail = failure.reason, "a Bundle of the attempt is still open; the Work keeps its status");
                 Ok(())
             }
         }
     }
 
-    async fn move_work(&self, work: &mut Work, target: WorkStatus, role: Role) -> Result<(), TransitionError> {
-        transition_and_persist_work(&*self.summary_fanout, work, target, role, true, &self.snapshot).await
-    }
-
+    /// Settle the open Bundles, and return the one that this attempt made, whatever
+    /// its status is.
     async fn settle(
         &self,
         work: &Work,
-        detail: &str,
-    ) -> Result<(Option<MutexGuard<'_, ()>>, Settled), TransitionError> {
+        failure: &Failure,
+    ) -> Result<(Option<MutexGuard<'_, ()>>, Settled, Option<Bundle>), TransitionError> {
+        let is_open = |bundle: &Bundle| !bundle.status.is_terminal();
+        let made_by_attempt = |bundles: Vec<Bundle>| {
+            newest_bundle(bundles).filter(|b| attempt_number(&b.branch_name) == Some(work.attempt_count))
+        };
         // Only the Implementer of the attempt adds Bundles, and it has ended. So
         // without an open one there is nothing to wait for the lock for.
-        match self.open_bundles(&work.id).await {
-            Ok(open) if open.is_empty() => return Ok((None, Settled::All)),
+        match self.store.bundles().list_by_work_id(&work.id).await {
+            Ok(bundles) if !bundles.iter().any(is_open) => {
+                return Ok((None, Settled::All, made_by_attempt(bundles)));
+            }
             Ok(_) => {}
-            Err(e) => return Ok((None, unreadable(&work.id, &e))),
+            Err(e) => return Ok((None, unreadable(&work.id, &e), None)),
         }
         let git = self.git_lock.lock().await;
         let read = async {
             let current = self.store.works().get(&work.id).await?;
-            Ok::<_, StoreError>((current, self.open_bundles(&work.id).await?))
+            Ok::<_, StoreError>((current, self.store.bundles().list_by_work_id(&work.id).await?))
         };
-        let (current, open) = match read.await {
+        let (current, bundles) = match read.await {
             Ok(read) => read,
-            Err(e) => return Ok((None, unreadable(&work.id, &e))),
+            Err(e) => return Ok((None, unreadable(&work.id, &e), None)),
         };
         if current.updated_at != work.updated_at {
             return Err(TransitionError::Stale {
@@ -200,23 +198,22 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             });
         }
         let mut settled = Settled::All;
-        for bundle in open {
-            match self.settle_bundle(&current, bundle, detail).await {
+        for bundle in bundles.iter().filter(|b| is_open(b)) {
+            let bundle = bundle.clone();
+            match self
+                .settle_bundle(&current, bundle, &failure.reason, Some(&failure.cause))
+                .await
+            {
                 Settled::All => {}
                 other => settled = other,
             }
         }
-        Ok((Some(git), settled))
+        Ok((Some(git), settled, made_by_attempt(bundles)))
     }
 
-    async fn open_bundles(&self, work_id: &WorkId) -> Result<Vec<Bundle>, StoreError> {
-        let mut bundles = self.store.bundles().list_by_work_id(work_id).await?;
-        bundles.retain(|b| !b.status.is_terminal());
-        Ok(bundles)
-    }
-
-    /// Settle one open Bundle. The caller holds the git lock.
-    async fn settle_bundle(&self, work: &Work, bundle: Bundle, detail: &str) -> Settled {
+    /// Settle one open Bundle. The caller holds the git lock. `cause` is why its
+    /// attempt fails, when that is what settles it.
+    async fn settle_bundle(&self, work: &Work, bundle: Bundle, detail: &str, cause: Option<&FailureCause>) -> Settled {
         // The status is written before the merge begins, so git is only asked
         // about a Bundle in `Integrating`.
         if bundle.status == BundleStatus::Integrating {
@@ -231,7 +228,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 }
             }
         }
-        self.supersede(bundle, detail).await
+        self.supersede(bundle, detail, cause).await
     }
 
     /// The Plan's branch, and whether the merge of `bundle` is on it.
@@ -287,7 +284,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             return Settled::No;
         }
         // Said once. Otherwise every revival would stall the Plan again.
-        self.supersede(bundle, &reason).await
+        self.supersede(bundle, &reason, None).await
     }
 
     async fn adopt(&self, work: &Work, bundle: &Bundle, branch: String, merge_commit: String) -> Settled {
@@ -320,7 +317,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         }
     }
 
-    async fn supersede(&self, mut bundle: Bundle, detail: &str) -> Settled {
+    async fn supersede(&self, mut bundle: Bundle, detail: &str, cause: Option<&FailureCause>) -> Settled {
+        bundle.failure_cause = cause.cloned();
         bundle.failure_reason = Some(FailureReason::Other(detail.to_string()));
         let superseded = BundleStatus::Superseded;
         match transition_and_persist_bundle(&*self.summary_fanout, &mut bundle, superseded, Role::Reactor).await {
@@ -379,7 +377,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             bundle.branch_name, work.status, work.attempt_count
         );
         warn!(bundle_id = %bundle.id, work_id = %work.id, %detail, "Bundle refused");
-        self.settle_bundle(&work, bundle, &detail).await;
+        self.settle_bundle(&work, bundle, &detail, None).await;
     }
 
     /// Finish what a crash left between the end of a Bundle and the write of its
@@ -419,14 +417,12 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         if bundle.status == BundleStatus::Merged {
             return self.finish_merged_work(&mut work).await;
         }
-        let runs = self
-            .store
-            .check_runs()
-            .list_by_bundle(&bundle.id)
-            .await
-            .unwrap_or_default();
-        let (reason, detail) = cause_of(&bundle, &runs);
-        self.fail_attempt(&mut work, reason, detail).await;
+        let reviews = self.store.reviews().list_by_bundle(&bundle.id).await;
+        let reviews = reviews.inspect_err(|e| warn!(error = %e, "the reviews could not be read"));
+        let runs = self.store.check_runs().list_by_bundle(&bundle.id).await;
+        let runs = runs.inspect_err(|e| warn!(error = %e, "the check runs could not be read"));
+        let failure = Failure::from_records(&bundle, reviews.ok().as_deref(), runs.ok().as_deref());
+        self.fail_attempt(&mut work, failure).await;
     }
 
     /// The Bundles that a Reviewer or an integrator works on now.

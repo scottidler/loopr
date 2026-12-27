@@ -6,13 +6,13 @@
 
 use std::sync::Arc;
 
-use domain::{Bundle, FailureReason};
+use domain::{Bundle, FailureCause, Role};
 use integrator::{IntegrationError, integrate};
 use llm::LlmClient;
 use store::BundleUpdateError;
 use tracing::{debug, error, info, instrument, warn};
 
-use super::{DaemonContext, INTEGRATOR_BACKOFF, ScopedIdGuard};
+use super::{DaemonContext, Failure, INTEGRATOR_BACKOFF, ScopedIdGuard};
 
 impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// Integrate an Accepted Bundle onto the Plan's integration branch
@@ -120,11 +120,16 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             }
             Err(e) => {
                 error!(error = %e, "the integration failed; the attempt ends");
+                let runs = self.store.check_runs().list_by_bundle(&bundle.id).await;
+                let cause = FailureCause::IntegrationFailed {
+                    kind: Some(e.kind().to_string()),
+                    validated: runs.ok().map(|r| r.iter().any(|r| r.executor == Role::Integrator)),
+                };
                 // Before the Work goes Blocked: the retry reads it.
-                self.record_integration_failure(&bundle.id, &e.to_string()).await;
-                let detail = format!("the integration failed: {e}");
-                self.fail_attempt(&mut work, FailureReason::Other(detail.clone()), detail)
+                self.record_integration_failure(&bundle.id, &e.to_string(), &cause)
                     .await;
+                let failure = Failure::new(cause, format!("the integration failed: {e}"));
+                self.fail_attempt(&mut work, failure).await;
             }
         }
     }

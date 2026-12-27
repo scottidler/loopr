@@ -21,6 +21,8 @@ use crate::implementer::tests::{
     CollectingSink, Tool, bash, fake_worktree, init_repo, make_work, propose, real_tools, run, run_capture, write,
 };
 
+mod cause;
+
 /// Ends an attempt whose Bundle is not looked at.
 fn stop() -> Tool {
     ("need_help", json!({ "reason": "stop" }))
@@ -55,7 +57,7 @@ impl Played {
 
     fn reason(&self) -> &str {
         match &self.result {
-            Err(ImplementerError::EscalationNeeded(reason)) => reason,
+            Err(ImplementerError::EscalationNeeded { reason, .. }) => reason,
             other => panic!("expected EscalationNeeded, got {other:?}"),
         }
     }

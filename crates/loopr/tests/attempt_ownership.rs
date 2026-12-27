@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use agents::WorkSpawner;
 use domain::{
-    AcceptanceCriteria, Bundle, BundleStatus, CheckRun, FailureReason, Plan, PlanStatus, Role, Work, WorkId, WorkStatus,
+    AcceptanceCriteria, Bundle, BundleStatus, CheckRun, FailureCause, FailureReason, Plan, PlanStatus, Role, Work,
+    WorkId, WorkStatus,
 };
 use ipc::{DaemonResponse, MethodName, PlanCreateResult};
 use llm::{
@@ -428,6 +429,7 @@ fn after_the_first_write(status: BundleStatus) -> Left {
         BundleStatus::IntegrationFailed => left = left.with_validation(1),
         BundleStatus::Superseded => {
             left.bundles[0].failure_reason = Some(FailureReason::Other("the check gave no verdict".to_string()));
+            left.bundles[0].failure_cause = Some(FailureCause::environment("make"));
         }
         _ => drop(left.merge()),
     }
@@ -437,8 +439,23 @@ fn after_the_first_write(status: BundleStatus) -> Left {
 fn check_repaired(work: &Work, status: BundleStatus, cause: &str) {
     if status == BundleStatus::Merged {
         assert_eq!(work.status, WorkStatus::Done);
+        assert!(work.failed_attempts.is_empty());
         return;
     }
+    let from_the_records = match status {
+        BundleStatus::Rejected => FailureCause::Rejected,
+        BundleStatus::IntegrationFailed => FailureCause::IntegrationFailed {
+            kind: Some("validation-failed".to_string()),
+            validated: Some(true),
+        },
+        _ => FailureCause::environment("make"),
+    };
+    assert_eq!(work.blocked_cause, Some(from_the_records.clone()), "{status}");
+    let [entry] = work.failed_attempts.as_slice() else {
+        panic!("{:?}", work.failed_attempts);
+    };
+    assert_eq!((entry.attempt, &entry.cause), (1, &from_the_records));
+    assert!(entry.bundle_id.is_some());
     assert_eq!(work.status, WorkStatus::Blocked, "{status}");
     let reason = work.blocked_reason.as_deref().unwrap();
     assert!(reason.contains(cause), "{status}: {reason}");
@@ -527,10 +544,14 @@ async fn a_bundle_that_has_not_landed_is_superseded_and_never_merged() {
     let branch = left.branch.clone();
     let daemon = left.serve(&model, |_| {}).await;
     let blocked = daemon.is(WorkStatus::Blocked).await;
-    assert!(blocked.blocked_reason.unwrap().contains("working tree is dirty"));
+    let reason = blocked.blocked_reason.unwrap();
+    assert!(reason.contains("working tree is dirty"), "{reason}");
     // Settled first: whoever sees the Work blocked finds no open Bundle.
     let settled = daemon.bundles().await.remove(0);
     assert_eq!(settled.status, BundleStatus::Superseded);
+    // For the repair, when the daemon dies before the Work is written.
+    assert_eq!(settled.failure_cause, blocked.blocked_cause);
+    assert!(settled.failure_cause.is_some());
     match settled.failure_reason {
         Some(FailureReason::Other(reason)) => assert!(reason.contains("working tree is dirty"), "{reason}"),
         other => panic!("{other:?}"),
@@ -746,6 +767,7 @@ async fn an_attempt_that_is_stopped_settles_the_bundle_it_had_saved() {
         let mut daemon = Left::new(WorkStatus::Blocked, 1).serve(&Model::default(), |_| {}).await;
         let Left { mut work, bundles, .. } = Left::new(WorkStatus::InProgress, 1).with_bundle(BundleStatus::Proposed);
         work.parent_id = daemon.work().await.parent_id;
+        work.implementer_run = Some("pc-before".to_string());
         daemon.work_id = work.id.clone();
         daemon.ctx.store.bundles().create(bundles[0].clone()).await.unwrap();
         daemon.ctx.store.works().create(work).await.unwrap();
@@ -753,10 +775,21 @@ async fn an_attempt_that_is_stopped_settles_the_bundle_it_had_saved() {
             daemon.override_work("blocked").await;
             let work = daemon.work().await;
             assert_eq!(work.failure_reason, Some(FailureReason::OperatorAbort));
+            assert_eq!(work.blocked_cause, Some(FailureCause::OperatorAbort));
+            assert!(work.blocked_reason.unwrap().contains("operator abort"));
+            assert!(work.failed_attempts.is_empty(), "it says nothing about the attempt");
         } else {
             let spawner = DaemonSpawner(Arc::clone(&daemon.ctx));
             spawner.recover_in_progress_work(daemon.work_id.clone(), "it is gone".to_string());
             wait_until("the Work goes on", async || daemon.work().await.attempt_count == 2).await;
+            let work = daemon.work().await;
+            assert_eq!(work.failed_attempts.len(), 1, "it used up an attempt");
+            let entry = &work.failed_attempts[0];
+            assert_eq!((entry.attempt, &entry.cause), (1, &FailureCause::Interrupted));
+            assert!(entry.reason.contains("it is gone"), "{}", entry.reason);
+            assert_eq!(entry.bundle_id.as_ref(), Some(&bundles[0].id));
+            assert_eq!(entry.implementer_run.as_deref(), Some("pc-before"));
+            assert_eq!(entry.changed_files, domain::ChangedFiles::Unknown);
         }
         assert_eq!(daemon.bundles().await[0].status, BundleStatus::Superseded);
         daemon.stop().await;
@@ -967,6 +1000,10 @@ async fn a_worktree_that_cannot_be_created_does_not_shift_the_numbers() {
     let bundles = daemon.bundles().await;
     assert_eq!(bundles.len(), 1);
     assert_eq!(bundles[0].branch_name, branch(3));
+
+    let entries = daemon.work().await.failed_attempts;
+    let ended: Vec<_> = entries.iter().map(|e| (e.attempt, e.cause.clone())).collect();
+    assert_eq!(ended, [(1, FailureCause::GitError), (2, FailureCause::LlmError)]);
 
     let trace = std::fs::read_to_string(test_trace_path(daemon.repo())).unwrap();
     let lines: Vec<Value> = trace.lines().map(|l| serde_json::from_str(l).unwrap()).collect();

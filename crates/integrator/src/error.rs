@@ -116,3 +116,38 @@ pub enum IntegrationError {
         log: String,
     },
 }
+
+impl IntegrationError {
+    /// The name of the variant for the records. Two failures are compared by it,
+    /// because most texts contain an id. No wildcard: a new error needs a name.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::NoBundles => "no-bundles",
+            Self::MultiBundleNotSupported { .. } => "multi-bundle-not-supported",
+            Self::BundleNotAccepted { .. } => "bundle-not-accepted",
+            Self::WorkNotFound { .. } => "work-not-found",
+            Self::PlanBundleMismatch { .. } => "plan-bundle-mismatch",
+            Self::NotCurrentAttempt { .. } => "not-current-attempt",
+            Self::IntegrationBranchMissing { .. } => "integration-branch-missing",
+            Self::DirtyWorkingTree { .. } => "dirty-working-tree",
+            Self::BranchMoved { .. } => "branch-moved",
+            Self::EmptyBranch { .. } => "empty-branch",
+            Self::ConflictStructural { .. } => "conflict-structural",
+            Self::ConflictRetryable { .. } => "conflict-retryable",
+            Self::Git(_) => "git",
+            Self::Io(_) => "io",
+            Self::Store(_) => "store",
+            Self::Update(_) => "update",
+            Self::Transition(_) => "transition",
+            Self::TickConstruction(_) => "tick-construction",
+            Self::ValidationFailed { .. } => VALIDATION_FAILED,
+            Self::ValidationFailedAfterAdopt { .. } => "validation-failed-after-adopt",
+        }
+    }
+}
+
+/// The `kind` of a red validation, which the check runs show on their own.
+pub const VALIDATION_FAILED: &str = "validation-failed";
+
+#[cfg(test)]
+mod tests;

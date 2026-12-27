@@ -15,7 +15,7 @@ use std::path::Path;
 use tracing::{instrument, warn};
 
 use context::{ContextBuilder, StateSummary};
-use domain::{Bundle, BundleId, Work};
+use domain::{Bundle, BundleId, FailureCause, Work};
 use llm::LlmClient;
 use worktree::Worktree;
 
@@ -134,8 +134,9 @@ impl<B: BundleSink + ?Sized> BundleSink for std::sync::Arc<B> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImplementerError {
-    #[error("escalation needed: {0}")]
-    EscalationNeeded(String),
+    /// The attempt ended by a rule of the loop, or by the model.
+    #[error("escalation needed: {reason}")]
+    EscalationNeeded { cause: FailureCause, reason: String },
     #[error("llm error: {0}")]
     Llm(#[from] llm::LlmError),
     #[error("bundle sink error: {0}")]
@@ -147,6 +148,34 @@ pub enum ImplementerError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
+
+impl ImplementerError {
+    pub(crate) fn ended(cause: FailureCause, reason: impl Into<String>) -> Self {
+        Self::EscalationNeeded {
+            cause,
+            reason: reason.into(),
+        }
+    }
+
+    /// Why the attempt failed. No wildcard: a new way to end one needs a cause.
+    pub fn cause(&self) -> FailureCause {
+        match self {
+            Self::EscalationNeeded { cause, .. } => cause.clone(),
+            Self::Llm(_) => FailureCause::LlmError,
+            Self::Sink(_) => FailureCause::environment(THE_STORE),
+            Self::Context(_) => FailureCause::environment("the prompt of the implementer"),
+            Self::Dispatch(DispatchError::Git(_) | DispatchError::Io(_)) => FailureCause::GitError,
+            // `dispatch_action` turns it into a result for the model.
+            Self::Dispatch(DispatchError::Tool(_)) => FailureCause::ToolsFailed {
+                tool: "not named".to_string(),
+            },
+            Self::Io(_) => FailureCause::environment("the files of the worktree"),
+        }
+    }
+}
+
+/// `FailureCause::Environment.check` when records cannot be read or saved.
+pub const THE_STORE: &str = "the store";
 
 /// Dependencies injected into `run_implementer`. Generic over the
 /// four trait parameters per the crate's DI rule: one generic flows

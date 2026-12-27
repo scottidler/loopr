@@ -3,7 +3,7 @@
 use tracing::{instrument, warn};
 
 use context::ContextBuilder;
-use domain::{Bundle, Work};
+use domain::{Bundle, FailureCause, Work};
 use llm::LlmClient;
 use worktree::Worktree;
 
@@ -14,9 +14,10 @@ use crate::dispatch::{
 };
 use crate::evidence::{RunLog, ScopeSnapshot};
 
-/// Commit the changes in the Work's scope and return a Bundle with
+/// Commit the changes in the Work's scope and return an unsaved Bundle with
 /// `force_proposed: true`, because the model never called `propose_bundle`.
-/// `reason` says why the attempt ends; the claim and the commit carry it.
+/// `reason` says why the attempt ends; the claim and the commit carry it. `cause`
+/// is the same for the records, when there is no Bundle.
 ///
 /// It escalates instead when there are too many files or one is too large, when
 /// nothing differs from the base (an empty Bundle would become the Work's newest
@@ -41,6 +42,7 @@ pub(super) async fn propose<L, T, S, C>(
     commit_ctx: &CommitContext,
     mut run_log: RunLog,
     reason: &str,
+    cause: FailureCause,
 ) -> Result<Bundle, ImplementerError>
 where
     L: LlmClient,
@@ -61,9 +63,10 @@ where
         warn!(out_of_scope = ?out_of_scope, "force_propose: dropping out-of-scope dirty paths");
     }
     if let Some(excess) = over_commit_limit(worktree.path(), &in_scope, &deps.config).await {
-        return Err(ImplementerError::EscalationNeeded(format!(
-            "force-propose guard tripped: {excess}"
-        )));
+        return Err(ImplementerError::ended(
+            cause,
+            format!("{reason}, and the force-propose guard tripped: {excess}"),
+        ));
     }
 
     let head_before = rev_parse_head(worktree.path()).await.ok();
@@ -93,9 +96,15 @@ where
 
     if !worktree.sha().is_empty() && !has_net_diff(worktree.path(), worktree.sha()).await? {
         warn!(out_of_scope = ?out_of_scope, "force_propose: empty net diff; escalating without a Bundle");
-        return Err(ImplementerError::EscalationNeeded(format!(
-            "{reason}, with no in-scope change against the base (out-of-scope paths left behind: {out_of_scope:?})"
-        )));
+        // Commits that cancel each other out are something else than none.
+        let has_commits = rev_parse_head(worktree.path()).await? != worktree.sha();
+        let cause = if has_commits { FailureCause::NothingToPropose } else { cause };
+        return Err(ImplementerError::ended(
+            cause,
+            format!(
+                "{reason}, with no in-scope change against the base (out-of-scope paths left behind: {out_of_scope:?})"
+            ),
+        ));
     }
 
     let head_after = rev_parse_head(worktree.path()).await.ok();
@@ -117,10 +126,13 @@ where
     let committed_out_of_scope = crate::scope::out_of_scope_paths(&branch_paths, &work.files);
     if !committed_out_of_scope.is_empty() {
         warn!(paths = ?committed_out_of_scope, "force_propose: the branch touches out-of-scope paths; no Bundle");
-        return Err(ImplementerError::EscalationNeeded(format!(
-            "{reason}, and this branch has commits outside the Work's `files` scope: {}",
-            list_paths(&committed_out_of_scope)
-        )));
+        return Err(ImplementerError::ended(
+            FailureCause::OutOfScope,
+            format!(
+                "{reason}, and this branch has commits outside the Work's `files` scope: {}",
+                list_paths(&committed_out_of_scope)
+            ),
+        ));
     }
 
     let mut bundle = Bundle::new(
@@ -135,7 +147,5 @@ where
     bundle.paths = branch_paths;
     bundle.dropped_paths = crate::scope::recorded_dropped_paths(&out_of_scope);
     bundle.loc_changed = loc_changed;
-    let id = deps.bundles.persist(bundle.clone()).await?;
-    bundle.id = id;
     Ok(bundle)
 }

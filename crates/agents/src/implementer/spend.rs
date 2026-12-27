@@ -2,6 +2,7 @@
 
 use tracing::{debug, warn};
 
+use domain::FailureCause;
 use llm::{LlmClient, LlmError, Message, ToolSchema, Turn, Usage};
 
 use super::{ImplementerError, MICROS_PER_USD, over_work_budget};
@@ -88,7 +89,7 @@ impl Spend {
         );
         if let Some(reason) = over_work_budget(config.per_work_cost_cap_usd, self.cost_micros) {
             warn!(%reason, "per-work budget exceeded; escalating");
-            return Err(ImplementerError::EscalationNeeded(reason));
+            return Err(ImplementerError::ended(FailureCause::CostCap, reason));
         }
         Ok(())
     }

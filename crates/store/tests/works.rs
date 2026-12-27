@@ -110,6 +110,11 @@ async fn create_same_id_twice_returns_already_exists() {
         blocked_reason: None,
         failure_reason: None,
         unfinished_attempt: None,
+        blocked_cause: None,
+        failed_attempts: vec![],
+        guidance: None,
+        carry_after: 0,
+        implementer_run: None,
         plan_requirements: vec![1, 3],
         plan_criteria: vec![2],
         rules: vec![domain::PlanRule {

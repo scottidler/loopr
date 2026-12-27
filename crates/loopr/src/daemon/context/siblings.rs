@@ -14,10 +14,10 @@ use std::sync::Arc;
 
 use tracing::{Instrument, debug, info, warn};
 
-use domain::{PlanId, Role, Work, WorkGraph, WorkId, WorkStatus};
+use domain::{FailureCause, PlanId, Role, Work, WorkGraph, WorkId, WorkStatus};
 use llm::LlmClient;
 
-use super::{DaemonContext, transition_and_persist_work};
+use super::{DaemonContext, Failure, block_and_persist_work};
 
 /// Scan Pending sibling Works for the given Plan and spawn an
 /// Implementer for any whose deps are now all Done.
@@ -159,19 +159,13 @@ pub(crate) fn block_dependent_siblings<L: LlmClient + Send + Sync + 'static>(
                 .collect();
             let mut blocked = 0usize;
             for mut work in pending_dependents {
-                work.blocked_reason = Some(format!(
-                    "dep {} reached {:?}; irrecoverable",
-                    terminal_work_id, terminal_status
-                ));
-                if let Err(e) = transition_and_persist_work(
-                    &*ctx.summary_fanout,
-                    &mut work,
-                    WorkStatus::Blocked,
-                    Role::Reactor,
-                    false,
-                    &ctx.snapshot,
-                )
-                .await
+                let failure = Failure::new(
+                    FailureCause::DependencyGaveUp,
+                    format!("dep {terminal_work_id} reached {terminal_status:?}; irrecoverable"),
+                );
+                let sink = &*ctx.summary_fanout;
+                if let Err(e) =
+                    block_and_persist_work(sink, &mut work, &failure, None, Role::Reactor, &ctx.snapshot).await
                 {
                     warn!(work_id = %work.id, error = %e, "block_dependent_siblings: Pending -> Blocked failed");
                 } else {
