@@ -4,7 +4,7 @@
 use crate::items::PlanItem;
 use crate::owners::one_line;
 
-use super::heading::split_id;
+use super::heading::{Mark, mark_of, split_id};
 use super::{DocPhase, Place, Refusal, Section};
 
 /// How much of a step's text is its title when it has no heading.
@@ -34,14 +34,30 @@ impl Draft {
         }
     }
 
+    /// An item below the heading of the steps, with what stands under it. When it does not
+    /// say when it is due, that heading can. `step` is never empty.
+    pub fn of_items(step: Vec<&PlanItem>, section: &Section, phases_before: usize) -> Self {
+        let lead_ins = step[0].context.join(" ; ");
+        let mut draft = Self::inside_a_phase(step, phases_before);
+        draft.words = format!("{lead_ins} ; {}", draft.words);
+        if !says_when(&draft.words) {
+            draft.words = section.heading.clone();
+        }
+        draft
+    }
+
     /// A bullet such as "Operator step: restart the daemon". `step` is never empty.
     pub fn inside_a_phase(step: Vec<&PlanItem>, phases_before: usize) -> Self {
+        let id = match mark_of(&step[0].text) {
+            Some(Mark::Step(id)) => id,
+            _ => None,
+        };
         let words = one_line(&step[0].text.replace("**", ""));
         Self {
             title: words.chars().take(TITLE_MAX_CHARS).collect(),
             line: *step[0].lines.start(),
             items: step.iter().map(|i| i.number).collect(),
-            id: None,
+            id,
             words,
             phases_before,
         }
@@ -133,6 +149,11 @@ fn phases_before(
         }
     }
     seen.pop();
+    if let (Some(after), Some(before)) = (after, before)
+        && after > before
+    {
+        return Err(draft.words.clone());
+    }
     Ok(after.or(before).unwrap_or(draft.phases_before))
 }
 
@@ -142,6 +163,11 @@ struct Due {
     is_phase: bool,
     id: String,
     place: String,
+}
+
+/// Whether `text` says "after Phase 3" or the like.
+pub(super) fn says_when(text: &str) -> bool {
+    !due_words(text).is_empty()
 }
 
 fn due_words(text: &str) -> Vec<Due> {

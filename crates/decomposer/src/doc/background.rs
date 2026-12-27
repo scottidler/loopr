@@ -5,12 +5,52 @@ use std::collections::BTreeMap;
 use crate::copy::headings_below_title;
 use crate::items::{ItemKind, PlanItem};
 use crate::label::label_value;
-use crate::section::{is_observed, words};
+use crate::section::{Section, first_word, is_an_alternative, is_observed, section_named, section_of};
 
 use super::heading::{Mark, mark_of};
 use super::{Place, PlanDoc, wording};
 
 const OBSERVED: &str = "it says what was observed, and nothing has to be built for it";
+
+const ABOUT_THE_DOC: &[&str] = &[
+    "author",
+    "authors",
+    "branch",
+    "closes",
+    "companion to",
+    "crates touched",
+    "created",
+    "date",
+    "design doc",
+    "implementation notes",
+    "implemented in",
+    "jira",
+    "owner",
+    "panel rounds",
+    "parent",
+    "parent plan",
+    "related",
+    "repo",
+    "repos",
+    "review",
+    "review panel",
+    "review passes",
+    "review passes completed",
+    "reviewed",
+    "reviewer",
+    "reviewers",
+    "session",
+    "shipped in",
+    "sibling",
+    "status",
+    "superseded by",
+    "supersedes",
+    "target",
+    "ticket",
+    "tracking",
+    "updated",
+    "version",
+];
 
 impl PlanDoc {
     /// The items that no Work gets, with the reason: the operator steps, the notes of
@@ -29,7 +69,7 @@ impl PlanDoc {
             let item = &self.items[number - 1];
             let reason = if is_observed(item) {
                 OBSERVED
-            } else if wording::records_an_approval(&item.text) {
+            } else if wording::before_the_approval(&item.text).is_some() {
                 "a yes that the author has given"
             } else {
                 "it says something about the phase, and nothing has to be built for it"
@@ -51,18 +91,26 @@ impl PlanDoc {
     /// For an item about the whole doc.
     fn reason_of(&self, item: &PlanItem) -> Option<&'static str> {
         let headings = headings_below_title(item, &self.items);
-        let under = |is_meant: fn(&str) -> bool| headings.iter().any(|h| is_meant(&h.text));
+        // An empty section is a heading and nothing else.
+        let own = (item.kind == ItemKind::Heading).then_some(&item.text);
+        let above = || headings.iter().map(|h| &h.text).chain(own);
+        let under = |is_meant: fn(&str) -> bool| above().any(|text| is_meant(text));
         if is_observed(item) {
             Some(OBSERVED)
+        } else if matches!(
+            section_of(item, &self.items),
+            Some((Section::Rules | Section::Decisions, _))
+        ) {
+            None
         } else if under(|heading| matches!(mark_of(heading), Some(Mark::Step(_)))) {
             Some("it is about the operator steps")
-        } else if under(|heading| begins_with(heading, &["alternative", "alternatives"])) {
+        } else if under(is_an_alternative) {
             Some("an alternative that was not chosen")
-        } else if under(|heading| begins_with(heading, &["reference", "references"])) {
+        } else if under(names_references) {
             Some("a reference")
         } else if under(wording::names_open_questions) {
             Some("there is no open question")
-        } else if item.kind == ItemKind::Heading {
+        } else if own.is_some_and(|heading| section_named(heading).is_some()) {
             Some("a heading without a text")
         } else if headings.is_empty() && item.text.lines().all(is_about_the_doc) {
             Some("it is about the doc itself")
@@ -72,14 +120,13 @@ impl PlanDoc {
     }
 }
 
-/// Whether the first word that is no number is one of `known`.
-fn begins_with(heading: &str, known: &[&str]) -> bool {
-    let words = words(heading);
-    let first = words.iter().find(|w| !w.chars().all(|c| c.is_ascii_digit()));
-    first.is_some_and(|word| known.contains(&word.as_str()))
+fn names_references(heading: &str) -> bool {
+    first_word(heading).is_some_and(|word| matches!(word.as_str(), "reference" | "references"))
 }
 
-/// "**Status:** Draft" at the top of the doc.
+/// "**Status:** Draft" at the top of the doc. With another label the line can ask for
+/// something: "**Goal:** Never log secrets".
 fn is_about_the_doc(line: &str) -> bool {
-    line.starts_with("**") && label_value(line).is_some()
+    let label = label_value(line).filter(|_| line.starts_with("**"));
+    label.is_some_and(|(label, _)| ABOUT_THE_DOC.contains(&label.as_str()))
 }

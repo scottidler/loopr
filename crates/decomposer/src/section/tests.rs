@@ -95,3 +95,27 @@ fn an_observation_can_say_where_and_when() {
         assert!(!is_observation(text), "{text}");
     }
 }
+
+#[test]
+fn what_was_observed_or_is_an_alternative_binds_nobody() {
+    let plan = "\
+**Goal:** keep it small
+
+## Goals
+
+- be fast
+  Observed on main: it takes a minute
+
+## Resolved Decisions
+
+- numbers are integers
+
+### Alternative 2: floats
+
+- easier to print
+";
+    let items = plan_items(plan);
+    let bound = items.iter().filter(|item| section_of(item, &items).is_some());
+    let bound: Vec<&str> = bound.map(|item| item.text.as_str()).collect();
+    assert_eq!(bound, ["**Goal:** keep it small", "be fast", "numbers are integers"]);
+}

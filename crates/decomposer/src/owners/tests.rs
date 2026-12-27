@@ -623,3 +623,14 @@ fn plan_items_that_are_acceptance_criteria_of_a_phase_count_as_its_success_crite
         "a criterion alone does not make its owner a builder of the phase"
     );
 }
+
+#[test]
+fn plan_items_that_were_observed_under_a_goal_can_be_background() {
+    let items = plan_items("## Goals\n- Preserve A.\n  Observed on main: A fails.\n");
+    let reply = json!({
+        "children": [child("A", json!([{"items": ["1"]}]), json!([]))],
+        "background": [{"items": ["2"], "reason": "observed"}],
+    });
+    let response = serde_json::from_value(reply).expect("reply");
+    assert!(assign_items(&items, &response).is_ok());
+}

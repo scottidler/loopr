@@ -12,17 +12,13 @@ use std::ops::RangeInclusive;
 use crate::copy::headings_below_title;
 use crate::error::DecomposerError;
 use crate::items::{Heading, ItemKind, PlanItem};
-use crate::label::is_about_the_phase;
+use crate::label::{is_about_the_phase, is_short_note};
 use crate::prompt::RETRY_ERROR_MAX_BYTES;
 use crate::section::{Section, is_beyond_a_work, is_observed, section_of};
 use crate::tool::DecomposeResponse;
 
 /// How much of a missing item the error quotes.
 const QUOTE_MAX_CHARS: usize = 100;
-
-/// "**Depends on:** Phase 1" says something about a phase. With a longer value,
-/// a paragraph behind a bold label can be a task.
-const METADATA_MAX_WORDS: usize = 3;
 
 /// The part of a Work that has to build the whole item, in the words of the prompt.
 const WHOLE: &str = "all of it";
@@ -347,28 +343,23 @@ pub(crate) fn phase_of<'a>(item: &'a PlanItem, items: &[PlanItem]) -> Option<&'a
 /// `otto ci` exits 0".
 pub(crate) fn is_success_criterion(item: &PlanItem, phase_depth: usize) -> bool {
     let headings = item.headings[phase_depth..].iter().map(|h| &h.text);
-    headings.chain(&item.context).chain([&item.text]).any(|text| {
-        let text = text.trim_start_matches(|c: char| !c.is_alphabetic()).to_lowercase();
-        ["success criteri", "acceptance criteri"]
-            .iter()
-            .any(|label| text.starts_with(label))
-    })
+    headings
+        .chain(&item.context)
+        .chain([&item.text])
+        .any(|text| names_criteria(text))
+}
+
+pub(crate) fn names_criteria(text: &str) -> bool {
+    let text = text.trim_start_matches(|c: char| !c.is_alphabetic()).to_lowercase();
+    let labels = ["success criteri", "acceptance criteri"];
+    labels.iter().any(|label| text.starts_with(label))
 }
 
 /// Whether `item` is a paragraph of nothing but lines such as "**Model:** opus",
 /// which nobody can build. A bullet of that form counts as a task.
 pub(crate) fn is_metadata(item: &PlanItem) -> bool {
-    let is_label_with_value = |line: &str| {
-        let Some((label, value)) = line.trim().strip_prefix("**").and_then(|l| l.split_once("**")) else {
-            return false;
-        };
-        let value = match label.ends_with(':') {
-            true => Some(value),
-            false => value.strip_prefix(':'),
-        };
-        is_about_the_phase(line) || value.is_some_and(|v| v.split_whitespace().count() <= METADATA_MAX_WORDS)
-    };
-    item.kind == ItemKind::Paragraph && item.text.lines().all(is_label_with_value)
+    let is_note = |line: &str| line.trim().starts_with("**") && (is_about_the_phase(line) || is_short_note(line));
+    item.kind == ItemKind::Paragraph && item.text.lines().all(is_note)
 }
 
 fn not_blank(text: &str) -> Option<&str> {

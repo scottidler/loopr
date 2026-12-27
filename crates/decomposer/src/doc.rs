@@ -17,12 +17,12 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::items::{Heading, ItemKind, PlanItem, plan_headings, plan_items};
-use crate::label::{is_about_the_phase, label_value, value_of};
-use crate::owners::{is_metadata, is_success_criterion, one_line};
+use crate::label::{is_about_the_phase, is_short_note, label_value, values_of};
+use crate::owners::{is_metadata, is_success_criterion, names_criteria, one_line};
 use crate::section::{is_observed, words};
 
 use domain::{SourceDoc, SourcePhase};
-use heading::{Mark, holds_no_phases, mark_of, names_several_phases};
+use heading::{Mark, holds_no_phases, is_not_chosen, mark_of, names_several_phases, names_the_steps};
 use step::{Draft, Milestone, is_marked_for_a_person, model_is_a_person, place_of};
 
 pub use refusal::{Refusal, Refused};
@@ -110,7 +110,8 @@ pub fn read_doc(doc: &str, target: &str) -> Result<PlanDoc, Refused> {
     let items = plan_items(doc);
     let headings = plan_headings(doc);
     let title = title_of(&headings);
-    let author = head_value(&items, title, "author").and_then(first_name);
+    let top = top_of(&headings);
+    let author = head_value(&items, top, "author").and_then(first_name);
     let sections = read_sections(doc, &headings, title);
     let owned = |section: &Section| -> Vec<&PlanItem> {
         items
@@ -133,26 +134,35 @@ pub fn read_doc(doc: &str, target: &str) -> Result<PlanDoc, Refused> {
         };
         match &section.mark {
             Mark::Step(id) => {
+                let (steps, rest) = steps_in(section, &own);
+                drafts.extend(
+                    steps
+                        .into_iter()
+                        .map(|step| Draft::of_items(step, section, phases.len())),
+                );
                 // "Operator steps" above "Operator step 1" is only a title.
                 if !has_nested(|m| matches!(m, Mark::Step(_))) {
+                    let own = rest;
                     drafts.push(Draft::of_section(section, id.clone(), phases.len(), &own));
                 }
             }
             Mark::Phase(id) => {
                 let depth = section.level;
-                let is_criterion = |item: &&PlanItem| is_success_criterion(item, depth_of(item, depth));
+                let is_criterion = |item: &&PlanItem| shows_that_it_is_done(item, depth);
                 let has_tasks = own.iter().any(|i| i.kind == ItemKind::Entry) || own.iter().any(is_criterion);
                 if !has_tasks && has_nested(|m| matches!(m, Mark::Phase(_))) {
                     continue;
                 }
-                let model = own.iter().find_map(|i| value_of(&i.text, &["model"]));
+                // What stands in a fence is an example. It says nothing about the phase.
+                let said = own.iter().filter(|i| i.kind != ItemKind::Fence);
+                let model = said.flat_map(|i| values_of(&i.text, &["model"])).next();
                 if is_marked_for_a_person(&section.heading) || model.is_some_and(model_is_a_person) {
                     milestones.push(Milestone::step(id, phases.len()));
                     drafts.push(Draft::of_section(section, None, phases.len(), &own));
                     continue;
                 }
                 milestones.push(Milestone::phase(id, phases.len()));
-                let parts = sort_items(&own, depth);
+                let parts = sort_items(&own, section);
                 for step in parts.steps {
                     drafts.push(Draft::inside_a_phase(step, phases.len() + 1));
                 }
@@ -164,10 +174,22 @@ pub fn read_doc(doc: &str, target: &str) -> Result<PlanDoc, Refused> {
                     criteria: parts.criteria,
                     notes: parts.notes,
                 };
-                refusals.extend(faults_of(&phase, &own, target, author.as_deref()));
+                refusals.extend(faults_of(&phase, depth, &own, target, author.as_deref()));
                 phases.push(phase);
             }
         }
+    }
+
+    // Steps that stand under none of these headings, such as a bullet of "Rollout".
+    let is_loose = |item: &&PlanItem| {
+        innermost(&sections, *item.lines.start()).is_none()
+            && !holds_no_phases(item.headings.iter().map(|h| h.text.as_str()))
+    };
+    let (steps, _) = steps_among(items.iter().filter(is_loose), |_| false);
+    for step in steps {
+        let line = *step[0].lines.start();
+        let before = phases.iter().filter(|phase| phase.line < line).count();
+        drafts.push(Draft::inside_a_phase(step, before));
     }
 
     let mut known = HashSet::new();
@@ -193,7 +215,7 @@ pub fn read_doc(doc: &str, target: &str) -> Result<PlanDoc, Refused> {
         }
     }
     refusals.extend(open_questions(&items, title));
-    refusals.extend(built_already(&items, title));
+    refusals.extend(built_already(&items, top));
 
     if !refusals.is_empty() {
         tracing::debug!(refusals = refusals.len(), "decomposer: read_doc refused");
@@ -230,8 +252,14 @@ fn read_sections(doc: &str, headings: &[(usize, Heading)], title: Option<&Headin
     for (index, (line, heading)) in headings.iter().enumerate() {
         above.retain(|h| h.level < heading.level);
         let is_title = index == 0 && title.is_some();
-        let is_only_talk =
-            |mark: &Mark| matches!(mark, Mark::Phase(_)) && holds_no_phases(above.iter().map(|h| h.text.as_str()));
+        let is_only_talk = |mark: &Mark| {
+            let mut above = above.iter().map(|h| h.text.as_str());
+            match mark {
+                Mark::Phase(_) => holds_no_phases(above),
+                // Under "Risks" a step can be meant. It is refused rather than passed over.
+                Mark::Step(_) => above.any(is_not_chosen),
+            }
+        };
         if let Some(mark) = mark_of(&heading.text).filter(|mark| !is_title && !is_only_talk(mark)) {
             let next = headings[index + 1..].iter().find(|(_, h)| h.level <= heading.level);
             sections.push(Section {
@@ -249,20 +277,76 @@ fn read_sections(doc: &str, headings: &[(usize, Heading)], title: Option<&Headin
     sections
 }
 
+/// A section with nothing in it has its heading as its only item.
+fn is_heading_of(section: &Section, item: &PlanItem) -> bool {
+    *item.lines.start() == section.line
+}
+
 fn innermost(sections: &[Section], line: usize) -> Option<&Section> {
     sections.iter().rfind(|s| s.lines.contains(&line))
 }
 
-/// A first heading of level 1 is the title, unless there is another one.
-fn title_of(headings: &[(usize, Heading)]) -> Option<&Heading> {
+/// A first heading of level 1, unless there is another one.
+fn top_of(headings: &[(usize, Heading)]) -> Option<&Heading> {
     let (_, first) = headings.first()?;
     let is_only = headings.iter().filter(|(_, h)| h.level == 1).count() == 1;
     (first.level == 1 && is_only).then_some(first)
 }
 
+/// The top heading is the title, unless it is the only phase of the doc.
+fn title_of(headings: &[(usize, Heading)]) -> Option<&Heading> {
+    let is_phase = |heading: &Heading| matches!(mark_of(&heading.text), Some(Mark::Phase(_)));
+    let has_phases = headings.iter().skip(1).any(|(_, h)| is_phase(h));
+    top_of(headings).filter(|top| has_phases || !is_phase(top))
+}
+
 /// How many headings of `item` go down to a phase of this level.
 fn depth_of(item: &PlanItem, level: usize) -> usize {
     item.headings.iter().take_while(|h| h.level <= level).count()
+}
+
+/// The operator steps that stand as items in the section of one, and what is left. Under
+/// "Operator steps" each item that says when it is due is one.
+fn steps_in<'a>(section: &Section, own: &[&'a PlanItem]) -> (Vec<Vec<&'a PlanItem>>, Vec<&'a PlanItem>) {
+    let holds_several = names_the_steps(&section.heading);
+    let (heading, own): (Vec<&PlanItem>, Vec<&PlanItem>) =
+        own.iter().copied().partition(|item| is_heading_of(section, item));
+    let (steps, rest) = steps_among(own.into_iter(), |text| holds_several && step::says_when(text));
+    (steps, [heading, rest].concat())
+}
+
+/// The items that are marked as an operator step, or that `is_due` knows as one, each with
+/// what stands under it, and what is left.
+fn steps_among<'a>(
+    items: impl Iterator<Item = &'a PlanItem>,
+    is_due: impl Fn(&str) -> bool,
+) -> (Vec<Vec<&'a PlanItem>>, Vec<&'a PlanItem>) {
+    let is_step = |text: &String| matches!(mark_of(text), Some(Mark::Step(_))) || is_due(text);
+    let mut steps: Vec<Vec<&PlanItem>> = Vec::new();
+    let mut rest = Vec::new();
+    for item in items {
+        match steps.last_mut().filter(|step| item.context.contains(&step[0].text)) {
+            Some(step) => step.push(item),
+            None if !is_observed(item) && item.context.iter().chain([&item.text]).any(is_step) => {
+                steps.push(vec![item])
+            }
+            None => rest.push(item),
+        }
+    }
+    (steps, rest)
+}
+
+/// Whether `item` says when the phase is done: a heading alone does not, and "None." does
+/// not either.
+fn shows_that_it_is_done(item: &PlanItem, level: usize) -> bool {
+    let value = label_value(&item.text).filter(|(label, _)| label.contains("criteri"));
+    let words = value.map_or(item.text.as_str(), |(_, value)| value);
+    let depth = depth_of(item, level);
+    let is_named = match item.kind {
+        ItemKind::Heading => item.headings[depth..].iter().any(|h| names_criteria(&h.text)),
+        _ => is_success_criterion(item, depth),
+    };
+    is_named && !wording::is_none(words)
 }
 
 struct Parts<'a> {
@@ -272,7 +356,7 @@ struct Parts<'a> {
     steps: Vec<Vec<&'a PlanItem>>,
 }
 
-fn sort_items<'a>(own: &[&'a PlanItem], level: usize) -> Parts<'a> {
+fn sort_items<'a>(own: &[&'a PlanItem], section: &Section) -> Parts<'a> {
     let mut parts = Parts {
         tasks: Vec::new(),
         criteria: Vec::new(),
@@ -281,10 +365,12 @@ fn sort_items<'a>(own: &[&'a PlanItem], level: usize) -> Parts<'a> {
     };
     // "Success criteria:" alone, whose criteria are the paragraphs after it.
     let mut open_label: Option<&PlanItem> = None;
+    let level = section.level;
     for &item in own {
         let is_lone_label =
             label_value(&item.text).is_some_and(|(_, value)| value.is_empty()) && item.text.lines().count() == 1;
         let is_criterion = is_success_criterion(item, depth_of(item, level));
+        let is_met = shows_that_it_is_done(item, level);
         let continues_label = item.kind == ItemKind::Paragraph
             && !is_lone_label
             && open_label.is_some_and(|label| label.headings == item.headings && label.context == item.context);
@@ -311,9 +397,9 @@ fn sort_items<'a>(own: &[&'a PlanItem], level: usize) -> Parts<'a> {
             open_label = Some(item);
             parts.notes.push(item.number);
             continue;
-        } else if is_criterion || continues_label {
+        } else if is_met || continues_label {
             &mut parts.criteria
-        } else if item.kind == ItemKind::Heading || is_note(item) {
+        } else if is_criterion || is_note(item) || is_heading_of(section, item) {
             &mut parts.notes
         } else {
             &mut parts.tasks
@@ -328,10 +414,13 @@ fn sort_items<'a>(own: &[&'a PlanItem], level: usize) -> Parts<'a> {
 
 /// "**Model:** opus", as a paragraph or as a bullet, or a yes on record.
 fn is_note(item: &PlanItem) -> bool {
-    is_metadata(item) || wording::records_an_approval(&item.text) || item.text.lines().all(is_about_the_phase)
+    let is_all_notes = |text: &str| text.lines().all(|line| is_about_the_phase(line) || is_short_note(line));
+    is_metadata(item)
+        || item.text.lines().all(is_about_the_phase)
+        || wording::before_the_approval(&item.text).is_some_and(is_all_notes)
 }
 
-fn faults_of(phase: &DocPhase, own: &[&PlanItem], target: &str, author: Option<&str>) -> Vec<Refusal> {
+fn faults_of(phase: &DocPhase, level: usize, own: &[&PlanItem], target: &str, author: Option<&str>) -> Vec<Refusal> {
     let name = || phase.heading.clone();
     let mut faults = Vec::new();
     if phase.tasks.is_empty() {
@@ -344,16 +433,21 @@ fn faults_of(phase: &DocPhase, own: &[&PlanItem], target: &str, author: Option<&
     // What was observed says nothing about what the phase waits for, and what a
     // person does is not built.
     let lists = [&phase.tasks, &phase.criteria, &phase.notes];
-    let texts = || {
-        let items = own
-            .iter()
-            .filter(|item| !is_observed(item) && lists.iter().any(|list| list.contains(&item.number)));
-        [phase.heading.as_str()]
-            .into_iter()
-            .chain(items.map(|i| i.text.as_str()))
+    // What stands in a fence is an example, also when it is a yes.
+    let said = || {
+        let items = own.iter().filter(|item| {
+            let is_listed = lists.iter().any(|list| list.contains(&item.number));
+            is_listed && !is_observed(item) && item.kind != ItemKind::Fence
+        });
+        items.copied()
     };
-    let model_and_tasks = own
-        .iter()
+    // A yes can be asked for by a heading or a lead-in too.
+    let texts = said().flat_map(|item| {
+        let headings = item.headings[depth_of(item, level)..].iter().map(|h| &h.text);
+        headings.chain(&item.context).chain([&item.text])
+    });
+    let mut texts = [&phase.heading].into_iter().chain(texts);
+    let model_and_tasks = said()
         .filter(|i| phase.tasks.contains(&i.number))
         .map(|i| i.text.as_str());
     let mut about_code = [phase.heading.as_str()]
@@ -363,12 +457,11 @@ fn faults_of(phase: &DocPhase, own: &[&PlanItem], target: &str, author: Option<&
     if let Some(words) = about_code.find_map(wording::says_no_code) {
         faults.push(Refusal::BuildsNothing { phase: name(), words });
     }
-    if !texts().any(wording::records_an_approval)
-        && let Some(words) = texts().find_map(|text| wording::waits_for_a_yes(text, author))
-    {
+    let is_approved = said().any(|item| wording::before_the_approval(&item.text).is_some());
+    if !is_approved && let Some(words) = texts.find_map(|text| wording::waits_for_a_yes(text, author)) {
         faults.push(Refusal::NotApproved { phase: name(), words });
     }
-    let named = own.iter().filter_map(|i| value_of(&i.text, &["repo", "repos"]));
+    let named = said().flat_map(|i| values_of(&i.text, &["repo", "repos"]));
     let others: Vec<String> = named.flat_map(|value| repo::others(value, target)).collect();
     if !others.is_empty() {
         faults.push(Refusal::OtherRepo {
@@ -414,10 +507,10 @@ fn merged_phases(
 
 /// The value of a line at the top of the doc, such as "**Status:** Draft". The
 /// lines of a front matter have no bold labels.
-fn head_value<'a>(items: &'a [PlanItem], title: Option<&Heading>, label: &str) -> Option<&'a str> {
+fn head_value<'a>(items: &'a [PlanItem], top: Option<&Heading>, label: &str) -> Option<&'a str> {
     let is_at_the_top = |item: &&PlanItem| match item.headings.as_slice() {
         [] => true,
-        [only] => Some(only) == title,
+        [only] => Some(only) == top,
         _ => false,
     };
     let lines = items.iter().filter(is_at_the_top).flat_map(|item| item.text.lines());
@@ -430,20 +523,23 @@ fn first_name(author: &str) -> Option<String> {
 }
 
 fn open_questions(items: &[PlanItem], title: Option<&Heading>) -> Option<Refusal> {
-    let is_open = |item: &&PlanItem| {
-        let mut headings = item.headings.iter().filter(|h| Some(*h) != title);
-        headings.any(|h| wording::names_open_questions(&h.text)) && !wording::is_none(&item.text)
+    // "Which version:" with "None." under it is still a question.
+    let question = |item: &PlanItem| -> Option<String> {
+        let mut headings = item.headings.iter().filter(|h| Some(*h) != title).map(|h| &h.text);
+        headings.find(|heading| wording::names_open_questions(heading))?;
+        let mut words = [&item.text].into_iter().chain(headings).chain(&item.context);
+        words.find(|text| !wording::is_none(text)).map(|text| one_line(text))
     };
-    let mut open = items.iter().filter(is_open);
+    let mut open = items.iter().filter_map(question);
     let first = open.next()?;
     Some(Refusal::OpenQuestions {
         count: 1 + open.count(),
-        first: one_line(&first.text),
+        first,
     })
 }
 
-fn built_already(items: &[PlanItem], title: Option<&Heading>) -> Option<Refusal> {
-    let status = head_value(items, title, "status")?;
+fn built_already(items: &[PlanItem], top: Option<&Heading>) -> Option<Refusal> {
+    let status = head_value(items, top, "status")?;
     wording::is_finished(status).then(|| Refusal::Finished {
         status: status.to_string(),
     })

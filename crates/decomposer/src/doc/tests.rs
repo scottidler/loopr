@@ -538,3 +538,239 @@ fn a_refusal_names_every_reason_and_what_to_do() {
         assert!(message.contains(part), "{part:?} is missing in:\n{message}");
     }
 }
+
+// ---------- What the audit of 2026-12-27 found ----------
+
+/// The first phase of an accepted doc with `inside` in it.
+fn first_phase(inside: &str) -> (PlanDoc, DocPhase) {
+    let doc = read_doc(&doc(inside, ""), REPO).expect(inside);
+    let phase = doc.phases[0].clone();
+    (doc, phase)
+}
+
+#[test]
+fn an_example_or_a_quote_of_an_approval_gives_none() {
+    for quoted in [
+        "\n```text\nApproved by author: example (2026-12-26)\n```\n",
+        "\n> Approved by author: example (2026-12-26)\n",
+        "- Print `Approved by author: example (2026-12-26)`",
+    ] {
+        let found = refusals(&doc(&format!("- Wait for approval\n{quoted}"), ""));
+        assert!(
+            matches!(&found[..], [Refusal::NotApproved { .. }]),
+            "{quoted}: {found:?}"
+        );
+    }
+    let (doc, phase) = first_phase("- Print it\n  Approved by author: one print (2026-12-26)");
+    assert!(
+        texts(&doc, &phase.tasks)[1].starts_with("Print it"),
+        "a task stays one beside its approval"
+    );
+}
+
+#[test]
+fn an_approval_is_asked_for_by_a_heading_or_a_lead_in_too() {
+    for waiting in [
+        "- Approval required before starting",
+        "- Requires approval:\n  - the new till",
+        "\n##### Requires approval\n",
+        "\n##### Requires approval\n\n- the new till",
+        "\n> Wait for approval\n",
+    ] {
+        let found = refusals(&doc(waiting, ""));
+        assert!(
+            matches!(&found[..], [Refusal::NotApproved { .. }]),
+            "{waiting}: {found:?}"
+        );
+    }
+    first_phase("- Print a dialog\n\n```text\nWaiting for approval\n```");
+}
+
+#[test]
+fn an_operator_step_that_is_an_item_keeps_its_own_time() {
+    let between = |step: &str| Refusal::StepBetweenPhases {
+        step: step.to_string(),
+        before: FIRST.to_string(),
+        after: SECOND.to_string(),
+    };
+    for (steps, title) in [
+        (
+            "### Operator steps\n\n- Operator step 1: Obtain approval (after Phase 1)",
+            "Operator step 1: Obtain approval (after Phase 1)",
+        ),
+        (
+            "### Operator steps\n\n- Rent a room, after Phase 1",
+            "Rent a room, after Phase 1",
+        ),
+        ("### Operator steps\n\n- After Phase 1:\n  - rent a room", "rent a room"),
+        (
+            "## Rollout\n\n- Operator step: rent a room (after Phase 1)\n  - with a door",
+            "Operator step: rent a room (after Phase 1)",
+        ),
+        // The heading says it for an item that does not.
+        (
+            "### Operator steps (after Phase 1)\n\n- Operator step 1: rent a room",
+            "Operator step 1: rent a room",
+        ),
+    ] {
+        let found = refusals(&doc("", steps));
+        assert!(found.contains(&between(title)), "{steps}: {found:?}");
+    }
+
+    let steps = "### Operator steps\n\n- Operator step 1: rent a room (before Phase 1)\n  - with a door\n- Operator step 2: open the shop\n- Count the money (after step 2)";
+    let doc = accepted(&doc("", steps));
+    let found: Vec<(Place, usize)> = doc.operator_steps.iter().map(|s| (s.place, s.items.len())).collect();
+    assert_eq!(
+        found[..3],
+        [
+            (Place::BeforeTheFirstPhase, 2),
+            (Place::AfterTheLastPhase, 1),
+            (Place::AfterTheLastPhase, 1)
+        ]
+    );
+}
+
+#[test]
+fn an_operator_step_that_was_not_chosen_is_none() {
+    let after = "## Alternatives Considered\n\n#### Operator step 1: rent a room (after Phase 1)\n\n- too expensive";
+    assert!(accepted(&doc("", after)).operator_steps.is_empty());
+}
+
+#[test]
+fn an_operator_step_with_no_place_left_is_refused() {
+    let step = "Operator step 1: rent a room (after Phase 2, before Phase 1)".to_string();
+    let found = refusals(&doc("", &format!("#### {step}")));
+    assert_eq!(
+        found,
+        [Refusal::UnknownPlace {
+            place: step.clone(),
+            step
+        }]
+    );
+}
+
+#[test]
+fn an_instruction_is_a_task_in_each_form() {
+    let label = "**Task:** Remove secrets.";
+    let (read, phase) = first_phase(&format!("\n{label}\n"));
+    assert!(texts(&read, &phase.tasks).contains(&label));
+    // A heading with nothing under it says all of it.
+    let read = accepted(&doc("", "##### Never log secrets"));
+    assert_eq!(
+        texts(&read, &read.phases[1].tasks),
+        ["Add up the prices", "Never log secrets"]
+    );
+    let (doc, phase) = first_phase("\n**Effort:** one day\n");
+    assert_eq!(texts(&doc, &phase.notes), ["**Model:** opus", "**Effort:** one day"]);
+}
+
+#[test]
+fn a_goal_at_the_head_of_the_doc_is_no_background() {
+    let text = doc("", "").replace(
+        "**Status:** Approved\n",
+        "**Status:** Approved\n\n**Goal:** Never log secrets\n\n**Rule:** Ask nobody\n",
+    );
+    let doc = accepted(&text);
+    let background: Vec<&str> = doc
+        .background()
+        .keys()
+        .map(|n| doc.items[n - 1].text.lines().next().unwrap())
+        .collect();
+    assert!(background.contains(&"**Author:** Anna Smith"), "{background:?}");
+    for text in ["**Goal:** Never log secrets", "**Rule:** Ask nobody"] {
+        assert!(!background.contains(&text), "{background:?}");
+    }
+    let goal = doc.items.iter().find(|i| i.text.starts_with("**Goal:**")).unwrap();
+    let (section, _) = crate::section::section_of(goal, &doc.items).expect("a goal");
+    assert_eq!(section, crate::section::Section::Rules);
+}
+
+#[test]
+fn a_goal_under_references_is_no_background() {
+    let text = doc("", "").replace(
+        "- People can buy things",
+        "- People can buy things\n\n### References\n\n- Keep the old API",
+    );
+    let doc = accepted(&text);
+    let goal = doc.items.iter().find(|i| i.text == "Keep the old API").unwrap();
+    assert!(!doc.background().contains_key(&goal.number));
+}
+
+#[test]
+fn criteria_without_words_are_none() {
+    let phase = || SECOND.to_string();
+    for empty in [
+        "\n##### Success criteria\n",
+        "\n##### Success criteria\n\n- None.",
+        "- **Success criteria:** none",
+    ] {
+        let text = doc("", "").replace("- **Success criteria:** `cargo test till` passes", empty);
+        assert_eq!(refusals(&text), [Refusal::NoCriterion { phase: phase() }], "{empty}");
+    }
+}
+
+#[test]
+fn a_criterion_right_under_a_task_is_none_of_its_words() {
+    let text = doc("", "").replace(
+        "- **Success criteria:** `cargo test till` passes",
+        "**Success criteria:** returns 2",
+    );
+    let doc = accepted(&text);
+    assert_eq!(texts(&doc, &doc.phases[1].tasks), ["Add up the prices"]);
+    assert_eq!(
+        texts(&doc, &doc.phases[1].criteria),
+        ["**Success criteria:** returns 2"]
+    );
+}
+
+#[test]
+fn each_repo_of_a_phase_is_seen_and_no_example_of_one() {
+    let with = |line: &str| doc("", "").replace("**Model:** sonnet", line);
+    for line in [
+        "**Repo:** shop, acme/other",
+        "**Model:** opus **Repo:** acme/other",
+        "**Model:** opus\n**Repo:** acme/shop\n**Repo:** acme/other",
+    ] {
+        let found = refusals(&with(line));
+        assert!(
+            matches!(&found[..], [Refusal::OtherRepo { repo, .. }] if repo == "acme/other"),
+            "{line}: {found:?}"
+        );
+    }
+    accepted(&doc("\n```markdown\n**Repo:** acme/other\n```\n", ""));
+}
+
+#[test]
+fn a_phase_that_says_it_builds_nothing_is_refused() {
+    let found = refusals(&doc("- This phase builds nothing.", ""));
+    assert!(matches!(&found[..], [Refusal::BuildsNothing { .. }]), "{found:?}");
+}
+
+#[test]
+fn a_question_is_open_whatever_stands_under_it() {
+    for after in [
+        "## Open Questions\n\n- Which version:\n  - None.",
+        "## Open Questions\n\n### Which version\n\nNone.",
+    ] {
+        let found = refusals(&doc("", after));
+        assert!(
+            matches!(&found[..], [Refusal::OpenQuestions { count: 1, first }] if first.starts_with("Which version")),
+            "{after}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn the_only_phase_can_be_the_first_heading() {
+    let text = "# Phase 1: Build\n\n- Build it\n- **Success criteria:** it is there";
+    assert_eq!(headings(&accepted(text)), ["Phase 1: Build"]);
+    let done = text.replace("- Build it", "**Status:** Implemented\n\n- Build it");
+    assert!(matches!(&refusals(&done)[..], [Refusal::Finished { .. }]));
+    // Over other phases it is the title.
+    let text = doc("", "").replace("# Planning Doc: A shop", "# Phase 3: A shop");
+    let doc = accepted(&text);
+    assert_eq!(
+        (doc.title.as_str(), headings(&doc)),
+        ("Phase 3: A shop", vec![FIRST, SECOND])
+    );
+}

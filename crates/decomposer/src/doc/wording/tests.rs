@@ -1,4 +1,4 @@
-use super::{is_finished, is_none, records_an_approval, says_no_code, waits_for_a_yes};
+use super::{before_the_approval, is_finished, is_none, says_no_code, waits_for_a_yes};
 
 #[test]
 fn a_phase_without_code_says_so_in_a_statement() {
@@ -10,6 +10,8 @@ fn a_phase_without_code_says_so_in_a_statement() {
         "Prove the flag with zero code",
         "Zero code in the repo. Run the probe",
         "No repo code.",
+        "This phase builds nothing.",
+        "This phase has no code, only a decision",
     ] {
         assert!(says_no_code(text).is_some(), "{text}");
     }
@@ -18,6 +20,7 @@ fn a_phase_without_code_says_so_in_a_statement() {
         "No code reads the old field any more",
         "Set the two knobs in the config file, no code",
         "This costs zero code changes",
+        "A dry run builds nothing",
     ] {
         assert_eq!(says_no_code(text), None, "{text}");
     }
@@ -34,6 +37,9 @@ fn a_phase_that_waits_for_a_person_is_found() {
         "Blocked on owner sign-off",
         "Anna confirms that the page draws",
         "The operator approves the list",
+        "Approval required before starting",
+        "Approval is needed first",
+        "Requires approval:",
     ] {
         assert!(waits_for_a_yes(text, Some("anna")).is_some(), "{text}");
     }
@@ -47,21 +53,25 @@ fn a_phase_that_waits_for_a_person_is_found() {
     }
 }
 
+fn is_approved(text: &str) -> bool {
+    before_the_approval(text).is_some()
+}
+
 #[test]
 fn an_approval_needs_the_action_and_a_date() {
-    assert!(records_an_approval(
+    assert!(is_approved(
         "**Approved by author: one paid run, capped at $5 (2026-12-26)**"
     ));
-    assert!(records_an_approval(
-        "Approved by author: one run (the third) (2026-12-26)"
-    ));
+    assert!(is_approved("Approved by author: one run (the third) (2026-12-26)"));
     for text in [
         "Approved by author: (2026-12-26)",
         "Approved by author: one run",
         "Approved by author: one run (the third)",
         "Approved (2026-12-26)",
+        "Write \"Approved by author: one run (2026-12-26)\" into the phase",
+        "`Approved by author: one run (2026-12-26)`",
     ] {
-        assert!(!records_an_approval(text), "{text}");
+        assert!(!before_the_approval(text).is_some(), "{text}");
     }
 }
 

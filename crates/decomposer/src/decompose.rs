@@ -45,7 +45,7 @@ use crate::items::{PlanItem, number_items, plan_items};
 use crate::owners::{OwnedItems, Owners, assign_items, assign_open_items, phase_of};
 use crate::prompt::{FailedAttempt, assemble_doc_system, assemble_doc_user, assemble_system, assemble_user};
 use crate::resolve::{normalize, resolve_deps};
-use crate::section::{Section, is_observed, section_of};
+use crate::section::{Section, section_of};
 use crate::tool::{DecomposeChild, DecomposeResponse, read_reply, submit_decomposition_schema};
 use crate::tree::{collect_workspace_tree, doc_tree, workspace_files};
 
@@ -512,7 +512,6 @@ fn build_works(
 fn is_criterion_of_the_plan(item: &PlanItem, items: &[PlanItem]) -> bool {
     matches!(section_of(item, items), Some((Section::AcceptanceCriteria, _)))
         && phase_of(item, items).is_none()
-        && !is_observed(item)
 }
 
 /// The goals and non-goals that a Work owns, in the order of the plan.

@@ -103,3 +103,16 @@ fn an_item_is_given_by_its_number() {
     assert!(sentences_named(plan, &[99]).is_empty());
     assert_eq!(sentences_named("build it", &[1])[0].text, "build it");
 }
+
+/// The frame has it as background, and no Work gets it as a rule.
+#[test]
+fn what_was_observed_under_a_goal_is_no_sentence() {
+    let plan = "## Goals\n- Preserve A.\n  Observed on main: A fails.\n- Preserve B.\n";
+    let sentences = binding_sentences(plan, &[work(&[1, 2, 3], &[])]);
+    assert_eq!(texts(&sentences, Rule), ["Preserve A.", "Preserve B."]);
+    assert_eq!(sentences.len(), 2);
+    let without_goals = binding_sentences("## Steps\n- write it\n  Observed on main: nothing is there\n", &[]);
+    assert_eq!(texts(&without_goals, Requirement), ["write it"]);
+    let only = binding_sentences("Observed on main: A fails.", &[]);
+    assert_eq!(only.len(), 1, "it is never empty");
+}

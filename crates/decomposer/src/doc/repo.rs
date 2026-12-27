@@ -5,20 +5,31 @@
 pub(super) fn others(value: &str, target: &str) -> Vec<String> {
     let target = name_of(target);
     let mut names = Vec::new();
-    for word in value.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '+')) {
-        let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '~');
-        match word.to_lowercase().as_str() {
-            "" | "and" => {}
-            "this" if names.is_empty() => break,
-            _ if word.contains('/') => names.push(name_of(word)),
-            // "loopr, the daemon only": without a "/" only the first word is a name.
-            // What follows a full name says something about it.
-            _ => {
-                if names.is_empty() {
-                    names.push(name_of(word));
-                }
-                break;
-            }
+    // "acme/shop (files in `src/api`) and acme/till": brackets hold no name.
+    let mut depth = 0_usize;
+    let outside = |c: &char| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => return depth == 0,
+        }
+        false
+    };
+    let value: String = value.chars().filter(outside).collect();
+    for part in value.replace(" and ", ",").split([',', '+', ';']) {
+        let words = part.split_whitespace();
+        let words = words.map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '~'));
+        let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+        // "loopr, the daemon only": after the first part, a name without a "/" stands
+        // alone. "this one" is the target.
+        // "`~/.config/{a,b}.yml`" is a path.
+        let is_plain = |word: &str| !word.contains(['{', '}', '*', '<', '>']);
+        match words[..] {
+            [first, ..] if !is_plain(first) => {}
+            [first, ..] if names.is_empty() && first.eq_ignore_ascii_case("this") => names.push(target.clone()),
+            [first, ..] if names.is_empty() || first.contains('/') => names.push(name_of(first)),
+            [only] => names.push(name_of(only)),
+            _ => {}
         }
     }
     names.dedup();

@@ -496,6 +496,15 @@ So code can read phases, order and criteria. It cannot read which files a phase 
   - an operator step stands between two phases. As background it would be skipped, and the build would run on. The doc has to be split there
   - its status is `Implemented` or `Superseded`
 - `None.`, `- None.` and `(none)` count as empty.
+- How the reader decides, one sentence per rule. When the words leave it open, the doc is refused, and the refusal says how to write it:
+  - A fence is an example and says nothing about its phase. A quote can hold a phase up and never releases it.
+  - An approval counts only at the start of a line. A heading or a lead-in can ask for one as well as a sentence.
+  - Every item under `Operator steps` that says when it is due is a step of its own, and so is every item that begins with `Operator step`. Without a time of its own, the heading decides.
+  - A success criterion needs words, and its label begins a new block, also right under a task.
+  - A line can have several bold labels. In a `Repo:` line, each part between commas names a repo by its first word: a name with a `/` always, another one when it is the first or stands alone.
+  - A question is open as long as anything under the heading `Open Questions` is not `None.`: the question, its lead-in or its own heading.
+  - A bold label is a note only when it is a known one, such as `Model` or `Effort`. With another one the line is a task, and at the head of the doc an item that needs an owner.
+  - The first heading is the title, unless it is the only phase.
 - The Plan stores that it came from a doc. Otherwise a restart would decompose it the old way.
 - This repeats a few checks of `plan-gate`. Loopr does not call that script, because it lives in a private plugin.
 
@@ -506,13 +515,15 @@ So code can read phases, order and criteria. It cannot read which files a phase 
 | One Work per phase, title, order | code. The key is the heading and not the number |
 | Tasks and success criteria of the phase, copied word for word | code |
 | Each Work depends on the one before | code |
-| Operator steps, alternatives, references, `Observed on main` lines: background, with the reason | code |
+| Operator steps, alternatives, references, `Observed on main` lines: background, with the reason. Never a goal, a non-goal or a decision | code |
+| The sentence over a list ("Never change these files:") binds with each item under it, for a plain goal too | code |
 | Allowed files | the model. It sorts every path that the phase names into change, read or example, and `loopr show` prints the result. A named path is no permission |
 | Which Works meet a goal, a non-goal, a decision or an acceptance criterion of the whole doc, and which part of it | the model |
 | Brief and sharper criteria | the model |
 
 - The checks on owners and the two retries stay. They run on the merged result, so a reply that moves an item of a phase is refused.
-- A goal that several Works share needs a part for each. Without it, the Reviewer could refuse Phase 1 for something that Phase 4 completes.
+- A path of the reply is one that the build will accept: the check and the build use the same matcher. A name that can be several files, a folder that would allow a file that is only read, and a path behind a symbolic link are faults of the reply. When a task begins with a verb such as `Edit` and a path in full, that path has to be allowed.
+- A goal that several Works share needs a part for each, so it cannot be a criterion there. Without it, the Reviewer could refuse Phase 1 for something that Phase 4 completes.
 - `max-children` does not apply: a doc with 12 phases gives 12 Works.
 - A Work that is too big is not split. When its attempts are used up, the stall says that the phase should be split in the doc.
 - The `Model:` line of a phase is shown in `loopr show` and does not choose the model. `docs/intent.md` says that Sonnet implements and Opus reviews, and with an `opus` tag both would be the same model.

@@ -7,6 +7,7 @@
 use std::iter::successors;
 use std::ops::RangeInclusive;
 
+use crate::label::label_value;
 use crate::section::is_observation;
 
 /// A block belongs to a list entry when it is indented this much deeper than
@@ -316,6 +317,7 @@ fn read_blocks(plan: &str) -> Vec<Block> {
         let kind = kind_of(entry.as_ref().map_or(content, |e| e.text));
         if entry.is_none()
             && !starts_an_observation(content)
+            && !starts_the_criteria(content)
             && let Some(block) = open
             && (kind == ItemKind::Paragraph || block.kind == BlockKind::Item(kind))
         {
@@ -356,6 +358,13 @@ fn read_blocks(plan: &str) -> Vec<Block> {
 /// that only has the word is part of its sentence.
 fn starts_an_observation(content: &str) -> bool {
     content.trim_start_matches(['*', '_', '`']).starts_with("Observed") && is_observation(content)
+}
+
+/// "**Success criteria:** ..." right under a task is no part of the task.
+fn starts_the_criteria(content: &str) -> bool {
+    const LABELS: [&str; 2] = ["Success criteri", "Acceptance criteri"];
+    let words = content.trim_start_matches(['*', '_']);
+    LABELS.iter().any(|label| words.starts_with(label)) && label_value(content).is_some()
 }
 
 fn kind_of(content: &str) -> ItemKind {

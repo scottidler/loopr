@@ -93,15 +93,32 @@ pub(crate) fn section_named(heading: &str) -> Option<Section> {
 }
 
 /// The section of `item`, with its name and what stands below that: the
-/// innermost heading or lead-in decides. The title of the plan does not count.
+/// innermost heading or lead-in decides. The title of the plan does not count. At the
+/// head of the plan, with nothing above it, "**Goal:** ..." says it itself. What was
+/// observed binds nobody, wherever it stands, and neither does an alternative under
+/// "Resolved Decisions".
 pub(crate) fn section_of(item: &PlanItem, items: &[PlanItem]) -> Option<(Section, String)> {
-    let headings = headings_below_title(item, items).iter().map(|h| h.text.as_str());
-    let above: Vec<&str> = headings.chain(item.context.iter().map(String::as_str)).collect();
-    let sections = above.iter().enumerate().rev();
+    let headings = headings_below_title(item, items);
+    if is_observed(item) {
+        return None;
+    }
+    let depth = headings.len();
+    let headings = headings.iter().map(|h| h.text.as_str());
+    let mut above: Vec<&str> = headings.chain(item.context.iter().map(String::as_str)).collect();
+    if above.is_empty() && item.text.starts_with("**") {
+        above.extend(item.text.split_once(':').map(|(label, _)| label.trim_matches('*')));
+    }
+    let is_named = |(at, text): &(usize, &&str)| !(*at < depth && is_an_alternative(text));
+    let sections = above.iter().enumerate().rev().take_while(is_named);
     let (at, section) = sections
         .filter_map(|(at, text)| Some((at, section_named(text)?)))
         .next()?;
     Some((section, path(above[at..].iter().copied())))
+}
+
+/// "Alternative 2: Buy one", "3. Alternatives Considered".
+pub(crate) fn is_an_alternative(heading: &str) -> bool {
+    first_word(heading).is_some_and(|word| matches!(word.as_str(), "alternative" | "alternatives"))
 }
 
 /// Whether an item under acceptance criteria may be background: it says what was
@@ -155,6 +172,12 @@ fn is_for_later(text: &str) -> bool {
             .is_some_and(|w| AFTER_THE_BRANCH.contains(&w))
     };
     (0..words.len()).any(|at| words[at] == "after" && comes_after(at))
+}
+
+/// The first word that is no number.
+pub(crate) fn first_word(text: &str) -> Option<String> {
+    let mut words = words(text).into_iter();
+    words.find(|w| !w.chars().all(|c| c.is_ascii_digit()))
 }
 
 pub(crate) fn words(text: &str) -> Vec<String> {

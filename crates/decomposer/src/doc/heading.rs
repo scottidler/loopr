@@ -1,6 +1,6 @@
 //! Which headings begin a phase or an operator step.
 
-use crate::section::{section_named, words};
+use crate::section::{first_word, is_an_alternative, section_named, words};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Mark {
@@ -34,14 +34,26 @@ const PLAN_WORDS: &[&str] = &["implementation", "phases"];
 pub(super) fn holds_no_phases<'a>(headings: impl DoubleEndedIterator<Item = &'a str>) -> bool {
     let says = |heading: &str| {
         let words = words(heading);
-        let first = words.iter().find(|w| !w.chars().all(|c| c.is_ascii_digit()));
-        if first.is_some_and(|w| WITHOUT_PHASES.contains(&w.as_str())) || section_named(heading).is_some() {
+        if first_word(heading).is_some_and(|w| WITHOUT_PHASES.contains(&w.as_str())) || section_named(heading).is_some()
+        {
             return Some(true);
         }
         let names_a_plan = words.iter().any(|w| PLAN_WORDS.contains(&w.as_str()));
         names_a_plan.then_some(false)
     };
     headings.rev().find_map(says).unwrap_or(false)
+}
+
+/// Whether what stands under this heading was only considered, or is told somewhere else.
+pub(super) fn is_not_chosen(heading: &str) -> bool {
+    let is_known = |word: String| matches!(word.as_str(), "appendix" | "reference" | "references" | "rejected");
+    is_an_alternative(heading) || first_word(heading).is_some_and(is_known)
+}
+
+/// "Operator steps", the heading over all of them.
+pub(super) fn names_the_steps(heading: &str) -> bool {
+    let heading = plain(heading);
+    after_word(&heading, &["operator"]).is_some_and(|rest| after_word(rest, &["steps"]).is_some())
 }
 
 /// What `text`, a heading or the text of an item, begins. The number has to be
