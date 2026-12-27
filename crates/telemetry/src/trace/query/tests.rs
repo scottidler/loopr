@@ -79,3 +79,30 @@ fn work_filter_keeps_the_lines_of_the_work_and_what_could_be_one() {
         .collect();
     assert_eq!(kept, [1, 4, 5]);
 }
+
+#[test]
+fn one_attempt_is_read_and_what_is_missing_is_counted() {
+    let dir = TempDir::new().unwrap();
+    let content = concat!(
+        r#"{"kind":"tool","work":"wk-a","attempt":1,"data":"first"}"#,
+        "\n",
+        r#"{"kind":"tool","work":"wk-a","attempt":2,"data":"another attempt"}"#,
+        "\n",
+        r#"{"kind":"tool","work":"wk-b","attempt":1,"data":"another Work"}"#,
+        "\n",
+        r#"{"kind":"stage","work":null,"attempt":null,"data":"no Work"}"#,
+        "\n{\"kind\":\"tool\",\"work\":\"wk-a\n",
+        r#"{"kind":"lost","work":null,"attempt":null,"data":{"count":3}}"#,
+        "\n",
+        r#"{"kind":"turn","work":"wk-a","attempt":1,"data":"last"}"#,
+        "\n{\"kind\":",
+    );
+    let path = run(dir.path(), "pc-a", content, 0);
+    let read = read_attempt(&path, "wk-a", 1).unwrap();
+    let data: Vec<&Value> = read.lines.iter().map(|l| &l["data"]).collect();
+    assert_eq!(data, ["first", "last"]);
+    assert_eq!((read.unreadable, read.lost), (2, 3));
+
+    let gone = read_attempt(&dir.path().join("gone.jsonl"), "wk-a", 1);
+    assert!(matches!(gone, Err(QueryError::Io { .. })), "{gone:?}");
+}

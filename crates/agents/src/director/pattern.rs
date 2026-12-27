@@ -90,6 +90,13 @@ impl ActionFingerprint {
         }
     }
 
+    pub fn open_attempt(work_id: &str) -> Self {
+        Self {
+            kind: "open_attempt",
+            target_id: work_id.to_string(),
+        }
+    }
+
     pub fn done() -> Self {
         Self {
             kind: "done",

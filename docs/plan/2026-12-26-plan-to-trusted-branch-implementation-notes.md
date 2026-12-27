@@ -6112,3 +6112,247 @@ By the orchestrator, with these reasons:
   }
 ]
 ```
+
+## Phase 13: Open one attempt's log
+### Design decisions
+- `telemetry/src/trace/query.rs:read_attempt` reads the file line by line and keeps the lines of one Work and attempt. It counts the lines that cannot be read and the ones that the writer has reported as lost, because each can be one of this attempt.
+- `agents/src/attempt/log.rs:render` makes the text. `attempt.rs` writes the `tool`, `turn` and `attempt` lines, so the crate that knows their fields reads them. `telemetry` still knows only the envelope.
+- `agents/src/director/log.rs:Logs` holds the logs of one pass and answers in the loop that already asks again after a reply that cannot be read. The history, the pattern tracker and the status get only the reply that came after the log.
+- A reply that asks for a log is not carried out, also not its other orders, and the answer says so. The measured text says "Send it alone", and an order given beside the question was given before the log was read.
+- The new field of the trace is `shown` on the `turn` line, one `{shown, of}` per tool of the round. The shares are known only when all results of the round are there, and a `tool` line has to be on disk before that: an attempt that dies in the middle of a round would lose its tools otherwise.
+- `shown` is `null` when the attempt ended before the model could read the results. The last round is such a case.
+- `DirectorDeps.target` is new, because the trace of a run is found by the target.
+- Read against the recorded runs with a throwaway test: `wk-u5xuy` 1 and 2 (`whitespace-run-20261226-160305`) and `wk-acqmb` 1 (`whitespace-run-20261225-190006`) give about 18,000, 11,600 and 11,100 characters, so none of them loses lines at the default. The last reply of `wk-acqmb` 1 has 17,150 characters and is cut to 5,000.
+### Deviations
+- Besides the tools, the log has a line for a reply without a tool, for one that was cut off, for a failed call of the model and for a summary. Attempts with the causes `no-tool-used` and `replies-cut-off` can have few tool calls, and their log would not say why.
+- The log of a trace from before this phase says once that it is not recorded how much was shown.
+- "Each refusal gets an answer" ends after three replies in one pass that got no log. The next one ends the pass without an order, like a reply that cannot be read. Without an end, a model that repeats itself would be paid for forever. The passes after it count as no progress, so the Plan stalls in the end.
+- Words of the orders for operator step 4: the section `open_attempt` is the measured one, word for word and in the measured place. Around it, "exactly five actions" is "exactly six actions". In the constraint on untrusted text, "and the log of an attempt" is new in the list of what is data, and so is its last sentence, "A log never has a note from the operator in it."
+- The measurement put a digest with one line per round into the state. The log comes as a message of its own, with one line per tool, and a sentence above it says that it is data.
+- `target_with_a_work` is split off in `loopr/tests/directed_retry.rs`, and all tests there write their traces where `find_trace` looks. `the_limit_for_failures_is_in_the_template_with_its_default` covers the new keys too and is now `the_limits_of_the_director_are_in_the_template_with_their_defaults`.
+### Tradeoffs
+- Whole lines leave the middle of the log vs. cutting at a character: half a line of foreign text could stand at the margin.
+- The last reply and the reason of the end get up to a quarter of `max-log-chars` each vs. their whole length: a long reply would push out the lines of the tools.
+- `max-log-chars` may not be below 4,000 and `max-log-opens` not below 1 vs. 0 as "off": the orders offer the action, and nothing in them could say that it never works.
+- An attempt without an entry (the operator's abort, a dependency that gave up) has no log vs. looking through all traces: no record names its run.
+### Open questions
+- None.
+### For later phases
+- Phase 14: `docs/telemetry-grep-cookbook.md` has nothing about `director: log of an attempt opened` and `... refused` yet, nor about the field `shown`. The keys are in the template of `loopr init` already. `loopr logs trace` shows `shown` only with `--full`.
+- Phase 15: `FakeLlm` of the Director's tests keeps all messages of each call (`all_messages`). `common::run_trace` makes a trace that `open_attempt` finds. A judge of the Director's choice has to answer an `open_attempt` first, or count it as no decision.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the lines of another attempt are read too",
+    "file": "crates/telemetry/src/trace/query.rs",
+    "old": " || envelope.attempt != Some(attempt)",
+    "new": " || envelope.attempt.is_none()",
+    "run": "cargo test -p telemetry --lib trace::query",
+    "tests": [
+      "one_attempt_is_read_and_what_is_missing_is_counted"
+    ]
+  },
+  {
+    "break": "the texts of an edit stay in its line",
+    "file": "crates/agents/src/attempt/log.rs",
+    "old": "!FILE_TEXTS.contains(&name.as_str())",
+    "new": "!FILE_TEXTS.contains(&\"\")",
+    "run": "cargo test -p agents --lib attempt::log",
+    "tests": [
+      "a_recorded_attempt_reads_as_one_line_per_tool"
+    ]
+  },
+  {
+    "break": "a cut result counts as shown in full",
+    "file": "crates/agents/src/attempt/log.rs",
+    "old": "Some(if shown < of {",
+    "new": "Some(if shown > of {",
+    "run": "cargo test -p agents --lib attempt::log",
+    "tests": [
+      "a_line_says_how_much_of_the_result_was_shown"
+    ]
+  },
+  {
+    "break": "a summary counts as a reply",
+    "file": "crates/agents/src/attempt/log.rs",
+    "old": "text == Some(SUMMARY_PROMPT)",
+    "new": "text == Some(\"\")",
+    "run": "cargo test -p agents --lib attempt::log",
+    "tests": [
+      "a_reply_without_a_tool_and_one_that_was_cut_off_have_a_line"
+    ]
+  },
+  {
+    "break": "a long log is not cut",
+    "file": "crates/agents/src/attempt/log.rs",
+    "old": "if sizes.iter().sum::<usize>() <= limit {",
+    "new": "if sizes.iter().sum::<usize>() <= limit.max(usize::MAX) {",
+    "run": "cargo test -p agents --lib attempt::log",
+    "tests": [
+      "a_long_log_loses_its_middle_and_keeps_its_end"
+    ]
+  },
+  {
+    "break": "the end of the attempt is not indented",
+    "file": "crates/agents/src/attempt/log.rs",
+    "old": "The end of the attempt:\\n{}\\n\", indented(&end));",
+    "new": "The end of the attempt:\\n{}\\n\", end);",
+    "run": "cargo test -p agents --lib attempt::log",
+    "tests": [
+      "foreign_text_never_starts_a_line"
+    ]
+  },
+  {
+    "break": "lost lines are not named",
+    "file": "crates/agents/src/attempt/log.rs",
+    "old": "if trace.lost > 0 {",
+    "new": "if trace.lost > 99 {",
+    "run": "cargo test -p agents --lib attempt::log",
+    "tests": [
+      "what_is_missing_is_said_and_no_line_is_no_log"
+    ]
+  },
+  {
+    "break": "the action has another name",
+    "file": "crates/agents/src/director/action.rs",
+    "old": "    OpenAttempt { work_id: String, attempt: u32 },",
+    "new": "    #[serde(rename = \"open\")]\n    OpenAttempt { work_id: String, attempt: u32 },",
+    "run": "cargo test -p agents --lib director::tests::log",
+    "tests": [
+      "parse_open_attempt"
+    ]
+  },
+  {
+    "break": "another attempt is opened",
+    "file": "crates/agents/src/director/log.rs",
+    "old": "read_attempt(&trace, work_id.as_ref(), attempt)",
+    "new": "read_attempt(&trace, work_id.as_ref(), attempt + 1)",
+    "run": "cargo test -p agents --lib director::tests::log",
+    "tests": [
+      "the_log_of_one_attempt_comes_before_the_order"
+    ]
+  },
+  {
+    "break": "the log stays in the history",
+    "file": "crates/agents/src/director.rs",
+    "old": "self.history.push(Message::assistant(raw.as_str()));",
+    "new": "self.history.extend(messages[assembled.messages.len()..].iter().cloned());\n                    self.history.push(Message::assistant(raw.as_str()));",
+    "run": "cargo test -p agents --lib director::tests::log",
+    "tests": [
+      "the_log_is_not_in_the_next_pass_and_the_mode_stays"
+    ]
+  },
+  {
+    "break": "a request for a log counts as a pass",
+    "file": "crates/agents/src/director.rs",
+    "old": "                            ask_again(&mut messages, reply, text);\n",
+    "new": "                            self.pattern_tracker.observe(ActionFingerprint::done(), 0, true);\n                            ask_again(&mut messages, reply, text);\n",
+    "run": "cargo test -p agents --lib director::tests::log",
+    "tests": [
+      "the_log_is_not_in_the_next_pass_and_the_mode_stays"
+    ]
+  },
+  {
+    "break": "a refusal is an error",
+    "file": "crates/agents/src/director/log.rs",
+    "old": "return Ok(Err(format!(\"the Work is not Blocked, it is {status}\")));",
+    "new": "return Err(DirectorError::Id(status.to_string()));",
+    "run": "cargo test -p agents --lib director::tests::log",
+    "tests": [
+      "each_refusal_is_answered_and_the_pass_goes_on"
+    ]
+  },
+  {
+    "break": "one log more is opened",
+    "file": "crates/agents/src/director/log.rs",
+    "old": "self.opened < deps.config.max_log_opens",
+    "new": "self.opened <= deps.config.max_log_opens",
+    "run": "cargo test -p agents --lib director::tests::log",
+    "tests": [
+      "the_third_log_of_a_pass_is_refused"
+    ]
+  },
+  {
+    "break": "nobody is told that the other orders wait",
+    "file": "crates/agents/src/director/log.rs",
+    "old": "if parts.len() < actions.len() {",
+    "new": "if parts.len() > actions.len() {",
+    "run": "cargo test -p agents --lib director::tests::log",
+    "tests": [
+      "an_order_beside_a_request_for_a_log_waits_and_is_said_to"
+    ]
+  },
+  {
+    "break": "a useless request is answered without an end",
+    "file": "crates/agents/src/director/log.rs",
+    "old": "self.refused_replies > MAX_REFUSED_REPLIES",
+    "new": "self.refused_replies > MAX_REFUSED_REPLIES + 90",
+    "run": "cargo test -p agents --lib director::tests::log",
+    "tests": [
+      "a_model_that_keeps_asking_for_a_log_it_cannot_have_ends_the_pass"
+    ]
+  },
+  {
+    "break": "the configured limit is not used",
+    "file": "crates/agents/src/director/log.rs",
+    "old": "deps.config.max_log_chars)",
+    "new": "20_000)",
+    "run": "cargo test -p agents --lib director::tests::log",
+    "tests": [
+      "the_limit_of_a_log_is_the_configured_one"
+    ]
+  },
+  {
+    "break": "no log at all is a legal limit",
+    "file": "crates/agents/src/config.rs",
+    "old": "if self.max_log_opens == 0 {",
+    "new": "if self.max_log_opens > 1_000_000 {",
+    "run": "cargo test -p agents --lib config::tests",
+    "tests": [
+      "log_limits_that_hide_the_log_are_refused"
+    ]
+  },
+  {
+    "break": "the last round counts as shown",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "if round < config.max_iterations {",
+    "new": "if round <= config.max_iterations {",
+    "run": "cargo test -p agents --lib attempt::tests::trace_files",
+    "tests": [
+      "trace_files_say_how_much_of_each_result_was_shown"
+    ]
+  },
+  {
+    "break": "a measured word changes",
+    "file": "crates/context/prompts/agents/director/orders.pmt",
+    "old": "Send it alone.",
+    "new": "Send it on its own.",
+    "run": "cargo test -p context --lib director::tests",
+    "tests": [
+      "the_order_of_a_log_has_the_measured_text"
+    ]
+  },
+  {
+    "break": "the template has another default",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "#       max-log-opens: 2\n",
+    "new": "#       max-log-opens: 3\n",
+    "run": "cargo test -p loopr --lib commands::init",
+    "tests": [
+      "the_limits_of_the_director_are_in_the_template_with_their_defaults"
+    ]
+  },
+  {
+    "break": "the newest trace is read and not the one of the entry",
+    "file": "crates/agents/src/director/log.rs",
+    "old": "telemetry::find_trace(target, Some(run))",
+    "new": "telemetry::find_trace(target, None)",
+    "run": "cargo test -p loopr --test directed_retry the_log_of",
+    "tests": [
+      "the_log_of_an_attempt_from_an_earlier_daemon_is_found"
+    ]
+  }
+]
+```

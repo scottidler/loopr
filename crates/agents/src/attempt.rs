@@ -3,6 +3,7 @@
 //! attempt that ends without a Bundle.
 
 mod keep;
+pub(crate) mod log;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,7 @@ use crate::action::AgentAction;
 use crate::changes::counted;
 use crate::changes::patch::Patch;
 use crate::changes::{FileLists, Snapshot};
+use crate::conversation::Shown;
 use crate::dispatch::{ActionResult, DispatchError, ToolExecutor};
 use crate::implementer::{BundleSink, Deps, ImplementerError, commit_context};
 
@@ -43,6 +45,9 @@ pub struct AttemptFiles {
     last: Result<Snapshot, String>,
     /// `Some` while a turn is open.
     turn: Option<Touched>,
+    /// How much of each result of the open turn the model gets. `None` when it
+    /// gets none, because the attempt ends first.
+    shown: Option<Vec<Shown>>,
     attempt: Touched,
 }
 
@@ -94,12 +99,19 @@ impl AttemptFiles {
             last: start.clone(),
             start,
             turn: None,
+            shown: None,
             attempt: Touched::default(),
         }
     }
 
     pub(crate) fn begin_turn(&mut self) {
         self.turn = Some(Touched::default());
+        self.shown = None;
+    }
+
+    /// The results of the open turn go to the model, in the order of its tools.
+    pub(crate) fn showed(&mut self, shown: Vec<Shown>) {
+        self.shown = Some(shown);
     }
 
     /// Write the line of the open turn, if there is one. It carries the turn
@@ -110,7 +122,9 @@ impl AttemptFiles {
         };
         let now = snapshot(self.worktree.clone(), &self.base).await;
         let lists = lists(&self.last, &now);
-        self.context.record(TURN_KIND, files(&touched, &lists));
+        let mut data = files(&touched, &lists);
+        data["shown"] = json!(self.shown.take());
+        self.context.record(TURN_KIND, data);
         if now.is_ok() || self.last.is_err() {
             self.last = now;
         }

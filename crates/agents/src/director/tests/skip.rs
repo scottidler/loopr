@@ -14,6 +14,7 @@ fn deps_with(llm: FakeLlm, store: FakeStore, config: DirectorConfig) -> Deps {
         context: InlineContextBuilder::new(),
         spawner: Arc::new(RecordingSpawner::default()),
         config,
+        target: std::path::PathBuf::from("/no/target"),
         shutdown: Shutdown::default(),
         operator_notify: Arc::new(Notify::new()),
         director_statuses: Default::default(),

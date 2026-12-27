@@ -23,7 +23,8 @@
 //!    same iteration; only successful turns enter cross-iteration history,
 //!    avoiding the user/user adjacency that would arise if a failed turn's
 //!    error message survived into the next iteration's `build_for_director`
-//!    call (which always appends a fresh state user message).
+//!    call (which always appends a fresh state user message). A reply that
+//!    opens the log of an attempt is answered here as well (`log.rs`).
 //! 5. Lifeguard `record_parse_failure` after the sub-loop exhausts its
 //!    requery budget; escalation returns `DirectorError::Lifeguard`.
 //! 6. Execute parsed actions through `WorkSpawner`; `NeedHelp` exits with
@@ -38,6 +39,7 @@
 //! iteration.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::RwLock as StdRwLock;
 use std::time::{Duration, Instant};
@@ -148,6 +150,8 @@ where
     pub context: C,
     pub spawner: P,
     pub config: DirectorConfig,
+    /// The target repo. The traces of its runs are found by it.
+    pub target: PathBuf,
     /// Read before each model call, and ends every sleep.
     pub shutdown: Shutdown,
     /// Phase 9: per-Plan wake-up channel. The IPC handler for
@@ -532,6 +536,7 @@ impl DirectorSession {
         // requeries). This counter resets every iteration (it is a local
         // binding) and counts only THIS iteration's parse-retry turns.
         let mut requeries_used: u32 = 0;
+        let mut logs = Logs::default();
         let actions: Vec<DirectorAction> = loop {
             if skip_call {
                 break CallSkip::answer();
@@ -566,6 +571,19 @@ impl DirectorSession {
                         return Ok(DirectorIterOutcome::PlanInactive);
                     }
                     self.parse_failures.reset();
+                    // The log goes into the messages of this pass alone, so no
+                    // later one pays for it.
+                    match logs.answer(plan_id, &parsed.actions, deps).await? {
+                        Answer::NotAsked => {}
+                        Answer::Text(text) => {
+                            ask_again(&mut messages, reply, text);
+                            continue;
+                        }
+                        Answer::GiveUp => {
+                            warn!(plan_id = %plan_id, iteration, "director: it keeps asking for logs that it cannot have; ending the pass");
+                            break Vec::new();
+                        }
+                    }
                     self.call_skip.answered(&assembled, &parsed);
                     // Append the successful turn (state user msg + assistant)
                     // to cross-iteration history before breaking.
@@ -636,6 +654,9 @@ impl DirectorSession {
             }
         };
 
+        if !logs.asked().is_empty() {
+            stage.output("logs_asked_for", &logs.asked());
+        }
         stage.output("actions", &actions);
 
         // 5. Execute parsed actions.
@@ -720,6 +741,8 @@ impl DirectorSession {
                     deps.spawner.retry_work(wid, *attempt, guidance);
                     took_action = true;
                 }
+                // Answered above.
+                DirectorAction::OpenAttempt { .. } => {}
                 DirectorAction::AssignWork { work_id } => {
                     let wid = match work_id.parse::<WorkId>() {
                         Ok(wid) => wid,
@@ -961,6 +984,7 @@ fn pattern_observation_trigger(obs: &PatternObservation) -> &'static str {
 
 mod action;
 mod active;
+mod log;
 pub mod mode;
 pub mod pattern;
 pub mod reconcile;
@@ -973,6 +997,7 @@ mod state;
 pub use action::{DirectorAction, parse_director_actions};
 use action::{action_target_id, fingerprint_for_action};
 use active::plan_is_active;
+use log::{Answer, Logs};
 pub use mode::{DirectorMode, next_mode};
 pub use pattern::{ActionFingerprint, DirectorPatternTracker, PatternConfig, PatternObservation, compute_state_hash};
 pub use reconcile::reconcile_director;

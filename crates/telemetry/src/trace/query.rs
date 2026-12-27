@@ -1,11 +1,14 @@
 //! Reading a trace back: which run to read, its lines, and the filter on them.
 //!
-//! Only the envelope of a line is looked at (`kind` and `work`). What `data`
-//! holds is up to whoever shows it.
+//! Only the envelope of a line is looked at (`kind`, `work` and `attempt`). What
+//! `data` holds is up to whoever shows it.
 
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::{LOST_KIND, TRACE_FILENAME};
@@ -66,6 +69,53 @@ pub fn read_trace(path: &Path) -> Result<Vec<TraceEntry>, QueryError> {
         .enumerate()
         .map(|(at, raw)| TraceEntry::parse(at + 1, raw))
         .collect())
+}
+
+/// The lines of one attempt of a Work.
+#[derive(Debug, Default)]
+pub struct AttemptTrace {
+    pub lines: Vec<Value>,
+    /// Lines of the file that cannot be read. Each could be one of this attempt.
+    pub unreadable: u64,
+    /// Lines that could not be written, of whatever Work.
+    pub lost: u64,
+}
+
+/// Read what the trace at `path` has of the attempt `attempt` of `work`, one line
+/// at a time: a line of another attempt is never held as a whole.
+pub fn read_attempt(path: &Path, work: &str, attempt: u32) -> Result<AttemptTrace, QueryError> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        kind: String,
+        work: Option<String>,
+        attempt: Option<u32>,
+    }
+    let io_error = |source| QueryError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut file = BufReader::new(File::open(path).map_err(io_error)?);
+    let mut read = AttemptTrace::default();
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        if file.read_until(b'\n', &mut raw).map_err(io_error)? == 0 {
+            return Ok(read);
+        }
+        let Ok(envelope) = serde_json::from_slice::<Envelope>(&raw) else {
+            read.unreadable += 1;
+            continue;
+        };
+        let is_lost = envelope.kind == LOST_KIND;
+        if !is_lost && (envelope.work.as_deref() != Some(work) || envelope.attempt != Some(attempt)) {
+            continue;
+        }
+        match serde_json::from_slice::<Value>(&raw) {
+            Ok(line) if is_lost => read.lost += line["data"]["count"].as_u64().unwrap_or(1),
+            Ok(line) => read.lines.push(line),
+            Err(_) => read.unreadable += 1,
+        }
+    }
 }
 
 /// The trace of the run `process`, or without it the one that was written last,

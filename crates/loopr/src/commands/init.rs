@@ -216,9 +216,15 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   `max-failure-chars`: how much the Director sees of one Blocked Work, in
 #   characters: its files, criteria and Brief, and why each attempt failed.
 #   The newest attempt is cut last. It may not be below 4000.
+#   `max-log-chars`: how much it sees of the log of one attempt, when it asks
+#   for one. The middle is left out. It may not be below 4000.
+#   `max-log-opens`: how many logs it may open before it decides, at least 1.
+#   Each one is another model call.
 #
 #     director:
 #       max-failure-chars: 16000
+#       max-log-chars: 20000
+#       max-log-opens: 2
 #
 # budgets:
 #   `max-concurrent-implementers` (Phase 15) bounds how many Works may run

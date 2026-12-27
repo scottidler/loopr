@@ -406,6 +406,8 @@ struct FakeLlm {
     /// assert that the user prompt's mode label changes after the
     /// pattern tracker fires.
     last_user_messages: Mutex<Vec<String>>,
+    /// All messages of each call, as one text.
+    all_messages: Mutex<Vec<String>>,
     /// Optional `(shutdown, threshold)`: the call with this number asks for a
     /// shutdown before it returns, so no test depends on a timer.
     shutdown_after: Option<(Shutdown, u32)>,
@@ -418,6 +420,7 @@ impl FakeLlm {
             repeat_last: false,
             call_count: Mutex::new(0),
             last_user_messages: Mutex::new(Vec::new()),
+            all_messages: Mutex::new(Vec::new()),
             shutdown_after: None,
         }
     }
@@ -428,6 +431,7 @@ impl FakeLlm {
             repeat_last: true,
             call_count: Mutex::new(0),
             last_user_messages: Mutex::new(Vec::new()),
+            all_messages: Mutex::new(Vec::new()),
             shutdown_after: None,
         }
     }
@@ -440,6 +444,7 @@ impl FakeLlm {
             repeat_last: false,
             call_count: Mutex::new(0),
             last_user_messages: Mutex::new(Vec::new()),
+            all_messages: Mutex::new(Vec::new()),
             shutdown_after: None,
         }
     }
@@ -452,6 +457,10 @@ impl FakeLlm {
 
     fn calls(&self) -> u32 {
         *self.call_count.lock().unwrap()
+    }
+
+    fn all_messages(&self) -> Vec<String> {
+        self.all_messages.lock().unwrap().clone()
     }
 
     fn last_user_messages(&self) -> Vec<String> {
@@ -481,6 +490,7 @@ impl LlmClient for FakeLlm {
             *c += 1;
             *c
         };
+        self.all_messages.lock().unwrap().push(format!("{messages:?}"));
         if let Some(last) = messages.last() {
             // Extract the first text block; the Director's user message
             // is always a single Text content block by construction.
@@ -831,6 +841,7 @@ fn make_deps<L: LlmClient>(
         context: StubContextBuilder,
         spawner,
         config,
+        target: std::path::PathBuf::from("/no/target"),
         shutdown,
         operator_notify: Arc::new(Notify::new()),
         director_statuses: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
@@ -1408,6 +1419,7 @@ mod operator;
 mod active;
 mod cutoff;
 mod failures;
+mod log;
 mod restart;
 mod skip;
 mod stall;

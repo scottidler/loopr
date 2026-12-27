@@ -159,10 +159,14 @@ where
                 Ran::Results(results) => results,
             };
             let after = self.after_round(&reply, &results, &usage)?;
-            conversation.add_round(reply, results, config.result_limits());
+            let shown = conversation.add_round(reply, results, config.result_limits());
             match after {
                 After::GoOn(texts) => texts.into_iter().for_each(|text| conversation.add_text(text)),
                 After::Propose(reason, cause) => return self.force_propose(reason, cause).await,
+            }
+            // After the last round nobody reads the results any more.
+            if round < config.max_iterations {
+                self.files.showed(shown);
             }
             if config.max_iterations - round == ROUNDS_LEFT_NOTICE {
                 conversation.add_text(format!("{ROUNDS_LEFT_NOTICE} rounds are left in this attempt."));

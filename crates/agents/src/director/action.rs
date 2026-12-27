@@ -25,6 +25,9 @@ pub enum DirectorAction {
         /// For the next Implementer. Can be empty.
         guidance: String,
     },
+    /// The log of one attempt of a Blocked Work. Answered inside the pass, before
+    /// any order is carried out.
+    OpenAttempt { work_id: String, attempt: u32 },
     /// Explicit Work assignment. Edge case only: the dep-gate reactive path
     /// (1.1) handles the common case. Director emits this when it observes
     /// a Ready Work that the reactive path missed (e.g. a dep resolved
@@ -46,6 +49,7 @@ impl DirectorAction {
         match self {
             DirectorAction::AcceptBundle { .. } => "accept_bundle",
             DirectorAction::RetryWork { .. } => "retry_work",
+            DirectorAction::OpenAttempt { .. } => "open_attempt",
             DirectorAction::AssignWork { .. } => "assign_work",
             DirectorAction::Done { .. } => "done",
             DirectorAction::NeedHelp { .. } => "need_help",
@@ -98,7 +102,7 @@ pub(super) fn action_target_id(action: &DirectorAction) -> Option<String> {
     match action {
         DirectorAction::AcceptBundle { bundle_id } => Some(bundle_id.clone()),
         DirectorAction::RetryWork { work_id, .. } => Some(work_id.clone()),
-        DirectorAction::AssignWork { work_id } => Some(work_id.clone()),
+        DirectorAction::OpenAttempt { work_id, .. } | DirectorAction::AssignWork { work_id } => Some(work_id.clone()),
         DirectorAction::Done { .. } | DirectorAction::NeedHelp { .. } => None,
     }
 }
@@ -111,6 +115,7 @@ pub(super) fn fingerprint_for_action(action: &DirectorAction) -> ActionFingerpri
     match action {
         DirectorAction::AcceptBundle { bundle_id } => ActionFingerprint::accept_bundle(bundle_id),
         DirectorAction::RetryWork { work_id, .. } => ActionFingerprint::retry_work(work_id),
+        DirectorAction::OpenAttempt { work_id, .. } => ActionFingerprint::open_attempt(work_id),
         DirectorAction::AssignWork { work_id } => ActionFingerprint::assign_work(work_id),
         DirectorAction::Done { .. } => ActionFingerprint::done(),
         DirectorAction::NeedHelp { .. } => ActionFingerprint::need_help(),

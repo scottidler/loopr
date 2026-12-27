@@ -318,6 +318,22 @@ async fn trace_files_tool_line_holds_the_whole_action_and_output() {
     assert!(tools.iter().all(|t| t["data"]["duration_ms"].is_u64()));
 }
 
+/// The round that ends the attempt gives the model no results.
+#[tokio::test]
+async fn trace_files_say_how_much_of_each_result_was_shown() {
+    let rig = Rig::new(&["src/"]);
+    let config = ImplementerConfig {
+        max_iterations: 2,
+        max_result_chars: 1_000,
+        ..ImplementerConfig::default()
+    };
+    let round = || Does::Ask(vec![bash("printf '%5000s' x"), bash("printf abc")]);
+    let (_, lines) = rig.attempt(vec![round(), round()], config).await;
+    let shown: Vec<_> = of_kind(&lines, "turn").iter().map(|t| &t["data"]["shown"]).collect();
+    let sizes = json!([{ "shown": 1000, "of": 5000 }, { "shown": 3, "of": 3 }]);
+    assert_eq!(shown, [&sizes, &Value::Null]);
+}
+
 #[tokio::test]
 async fn trace_files_force_propose_has_its_own_tool_line() {
     let rig = Rig::new(&["src/"]);

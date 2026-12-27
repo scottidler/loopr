@@ -1,6 +1,6 @@
 //! The next attempt of a Work as the Director orders it, through the real daemon:
 //! who reads its guidance, what a restart and an order of the operator do to it,
-//! and what `clean` throws away.
+//! what `clean` throws away, and which log the Director reads before it orders.
 
 #![allow(clippy::unwrap_used)]
 
@@ -30,7 +30,7 @@ use tempfile::TempDir;
 use tokio::task::JoinHandle;
 use tools::SandboxMode;
 
-use common::{init_git_repo, retry_order, test_trace};
+use common::{init_git_repo, retry_order, run_trace};
 
 const LONG_ENOUGH: Duration = Duration::from_secs(20);
 const CHANGES: &str = r#"{"kind":"change_requested","summary":"nearly right","reasons":[
@@ -64,6 +64,12 @@ struct Model {
     starts: Arc<Mutex<Vec<Start>>>,
     /// Everything that a Reviewer was sent.
     reviews: Arc<Mutex<Vec<String>>>,
+    /// The attempts whose log the Director asks for, before it orders.
+    opens: Arc<Mutex<VecDeque<u32>>>,
+    /// What it was answered.
+    logs: Arc<Mutex<Vec<String>>>,
+    /// An Implementer gets no reply while the test holds it.
+    gate: Arc<tokio::sync::RwLock<()>>,
 }
 
 fn text_of(message: Option<&Message>) -> &str {
@@ -77,6 +83,13 @@ impl Model {
     fn direct(&self, state: &str) -> Value {
         let blocked = state.lines().find(|l| l.contains("** (Blocked, attempt "));
         let work = blocked.and_then(|l| l.strip_prefix("- **")?.split("**").next());
+        if state.starts_with("### Log of attempt ") {
+            self.logs.lock().unwrap().push(state.to_string());
+        }
+        let open = work.and_then(|_| self.opens.lock().unwrap().pop_front());
+        if let (Some(work), Some(attempt)) = (work, open) {
+            return json!({ "action": "open_attempt", "work_id": work, "attempt": attempt });
+        }
         let order = work.and_then(|_| self.orders.lock().unwrap().pop_front());
         let (Some(work), Some(guidance)) = (work, order) else {
             return json!({ "action": "done", "summary": "waiting" });
@@ -124,14 +137,17 @@ impl LlmClient for Model {
     ) -> Result<(Turn, Usage), LlmError> {
         let prompt = text_of(messages.first());
         let worktree = PathBuf::from(prompt.lines().find_map(|l| l.strip_prefix("Worktree: ")).unwrap());
-        let mut starts = self.starts.lock().unwrap();
-        if starts.last().is_none_or(|s| s.worktree != worktree) {
-            starts.push(Start {
-                prompt: prompt.to_string(),
-                a: std::fs::read_to_string(worktree.join("src/a.txt")).ok(),
-                worktree,
-            });
+        {
+            let mut starts = self.starts.lock().unwrap();
+            if starts.last().is_none_or(|s| s.worktree != worktree) {
+                starts.push(Start {
+                    prompt: prompt.to_string(),
+                    a: std::fs::read_to_string(worktree.join("src/a.txt")).ok(),
+                    worktree,
+                });
+            }
         }
+        drop(self.gate.read().await);
         let reply = self.implementer.lock().unwrap().pop_front();
         match reply.expect("the script is over") {
             Ok(turn) => Ok((turn, Usage::default())),
@@ -172,6 +188,25 @@ async fn wait_until(what: &str, done: impl AsyncFn() -> bool) {
     }
 }
 
+/// A target with an active Plan and its one Work, which waits for its first attempt.
+async fn target_with_a_work() -> (TempDir, WorkId) {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+    std::fs::write(dir.path().join(".git/info/exclude"), ".loopr/\n.taskstore/\n").unwrap();
+    let mut plan = Plan::new("- build it".to_string());
+    let branch = own_plan_branch(&plan.id);
+    git(dir.path(), &["branch", &branch]);
+    plan.branch = Some(branch);
+    let mut work = Work::new(plan.id.clone(), "w".to_string());
+    work.files = vec!["src/".to_string()];
+    let work_id = work.id.clone();
+    let store = Store::open(dir.path()).await.unwrap();
+    store.plans().create(plan).await.unwrap();
+    store.works().create(work).await.unwrap();
+    store.close().await.unwrap();
+    (dir, work_id)
+}
+
 struct Daemon {
     dir: TempDir,
     ctx: Arc<DaemonContext<Model>>,
@@ -185,30 +220,16 @@ impl Daemon {
     /// A target with one Work, whose first attempt ends with `replies`, or with the
     /// `verdict` of the Reviewer.
     async fn after_a_first_attempt(replies: Vec<Reply>, verdict: Option<&'static str>) -> Self {
-        let dir = TempDir::new().unwrap();
-        init_git_repo(dir.path());
-        std::fs::write(dir.path().join(".git/info/exclude"), ".loopr/\n.taskstore/\n").unwrap();
-        let mut plan = Plan::new("- build it".to_string());
-        let branch = own_plan_branch(&plan.id);
-        git(dir.path(), &["branch", &branch]);
-        plan.branch = Some(branch);
-        let mut work = Work::new(plan.id.clone(), "w".to_string());
-        work.files = vec!["src/".to_string()];
-        let work_id = work.id.clone();
-        let store = Store::open(dir.path()).await.unwrap();
-        store.plans().create(plan).await.unwrap();
-        store.works().create(work).await.unwrap();
-        store.close().await.unwrap();
-
+        let (dir, work_id) = target_with_a_work().await;
         let model = Model::default();
         model.implementer.lock().unwrap().extend(replies);
         model.reviewer.lock().unwrap().extend(verdict);
-        let daemon = Self::start(dir, model, work_id).await;
+        let daemon = Self::start(dir, model, work_id, "pc-direct").await;
         daemon.ended(1).await;
         daemon
     }
 
-    async fn start(dir: TempDir, model: Model, work_id: WorkId) -> Self {
+    async fn start(dir: TempDir, model: Model, work_id: WorkId, run: &str) -> Self {
         let target = dir.path().to_path_buf();
         let mut config = Config::default();
         config.tools.sandbox = SandboxMode::Off;
@@ -218,17 +239,22 @@ impl Daemon {
         config.agents.director.needs_operator_grace_iters = u32::MAX;
         config.agents.implementer.max_force_propose_file_size_bytes = 100;
         config.integrator.require_validation = false;
+        let (session, process) = (
+            SessionId::parse("20260422-000000").unwrap(),
+            ProcessId::parse(run).unwrap(),
+        );
+        let trace = run_trace(&target, &session, &process);
         let ctx = build_context(
             target.clone(),
-            SessionId::parse("20260422-000000").unwrap(),
-            "-test-directed-retry".to_string(),
-            ProcessId::parse("pc-direct").unwrap(),
+            session,
+            telemetry::target_slug(&target).unwrap(),
+            process,
             0,
             model.clone(),
             config,
             false,
             Arc::new(Mutex::new(ProcessSnapshot::new("test-stub-model"))),
-            test_trace(&target),
+            trace,
         )
         .await
         .unwrap();
@@ -359,7 +385,7 @@ async fn the_guidance_survives_a_restart_before_the_attempt_starts() {
     assert_eq!(model.starts.lock().unwrap().len(), 1, "it has started already");
 
     model.implementer.lock().unwrap().push_back(Err("second end"));
-    let daemon = Daemon::start(dir, model, work_id).await;
+    let daemon = Daemon::start(dir, model, work_id, "pc-runtwo").await;
     let plan_id = daemon.work().await.parent_id;
     assert_eq!(
         daemon.ctx.store.plans().get(&plan_id).await.unwrap().status,
@@ -486,4 +512,58 @@ async fn the_same_failure_twice_stalls_the_plan_and_my_own_retry_goes_on() {
     let third = daemon.ended(3).await;
     assert!(!third.prompt.contains("Once more."), "{}", third.prompt);
     daemon.stop().await;
+}
+
+// ---------- The log of one attempt ----------
+
+/// The first daemon ends while the Implementer works, so its Bundle is reviewed by
+/// the second one, which also runs the second attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_log_of_an_attempt_from_an_earlier_daemon_is_found() {
+    let (dir, work_id) = target_with_a_work().await;
+    let model = Model::default();
+    let held = Arc::clone(&model.gate).write_owned().await;
+    model.implementer.lock().unwrap().push_back(write_and_propose("one\n"));
+    let first = Daemon::start(dir, model, work_id, "pc-runone").await;
+    wait_until("the first attempt has started", async || {
+        !first.model.starts.lock().unwrap().is_empty()
+    })
+    .await;
+    first.handle.shutdown();
+    drop(held);
+    let (dir, model, work_id) = first.stop().await;
+    assert!(model.reviews.lock().unwrap().is_empty(), "nobody has reviewed it yet");
+
+    model.reviewer.lock().unwrap().push_back(CHANGES);
+    let second = Daemon::start(dir, model, work_id, "pc-runtwo").await;
+    second.ended(1).await;
+    let bash = Ok(asks([("bash", json!({ "command": "echo from the second attempt" }))]));
+    second
+        .directed(RetryStart::Continue, "", vec![bash, Err("second end")])
+        .await;
+    let runs: Vec<_> = second.work().await.failed_attempts;
+    let runs: Vec<_> = runs.iter().map(|a| a.implementer_run.as_deref()).collect();
+    assert_eq!(runs, [Some("pc-runone"), Some("pc-runtwo")]);
+
+    second.model.opens.lock().unwrap().extend([1, 2]);
+    wait_until("both logs were read", async || {
+        second.model.logs.lock().unwrap().len() == 2
+    })
+    .await;
+    let logs = second.model.logs.lock().unwrap().clone();
+    assert!(
+        logs[0].contains("round 1: write \"path\":\"src/a.txt\" -> ok"),
+        "{}",
+        logs[0]
+    );
+    assert!(logs[0].contains("It ended with a Bundle."), "{}", logs[0]);
+    assert!(!logs[0].contains("from the second attempt"), "{}", logs[0]);
+    assert!(
+        logs[1].contains("round 1: bash \"command\":\"echo from the second attempt\" -> exit code 0, all 24"),
+        "{}",
+        logs[1]
+    );
+    assert!(logs[1].contains("second end"), "{}", logs[1]);
+    assert!(!logs[1].contains("propose_bundle"), "{}", logs[1]);
+    second.stop().await;
 }

@@ -67,7 +67,7 @@ pub fn one_line(text: &str) -> String {
 const INDENT: &str = "    ";
 
 /// `text` with every line indented, so that none can open a section of the prompt.
-fn indented(text: &str) -> String {
+pub fn indented(text: &str) -> String {
     let lines = text.trim_end().replace("\r\n", "\n");
     let lines: Vec<String> = lines
         .split(['\n', '\r'])

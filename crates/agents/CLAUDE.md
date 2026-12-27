@@ -233,13 +233,25 @@ Per-area contract tests in `tests/agents_visibility.rs`, `tests/reviewer_ac_visi
 
 ## What the Director can order
 
-`director/action.rs`: `accept_bundle`, `retry_work`, `assign_work`, `done` and `need_help`. `WorkSpawner::override_work` is no order of the model: the sweep uses it for `Integrated -> Done`.
+`director/action.rs`: `accept_bundle`, `retry_work`, `open_attempt`, `assign_work`, `done` and `need_help`. `WorkSpawner::override_work` is no order of the model: the sweep uses it for `Integrated -> Done`.
 
 - `retry_work` names the attempt that the Director has seen fail. When the Work is not `Blocked` on it any more, the order is skipped here, before the retry budget is looked at, and refused once more by the daemon before the write.
 - A `retry_work` for a Work with a `Work::no_retry` stalls the Plan with that reason, before the retry budget is looked at. The state has told the Director before.
 - Every stop of the Director goes through `director/stall.rs`. It adds to the reason the attempts of each Blocked Work, one line each, and the commands that go on. `DirectorError::NeedHelp` has the same text, because the runner saves it when the Director could not.
 - A missing or unknown field in any order is an error, and the Director is asked again. An empty `guidance` is legal.
 - `parse_director_actions` takes the first list of objects in a reply. It never goes on to another list when one cannot be read, wherever that one stands: `[]` or a `done` in the text would replace the order that was meant. An empty list counts only as the whole reply.
+
+## The log of one attempt
+
+`open_attempt` is answered in the parse loop of `iterate` (`director/log.rs`), and the model is asked again in the same pass.
+
+- The question and the log are only in the messages of that pass. The history gets the state and the last reply, and the pattern tracker sees the order that came after the log. So a log neither costs anything later nor counts as a pass without progress.
+- A reply that asks for a log is not carried out at all, and the answer says so when it had other orders.
+- What cannot be opened is refused in words: a Work that is not one of this Plan or not Blocked, an attempt without an entry, an entry without a run, a trace that is gone or has nothing of the attempt, and one log more than `director.max-log-opens`. Only an error of the store is an error. After three replies that got no log, the next one ends the pass without an order.
+- `FailedAttempt.implementer_run` names the trace. The run of the daemon that reviewed the Bundle can be another one.
+- `attempt/log.rs` renders it, because `attempt.rs` writes the lines that it reads. A new `result` or a changed field needs a look there.
+- `director.max-log-chars` holds for the lines, the last reply and the end together. The middle of the lines goes first. Inputs and errors stand on one line, longer text is indented.
+- The `turn` line has `shown`: per tool of the round, in its order, how many characters of the result went into the conversation, without the notes. It is `null` when the attempt ended before the model could read them. When a line is missing, so that the numbers of tools and of sizes differ, the log says nothing about them.
 
 ## Passes of the Director without a call
 

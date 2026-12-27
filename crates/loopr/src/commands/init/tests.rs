@@ -240,9 +240,12 @@ fn implementer_numbers_are_in_the_template_with_their_defaults() {
 }
 
 #[test]
-fn the_limit_for_failures_is_in_the_template_with_its_default() {
-    let default = agents::AgentsConfig::default().director.max_failure_chars;
-    let line = format!("#     director:\n#       max-failure-chars: {default}\n");
+fn the_limits_of_the_director_are_in_the_template_with_their_defaults() {
+    let defaults = agents::AgentsConfig::default().director;
+    let line = format!(
+        "#     director:\n#       max-failure-chars: {}\n#       max-log-chars: {}\n#       max-log-opens: {}\n",
+        defaults.max_failure_chars, defaults.max_log_chars, defaults.max_log_opens
+    );
     assert!(super::CONFIG_TEMPLATE.contains(&line), "missing: {line}");
 }
 

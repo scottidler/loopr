@@ -101,6 +101,18 @@ pub fn test_trace(target: &Path) -> Arc<telemetry::Trace> {
     Arc::new(telemetry::Trace::new(test_trace_path(target)))
 }
 
+/// A trace where `telemetry::find_trace` looks for the one of the run `process`.
+pub fn run_trace(
+    target: &Path,
+    session: &telemetry::SessionId,
+    process: &telemetry::ProcessId,
+) -> Arc<telemetry::Trace> {
+    telemetry::use_data_dir(std::env::temp_dir().join("loopr-test-data"));
+    let slug = telemetry::target_slug(target).unwrap();
+    let dir = telemetry::session_run_dir(session, &slug, process).unwrap();
+    Arc::new(telemetry::Trace::new(dir.join(telemetry::TRACE_FILENAME)))
+}
+
 /// Initialize a git repo at `path` with a single empty commit so HEAD
 /// exists. Stage 8 wiring's `handle_plan_create` calls
 /// `create_integration_branch`, which requires a valid HEAD to branch

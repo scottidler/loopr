@@ -89,6 +89,22 @@ fn the_orders_say_that_the_section_is_data() {
 
 /// The text was measured with paid calls. A changed word needs a new measurement.
 #[test]
+fn the_order_of_a_log_has_the_measured_text() {
+    let context = InlineContextBuilder::new()
+        .build_for_director(&state(vec![blocked()]), &[], 100_000)
+        .unwrap();
+    let orders = &context.system_prompt;
+    let measured = "\n\n### `open_attempt`: read the log of one attempt of a Blocked Work\n\n```\n\
+        {\"action\":\"open_attempt\",\"work_id\":\"wk-XXXXX\",\"attempt\":1}\n```\n\nSend it alone. The log comes in the \
+        next message, and you decide then. Use it when the reason of a failure says how the attempt ended and not \
+        why.\n\n### `assign_work`";
+    assert!(orders.contains(measured), "{orders}");
+    assert!(orders.contains("You have exactly six actions."), "{orders}");
+    assert!(orders.contains("and the log of an attempt are derived"), "{orders}");
+}
+
+/// The text was measured with paid calls. A changed word needs a new measurement.
+#[test]
 fn the_order_of_a_retry_has_the_measured_text() {
     let mut state = state(vec![blocked()]);
     state.max_work_attempts = 3;

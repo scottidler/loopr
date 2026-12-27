@@ -131,6 +131,21 @@ fn a_failure_limit_that_hides_the_failures_is_refused() {
 }
 
 #[test]
+fn log_limits_that_hide_the_log_are_refused() {
+    let defaults = DirectorConfig::default();
+    assert_eq!((defaults.max_log_chars, defaults.max_log_opens), (20_000, 2));
+    for (yaml, why) in [
+        ("max-log-chars: 3999", "max-log-chars must be at least 4000, got 3999"),
+        ("max-log-opens: 0", "max-log-opens must be at least 1"),
+    ] {
+        let config: DirectorConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(config.validate().unwrap_err().to_string(), why);
+    }
+    let config: DirectorConfig = serde_yaml::from_str("max-log-chars: 4000\nmax-log-opens: 1").unwrap();
+    config.validate().expect("the minimum is valid");
+}
+
+#[test]
 fn a_break_limit_of_zero_is_refused_by_its_key() {
     for (yaml, key) in [
         ("breaks-max: 0\n", "breaks-max"),

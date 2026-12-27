@@ -29,6 +29,7 @@ pub(super) async fn direct<L: LlmClient + Send + Sync + 'static>(
         context: Arc::clone(&ctx.context_builder),
         spawner: DaemonSpawner(Arc::clone(ctx)),
         config: ctx.director_config.clone(),
+        target: ctx.target.clone(),
         shutdown: ctx.shutdown(),
         operator_notify,
         director_statuses: Arc::clone(&ctx.director_statuses),

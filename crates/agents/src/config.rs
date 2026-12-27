@@ -20,6 +20,9 @@ const MIN_RESULT_CHARS: usize = 4_000;
 /// Below this a failed attempt loses the reason that it is shown for.
 const MIN_FAILURE_CHARS: usize = 4_000;
 
+/// Below this the log of an attempt has too few lines to show a pattern.
+const MIN_LOG_CHARS: usize = 4_000;
+
 /// Typed rejection for an invalid agent config value. Returned by the
 /// `validate` methods so the caller (the daemon's config-load path) can fail
 /// closed with a named cause instead of silently accepting a value that would
@@ -37,6 +40,11 @@ pub enum ConfigError {
     /// A limit that hides from the Director why a Work is Blocked.
     #[error("max-failure-chars must be at least {MIN_FAILURE_CHARS}, got {0}")]
     FailureCharsTooSmall(usize),
+    #[error("max-log-chars must be at least {MIN_LOG_CHARS}, got {0}")]
+    LogCharsTooSmall(usize),
+    /// The Director's orders offer it a log.
+    #[error("max-log-opens must be at least 1")]
+    ZeroLogOpens,
     /// A limit that would ask the reviewer for breaks and then run none.
     #[error("{key} must be at least 1; to run no break, leave check-commands empty")]
     ZeroBreakLimit { key: &'static str },
@@ -271,6 +279,11 @@ pub struct DirectorConfig {
     /// criteria and Brief, and its failed attempts. The newest attempt is cut
     /// last. At least `MIN_FAILURE_CHARS`.
     pub max_failure_chars: usize,
+    /// Characters of the log of one attempt that the Director opened. The middle
+    /// is left out. At least `MIN_LOG_CHARS`.
+    pub max_log_chars: usize,
+    /// Logs that the Director may open in one pass. At least 1.
+    pub max_log_opens: u32,
     /// Grace window (seconds) gating reconcile-sweep stuck-state recovery
     /// against a record's `updated_at`. Bundles / Works whose current
     /// status is fresher than this window skip recovery; the window
@@ -314,6 +327,12 @@ impl DirectorConfig {
         if self.max_failure_chars < MIN_FAILURE_CHARS {
             return Err(ConfigError::FailureCharsTooSmall(self.max_failure_chars));
         }
+        if self.max_log_chars < MIN_LOG_CHARS {
+            return Err(ConfigError::LogCharsTooSmall(self.max_log_chars));
+        }
+        if self.max_log_opens == 0 {
+            return Err(ConfigError::ZeroLogOpens);
+        }
         Ok(())
     }
 }
@@ -330,6 +349,8 @@ impl Default for DirectorConfig {
             token_budget: 100_000,
             max_work_attempts: 3,
             max_failure_chars: 16_000,
+            max_log_chars: 20_000,
+            max_log_opens: 2,
             reconcile_grace_secs: 30,
             patterns: PatternConfig::default(),
             needs_operator_grace_iters: 5,

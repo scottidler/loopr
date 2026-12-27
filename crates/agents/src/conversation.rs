@@ -9,6 +9,7 @@ mod result;
 
 use std::fmt::Write;
 
+use serde::Serialize;
 use serde_json::Value;
 use tracing::{debug, warn};
 
@@ -50,6 +51,13 @@ pub struct ResultLimits {
     pub max_result_chars: usize,
     /// For all results of one round.
     pub max_round_chars: usize,
+}
+
+/// How much of one result reached the model, in characters and without its notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Shown {
+    pub shown: usize,
+    pub of: usize,
 }
 
 /// A reply of the model without the parts that must not go back to the API.
@@ -135,8 +143,9 @@ impl Conversation {
 
     /// Add a reply together with the results of its requests, in their order.
     /// A request without a result gets one that says so. After a reply without
-    /// requests, the next message has to come from `add_text`.
-    pub fn add_round(&mut self, reply: Reply, results: Vec<ResultText>, limits: ResultLimits) {
+    /// requests, the next message has to come from `add_text`. Returns how much of
+    /// each result is in the conversation.
+    pub fn add_round(&mut self, reply: Reply, results: Vec<ResultText>, limits: ResultLimits) -> Vec<Shown> {
         let ids: Vec<String> = reply
             .content
             .iter()
@@ -165,16 +174,22 @@ impl Conversation {
             });
         }
         if ids.is_empty() {
-            return;
+            return Vec::new();
         }
 
         let sizes: Vec<Option<usize>> = results
             .iter()
             .map(|result| Some(result.chars().min(limits.max_result_chars)))
             .collect();
+        let shares = fair_shares(&sizes, limits.max_round_chars);
+        let sizes = results.iter().zip(&shares).map(|(result, share)| Shown {
+            shown: *share,
+            of: result.chars(),
+        });
+        let sizes = sizes.collect();
         let mut shown = results
             .iter()
-            .zip(fair_shares(&sizes, limits.max_round_chars))
+            .zip(shares)
             .map(|(result, share)| (result.shown(share), result.is_error()));
         let content = ids
             .into_iter()
@@ -191,6 +206,7 @@ impl Conversation {
             role: MessageRole::User,
             content,
         });
+        sizes
     }
 
     /// Add harness text at the end of the last user message, or as a new one
