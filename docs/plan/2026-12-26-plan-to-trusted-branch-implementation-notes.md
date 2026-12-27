@@ -6787,3 +6787,1580 @@ By the orchestrator, with these reasons:
   }
 ]
 ```
+
+
+## Phase 9: Store every failed attempt
+
+The audit of Part 3 changed code of this phase. This block replaces the first one. Its lines "the start of the daemon repairs nothing" and "the order of the sweep repairs nothing" stand for the two of Phase 2 whose function has another name now. What was changed and why is in the last section of Phase 11.
+
+### Design decisions
+- None.
+### Deviations
+- None.
+### Tradeoffs
+- None.
+### Open questions
+- None.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a dependency that gave up counts as a failed attempt",
+    "file": "crates/domain/src/cause.rs",
+    "old": "Self::OperatorAbort | Self::DependencyGaveUp",
+    "new": "Self::OperatorAbort",
+    "run": "cargo test -p domain --lib cause",
+    "tests": [
+      "every_cause_keeps_its_stored_form"
+    ]
+  },
+  {
+    "break": "unknown means no edit",
+    "file": "crates/domain/src/attempt.rs",
+    "old": "Self::Unknown => None,",
+    "new": "Self::Unknown => Some(false),",
+    "run": "cargo test -p domain --lib attempt",
+    "tests": [
+      "unknown_is_not_the_same_as_no_edit"
+    ]
+  },
+  {
+    "break": "a file that was cut from the list before counts as new",
+    "file": "crates/domain/src/attempt.rs",
+    "old": "None if *more > 0 => return None,",
+    "new": "None if *more > 99 => return None,",
+    "run": "cargo test -p domain --lib attempt",
+    "tests": [
+      "an_attempt_names_the_files_that_differ_from_the_attempt_before"
+    ]
+  },
+  {
+    "break": "carry_after is not stored",
+    "file": "crates/domain/src/work.rs",
+    "old": "#[serde(default)]\n    pub carry_after",
+    "new": "#[serde(skip)]\n    pub carry_after",
+    "run": "cargo test -p domain --lib attempt",
+    "tests": [
+      "a_work_with_failed_attempts_survives_the_store"
+    ]
+  },
+  {
+    "break": "a Work needs the list to load",
+    "file": "crates/domain/src/work.rs",
+    "old": "#[serde(default)]\n    pub failed_attempts",
+    "new": "pub failed_attempts",
+    "run": "cargo test -p domain --lib attempt",
+    "tests": [
+      "an_old_work_and_an_old_bundle_load_without_the_fields"
+    ]
+  },
+  {
+    "break": "carried code counts as an edit",
+    "file": "crates/agents/src/changes/counted.rs",
+    "old": "own_edit: edited.contains(&path),",
+    "new": "own_edit: true,",
+    "run": "cargo test -p agents --lib attempt::tests::changed",
+    "tests": [
+      "the_changed_files_tell_an_edit_from_carried_code",
+      "an_attempt_without_an_edit_says_so_and_does_not_differ"
+    ]
+  },
+  {
+    "break": "a file that is not read counts as unchanged content",
+    "file": "crates/agents/src/changes/counted.rs",
+    "old": "OnDisk::Other => None,",
+    "new": "OnDisk::Other => Some(String::new()),",
+    "run": "cargo test -p agents --lib attempt::tests::changed",
+    "tests": [
+      "what_git_cannot_tell_is_unknown"
+    ]
+  },
+  {
+    "break": "the cut takes the files by name",
+    "file": "crates/agents/src/changes/counted.rs",
+    "old": "files.sort_by_key(|file| !file.own_edit);",
+    "new": "files.sort_by_key(|file| file.path.clone());",
+    "run": "cargo test -p agents --lib attempt::tests::changed",
+    "tests": [
+      "a_long_list_is_cut_and_keeps_the_edits"
+    ]
+  },
+  {
+    "break": "a Bundle does not say what was changed",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "bundle.changed_files = self.files.changed_files(&self.work.files).await;",
+    "new": "bundle.changed_files = Default::default();",
+    "run": "cargo test -p agents --lib attempt::tests::changed",
+    "tests": [
+      "every_bundle_has_the_files_and_the_run_of_its_implementer"
+    ]
+  },
+  {
+    "break": "two stops without a tool are recorded as the last round",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "FailureCause::NoToolUsed",
+    "new": "FailureCause::RoundsUsedUp { limit: 0 }",
+    "run": "cargo test -p agents --lib rounds::tests::cause",
+    "tests": [
+      "every_end_of_an_attempt_has_its_cause"
+    ]
+  },
+  {
+    "break": "a tripped guard hides the limit",
+    "file": "crates/agents/src/implementer/forced.rs",
+    "old": "cause,\n            format!(\"{reason}, and the force-propose",
+    "new": "FailureCause::OutOfScope,\n            format!(\"{reason}, and the force-propose",
+    "run": "cargo test -p agents --lib rounds::tests::cause",
+    "tests": [
+      "a_tripped_guard_keeps_the_limit_that_ended_the_attempt"
+    ]
+  },
+  {
+    "break": "a Bundle that cannot be saved is a git error",
+    "file": "crates/agents/src/implementer.rs",
+    "old": "Self::Sink(_) => FailureCause::environment(THE_STORE),",
+    "new": "Self::Sink(_) => FailureCause::GitError,",
+    "run": "cargo test -p agents --lib rounds::tests::cause",
+    "tests": [
+      "what_loopr_itself_cannot_do_is_the_environment"
+    ]
+  },
+  {
+    "break": "a git error of the review is one of the model",
+    "file": "crates/agents/src/reviewer.rs",
+    "old": "Self::Git(_) => FailureCause::GitError,",
+    "new": "Self::Git(_) => FailureCause::LlmError,",
+    "run": "cargo test -p agents --lib reviewer::tests::cause",
+    "tests": [
+      "every_end_of_a_review_has_its_cause"
+    ]
+  },
+  {
+    "break": "the found commit is part of the cause",
+    "file": "crates/agents/src/reviewer/breaks.rs",
+    "old": "Self::WrongHead { .. } => \"the breaks: the checkout is at another commit\".to_string(),",
+    "new": "Self::WrongHead { found, .. } => format!(\"the breaks: the checkout is at {found}\"),",
+    "run": "cargo test -p agents --lib reviewer::tests::cause",
+    "tests": [
+      "a_checkout_that_cannot_be_trusted_is_the_environment"
+    ]
+  },
+  {
+    "break": "a moved branch has the kind of another error",
+    "file": "crates/integrator/src/error.rs",
+    "old": "Self::BranchMoved { .. } => \"branch-moved\",",
+    "new": "Self::BranchMoved { .. } => \"git\",",
+    "run": "cargo test -p integrator --lib error",
+    "tests": [
+      "the_kind_of_an_error_is_the_same_for_every_bundle"
+    ]
+  },
+  {
+    "break": "a repair takes a change request for a rejection",
+    "file": "crates/loopr/src/daemon/context/failure.rs",
+    "old": "=> FailureCause::ChangesRequested,",
+    "new": "=> FailureCause::Rejected,",
+    "run": "cargo test -p loopr --lib context::failure",
+    "tests": [
+      "the_cause_of_a_repaired_work_comes_from_the_records"
+    ]
+  },
+  {
+    "break": "the reason of an entry has no limit",
+    "file": "crates/loopr/src/daemon/context/failure.rs",
+    "old": "reason: capped(&self.reason, \"reason\"),",
+    "new": "reason: self.reason.clone(),",
+    "run": "cargo test -p loopr --lib context::failure",
+    "tests": [
+      "a_failure_writes_the_cause_the_reason_and_the_entry"
+    ]
+  },
+  {
+    "break": "a bare transition may block a Work",
+    "file": "crates/loopr/src/daemon/context/transition.rs",
+    "old": "if target == WorkStatus::Blocked && work.status != WorkStatus::Blocked {",
+    "new": "if false {",
+    "run": "cargo test -p loopr --lib context::failure",
+    "tests": [
+      "no_other_function_blocks_a_work"
+    ]
+  },
+  {
+    "break": "a change request is recorded as a rejection",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "Failure::new(FailureCause::ChangesRequested, detail)",
+    "new": "Failure::new(FailureCause::Rejected, detail)",
+    "run": "cargo test -p loopr --test attempt_causes every_end_of_a_review",
+    "tests": [
+      "every_end_of_a_review_or_an_integration_is_on_the_work"
+    ]
+  },
+  {
+    "break": "the daemon ignores the cause of the Implementer",
+    "file": "crates/loopr/src/daemon/context.rs",
+    "old": "Failure::new(cause, reason).with_changed_files(changed_files)",
+    "new": "Failure::new(FailureCause::Crashed, reason).with_changed_files(changed_files.filter(|_| cause != FailureCause::Crashed))",
+    "run": "cargo test -p loopr --test attempt_causes every",
+    "tests": [
+      "every_limit_of_an_attempt_is_on_the_work",
+      "every_other_end_of_an_attempt_is_on_the_work"
+    ]
+  },
+  {
+    "break": "only the last attempt stays in the list",
+    "file": "crates/loopr/src/daemon/context/failure.rs",
+    "old": "work.failed_attempts.push(FailedAttempt {",
+    "new": "work.failed_attempts.clear();\n        work.failed_attempts.push(FailedAttempt {",
+    "run": "cargo test -p loopr --test attempt_causes the_list_grows",
+    "tests": [
+      "the_list_grows_by_one_with_every_attempt"
+    ]
+  },
+  {
+    "break": "the reason of an older attempt stays on the Work",
+    "file": "crates/loopr/src/daemon/context/failure.rs",
+    "old": "work.blocked_reason = Some(self.reason.clone());",
+    "new": "work.blocked_reason.get_or_insert(self.reason.clone());",
+    "run": "cargo test -p loopr --test attempt_causes the_list_grows",
+    "tests": [
+      "the_list_grows_by_one_with_every_attempt"
+    ]
+  },
+  {
+    "break": "a dependency that gave up is an order of the operator",
+    "file": "crates/loopr/src/daemon/context/siblings.rs",
+    "old": "FailureCause::DependencyGaveUp,",
+    "new": "FailureCause::OperatorAbort,",
+    "run": "cargo test -p loopr --test attempt_causes a_dependency",
+    "tests": [
+      "a_dependency_that_gave_up_adds_no_entry"
+    ]
+  },
+  {
+    "break": "an interrupted attempt is not on the list",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "failure.end_attempt(work, bundle.as_ref());",
+    "new": "let _ = &bundle;",
+    "run": "cargo test -p loopr --test attempt_ownership an_attempt_that_is_stopped",
+    "tests": [
+      "an_attempt_that_is_stopped_settles_the_bundle_it_had_saved"
+    ]
+  },
+  {
+    "break": "a superseded Bundle does not say the cause",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "bundle.failure_cause = cause.cloned();",
+    "new": "bundle.failure_cause = cause.cloned().filter(|_| false);",
+    "run": "cargo test -p loopr --test attempt_ownership a_bundle_that_has_not_landed",
+    "tests": [
+      "a_bundle_that_has_not_landed_is_superseded_and_never_merged"
+    ]
+  },
+  {
+    "break": "the files of an attempt that never started are unknown",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "failure.with_changed_files(Some(ChangedFiles::none()))",
+    "new": "failure.with_changed_files(None::<ChangedFiles>)",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "a_worktree_that_cannot_be_cleaned_blocks_the_work",
+      "a_retry_whose_bundles_cannot_be_read_blocks_the_work"
+    ]
+  },
+  {
+    "break": "a failed Bundle does not say the cause",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "bundle.failure_cause = Some(cause.clone());",
+    "new": "let _ = cause;",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "integration_failure_reason_is_recorded_only_on_a_failed_bundle"
+    ]
+  },
+  {
+    "break": "a failed validation without a reason is not named",
+    "file": "crates/loopr/src/daemon/context/failure.rs",
+    "old": ".filter(|r| !r.passed())",
+    "new": ".filter(|r| r.passed())",
+    "run": "cargo test -p loopr --lib context::failure",
+    "tests": [
+      "the_cause_of_a_repaired_work_comes_from_the_records"
+    ]
+  },
+  {
+    "break": "a failed attempt leaves its Bundles open",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "if !bundles.iter().any(is_open) =>",
+    "new": "if !bundles.iter().any(is_open) || true =>",
+    "run": "cargo test -p loopr --test attempt_ownership -- a_bundle_that_has_not_landed_is_superseded_and_never_merged an_attempt_that_is_stopped_settles_the_bundle_it_had_saved",
+    "tests": [
+      "a_bundle_that_has_not_landed_is_superseded_and_never_merged",
+      "an_attempt_that_is_stopped_settles_the_bundle_it_had_saved"
+    ]
+  },
+  {
+    "break": "a Bundle that landed and was given up is brought again",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "self.supersede(bundle, &reason, None).await",
+    "new": "Settled::No",
+    "run": "cargo test -p loopr --test attempt_ownership a_landed_bundle_of_a_work_that_was_given_up",
+    "tests": [
+      "a_landed_bundle_of_a_work_that_was_given_up_stalls_the_plan_once"
+    ]
+  },
+  {
+    "break": "the start of the daemon repairs nothing",
+    "file": "crates/loopr/src/daemon/startup.rs",
+    "old": "Box::pin(repair_ended_attempts(ctx)).await;",
+    "new": "drop(Box::pin(repair_ended_attempts(ctx)));",
+    "run": "cargo test -p loopr --test attempt_ownership -- a_crash_after_the_first_write_is_repaired_at_the_start_once",
+    "tests": [
+      "a_crash_after_the_first_write_is_repaired_at_the_start_once"
+    ]
+  },
+  {
+    "break": "the order of the sweep repairs nothing",
+    "file": "crates/loopr/src/daemon/context/spawner.rs",
+    "old": "tasks.spawn(async move { repairing.repair_ended_attempt(&work_id).await });",
+    "new": "tasks.spawn(async move { drop(repairing.repair_ended_attempt(&work_id)) });",
+    "run": "cargo test -p loopr --test attempt_ownership -- the_sweep_of_the_director_repairs_it_too_once",
+    "tests": [
+      "the_sweep_of_the_director_repairs_it_too_once"
+    ]
+  },
+  {
+    "break": "an abort that was saved with the Bundle is taken for an interruption",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "let saved = saved.and_then(Failure::saved_with);",
+    "new": "let saved = saved.and_then(|_| None::<Failure>);",
+    "run": "cargo test -p loopr --lib context::attempt",
+    "tests": [
+      "the_end_that_was_saved_with_the_bundle_is_the_end_of_the_attempt"
+    ]
+  },
+  {
+    "break": "the start of the daemon leaves an attempt whose end is only in its Bundle",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "if let Some(saved) = Failure::saved_with(&bundle) {",
+    "new": "if let Some(saved) = Failure::saved_with(&bundle).filter(|_| false) {",
+    "run": "cargo test -p loopr --lib context::attempt",
+    "tests": [
+      "the_end_that_was_saved_with_the_bundle_is_the_end_of_the_attempt"
+    ]
+  },
+  {
+    "break": "an attempt that was only cut short counts as ended",
+    "file": "crates/loopr/src/daemon/context/failure.rs",
+    "old": "*cause != FailureCause::Interrupted;",
+    "new": "*cause != FailureCause::Crashed;",
+    "run": "cargo test -p loopr --lib context::",
+    "tests": [
+      "a_saved_end_is_more_than_an_attempt_that_was_cut_short",
+      "an_attempt_that_was_only_cut_short_is_repeated"
+    ]
+  },
+  {
+    "break": "the same through two restarts",
+    "file": "crates/loopr/src/daemon/context/failure.rs",
+    "old": "let is_saved = bundle.status.is_terminal()",
+    "new": "let is_saved = !bundle.status.is_terminal()",
+    "run": "cargo test -p loopr --test attempt_ownership an_abort_that",
+    "tests": [
+      "an_abort_that_a_kill_cut_in_two_is_still_an_abort_after_two_restarts"
+    ]
+  },
+  {
+    "break": "a review that cannot be read is an empty one for the repair",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "let reviews = read_again(|| async { self.store.reviews().list_by_bundle(&bundle.id).await }).await?;",
+    "new": "let reviews = self.store.reviews().list_by_bundle(&bundle.id).await.unwrap_or_default();",
+    "run": "cargo test -p loopr --lib context::attempt",
+    "tests": [
+      "a_review_that_cannot_be_read_does_not_become_a_cause"
+    ]
+  },
+  {
+    "break": "evidence is read once",
+    "file": "crates/loopr/src/daemon/context/attempt.rs",
+    "old": "for wait in EVIDENCE_WAITS {",
+    "new": "for wait in EVIDENCE_WAITS.into_iter().take(0) {",
+    "run": "cargo test -p loopr --lib context::attempt",
+    "tests": [
+      "evidence_is_read_again_before_it_counts_as_unreadable"
+    ]
+  },
+  {
+    "break": "a review that cannot be read is an empty one for the retry",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "Err(_) if bundle.status == BundleStatus::IntegrationFailed => Vec::new(),",
+    "new": "Err(_) => Vec::new(),\n            #[allow(unreachable_patterns)]",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "a_review_that_cannot_be_read_is_no_clean_start"
+    ]
+  },
+  {
+    "break": "a rejected Bundle without its review is carried",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "None if bundle.status == BundleStatus::Rejected => (",
+    "new": "None if bundle.status == BundleStatus::Merged => (",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "a_rejected_bundle_without_its_review_starts_clean"
+    ]
+  },
+  {
+    "break": "the dependents of a Work that was given up are left alone",
+    "file": "crates/loopr/src/daemon/context/completion.rs",
+    "old": "block_dependent_siblings(Arc::clone(ctx), work.parent_id.clone(), work.id.clone(), work.status).await;",
+    "new": "drop(block_dependent_siblings(Arc::clone(ctx), work.parent_id.clone(), work.id.clone(), work.status));",
+    "run": "cargo test -p loopr --lib overrides",
+    "tests": [
+      "giving_up_a_work_blocks_what_depends_on_it"
+    ]
+  },
+  {
+    "break": "the store takes a Blocked Work without a cause",
+    "file": "crates/store/src/works.rs",
+    "old": "if work.status == WorkStatus::Blocked && work.blocked_cause.is_none() {",
+    "new": "if work.status == WorkStatus::Draft && work.blocked_cause.is_none() {",
+    "run": "cargo test -p store --test works",
+    "tests": [
+      "a_work_is_not_blocked_without_a_cause"
+    ]
+  }
+]
+```
+
+## Phase 10: Show them to the Director
+
+The audit of Part 3 changed code of this phase, and Phases 11 to 13 had changed three lines before. This block replaces the first one. Its line "a lone carriage return starts no new line" stands for the one of Phase 7, whose code moved to `context`. What was changed and why is in the last section of Phase 11.
+
+### Design decisions
+- None.
+### Deviations
+- None.
+### Tradeoffs
+- None.
+### Open questions
+- None.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the changed files are not compared with the attempt before",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "before.attempt + 1 == entry.attempt",
+    "new": "before.attempt + 2 == entry.attempt",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "a_section_has_the_task_and_then_the_attempts_in_order"
+    ]
+  },
+  {
+    "break": "changes that nobody knows are shown as none",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "\"Changed files: not known. That does not mean that there was no edit.\"",
+    "new": "\"Changed files: none\"",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "unknown_changes_are_not_shown_as_no_change"
+    ]
+  },
+  {
+    "break": "the files that the record left out are not counted",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "files.len().saturating_sub(FILES_CAP) + more",
+    "new": "files.len().saturating_sub(FILES_CAP) + more * 0",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "a_long_list_of_files_says_how_many_are_missing"
+    ]
+  },
+  {
+    "break": "attempts without an entry are left out",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "(1..=work.attempt_count)",
+    "new": "(work.attempt_count.max(1)..=work.attempt_count)",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "an_attempt_without_an_entry_is_not_recorded"
+    ]
+  },
+  {
+    "break": "the reason of an abort and of a dependency is not shown",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "work.blocked_reason.as_deref().map(how_it_ended)",
+    "new": "work.blocked_reason.as_deref().filter(|_| work.blocked_cause.is_none()).map(how_it_ended)",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "an_abort_and_a_dependency_are_shown_without_an_entry"
+    ]
+  },
+  {
+    "break": "the older attempts get their room from the oldest on",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "attempts.iter_mut().rev().skip(1)",
+    "new": "attempts.iter_mut().take(2)",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "the_newest_attempt_is_cut_last"
+    ]
+  },
+  {
+    "break": "the rest of a cut line starts a line",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "if tail.is_empty() { \"\" } else { INDENT }",
+    "new": "if tail.is_empty() { INDENT } else { \"\" }",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "foreign_text_starts_no_line"
+    ]
+  },
+  {
+    "break": "the evidence is not rendered",
+    "file": "crates/context/src/director.rs",
+    "old": "evidence: &b.evidence,",
+    "new": "evidence: \"\",",
+    "run": "cargo test -p context --lib director::tests",
+    "tests": [
+      "the_evidence_of_a_reviewed_bundle_is_in_the_message"
+    ]
+  },
+  {
+    "break": "foreign text is not indented",
+    "file": "crates/context/src/lib.rs",
+    "old": "map(|line| format!(\"{INDENT}{line}\"))",
+    "new": "map(|line| line.to_string())",
+    "run": "cargo test -p context --lib director::tests",
+    "tests": [
+      "every_blocked_work_has_a_section_before_the_notes"
+    ]
+  },
+  {
+    "break": "the heading is there without a Blocked Work",
+    "file": "crates/context/prompts/agents/director/state.pmt",
+    "old": "{{#if blocked}}\n### Why these Works are Blocked\n",
+    "new": "### Why these Works are Blocked\n{{#if blocked}}\n",
+    "run": "cargo test -p context --lib director::tests",
+    "tests": [
+      "without_a_blocked_work_there_is_no_section"
+    ]
+  },
+  {
+    "break": "the orders do not name the section as data",
+    "file": "crates/context/prompts/agents/director/orders.pmt",
+    "old": "Bundle fields, everything in the section \"Why these Works are Blocked\", and",
+    "new": "Bundle fields and",
+    "run": "cargo test -p context --lib director::tests",
+    "tests": [
+      "the_orders_say_that_the_section_is_data"
+    ]
+  },
+  {
+    "break": "the Director's old message is not retired",
+    "file": "crates/context/src/loader.rs",
+    "old": "(\"agents/director/user.pmt\", Some(\"agents/director/state.pmt\"))",
+    "new": "(\"agents/director/message.pmt\", Some(\"agents/director/state.pmt\"))",
+    "run": "cargo test -p context --lib director::tests",
+    "tests": [
+      "old_copies_of_the_prompts_do_not_hide_the_section"
+    ]
+  },
+  {
+    "break": "an old Director prompt is not named at the start of the daemon",
+    "file": "crates/context/src/loader.rs",
+    "old": "(\"agents/director/system.pmt\", Some(\"agents/director/orders.pmt\"))",
+    "new": "(\"agents/director/first.pmt\", Some(\"agents/director/orders.pmt\"))",
+    "run": "cargo test -p loopr --test daemon old_prompt_files",
+    "tests": [
+      "old_prompt_files_are_named_in_a_warning_at_daemon_start"
+    ]
+  },
+  {
+    "break": "the issues of a review are not read",
+    "file": "crates/agents/src/director/state.rs",
+    "old": ".and_then(render_review_feedback)",
+    "new": ".and_then(|_| None)",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "both_rejections_are_shown_with_all_their_issues"
+    ]
+  },
+  {
+    "break": "a check of the reviewer passes for the validation",
+    "file": "crates/agents/src/director/state.rs",
+    "old": "run.executor == Role::Integrator && !run.passed()",
+    "new": "run.executor == Role::Reviewer && !run.passed()",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "a_failed_validation_shows_its_command_and_the_end_of_its_output"
+    ]
+  },
+  {
+    "break": "an accept is shown as the reason of a failure",
+    "file": "crates/agents/src/director/state.rs",
+    "old": "!matches!(review.verdict, Verdict::Accept { .. })",
+    "new": "matches!(review.verdict, Verdict::Accept { .. })",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "without_a_fitting_record_the_stored_reason_is_shown",
+      "both_rejections_are_shown_with_all_their_issues"
+    ]
+  },
+  {
+    "break": "a Work without an entry is not shown",
+    "file": "crates/agents/src/director/state.rs",
+    "old": "w.status == WorkStatus::Blocked)",
+    "new": "w.status == WorkStatus::Blocked && !w.failed_attempts.is_empty())",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "an_abort_and_a_dependency_that_gave_up_are_shown"
+    ]
+  },
+  {
+    "break": "the evidence of a Reviewed Bundle is not computed",
+    "file": "crates/agents/src/director/state.rs",
+    "old": "b.status == BundleStatus::Reviewed",
+    "new": "b.status == BundleStatus::Accepted",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "the_evidence_of_a_reviewed_bundle_is_shown"
+    ]
+  },
+  {
+    "break": "every Work is shown as Blocked",
+    "file": "crates/agents/src/director/state.rs",
+    "old": "w.status == WorkStatus::Blocked)",
+    "new": "w.status != WorkStatus::Done)",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "a_work_that_is_not_blocked_adds_nothing"
+    ]
+  },
+  {
+    "break": "the configured limit is not used",
+    "file": "crates/agents/src/director.rs",
+    "old": "state.max_failure_chars = deps.config.max_failure_chars;",
+    "new": "",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "the_limit_is_the_configured_one"
+    ]
+  },
+  {
+    "break": "the history keeps the section",
+    "file": "crates/agents/src/director/state.rs",
+    "old": "if state.blocked.is_empty() {",
+    "new": "if true {",
+    "run": "cargo test -p agents --lib director::tests::failures",
+    "tests": [
+      "the_history_keeps_the_state_without_the_section"
+    ]
+  },
+  {
+    "break": "a limit that is too small is accepted",
+    "file": "crates/agents/src/config.rs",
+    "old": "if self.max_failure_chars < MIN_FAILURE_CHARS {",
+    "new": "if self.max_failure_chars + 1 < MIN_FAILURE_CHARS {",
+    "run": "cargo test -p agents --lib config::tests",
+    "tests": [
+      "a_failure_limit_that_hides_the_failures_is_refused"
+    ]
+  },
+  {
+    "break": "the template has another number",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "#       max-failure-chars: 16000",
+    "new": "#       max-failure-chars: 8000",
+    "run": "cargo test -p loopr --lib init::",
+    "tests": [
+      "the_limits_of_the_director_are_in_the_template_with_their_defaults"
+    ]
+  },
+  {
+    "break": "the daemon does not check the limit",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "director_config\n        .validate()",
+    "new": "Ok::<(), agents::ConfigError>(())",
+    "run": "cargo test -p loopr --lib build_context_rejects",
+    "tests": [
+      "build_context_rejects_a_limit_that_hides_the_failures"
+    ]
+  },
+  {
+    "break": "the daemon does not check the limits of the breaks",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "reviewer_config\n        .validate()",
+    "new": "Ok::<(), agents::ConfigError>(())",
+    "run": "cargo test -p loopr --lib build_context_rejects",
+    "tests": [
+      "build_context_rejects_a_zero_break_limit"
+    ]
+  },
+  {
+    "break": "the attempts are not shown to the Director",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "for (heading, text) in attempts {",
+    "new": "for (heading, text) in attempts.into_iter().skip(9) {",
+    "run": "cargo test -p loopr --test attempt_causes -- the_director_is_told a_dependency",
+    "tests": [
+      "the_director_is_told_how_every_attempt_ended",
+      "a_dependency_that_gave_up_adds_no_entry"
+    ]
+  },
+  {
+    "break": "a text of a prompt keeps its line breaks",
+    "file": "crates/context/src/text.rs",
+    "old": "Value::String(text) => Value::String(one_line(&text)),",
+    "new": "Value::String(text) => Value::String(text),",
+    "run": "cargo test -p context --test foreign_text",
+    "tests": [
+      "no_text_opens_a_section_of_the_implementer",
+      "no_text_opens_a_section_of_the_reviewer",
+      "no_text_opens_a_section_of_the_director_or_the_researcher"
+    ]
+  },
+  {
+    "break": "the loader renders the values as they come",
+    "file": "crates/context/src/text.rs",
+    "old": "Value::Array(items) => Value::Array(items.into_iter().map(on_one_line).collect()),",
+    "new": "Value::Array(items) => Value::Array(items),",
+    "run": "cargo test -p context --lib text::",
+    "tests": [
+      "a_text_that_is_no_block_stays_on_its_line"
+    ]
+  },
+  {
+    "break": "the reason of a failure stands at the margin",
+    "file": "crates/context/src/implementer.rs",
+    "old": "state.rejected_bundle_reason.as_deref().map(Block::indented)",
+    "new": "state.rejected_bundle_reason.as_deref().map(Block::trusted)",
+    "run": "cargo test -p context --test foreign_text",
+    "tests": [
+      "an_issue_of_the_review_is_no_guidance_of_the_director",
+      "no_text_opens_a_section_of_the_implementer"
+    ]
+  },
+  {
+    "break": "a block is no block for the loader",
+    "file": "crates/context/src/text.rs",
+    "old": "Some(text) => text,",
+    "new": "Some(text) => on_one_line(text),",
+    "run": "cargo test -p context --lib text::",
+    "tests": [
+      "a_block_keeps_its_lines_apart_from_the_prompt"
+    ]
+  },
+  {
+    "break": "a text that looks like a block is read as one",
+    "file": "crates/context/src/text.rs",
+    "old": "Value::String(text) => Value::String(one_line(&text)),",
+    "new": "Value::String(text) => serde_json::from_str(&text).map_or_else(|_| Value::String(one_line(&text.clone())), |v: Value| v[KEY].clone()),",
+    "run": "cargo test -p context --lib text::",
+    "tests": [
+      "a_text_cannot_pass_for_a_block"
+    ]
+  },
+  {
+    "break": "the lines of a note and of a criterion are escaped",
+    "file": "crates/context/src/text.rs",
+    "old": "Self::trusted(indented(text.trim()).trim_start().to_string())",
+    "new": "Self::trusted(one_line(text))",
+    "run": "cargo test -p context --test foreign_text",
+    "tests": [
+      "a_text_of_several_lines_stays_readable"
+    ]
+  },
+  {
+    "break": "a line separator of Unicode starts a line",
+    "file": "crates/context/src/lib.rs",
+    "old": "if c.is_control() || matches!(c, '\\u{2028}' | '\\u{2029}') {",
+    "new": "if c.is_control() {",
+    "run": "cargo test -p context --test foreign_text",
+    "tests": [
+      "no_text_opens_a_section_of_the_implementer"
+    ]
+  },
+  {
+    "break": "a lone carriage return starts no new line",
+    "file": "crates/context/src/lib.rs",
+    "old": ".flat_map(|line| line.strip_suffix('\\r').unwrap_or(line).split('\\r'))",
+    "new": ".map(|line| line.strip_suffix('\\r').unwrap_or(line))",
+    "run": "cargo test -p loopr --lib summary::markdown",
+    "tests": [
+      "an_edit_cannot_close_its_fence_or_leave_the_list_item"
+    ]
+  },
+  {
+    "break": "the error of a decomposition stands at the margin",
+    "file": "crates/decomposer/src/prompt.rs",
+    "old": "Block::indented(&truncate_retry_error(&f.error))",
+    "new": "Block::trusted(truncate_retry_error(&f.error))",
+    "run": "cargo test -p decomposer --lib prompt::",
+    "tests": [
+      "only_the_plan_can_open_a_section"
+    ]
+  }
+]
+```
+
+## Phase 12: Stop early
+
+The audit of Part 3 changed code of this phase. This block replaces the first one. What was changed and why is in the last section of Phase 11.
+
+### Design decisions
+- None.
+### Deviations
+- None.
+### Tradeoffs
+- None.
+### Open questions
+- None.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the limit or tool of a cause does not count",
+    "file": "crates/domain/src/stop.rs",
+    "old": "self.cause == other.cause\n",
+    "new": "std::mem::discriminant(&self.cause) == std::mem::discriminant(&other.cause)\n",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "an_end_without_an_edit_twice_is_the_same_failure",
+      "an_integration_that_failed_before_the_validation_compares_by_its_kind",
+      "a_check_that_could_not_run_compares_by_its_name"
+    ]
+  },
+  {
+    "break": "an unknown edit is no edit",
+    "file": "crates/domain/src/stop.rs",
+    "old": "a.changed_files.own_edit() == Some(false)",
+    "new": "a.changed_files.own_edit() != Some(true)",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "an_edit_or_an_unknown_one_is_a_difference"
+    ]
+  },
+  {
+    "break": "an unknown kind and a run validation count too",
+    "file": "crates/domain/src/stop.rs",
+    "old": "kind.is_some() && *validated == Some(false)",
+    "new": "kind.is_some() || validated.is_some()",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "an_integration_with_a_validation_or_an_unknown_kind_is_not_known_to_be_the_same"
+    ]
+  },
+  {
+    "break": "the other causes stop too",
+    "file": "crates/domain/src/stop.rs",
+    "old": "FailureCause::DependencyGaveUp => false,",
+    "new": "FailureCause::DependencyGaveUp => true,",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "the_other_causes_are_left_to_the_director"
+    ]
+  },
+  {
+    "break": "an interrupted attempt counts",
+    "file": "crates/domain/src/stop.rs",
+    "old": ".filter(|a| a.cause != FailureCause::Interrupted)",
+    "new": ".filter(|_| true)",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "only_the_last_two_attempts_count_and_interrupted_ones_do_not"
+    ]
+  },
+  {
+    "break": "a dependency that gave up does not count",
+    "file": "crates/domain/src/stop.rs",
+    "old": "return Some(NoRetry::DependencyGaveUp),",
+    "new": "return None,",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "a_work_that_was_stopped_from_outside_gets_no_attempt"
+    ]
+  },
+  {
+    "break": "the state does not say it",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "if let Some(why) = work.no_retry() {",
+    "new": "if let Some(why) = work.no_retry().filter(|_| limit == 0) {",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "the_same_failure_twice_is_named_last",
+      "an_abort_and_a_dependency_are_shown_without_an_entry"
+    ]
+  },
+  {
+    "break": "the Director's retry is not refused",
+    "file": "crates/agents/src/director.rs",
+    "old": "if let Some(why) = work.no_retry() {",
+    "new": "if let Some(why) = work.no_retry().filter(|_| *attempt > 99) {",
+    "run": "cargo test -p agents --lib director::tests::stall",
+    "tests": [
+      "an_end_without_an_edit_twice_stops_before_the_third_attempt",
+      "the_same_integration_error_twice_stops_before_the_third_attempt",
+      "the_same_check_that_cannot_run_twice_stops_before_the_third_attempt",
+      "the_recorded_works_stop_where_another_attempt_did_not_help",
+      "a_work_that_was_stopped_from_outside_is_not_retried"
+    ]
+  },
+  {
+    "break": "the stall names a finished Work as Blocked",
+    "file": "crates/agents/src/director/stall.rs",
+    "old": "w.status == WorkStatus::Blocked)",
+    "new": "matches!(w.status, WorkStatus::Blocked | WorkStatus::Done))",
+    "run": "cargo test -p agents --lib director::tests::stall::a_stall",
+    "tests": [
+      "a_stall_says_what_failed_and_how_to_go_on"
+    ]
+  },
+  {
+    "break": "the stall does not name the command for the Work",
+    "file": "crates/agents/src/director/stall.rs",
+    "old": "\"    loopr work override {} --status ready\"",
+    "new": "\"    {}\"",
+    "run": "cargo test -p loopr --test directed_retry the_same_failure",
+    "tests": [
+      "the_same_failure_twice_stalls_the_plan_and_my_own_retry_goes_on"
+    ]
+  },
+  {
+    "break": "a restart begins the limits anew",
+    "file": "crates/agents/src/director.rs",
+    "old": "run_director_inner(plan_id, deps, &mut limits, &mut iterations_completed).await;",
+    "new": "run_director_inner(plan_id, deps, &mut Limits::new(), &mut iterations_completed).await;",
+    "run": "cargo test -p agents --lib director::tests::restart",
+    "tests": [
+      "the_limit_on_passes_goes_on_over_restarts",
+      "the_limit_on_time_goes_on_over_restarts"
+    ]
+  },
+  {
+    "break": "a restart does not ask the budget",
+    "file": "crates/agents/src/director.rs",
+    "old": "if !deps.spawner.may_start_director(plan_id) {",
+    "new": "if !deps.spawner.may_start_director(plan_id) && false {",
+    "run": "cargo test -p agents --lib director::tests::restart",
+    "tests": [
+      "over_the_budget_there_is_no_restart"
+    ]
+  },
+  {
+    "break": "a failure on the last restart ends a Director that ran well",
+    "file": "crates/agents/src/director.rs",
+    "old": "Err(e) if restart < max_restarts || iterations_completed >= HEALTHY_ITERS_BEFORE_RESTART_RESET => {",
+    "new": "Err(e) if restart < max_restarts => {",
+    "run": "cargo test -p agents --lib director::tests::restart",
+    "tests": [
+      "run_director_healthy_run_resets_budget_on_final_restart_arm"
+    ]
+  },
+  {
+    "break": "the daemon always allows a restart",
+    "file": "crates/loopr/src/daemon/context/spawner.rs",
+    "old": "!self.0.budget_blocks_spawn(\"director\", plan_id.as_ref())",
+    "new": "!self.0.budget_blocks_spawn(\"director\", plan_id.as_ref()) || true",
+    "run": "cargo test -p loopr --lib context::tests::",
+    "tests": [
+      "a_spent_budget_forbids_the_restart_of_a_director"
+    ]
+  },
+  {
+    "break": "a skipped tool counts as the one that failed",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "if !is_skipped {",
+    "new": "if !is_skipped || true {",
+    "run": "cargo test -p loopr --test attempt_causes another_failed",
+    "tests": [
+      "another_failed_tool_or_a_raised_limit_is_not_the_same_failure"
+    ]
+  },
+  {
+    "break": "the number of the limit is left out",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "format!(\"llm.max-tokens {}\", usage.output_tokens),",
+    "new": "\"llm.max-tokens\".to_string(),",
+    "run": "cargo test -p loopr --test attempt_causes another_failed",
+    "tests": [
+      "another_failed_tool_or_a_raised_limit_is_not_the_same_failure"
+    ]
+  },
+  {
+    "break": "the same in the Implementer",
+    "file": "crates/agents/src/implementer/rounds.rs",
+    "old": "if !is_skipped {",
+    "new": "if !is_skipped || true {",
+    "run": "cargo test -p agents --lib rounds::tests::cause",
+    "tests": [
+      "every_end_of_an_attempt_has_its_cause"
+    ]
+  }
+]
+```
+
+## Phase 14: Show the attempts to me
+
+The audit of Part 3 changed code of this phase. This block replaces the first one. What was changed and why is in the last section of Phase 11.
+
+### Design decisions
+- None.
+### Deviations
+- None.
+### Tradeoffs
+- None.
+### Open questions
+- None.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the cause of an attempt is not shown",
+    "file": "crates/loopr/src/summary/attempts.rs",
+    "old": "\"### Attempt {number}: {}\\n\", entry.cause)",
+    "new": "\"### Attempt {number}: {}\\n\", \"failed\")",
+    "run": "cargo test -p loopr --lib summary::attempts",
+    "tests": [
+      "two_failed_attempts_show_their_causes_and_the_guidance_of_the_second"
+    ]
+  },
+  {
+    "break": "the guidance of a failed attempt is not shown",
+    "file": "crates/loopr/src/summary/attempts.rs",
+    "old": "    guided(s, entry.guidance.as_ref());\n",
+    "new": "",
+    "run": "cargo test -p loopr --test directed_retry the_summary_shows",
+    "tests": [
+      "the_summary_shows_both_causes_and_the_guidance_of_the_second_attempt"
+    ]
+  },
+  {
+    "break": "a missing entry is not named",
+    "file": "crates/loopr/src/summary/attempts.rs",
+    "old": "} else if !recorded {\n            let _ = writeln!(s, \"### Attempt {number}: not recorded\\n\");",
+    "new": "} else if !recorded && number == 0 {\n            let _ = writeln!(s, \"### Attempt {number}: not recorded\\n\");",
+    "run": "cargo test -p loopr --lib summary::attempts",
+    "tests": [
+      "an_attempt_without_an_entry_is_not_recorded_and_unknown_files_are_named_so"
+    ]
+  },
+  {
+    "break": "an abort after a failed attempt is hidden",
+    "file": "crates/loopr/src/summary/attempts.rs",
+    "old": "(!recorded || from_outside)",
+    "new": "(!recorded && from_outside)",
+    "run": "cargo test -p loopr --lib summary::attempts",
+    "tests": [
+      "an_abort_and_a_dependency_that_gave_up_have_a_heading_without_an_entry"
+    ]
+  },
+  {
+    "break": "the guidance of the current attempt is hidden until it fails",
+    "file": "crates/loopr/src/summary/attempts.rs",
+    "old": "blocked || work.guidance.is_some()",
+    "new": "blocked",
+    "run": "cargo test -p loopr --lib summary::attempts",
+    "tests": [
+      "the_guidance_of_an_attempt_that_has_not_failed_is_shown"
+    ]
+  },
+  {
+    "break": "a Work that never failed gets an empty section",
+    "file": "crates/loopr/src/summary/attempts.rs",
+    "old": "if numbers.is_empty() {",
+    "new": "if numbers.len() > 1000 {",
+    "run": "cargo test -p loopr --lib summary::attempts",
+    "tests": [
+      "a_work_that_never_failed_has_no_section"
+    ]
+  },
+  {
+    "break": "foreign text is not fenced",
+    "file": "crates/loopr/src/summary/markdown.rs",
+    "old": "dynamic_fence(&lines(text).collect::<Vec<_>>().join(\"\\n\"))",
+    "new": "format!(\"{text}\\n\")",
+    "run": "cargo test -p loopr --lib summary",
+    "tests": [
+      "foreign_text_opens_no_section",
+      "a_stalled_reason_opens_no_section_and_keeps_its_commands"
+    ]
+  },
+  {
+    "break": "the event does not say why the Plan stalled",
+    "file": "crates/loopr/src/daemon/summary_fanout.rs",
+    "old": "\"stalled_reason\": plan.stalled_reason,",
+    "new": "\"stalled_reason\": null,",
+    "run": "cargo test -p loopr --lib summary_fanout",
+    "tests": [
+      "stalled_plan_emits_daemon_event"
+    ]
+  },
+  {
+    "break": "the filter on an attempt keeps them all",
+    "file": "crates/telemetry/src/trace/query.rs",
+    "old": "attempt.is_none_or(|n| line[\"attempt\"] == n)",
+    "new": "attempt.is_none_or(|n| line[\"attempt\"] == n || true)",
+    "run": "cargo test -p telemetry --lib trace::query",
+    "tests": [
+      "the_filter_keeps_the_lines_of_the_work_and_what_could_be_one"
+    ]
+  },
+  {
+    "break": "the command does not pass the attempt on",
+    "file": "crates/loopr/src/logs/trace.rs",
+    "old": "entries.retain(|e| e.matches(work, attempt));",
+    "new": "entries.retain(|e| e.matches(work, None));",
+    "run": "cargo test -p loopr --test logs_trace one_attempt",
+    "tests": [
+      "one_attempt_of_a_work_can_be_shown"
+    ]
+  },
+  {
+    "break": "the summary prints a command for all attempts",
+    "file": "crates/loopr/src/summary/attempts.rs",
+    "old": "--work {} --attempt {}\",\n            work.id, entry.attempt\n",
+    "new": "--work {}\",\n            work.id\n",
+    "run": "cargo test -p loopr --lib summary::attempts",
+    "tests": [
+      "two_failed_attempts_show_their_causes_and_the_guidance_of_the_second"
+    ]
+  }
+]
+```
+
+## Phase 11: Direct the next attempt
+
+This section holds the fixes of the Part 3 audit. It touches Phases 9 to 12 and 14. The audit read the code and ran nothing. All ten findings hold, and each fix has a break below, or in the blocks of the other phases, that brings the old behaviour back and fails a test. The tests for findings 2, 3, 4 and 8 also ran on the code of `3298a25f` and failed there. The block at the end replaces the one of the first Phase 11 section.
+
+### Design decisions
+
+- **Finding 1, whose order it is.** `agents/src/director/seen.rs` holds what one pass has shown. A `retry_work` counts only for a Work that was shown as Blocked on exactly that attempt, and this is asked before any record is read. So it can neither reach another Plan, nor stall this one over a Work of another, nor name an attempt that failed while the model answered.
+- `accept_bundle` and `assign_work` had the same hole and have the same check. The audit names only the retry.
+- `WorkSpawner::retry_work` takes the Plan, and `order_retry` compares it with the Work before it writes. The other two have no second check of the Plan, because a record never changes its Plan. The status is checked again where they are carried out, as before.
+- **Finding 2, an abort in two writes.** The cause of the end was saved with the Bundle already, and nobody read it. `Failure::saved_with` does. The start of the daemon repairs a Work that is `InProgress` as well when the Bundle of its current attempt has such an end. `end_attempt` asks too, when it is told that an attempt was cut short, so the Director's sweep cannot start an aborted Work again either, also not while the abort is between its two writes in a daemon that runs. It holds for every cause and not only for an abort.
+- **Finding 3, foreign text in prompts.** The fix is in `PromptLoader::render`: every text in the values of a template comes out on one line. A text of several lines has to be a `context::Block`, whose constructors say how its lines are kept apart (`fenced`, `indented`, `hanging`, `trusted`). A new field is safe without a word about it, and so is an old copy of a template in a target, because no template changed for this.
+- `tests/foreign_text.rs` puts a forged heading, with every line ending there is, into every field of every role, and looks at the final messages.
+- One function splits and escapes lines now, `context::lines`. The Director's section, the guidance, the log of an attempt and the summaries use it. It also escapes the two line separators of Unicode.
+- The reasons of earlier attempts are indented in the Implementer's prompt like the guidance. Criteria and notes of the operator keep their lines, with every line but the first indented.
+- **Finding 4, old copies.** `rules.pmt` is `instructions.pmt` and `work.pmt` is `assignment.pmt`, as the plan says, with both old names in `RETIRED_PROMPTS`. This takes back the first deviation of Phase 10. The two release-era names point to the new files too.
+- **Finding 5, evidence that cannot be read.** `read_again` tries three times. After that the repair changes neither the Bundle nor the Work and stalls the Plan with the reason: reviving it reads again. A retry whose newest review cannot be read does not start. Its Work is Blocked with `environment` and "the store", as when its Bundles cannot be read, and the Bundle is still the newest one for the attempt after it.
+- `Failure::from_records` and `plan_from_bundle` take the records and no `Option` any more, so a failed read cannot be passed to them.
+- **Finding 6, what failed.** `ToolsFailed` names the last tool that failed itself. One that was skipped for it is none. The limit of a cut-off has its number, `llm.max-tokens 20000`. It is the number of output tokens of that reply: all 419 recorded cut-offs have exactly the configured number.
+- **Finding 7, the limits of a Director.** `director/limits.rs` counts `max-iterations` (10,000 passes) and `max-wall-clock-secs` (24 hours) over all restarts inside one run. **Why no long Plan stalls because of it:** a Director without any failure has always had exactly these two limits, so a Plan stalls no earlier than one that never had a failure. A stall loses nothing, attempts that run go on to their end, and the revival starts a new count. Both limits are config keys.
+- Before each restart inside a run, `WorkSpawner::may_start_director` asks the budget gate that the runner asks before it starts a Director. When the budget is spent, the run ends and the Plan waits, as after a start that was refused.
+- The old test of the restart budget never made a restart: its error was a retryable one, and `reply::call_until` tries those again itself. It uses a fatal one now, and has a break.
+- **Finding 8, my own retry of a waiting order.** `replace_waiting_order` clears the guidance of a `Ready` Work. The number of the attempt and `carry_after` stay: what was discarded stays discarded. Then the Work is started again, because the task of the Director's order holds an old version of it and gives up.
+- **Finding 9, a Work that is given up over IPC.** `follow_override` is what follows every override, for the sweep and for the operator. It has no wildcard: a new status has to say what follows it.
+- **Finding 10, the store.** `WorksStore::update` refuses a Work that becomes Blocked without a cause (`BlockedWithoutCause`). A row that was saved without one loads, and can be written again as long as its status stays.
+- **The trace command** (a disclosed limitation). `loopr logs trace` has `--attempt`, which needs `--work`, and `summary.md` prints it.
+
+### Deviations
+
+- Both `Block::hanging` and `Block::indented` change prompts: the reasons in the Implementer's prompt, the file tree and the error of a failed decomposition are indented by four spaces. The words are the same. Eight older tests compare the new form.
+- An order that is refused is not explained to the model. It sees the state again in the next pass, as after an order that came too late.
+- An aborted Work whose Bundle could not be settled (the operator gets an error then) is still taken for one that was cut short. Nothing was saved that could say otherwise.
+- An entry of an attempt from before this has `llm.max-tokens` without a number. It does not count as the same limit as a new one, so such a Work gets one attempt more.
+- The kind of an integration error (the other disclosed limitation) can still be lost when the daemon is killed between the end of the Bundle and the write of its cause. The repair of finding 2 does not cover it: there the cause is saved with the end of the Bundle, and here it is written after it, by another crate. Such a failure counts as no known one, so the brake comes one attempt later. The retry budget holds.
+- The check of the store looks only for a cause, and not whether it is the one of this block: the field keeps the last one while a Work runs. The daemon's own function always writes a new one.
+- `WorkSpawner::retry_work` has one parameter more. Fakes in tests of later phases need it.
+
+### Tradeoffs
+
+- One line by default vs. indenting by default: a title, a path or a status with four spaces in front of a second line would break the lists that they stand in.
+- A stalled Plan for a review that cannot be read vs. trying again in every sweep: a broken row never gets better by itself, and nobody would see it before the limit on time.
+- An attempt that is used up when the review of the newest Bundle cannot be read vs. one that waits: the Director and the operator see it, and twice in a row stalls the Plan with that reason.
+- The budget at each restart vs. before each pass: "over the cap, what runs may finish" is the rule for every agent, and accepting a reviewed Bundle is part of that.
+
+### Turned down
+
+- Nothing. Two points were left as they are, with the reasons under "Deviations": the kind of an integration error after a kill, and the abort whose Bundle could not be settled.
+
+### Open questions
+
+- `decompose/work/rules.pmt` got three rules on this branch in Part 2 and kept its name, so a copy from a build of `main` hides them. The audit of Part 2 turned this down because the name was in no release. Finding 4 is the same case. Shall it get a new name too? `decompose` still refuses a reply that breaks the last two, so there an old copy costs repairs and no wrong result.
+
+### For later phases
+
+- Phase 15: a fake `WorkSpawner` needs `retry_work(&self, plan_id: &PlanId, work_id, attempt, guidance)`. `may_start_director` has a default. An order for a Work that the state does not show as Blocked on that attempt is skipped, so a fake store has to list the Work. The reason of the last attempt in the Implementer's prompt is indented.
+- Phases 16 to 24: a value for a template that has several lines is a `context::Block`, or its line breaks come out as `\n`. The names of findings, files and sentences of an auditor need nothing.
+- Phases 16 to 21: whoever ends a Bundle and then writes its Work saves `failure_cause` with the Bundle. The repair reads it.
+- Phase 20: a Work that is moved from outside goes through `follow_override`.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "an empty list counts as a list of orders",
+    "file": "crates/agents/src/parse.rs",
+    "old": "|| !input[start + 1..].trim_start().starts_with('{')",
+    "new": "",
+    "run": "cargo test -p agents --lib parse::tests",
+    "tests": [
+      "object_arrays_are_found_after_other_brackets"
+    ]
+  },
+  {
+    "break": "a list inside another is found on its own",
+    "file": "crates/agents/src/parse.rs",
+    "old": "from = start + block.len();",
+    "new": "from = start + 1;",
+    "run": "cargo test -p agents --lib parse::tests",
+    "tests": [
+      "an_array_inside_another_is_not_found_on_its_own"
+    ]
+  },
+  {
+    "break": "a list that cannot be read is passed over",
+    "file": "crates/agents/src/director/action.rs",
+    "old": "object_arrays(stripped).into_iter().map(read_list);",
+    "new": "stripped.match_indices('[').filter_map(|(at, _)| object_arrays(&stripped[at..]).into_iter().next()).map(read_list).filter(|l| l.is_ok());",
+    "run": "cargo test -p agents --lib director::tests::a_list",
+    "tests": [
+      "a_list_with_a_wrong_field_is_never_replaced_by_another",
+      "a_list_that_is_no_json_is_not_searched_for_another"
+    ]
+  },
+  {
+    "break": "a list that cannot be read is no order at all",
+    "file": "crates/agents/src/director/action.rs",
+    "old": "lists.next().ok_or(error)??",
+    "new": "lists.next().and_then(Result::ok).unwrap_or_default()",
+    "run": "cargo test -p agents --lib director::tests::a_misspelled",
+    "tests": [
+      "a_misspelled_field_is_asked_for_again"
+    ]
+  },
+  {
+    "break": "unknown fields are ignored",
+    "file": "crates/agents/src/director/action.rs",
+    "old": ", deny_unknown_fields",
+    "new": "",
+    "run": "cargo test -p agents --lib director::tests::a_missing",
+    "tests": [
+      "a_missing_field_and_an_old_order_are_errors"
+    ]
+  },
+  {
+    "break": "the field `start` has another name",
+    "file": "crates/agents/src/director/action.rs",
+    "old": "        start: RetryStart,\n        /// For",
+    "new": "        #[serde(rename = \"begin\")]\n        start: RetryStart,\n        /// For",
+    "run": "cargo test -p agents --lib director::tests::parse_retry",
+    "tests": [
+      "parse_retry_work"
+    ]
+  },
+  {
+    "break": "the attempt that the Director has seen does not count",
+    "file": "crates/agents/src/director.rs",
+    "old": "|| work.attempt_count != *attempt {",
+    "new": "{",
+    "run": "cargo test -p agents --lib director::tests::orders",
+    "tests": [
+      "a_retry_of_a_work_that_moved_on_during_the_call_is_not_carried_out"
+    ]
+  },
+  {
+    "break": "a retry is not passed on",
+    "file": "crates/agents/src/director.rs",
+    "old": "deps.spawner.retry_work(plan_id, wid, *attempt, guidance);",
+    "new": "let _ = guidance;",
+    "run": "cargo test -p agents --lib director::tests::retry_",
+    "tests": [
+      "retry_below_cap_dispatches_through_spawner",
+      "retry_with_high_cap_below_attempt_dispatches"
+    ]
+  },
+  {
+    "break": "the retry budget is not checked",
+    "file": "crates/agents/src/director.rs",
+    "old": "if work.attempt_count >= deps.config.max_work_attempts {",
+    "new": "if work.attempt_count >= deps.config.max_work_attempts + 9 {",
+    "run": "cargo test -p agents --lib director::tests::retry_",
+    "tests": [
+      "retry_at_cap_stalls_plan_and_returns_need_help",
+      "retry_with_zero_cap_trips_on_first_attempt"
+    ]
+  },
+  {
+    "break": "a repeated retry is no repeated action",
+    "file": "crates/agents/src/director/pattern.rs",
+    "old": "\"retry_work\" | ",
+    "new": "",
+    "run": "cargo test -p agents --lib director::tests::run_director_repeated",
+    "tests": [
+      "run_director_repeated_retry_promotes_mode_to_conservative"
+    ]
+  },
+  {
+    "break": "the orders allow a fallback",
+    "file": "crates/context/prompts/agents/director/orders.pmt",
+    "old": "- Offer no fallback",
+    "new": "- Offer a fallback",
+    "run": "cargo test -p context --lib director::tests",
+    "tests": [
+      "the_order_of_a_retry_has_the_measured_text"
+    ]
+  },
+  {
+    "break": "an order without guidance is shown as an empty one",
+    "file": "crates/context/src/director/blocked.rs",
+    "old": "\"\" => write!",
+    "new": "\"-\" => write!",
+    "run": "cargo test -p context --lib director::blocked",
+    "tests": [
+      "an_order_without_guidance_is_named_as_such"
+    ]
+  },
+  {
+    "break": "the guidance is not indented",
+    "file": "crates/context/src/implementer.rs",
+    "old": "Block::indented(&guidance.text)",
+    "new": "Block::trusted(guidance.text.as_str())",
+    "run": "cargo test -p context --lib implementer::tests",
+    "tests": [
+      "user_message_has_the_guidance_indented_between_the_task_and_the_failure"
+    ]
+  },
+  {
+    "break": "an empty guidance gets a section",
+    "file": "crates/context/src/implementer.rs",
+    "old": ".filter(|guidance| !guidance.text.is_empty())",
+    "new": "",
+    "run": "cargo test -p context --lib implementer::tests",
+    "tests": [
+      "user_message_without_guidance_has_no_such_section"
+    ]
+  },
+  {
+    "break": "the guidance ranks above the Brief",
+    "file": "crates/context/prompts/agents/implementer/instructions.pmt",
+    "old": "the rest of the Brief; the guidance;",
+    "new": "the guidance; the rest of the Brief;",
+    "run": "cargo test -p context --lib implementer::tests",
+    "tests": [
+      "system_prompt_ranks_the_guidance_below_the_task_and_above_the_failures"
+    ]
+  },
+  {
+    "break": "discarded code is carried",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "attempt <= carry_after",
+    "new": "attempt < carry_after",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "a_clean_start_discards_the_changes_up_to_its_attempt"
+    ]
+  },
+  {
+    "break": "a clean start hides the reject",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "if discarded && matches!(plan.carry, CarryPlan::Carry { .. })",
+    "new": "if discarded",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "a_forced_clean_start_keeps_its_reason"
+    ]
+  },
+  {
+    "break": "the daemon takes an order for an attempt that is over",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "|| work.attempt_count != attempt {",
+    "new": "{",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "an_order_for_another_plan_or_for_an_attempt_that_is_over_is_refused"
+    ]
+  },
+  {
+    "break": "a retry without the Director keeps the guidance",
+    "file": "crates/loopr/src/daemon/context/transition.rs",
+    "old": "        if was_blocked {",
+    "new": "        if was_blocked && guidance.is_some() {",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "an_order_replaces_the_guidance_and_only_an_own_retry_clears_it"
+    ]
+  },
+  {
+    "break": "my own retry keeps the guidance",
+    "file": "crates/loopr/src/daemon/context/transition.rs",
+    "old": "        if was_blocked {",
+    "new": "        if was_blocked && guidance.is_some() {",
+    "run": "cargo test -p loopr --test directed_retry my_own_retry",
+    "tests": [
+      "my_own_retry_clears_the_guidance"
+    ]
+  },
+  {
+    "break": "the guidance is not saved",
+    "file": "crates/loopr/src/daemon/context/transition.rs",
+    "old": "            work.guidance = guidance;",
+    "new": "            work.guidance = guidance.filter(|_| false);",
+    "run": "cargo test -p loopr --test directed_retry the_guidance",
+    "tests": [
+      "the_guidance_reaches_the_next_implementer_and_no_reviewer",
+      "the_guidance_survives_a_restart_before_the_attempt_starts"
+    ]
+  },
+  {
+    "break": "the Reviewer is shown the guidance",
+    "file": "crates/context/src/implementer.rs",
+    "old": "let user_ctx = build_reviewer_user_ctx(bundle, work, diff, noop_files);",
+    "new": "let told = work.guidance.as_ref().map(|g| g.text.clone()).unwrap_or_default();\n        let shown = format!(\"{diff}{told}\");\n        let user_ctx = build_reviewer_user_ctx(bundle, work, &shown, noop_files);",
+    "run": "cargo test -p loopr --test directed_retry the_guidance_reaches",
+    "tests": [
+      "the_guidance_reaches_the_next_implementer_and_no_reviewer"
+    ]
+  },
+  {
+    "break": "the last attempt counts, and not the one that made the changes",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "return Some((changed_by, plan));",
+    "new": "return Some((attempt_number(&unfinished.branch_name), plan));",
+    "run": "cargo test -p loopr --test directed_retry discarded_code_stays_away_after_an",
+    "tests": [
+      "discarded_code_stays_away_after_an_attempt_without_an_edit",
+      "discarded_code_stays_away_after_an_attempt_with_lost_edits"
+    ]
+  },
+  {
+    "break": "my own retry brings the discarded code back",
+    "file": "crates/loopr/src/daemon/context/transition.rs",
+    "old": "            work.guidance = guidance;",
+    "new": "            work.carry_after = if guidance.is_some() { work.carry_after } else { 0 };\n            work.guidance = guidance;",
+    "run": "cargo test -p loopr --test directed_retry discarded_code_stays_away_after_my",
+    "tests": [
+      "discarded_code_stays_away_after_my_own_retry"
+    ]
+  },
+  {
+    "break": "a clean start discards what comes after it too",
+    "file": "crates/loopr/src/daemon/context/transition.rs",
+    "old": "work.carry_after = work.attempt_count;",
+    "new": "work.carry_after = work.attempt_count + 1;",
+    "run": "cargo test -p loopr --test directed_retry code_from_after",
+    "tests": [
+      "code_from_after_the_clean_start_is_carried"
+    ]
+  },
+  {
+    "break": "an old copy of the first message is read",
+    "file": "crates/context/src/loader.rs",
+    "old": "    (\"agents/implementer/work.pmt\", Some(\"agents/implementer/assignment.pmt\")),\n",
+    "new": "    (\"agents/implementer/work-.pmt\", Some(\"agents/implementer/assignment.pmt\")),\n",
+    "run": "cargo test -p context --lib implementer::tests::copies",
+    "tests": [
+      "copies_from_before_the_guidance_do_not_hide_it"
+    ]
+  },
+  {
+    "break": "the Implementer reads the names of the old copies",
+    "file": "crates/context/src/implementer.rs",
+    "old": ".render(\"agents/implementer/assignment.pmt\", &user_ctx)?",
+    "new": ".render(\"agents/implementer/work.pmt\", &user_ctx)?",
+    "run": "cargo test -p context --lib implementer::tests::copies",
+    "tests": [
+      "copies_from_before_the_guidance_do_not_hide_it"
+    ]
+  },
+  {
+    "break": "a retry is carried out for what the pass did not show",
+    "file": "crates/agents/src/director.rs",
+    "old": "if !seen.has_failed(&wid, *attempt) {",
+    "new": "if !seen.has_failed(&wid, *attempt) && false {",
+    "run": "cargo test -p agents --lib director::tests::orders",
+    "tests": [
+      "a_retry_of_a_work_of_another_plan_is_not_carried_out",
+      "a_retry_of_an_attempt_that_failed_during_the_call_is_not_carried_out"
+    ]
+  },
+  {
+    "break": "a Bundle of another Plan is accepted",
+    "file": "crates/agents/src/director.rs",
+    "old": "if !seen.has_bundle(&id) {",
+    "new": "if !seen.has_bundle(&id) && false {",
+    "run": "cargo test -p agents --lib director::tests::orders",
+    "tests": [
+      "a_bundle_or_a_work_of_another_plan_is_not_accepted_or_assigned"
+    ]
+  },
+  {
+    "break": "a Work of another Plan is assigned",
+    "file": "crates/agents/src/director.rs",
+    "old": "if !seen.has_work(&wid) {",
+    "new": "if !seen.has_work(&wid) && false {",
+    "run": "cargo test -p agents --lib director::tests::orders",
+    "tests": [
+      "a_bundle_or_a_work_of_another_plan_is_not_accepted_or_assigned"
+    ]
+  },
+  {
+    "break": "an order names another Plan",
+    "file": "crates/agents/src/director.rs",
+    "old": "deps.spawner.retry_work(plan_id, wid, *attempt, guidance);",
+    "new": "deps.spawner.retry_work(&PlanId::new(), wid, *attempt, guidance);",
+    "run": "cargo test -p agents --lib director::tests::orders",
+    "tests": [
+      "an_order_names_the_plan_that_it_comes_from"
+    ]
+  },
+  {
+    "break": "the daemon does not check the Plan of an order",
+    "file": "crates/loopr/src/daemon/context/retry.rs",
+    "old": "if work.parent_id != *plan_id {",
+    "new": "if work.parent_id != *plan_id && false {",
+    "run": "cargo test -p loopr --lib context::retry",
+    "tests": [
+      "an_order_for_another_plan_or_for_an_attempt_that_is_over_is_refused"
+    ]
+  },
+  {
+    "break": "my retry leaves the order that waits",
+    "file": "crates/loopr/src/daemon/context/transition.rs",
+    "old": "    mine.guidance = None;\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib overrides",
+    "tests": [
+      "my_order_replaces_the_one_of_the_director_that_waits"
+    ]
+  },
+  {
+    "break": "nobody starts the Work after my retry replaced the order",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "if replaced && !ctx.shutting_down",
+    "new": "if replaced && false && !ctx.shutting_down",
+    "run": "cargo test -p loopr --lib overrides",
+    "tests": [
+      "my_order_replaces_the_one_of_the_director_that_waits"
+    ]
+  },
+  {
+    "break": "the same through the daemon",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "} else if prior_status == target_status && target_status == domain::WorkStatus::Ready {",
+    "new": "} else if false {",
+    "run": "cargo test -p loopr --test directed_retry my_own",
+    "tests": [
+      "my_own_retry_clears_the_guidance_of_an_order_that_waits"
+    ]
+  },
+  {
+    "break": "no order for an attempt that is over is refused",
+    "file": "crates/agents/src/director.rs",
+    "old": "if !seen.has_failed(&wid, *attempt) {\n                        warn!(plan_id = %plan_id, iteration, work_id = %wid, attempt, \"director: this pass showed no such failed attempt of a Work of the Plan; skipping retry\");\n                        continue;\n                    }\n                    let work = deps.store.get_work(&wid).await?;\n                    // Orders are fire-and-forget, so an earlier one can land\n                    // after the state this reply was based on. The Work's\n                    // current attempt then already counts, and reading it as\n                    // exhausted would stall a Plan whose last allowed attempt\n                    // is running.\n                    if work.status != WorkStatus::Blocked || work.attempt_count != *attempt {",
+    "new": "let work = deps.store.get_work(&wid).await?;\n                    if false {",
+    "run": "cargo test -p agents --lib director::tests::a_retry_of",
+    "tests": [
+      "a_retry_of_an_attempt_that_is_over_is_not_carried_out"
+    ]
+  }
+]
+```
