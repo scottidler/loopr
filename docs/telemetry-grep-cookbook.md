@@ -421,6 +421,15 @@ reason of each one, and the command that shows its trace.
 `loopr show <plan-id>` as `stalled_reason`. While it happens, `loopr watch`
 prints the event `plan.stalled` with the same `stalled_reason`.
 
+**What did the final audit find, and does something block?**
+
+The same `summary.md` has the verdict of the last audit under the status, and one
+section per round with what blocks, what is only recorded, and the command that
+overrules a finding. `loopr show <plan-id>` has the same as `audits`, the last round
+first. While it runs, `loopr watch` prints `audit.started`, `audit.ended` and
+`audit.dismissed`, and `plan.terminal` has the verdict as `final_audit`. In the trace,
+an audit is the stage `audit`, and its calls and checks have the role `auditor`.
+
 **What was the terminal state and attempt count for every Work in this run?**
 
 ```

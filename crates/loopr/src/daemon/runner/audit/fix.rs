@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use agents::auditor::listed;
 use agents::breaks::{is_test_file, test_scope};
 use agents::scope::partition_by_scope;
 use context::{dynamic_fence, one_line};
@@ -93,14 +94,6 @@ fn files_for(
         allowed.extend(test_scope(files));
     }
     Ok(allowed.into_iter().collect())
-}
-
-/// One line per finding, with its number.
-pub(super) fn listed(findings: &[(usize, &AuditFinding)]) -> String {
-    let lines = findings
-        .iter()
-        .map(|(number, finding)| format!("- [{number}] {}", one_line(&finding.defect)));
-    lines.collect::<Vec<_>>().join("\n")
 }
 
 fn owners_of(sentence: usize, works: &[Work]) -> Vec<&Work> {

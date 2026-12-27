@@ -17,6 +17,8 @@ use domain::{
     Bundle, BundleId, BundleStatus, Plan, PlanId, PlanStatus, Review, Tick, TickId, Work, WorkId, WorkStatus,
 };
 
+use crate::audit::ShownAudit;
+
 /// Discriminator for `record.list` requests. The wire form is kebab-case
 /// (e.g. `"plan"`, `"work"`), not PascalCase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,16 +149,25 @@ pub enum RecordsResult {
 }
 
 /// Success payload for `record.get`. Carries the full record for the
-/// requested id. Not `PartialEq`: `Plan`/`Work`/`Bundle`/`Tick` do not
+/// requested id, a Plan and a Bundle with what belongs to them. Not `PartialEq`: `Plan`/`Work`/`Bundle`/`Tick` do not
 /// impl `PartialEq` because their `updated_at`/`created_at` fields make
 /// equality comparisons slippery.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "record", rename_all = "kebab-case")]
 pub enum RecordResult {
-    Plan(Plan),
+    Plan(ShownPlan),
     Work(Work),
     Bundle(ShownBundle),
     Tick(Tick),
+}
+
+/// A Plan with its final audits.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShownPlan {
+    /// The last round first. Empty before the audit.
+    pub audits: Vec<ShownAudit>,
+    pub plan: Plan,
 }
 
 /// A Bundle with what was last said about it.

@@ -167,6 +167,33 @@ fn begin(audit: &mut Audit, job: ReviewerJob) {
     entry.unpriced_tokens.get_or_insert_default();
 }
 
+/// What Codex needs of the user.
+struct Needed {
+    program: program::Program,
+    settings: String,
+    login: Login,
+}
+
+impl Needed {
+    /// The error is what is missing.
+    fn of(config: &CodexConfig) -> Result<Self, String> {
+        let search = std::env::var_os("PATH").unwrap_or_default();
+        // The second try can go on in the jail of the first one, with its login.
+        let needed = config.timeout * TRIES + LOGIN_MARGIN;
+        Ok(Self {
+            program: program::find(&config.program, &search)?,
+            settings: program::settings(&config.home)?,
+            login: Login::read(&config.home, needed, chrono::Utc::now())?,
+        })
+    }
+}
+
+/// Whether Codex is installed and has a login that lasts for an audit. Nothing is
+/// started. The error is what is missing, and never has a value of the login.
+pub fn codex_is_ready(config: &CodexConfig) -> Result<(), String> {
+    Needed::of(config).map(|_| ())
+}
+
 struct Codex<'a, C, D> {
     plan: &'a AuditedPlan,
     checkouts: &'a Checkouts,
@@ -249,13 +276,12 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
     /// The answer is an object with the list `list`, whose entries have the form `entry`.
     fn begin(&self, audit: &Audit, entry: Value, list: &str) -> Result<Conversation<'_>, Fault> {
         let config = &self.deps.config;
-        let search = std::env::var_os("PATH").unwrap_or_default();
-        let program = program::find(&config.program, &search).map_err(Fault::Final)?;
-        let settings = program::settings(&config.home).map_err(Fault::Final)?;
-        // The second try can go on in this jail, with this login.
-        let needed = config.timeout * TRIES + LOGIN_MARGIN;
-        let login = Login::read(&config.home, needed, chrono::Utc::now());
-        let login = Arc::new(login.map_err(Fault::Final)?);
+        let Needed {
+            program,
+            settings,
+            login,
+        } = Needed::of(config).map_err(Fault::Final)?;
+        let login = Arc::new(login);
 
         let failed = |e: std::io::Error| Fault::Once(format!("its sandbox could not be started: {e}"));
         let mut workshop = self.checkouts.workshop().map_err(failed)?;

@@ -87,3 +87,11 @@ fn full_plan_lifecycle_renders_in_order() {
     assert!(lines[1].contains("wk-00002"));
     assert!(lines[2].starts_with("plan.terminal"));
 }
+
+/// The verdict of an audit has words of a model in it.
+#[test]
+fn a_text_in_an_event_cannot_drive_the_terminal() {
+    let line = render_watch_line(&work_event("pl-abc12", "wk-abc12", "\u{9b}2J\u{1b}[2J"), None).unwrap();
+    assert!(!line.contains(char::is_control), "{line:?}");
+    assert!(line.contains("\\u009b2J"), "{line}");
+}

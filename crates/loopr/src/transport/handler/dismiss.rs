@@ -95,6 +95,9 @@ where
         .await
         .map_err(map_store_error)?;
     drop(runners);
+    if let Some(shown) = ctx.summary_fanout.refresh_audit(&plan_id).await {
+        ctx.summary_fanout.emit_audit_event("audit.dismissed", &plan_id, &shown);
+    }
     info!(audit_id = %id, finding = number, %reason, "audit.dismiss: the operator has overruled a finding");
 
     let waiting = (1..).zip(&audit.findings).filter(|(_, f)| f.needs_opinion());

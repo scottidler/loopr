@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use domain::{
     Audit, AuditOutcome, Plan, PlanId, PlanStatus, ProofVerdict, ReviewerJob, Work, WorkStatus, own_plan_branch,
 };
-use ipc::{AuditDismissResult, MethodName};
+use ipc::{AuditDismissResult, DaemonEvent, MethodName, RecordResult, ShownPlan};
 use llm::{CallContext, LlmClient, LlmError, Message, MessageContent, ToolCall, ToolSchema, Turn, Usage, asks};
 use loopr::config::Config;
 use loopr::daemon::DaemonHandle;
@@ -25,7 +25,7 @@ use tempfile::TempDir;
 
 use common::audited::{Daemon, Target, wait_until};
 use common::codex::Codex;
-use common::{init_git_repo, retry_order};
+use common::{init_git_repo, retry_order, test_trace_path};
 
 const PLAN: &str = "## Goals\n\n- tool.sh prints a list\n- tool.sh prints a table\n\n\
                     ## Non-Goals\n\n- tool.sh never leaves a file behind\n";
@@ -355,6 +355,24 @@ impl Case {
         }
     }
 
+    /// `loopr show <plan-id>`.
+    async fn show(&self, daemon: &Daemon<Models>) -> ShownPlan {
+        let params = json!({ "id": self.plan_id().to_string() });
+        let answer = self.ask(daemon, MethodName::RecordGet, params).await.unwrap();
+        match serde_json::from_value(answer).unwrap() {
+            RecordResult::Plan(plan) => plan,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The `summary.md` of the Plan or of a Work, once it has `words`.
+    async fn summary(&self, kind: &str, id: &str, words: &str) -> String {
+        let path = self.repo().join(format!(".loopr/records/{kind}/{id}/summary.md"));
+        let read = || std::fs::read_to_string(&path).unwrap_or_default();
+        wait_until(&format!("the summary has {words:?}"), async || read().contains(words)).await;
+        read()
+    }
+
     /// `loopr audit dismiss`.
     async fn dismiss(&self, daemon: &Daemon<Models>, audit: &Audit, finding: usize) -> AuditDismissResult {
         let params = json!({ "audit_id": audit.id.to_string(), "finding": finding, "reason": "the plan allows it" });
@@ -537,6 +555,97 @@ async fn codex_confirms_what_opus_found_and_both_proofs_go_into_one_work() {
     daemon.stop().await;
 }
 
+// ---------- What a person sees ----------
+
+/// The events so far, by name.
+fn received(events: &mut tokio::sync::broadcast::Receiver<DaemonEvent>, name: &str) -> Vec<Value> {
+    let mut all = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        all.push(event);
+    }
+    all.retain(|event| event.event == name);
+    all.into_iter().map(|event| event.data).collect()
+}
+
+/// One round that blocks, its repair, and a round that passes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_rounds_are_shown_with_the_same_numbers_everywhere() {
+    let Some(case) = Case::new().await else { return };
+    let models = Models::new([(own(NO_FILE), vec![leaves_a_file()])]).repairing([repaired()]);
+    let checked = |config: &mut Config| {
+        config.agents.reviewer.check_commands = vec!["test -e tool.sh".to_string()];
+        config.integrator.validation_commands = vec!["grep -q list tool.sh".to_string()];
+    };
+    let daemon = case.start_with(&models, checked).await;
+    let mut started = daemon.ctx.events.subscribe();
+    let (mut ends, mut terminal) = (daemon.ctx.events.subscribe(), daemon.ctx.events.subscribe());
+    let ended = case.ends(&daemon, PlanStatus::Complete).await;
+    let (first, fix) = (&ended.audits[0].id, &ended.fixes[0].id);
+    let blocked = "BLOCKED by 1 finding. DEGRADED, which is less than a full audit, for 1 reason";
+    let passed = "PASSED. DEGRADED, which is less than a full audit, for 1 reason";
+
+    let shown = case.show(&daemon).await;
+    let [last, before] = &shown.audits[..] else {
+        panic!("{:?}", shown.audits)
+    };
+    assert_eq!((last.verdict.as_str(), before.verdict.as_str()), (passed, blocked));
+    assert_eq!((last.repaired[0].number, before.blocking[0].number), (1, 1));
+    assert_eq!(
+        before.blocking[0].breaks.as_deref(),
+        Some("[3] tool.sh never leaves a file behind")
+    );
+    assert_eq!(before.repaired_by.as_ref(), Some(fix));
+    assert_eq!(last.green_checks, ["test -e tool.sh", "grep -q list tool.sh"]);
+
+    let summary = case
+        .summary("plans", case.plan_id().as_ref(), "**Status:** Complete")
+        .await;
+    let top = format!("**Status:** Complete\n**Final audit:** {passed}\n");
+    assert!(summary.contains(&top), "{summary}");
+    assert!(
+        summary.contains("### Repaired\n- **Finding 1:** it leaves a file\n"),
+        "{summary}"
+    );
+    let work = case.summary("works", fix.as_ref(), "**Status:** Done").await;
+    assert!(
+        work.contains(&format!("**Repairs:** what the final audit `{first}` found.")),
+        "{work}"
+    );
+
+    let mut last_words = Vec::new();
+    while last_words.is_empty() {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(20), terminal.recv()).await;
+        let event = event.expect("the end of the Plan is an event").unwrap();
+        last_words.extend((event.event == "plan.terminal").then_some(event.data));
+    }
+    assert_eq!(last_words[0]["final_audit"], passed);
+    let begun = received(&mut started, "audit.started");
+    assert!(begun.iter().any(|e| e["round"] == 2), "{begun:?}");
+    let ends = received(&mut ends, "audit.ended");
+    let verdicts: Vec<&str> = ends.iter().map(|e| e["verdict"].as_str().unwrap()).collect();
+    assert_eq!(verdicts, [blocked, passed]);
+    assert_eq!(ends[0]["blocking"], json!(["[1] it leaves a file"]));
+    assert_eq!(ends[0]["audit_id"], json!(first.to_string()));
+
+    daemon.stop().await;
+    let trace = std::fs::read_to_string(test_trace_path(case.repo())).unwrap();
+    let lines = trace.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let lines: Vec<Value> = lines.filter(|line| line["role"] == "auditor").collect();
+    let of_kind = |kind: &'static str| {
+        lines
+            .iter()
+            .filter(move |line| line["kind"] == kind)
+            .map(|l| &l["data"])
+    };
+    let checks: Vec<&str> = of_kind("check").map(|d| d["command"].as_str().unwrap()).collect();
+    let once = ["test -e tool.sh", "grep -q list tool.sh"];
+    assert_eq!(checks, [once, once].concat(), "both kinds, in both rounds");
+    let stages: Vec<_> = of_kind("stage").filter(|d| d["event"] == "output").collect();
+    assert_eq!(stages.len(), 2);
+    assert_eq!(stages[0]["output"]["audit"]["verdict"], blocked);
+    assert_eq!(stages[0]["output"]["audit"]["blocking"][0]["number"], 1);
+}
+
 // ---------- A repair that is none ----------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -667,6 +776,13 @@ async fn the_same_defect_after_the_last_round_stalls_until_it_is_dismissed() {
     let said = case.dismiss(&daemon, last, 2).await;
     assert_eq!((said.reason.as_str(), said.still_open.len()), ("the plan allows it", 0));
     assert!(said.next.contains("--to active"), "{}", said.next);
+    let plan_id = case.plan_id().to_string();
+    let summary = case.summary("plans", &plan_id, "### Dismissed by the operator\n").await;
+    assert!(summary.contains("the operator says: the plan allows it\n"), "{summary}");
+    assert!(
+        !summary.contains("To overrule it"),
+        "nothing is open any more: {summary}"
+    );
     case.revive(&daemon).await;
     let ended = case.ends(&daemon, PlanStatus::Complete).await;
     assert_eq!(ended.audits.len(), 2, "the branch has not moved");

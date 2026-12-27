@@ -223,6 +223,27 @@ async fn a_proof_that_could_not_tell_goes_back_to_the_same_conversation() {
 
 // ---------- What fails ----------
 
+/// Asked before a paid test, and by no audit.
+#[tokio::test]
+async fn what_is_missing_is_known_without_a_start() {
+    let Some(stage) = Stage::new("touch @HOST@/started").await else {
+        return;
+    };
+    assert_eq!(codex_is_ready(&stage.config), Ok(()));
+    let long = CodexConfig {
+        timeout: Duration::from_secs(9999),
+        ..stage.config.clone()
+    };
+    let why = codex_is_ready(&long).unwrap_err();
+    assert!(why.contains("more minutes"), "{why}");
+    let gone = CodexConfig {
+        program: stage.home.path().join("nothing"),
+        ..stage.config.clone()
+    };
+    assert!(codex_is_ready(&gone).unwrap_err().contains("not installed"));
+    assert!(!stage.home.path().join("started").exists());
+}
+
 #[tokio::test]
 async fn a_failure_gets_a_second_try_and_no_third() {
     let Some(mut stage) = Stage::new("began; used 5; echo 'no such model' >&2; exit 3").await else {

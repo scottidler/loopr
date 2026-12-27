@@ -23,6 +23,14 @@ pub fn render_work(work: &Work) -> String {
     );
     let _ = writeln!(s, "**Status:** {}", status_str(work.status));
     let _ = writeln!(s, "**Attempts:** {}", work.attempt_count);
+    if let Some(audit) = &work.fixes_audit {
+        let _ = writeln!(
+            s,
+            "**Repairs:** what the final audit `{audit}` found. The [summary of the Plan](../../plans/{}/summary.md) \
+             shows it",
+            work.parent_id
+        );
+    }
     s.push('\n');
 
     s.push_str("## Title\n");
@@ -120,6 +128,16 @@ mod tests {
         assert!(
             out.contains("## Brief\n````\n## File\n```python\nimport database\n```\n````\n\n## Acceptance Criteria\n")
         );
+    }
+
+    #[test]
+    fn a_work_that_repairs_an_audit_names_it() {
+        let mut w = sample_work();
+        assert!(!render_work(&w).contains("**Repairs:**"));
+        w.fixes_audit = Some(domain::AuditId::from_str("ad-one").unwrap());
+        assert!(render_work(&w).contains(
+            "**Repairs:** what the final audit `ad-one` found. The [summary of the Plan](../../plans/pl-abc/summary.md)"
+        ));
     }
 
     #[test]

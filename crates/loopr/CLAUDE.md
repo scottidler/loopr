@@ -111,18 +111,19 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - `Auditing -> Complete` is written in one place, the step `Complete`. Never add a second one.
 - **Limits.** `audit.max-rounds`, and `audit.time-limit-secs` for one audit. A panic, the time limit and an end of the daemon are an entry in `Audit.interruptions`, and the third one per Plan stalls it. They are counted in the store and not by the runner. A graceful shutdown drops the audit at once and counts too.
 - **A revival allows one more try** at that limit. It is seen by the status: a Plan with an unfinished audit is `Active` only when the operator revived it, and a restart leaves it `Auditing`. Keep it that way: whoever takes an unfinished audit to `Active` for another reason lifts the limit.
-- **`Reviewers`** is where the reviewers go, and `audit/reviewers.rs:Auditors` runs them through `agents::auditor`. Its future is dropped at the time limit, so nothing in it may outlive a drop.
+- **`Reviewers`** is where the reviewers go. `audit/reviewers.rs:Auditors` gives `agents::auditor::run_round` the plan, the checkouts and the money that is left, and saves what comes back. Its future is dropped at the time limit, so nothing in it may outlive a drop.
 - **The order:** Codex, then its replacement when it failed, then the first reviewer. Codex costs nothing of the audit's money, so its failure is known before anybody spends some. A restart runs nobody again that has finished, and goes on with a replacement that has begun. After a stall, Codex gets another chance.
 - **A round:** the configured checks (`audit/checks.rs`), then the stored proofs of the round before (`audit/repeat.rs`), then Codex, the question about its findings, the first reviewer, and the question about the findings of that one.
 - **Configured checks** are those of the reviews and those after a merge, each run as it runs there, in a checkout of its own. A red one blocks. One that cannot run, twice, stalls the Plan with the audit unfinished, because no Work could repair it.
 - **A later round** (`Audit.follows`, set in `audit.rs:begin` after a round with the outcome `Reviewed`) repeats all stored proofs on the new code, gives each broken sentence a look of its own, and has one reviewer look at the change since. Without Codex in the config, the first reviewer does that. A goal that this look did not reach stalls the Plan. The lines of `degraded` of the earlier rounds are taken over.
-- **Whether a finding blocks** (`AuditFinding::judge`) can need the word of another reviewer (`audit/opinions.rs`): the other one, then the replacement, and never the one that found it. So `audit.replacement` has to be another model than the first reviewer. When nobody gives an answer that counts, the Plan stalls and names the finding. It is never dropped and never taken for confirmed.
+- **Whether a finding blocks** (`AuditFinding::judge`) can need the word of another reviewer (`agents::auditor`, `round/questions.rs`): the other one, then the replacement, and never the one that found it. So `audit.replacement` has to be another model than the first reviewer. When nobody gives an answer that counts, the Plan stalls and names the finding. It is never dropped and never taken for confirmed.
 - **The Work of the repair** (`audit/fix.rs`): one per audit. Its files are those of the Works that own the broken sentences, the ones that a finding names and a Work had, and the tests. For a red check, and a sentence without an owner, the files of all Works. Its criteria name the proofs, and the review runs those that they name (`daemon/context/proofs.rs`).
 - **`audit.dismiss`** (`transport/handler/dismiss.rs`) writes only the last audit of a Plan, and an unfinished one only while the Plan has no runner. A dismissed finding stays dismissed in later rounds, and the reviewers are told about it.
-- **What a look is worth** is decided in `reviewers.rs:conclude`. The Plan stalls when every reviewer failed, or when nobody looked at a goal, at a non-goal, or at anything at all. Everything else that is less than two full looks is a line in `Audit.degraded`, and the Plan completes. A stall leaves the audit unfinished, so a revival goes on with the rest.
+- **What a look is worth** is decided in `agents::auditor::conclude_round`. The Plan stalls when every reviewer failed, or when nobody looked at a goal, at a non-goal, or at anything at all. Everything else that is less than two full looks is a line in `Audit.degraded`, and the Plan completes. A stall leaves the audit unfinished, so a revival goes on with the rest.
 - `audit.reviewers` with one entry is legal, and every audit is degraded then.
-- **Never start the real Codex in a test.** `AuditSection::default()` has it. Use `AuditSection::without_codex`, or a stand-in with `codex-program` and `codex-home`.
-- **Money:** `AuditSection::allowance_micros`. `audit.max-cost-usd` is for all audits of the Plan, and the first round leaves `second-round-cost-usd` of it. The replacement of Codex gets `replacement-cost-usd`, and never more than half of what the audit has left (`replacement_micros`). The questions about findings may also use what the first round leaves (`question_micros`), because a missing answer stalls the Plan. Only what the rows of the store say counts.
+- **Never start the real Codex in a test.** `AuditConfig::default()` has it. Use `config::audit_without_codex`, or a stand-in with `codex-program` and `codex-home`.
+- **The config** is `agents::auditor::AuditConfig`, because the live test of the reviewers needs the same limits.
+- **Money:** `AuditConfig::allowance_micros`. `audit.max-cost-usd` is for all audits of the Plan, and the first round leaves `second-round-cost-usd` of it. The replacement of Codex gets `replacement-cost-usd`, and never more than half of what the audit has left (`replacement_micros`). The questions about findings may also use what the first round leaves (`question_micros`), because a missing answer stalls the Plan. Only what the rows of the store say counts.
 - `Seen::Stall` is how the reviewers stall the Plan, and `Seen::PlanLeft` says that somebody else took it out of its audit. Neither is an interruption.
 - `audit.enabled: false` writes `Skipped` and counts no interruption. It is the only way to that outcome.
 - A merged branch that loopr cannot build stalls the Plan: no finding could be proven.
@@ -130,7 +131,21 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - The branch can be where it started, when no Work needed a change. Then `head_commit` is `base_commit`. `base_commit` is `None` for a Plan from before the field.
 - Before every model call the status of the Plan and the budget of the run are asked (`reviewers.rs:Desk`). A spent budget stalls the Plan, so that the audit does not wait unseen.
 - Tests that take a Plan to `Complete` set `audit.enabled = false`, or their model is asked for an audit.
-- **Proofs** run in `agents::proof`, with `AuditSection::proof_config`. The start of the daemon removes the checkouts that a killed audit left in `.loopr/audits`.
+- **Proofs** run in `agents::proof`, with `AuditConfig::proof_config`. The start of the daemon removes the checkouts that a killed audit left in `.loopr/audits`.
+
+## What a person sees of an audit
+
+`summary/audit.rs:shown` sorts the records of all rounds into `ipc::ShownAudit`, the last round first. `summary.md` of the Plan, `loopr show <plan-id>`, the trace and `loopr watch` all show that, so they agree. Never sort the findings in a second place.
+
+- **The number of a finding** counts from 1 over all of `Audit.findings`, and the stall reasons and `loopr audit dismiss` use the same. The command is shown only where the daemon would take it: in the last round, for a finding that is stored as open.
+- **What blocks** is `open_findings` and `red_checks` together. A running audit writes `blocking` only at its end, so `shown` judges a copy.
+- **Repaired** is a finding with `repeats` whose proof holds now and was broken before. The earlier round still says `blocking: true`, and is shown with what became of it.
+- **A degraded audit is called that in its verdict,** and the verdict stands in every place that shows the audit, also in `plan.terminal` as `final_audit`.
+- Text of a model, a script or the target goes through `text` or `several_lines` there, which also cut it. `output::for_a_terminal` escapes what JSON leaves in it.
+- `runner/audit.rs:save` writes the summary of the Plan anew after each change of an audit. The events are `audit.started`, `audit.ended` and `audit.dismissed`.
+- **The trace:** the stage `audit` has the shown audit as its output. Each configured check on the merged branch writes a `check` line with the role `auditor`, the ones of the integrator too.
+- `UNTESTED` in the summary of a Bundle is about the tests of that Bundle, and says so. It is no finding of the audit.
+- `Work.fixes_audit` is shown on both sides: the Work names the audit, and the audit names the Work.
 
 ## Background and stalled reason of a Plan
 
@@ -139,7 +154,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - When only the background cannot be saved, the Plan goes on. The list is in the output of the `decompose` stage in the trace.
 - Four steps stall a Plan, and each leaves a reason through `Plan::stall`: the runner (`try_to_stall`, also for a failed decomposition), a merge that landed without a green validation (`attempt.rs:stall_plan`), the Director, and `plan override --to stalled`. A new one needs `daemon/context/transition.rs:stall_and_persist_plan`.
 - The Director writes through `SummaryFanout` as well (`DirectorStore`), so its stall reaches `summary.md` and the event bus. The events `plan.stalled` and `plan.terminal` have the whole reason in `stalled_reason`.
-- `loopr show <plan-id>` and `summary.md` print both. "Not recorded" is `null` in `show`, and "none" is `[]`.
+- `loopr show <plan-id>` (`ipc::ShownPlan`, the Plan with its audits) and `summary.md` print both. "Not recorded" is `null` in `show`, and "none" is `[]`.
 
 ## An attempt owns its Bundle
 
@@ -274,7 +289,7 @@ Each daemon process writes `trace.jsonl` into its run directory: every model cal
 
 ## Summary generators
 
-Per-record markdown digests live under `<target>/.loopr/records/<kind>/<id>/summary.md`. The renderers in `crates/loopr/src/summary/` are pure (input record + extra context = `String`); the writers atomic (write-to-temp + rename). Renderers covered: `render_bundle`, `render_work`, `render_plan(plan, &[Work])`. Each has a unit test asserting required sections + post-write file existence.
+Per-record markdown digests live under `<target>/.loopr/records/<kind>/<id>/summary.md`. The renderers in `crates/loopr/src/summary/` are pure (input record + extra context = `String`); the writers atomic (write-to-temp + rename). Renderers covered: `render_bundle`, `render_work`, `render_plan(plan, &[Work], audits)`. Each has a unit test asserting required sections + post-write file existence.
 
 A failed write logs a `warn!` in `SummaryFanout`; FSM transitions never propagate a summary error.
 

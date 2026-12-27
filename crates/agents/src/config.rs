@@ -48,6 +48,9 @@ pub enum ConfigError {
     /// A limit that would ask the reviewer for breaks and then run none.
     #[error("{key} must be at least 1; to run no break, leave check-commands empty")]
     ZeroBreakLimit { key: &'static str },
+    /// The key and what is wrong with it.
+    #[error("audit.{0}")]
+    Audit(String),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

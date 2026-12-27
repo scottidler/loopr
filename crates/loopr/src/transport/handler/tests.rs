@@ -69,7 +69,7 @@ async fn stub_ctx() -> (TempDir, Arc<DaemonContext<AnthropicClient>>) {
         integrator::IntegratorConfig::default(),
         DirectorConfig::default(),
         decomposer::DecomposerConfig::default(),
-        crate::config::AuditSection::without_codex(),
+        crate::config::audit_without_codex(),
         AttemptCleanupPolicy::default(),
         snapshot,
         trace,
@@ -476,7 +476,7 @@ where
         integrator::IntegratorConfig::default(),
         DirectorConfig::default(),
         decomposer::DecomposerConfig::default(),
-        crate::config::AuditSection::without_codex(),
+        crate::config::audit_without_codex(),
         AttemptCleanupPolicy::default(),
         snapshot,
         trace,
@@ -1075,8 +1075,9 @@ async fn record_get_plan_returns_full_record() {
     let result: ipc::RecordResult = serde_json::from_value(resp.result.expect("result")).unwrap();
     match result {
         ipc::RecordResult::Plan(p) => {
-            assert_eq!(p.id, plan_id);
-            assert_eq!(p.goal, "record-get-target");
+            assert_eq!(p.plan.id, plan_id);
+            assert_eq!(p.plan.goal, "record-get-target");
+            assert!(p.audits.is_empty());
         }
         other => panic!("expected RecordResult::Plan, got {other:?}"),
     }

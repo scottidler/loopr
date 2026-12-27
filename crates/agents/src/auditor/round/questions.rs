@@ -4,14 +4,14 @@
 //! is followed by the replacement. When nobody is left, the finding is neither
 //! dropped nor taken for confirmed: the Plan stalls, and names it.
 
-use agents::auditor::{CODEX, CodexDeps, ask_codex, ask_model};
+use context::ContextBuilder;
 use domain::{Audit, ReviewerJob, ReviewerOutcome};
-use llm::{CallContext, LlmClient};
+use llm::LlmClient;
 use tracing::warn;
 
-use super::Seen;
-use super::fix::listed;
-use super::reviewers::{Room, branch_was_audited_by, go_on, not_done, stall};
+use super::conclusion::not_done;
+use super::{Round, branch_was_audited_by, go_on};
+use crate::auditor::{AuditDesk, AuditorEnd, CODEX, ask_codex, ask_model, listed};
 
 /// The findings without an opinion that need one, by their place.
 pub(super) fn open(audit: &Audit) -> Vec<usize> {
@@ -19,48 +19,40 @@ pub(super) fn open(audit: &Audit) -> Vec<usize> {
     numbered.filter(|(_, f)| f.needs_opinion()).map(|(at, _)| at).collect()
 }
 
-/// Ask about all of them, as far as somebody answers.
-pub(super) async fn ask<L>(room: &Room<'_, L>, audit: &mut Audit, max_micros: u64) -> Result<(), Seen>
-where
-    L: LlmClient + Send + Sync + 'static,
-{
-    let config = &room.ctx.audit_config;
-    let mut finders: Vec<Option<String>> = Vec::new();
-    for at in open(audit) {
-        let finder = &audit.findings[at].found_by;
-        if !finders.contains(finder) {
-            finders.push(finder.clone());
-        }
-    }
-    for finder in finders {
-        let codex_can = config.has_codex() && branch_was_audited_by(audit, CODEX);
-        for other in others(finder.as_deref(), &config.reviewers[0], codex_can, &config.replacement) {
-            let mut open = open(audit);
-            open.retain(|&at| audit.findings[at].found_by == finder);
-            if open.is_empty() {
-                break;
+impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Round<'_, L, C, D> {
+    /// Ask about all of them, as far as somebody answers.
+    pub(super) async fn ask(&self, audit: &mut Audit) -> Result<(), AuditorEnd> {
+        let config = self.deps.config;
+        let mut finders: Vec<Option<String>> = Vec::new();
+        for at in open(audit) {
+            let finder = &audit.findings[at].found_by;
+            if !finders.contains(finder) {
+                finders.push(finder.clone());
             }
-            let end = if other == CODEX {
-                let deps = CodexDeps {
-                    context: &*room.ctx.context_builder,
-                    desk: room.desk,
-                    config: config.codex_config(),
-                };
-                Box::pin(ask_codex(&room.plan, audit, &open, room.checkouts, &deps)).await
-            } else {
-                // One reply, and no time limit.
-                let deps = room.deps(other, 1, None, max_micros);
-                let asking = Box::pin(ask_model(&room.plan, audit, &open, &deps));
-                CallContext::scope(room.call.clone(), asking).await
-            };
-            go_on(end)?;
         }
+        for finder in finders {
+            let codex_can = config.has_codex() && branch_was_audited_by(audit, CODEX);
+            for other in others(finder.as_deref(), &config.reviewers[0], codex_can, &config.replacement) {
+                let mut open = open(audit);
+                open.retain(|&at| audit.findings[at].found_by == finder);
+                if open.is_empty() {
+                    break;
+                }
+                go_on(if other == CODEX {
+                    ask_codex(self.plan, audit, &open, self.checkouts, &self.codex()).await
+                } else {
+                    // One reply, and no time limit.
+                    let deps = self.deps_of(other, 1, None, self.for_questions);
+                    ask_model(self.plan, audit, &open, &deps).await
+                })?;
+            }
+        }
+        let open = open(audit).len();
+        if open > 0 {
+            warn!(audit_id = %audit.id, open, "audit: nobody could say whether the plan demands these findings");
+        }
+        Ok(())
     }
-    let open = open(audit).len();
-    if open > 0 {
-        warn!(audit_id = %audit.id, open, "audit: nobody could say whether the plan demands these findings");
-    }
-    Ok(())
 }
 
 /// Who is asked about a finding of `finder`, in this order: the other reviewer, and
@@ -79,7 +71,7 @@ fn others<'a>(finder: Option<&str>, first: &'a str, codex_can: bool, replacement
 }
 
 /// The error when a finding still has no opinion.
-pub(super) fn all_are_known(audit: &Audit) -> Result<(), Seen> {
+pub(super) fn all_are_known(audit: &Audit) -> Result<(), String> {
     let open: Vec<_> = open(audit)
         .into_iter()
         .map(|at| (at + 1, &audit.findings[at]))
@@ -94,7 +86,7 @@ pub(super) fn all_are_known(audit: &Audit) -> Result<(), Seen> {
     } else {
         format!("Who was asked:\n{}", why.join("\n"))
     };
-    Err(stall(format!(
+    Err(format!(
         "these defects are proven on the merged branch, but the old code had them too, and no other reviewer could \
          say whether the plan demands their repair:\n{}\n{why}\n\
          `loopr audit dismiss {} <finding> --reason \"...\"` overrules the one with that number, and \
@@ -102,7 +94,7 @@ pub(super) fn all_are_known(audit: &Audit) -> Result<(), Seen> {
         listed(&open),
         audit.id,
         audit.plan_id
-    )))
+    ))
 }
 
 /// One line per reviewer that could not answer, and whose place somebody else took.

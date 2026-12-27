@@ -116,7 +116,7 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 
 ## The reviewers of the final audit
 
-`auditor.rs` has three, and the daemon decides who runs. It says with `AuditDesk` whether one may go on, and saves the audit after every model call and at every end.
+`auditor.rs` has three. `run_round` (`auditor/round.rs`) says who runs, in which order and for how much money, and `conclude_round` what blocks and what the looks are worth. The daemon and the live test both call these two. The daemon says with `AuditDesk` whether one may go on, and saves the audit after every model call and at every end. `AuditConfig` has the limits.
 
 - `run_auditor`: one conversation per goal and non-goal, and one per group of up to five others of one kind. It looks at the sentences in `Audit.sentences` that have no look of `ReviewerJob::Sentences` yet. A look at the whole branch does not count for it.
 - `run_codex`: the whole branch in one go, by the program of Codex. See the next section.
@@ -130,13 +130,13 @@ For the two that are models of loopr:
 - **Rounds:** the last one is for the report, and one more call follows when it brings none. After that `bash` does not run any more.
 - **Money:** no call begins when the next two could cost more than is left, and no conversation with less than `START_MICROS`. The price is that of the model that answered, or of the one that was asked when the answer names one without a price.
 - **A report** is read whole or not at all, and the reviewer is told what is wrong. Its proofs run at once. A proof that could not tell goes back once, with its output and `REPAIR_ROUNDS`. The second report has only these findings, and one that it leaves out is withdrawn. When no second report comes, the first version is recorded. Code that does not build is no reason to send a proof back.
-- `blocking` is always `false` here. What a finding or a gap means for the Plan is decided in `loopr`.
+- A reviewer leaves `blocking` at `false`. `conclude_round` sets it for all findings, and what follows for the Plan is up to `loopr`.
 - A later round (`Audit.follows`): the look at everything at once becomes one at the last change (`ReviewerJob::Fix`), with that diff alone, and `run_auditor` takes only the sentences that were broken.
 - An error of the model or of the sandbox ends the reviewer as `Failed`, and what it has seen is kept.
 
 ## Does the plan demand it
 
-`auditor/opinion.rs`. `ask_model` and `codex/opinion.rs:ask_codex` ask one reviewer about the findings of another one. Whom to ask is decided in `loopr`.
+`auditor/opinion.rs`. `ask_model` and `codex/opinion.rs:ask_codex` ask one reviewer about the findings of another one. Whom to ask is decided in `auditor/round/questions.rs`.
 
 - One question holds all open findings, each with its sentence, its proof and what the proof did.
 - **An answer counts only with a quote that code finds in the plan** (`is_quote`): `QUOTE_WORDS` words in a row, or a whole item. The same holds for a `no`. Anything else, such as a second answer about the same finding, is asked for once more, and the answers that count are kept.
@@ -161,6 +161,17 @@ A Work with `fixes_audit` goes through `run_reviewer` like any other, with two a
 - **Tries:** two. A report that cannot be read, or an empty one without a command, is told to Codex in the same conversation, and that is the second try. A missing program or login and the time limit are final.
 - Codex says how many tokens it used per conversation, all runs together. `AuditReviewer.unpriced_tokens` has the sum of its conversations.
 - The old code is at `/work/other`, but was built for `/work/checkout`. Codex cannot choose the version per command as the models can, so its prompt warns of that. The proofs do not depend on it.
+
+## The paid test of the final audit
+
+`tests/live_auditor.rs` runs both reviewers on three recorded branches, through `run_round` and `conclude_round`. One run is one branch, and its head comment has the variables.
+
+- `judge/auditor/known.rs` has the known defects, each with an edit that repairs it alone. A proof shows the defect whose repair makes it hold. `judge/auditor/verdict.rs` has the pass conditions, as a pure function of the saved tries. A finding that fits no known defect is left to a person: their word goes into `verdicts.json`.
+- **A try is saved as the audit is,** after every model call, outside of the repository, and the next run goes on with it. Its model calls are in a trace beside it.
+- **The cost cap is for all runs of a branch** (`judge/ledger.rs`). A call is written down with its highest price before it is sent, so a killed run cannot hide it. A try that the cap ends is inconclusive, never "found nothing".
+- `everything_is_ready` and `rehearsal_with_recorded_findings` are free. Run both before you pay.
+- It does not cover the configured checks of a target, the time limit of the whole audit, and any round after the first one.
+- `decomposer` is a dev-dependency for it alone: the test takes the sentences of a plan as the daemon does.
 
 ## Can a test fail
 

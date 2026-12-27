@@ -42,8 +42,8 @@ use telemetry::{ProcessId, SessionId, Trace};
 use tools::{BashDenylist, LaneRouter, SandboxMode, ToolContext};
 use worktree::AttemptCleanupPolicy;
 
-use crate::config::AuditSection;
 use crate::daemon::runner::Runners;
+use agents::auditor::AuditConfig;
 
 /// Exponential backoff schedule for Integrator retries on transient
 /// errors (`IntegrationError::Update(Stale)` or `Store(_)`). Five
@@ -213,7 +213,7 @@ pub struct DaemonContext<L: LlmClient + Send + Sync + 'static> {
     /// Decomposition knobs (`max_children`). Passed by reference into
     /// `decomposer::decompose` on every `plan.create`.
     pub decomposer_config: decomposer::DecomposerConfig,
-    pub audit_config: AuditSection,
+    pub audit_config: AuditConfig,
     /// Intra-daemon working-tree serializer. Shared into every
     /// `IntegratorDeps` so two concurrent `integrate` calls on the same
     /// target do not race on `git checkout` / `git merge`. First gate:
@@ -377,7 +377,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         integrator_config: IntegratorConfig,
         director_config: DirectorConfig,
         decomposer_config: decomposer::DecomposerConfig,
-        audit_config: AuditSection,
+        audit_config: AuditConfig,
         worktree_cleanup_policy: AttemptCleanupPolicy,
         snapshot: Arc<StdMutex<ProcessSnapshot>>,
         trace: Arc<Trace>,

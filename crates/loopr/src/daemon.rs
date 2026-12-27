@@ -734,7 +734,8 @@ where
     // the same fail-closed gate. A config problem is not a per-Bundle
     // terminal failure; it is a startup refusal with a named knob.
     config.integrator.validate()?;
-    config.audit.validate()?;
+    let audit = config.audit.validate();
+    audit.map_err(|e| LooprError::DaemonStartup(e.to_string()))?;
 
     // Before the first subprocess: the name can be one that the rule for
     // secrets does not know, such as `MY_KEY`.

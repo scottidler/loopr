@@ -94,7 +94,7 @@ pub(crate) fn render_watch_line(frame: &WatchFrame, plan_filter: Option<&str>) -
                 return None;
             }
             let data = serde_json::to_string(&ev.data).unwrap_or_else(|_| "{}".to_string());
-            Some(format!("{}  {}", ev.event, data))
+            Some(format!("{}  {}", ev.event, crate::output::for_a_terminal(&data)))
         }
     }
 }

@@ -117,6 +117,10 @@ fn rules(s: &mut String, rules: &[RuleResult]) {
         return;
     }
     s.push_str("## Goals and non-goals of the plan (never block)\n");
+    s.push_str(
+        "This is about the tests that this Bundle adds. UNTESTED is no gap in the merged branch: another Work can have \
+         the test. The final audit looks at the branch.\n\n",
+    );
     for result in rules {
         let rule = &result.rule;
         let is_shown = result.proof.as_ref().is_some_and(|p| p.outcome == BreakOutcome::Caught);

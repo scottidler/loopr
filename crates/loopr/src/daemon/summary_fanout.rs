@@ -27,10 +27,10 @@ use std::sync::Arc;
 
 use agents::DirectorStore;
 use domain::{
-    Bundle, BundleId, CheckRun, CheckRunId, NoteId, OperatorNote, Plan, PlanId, PlanStatus, Review, ReviewId, Role,
-    TargetKind, Work, WorkId, WorkStatus,
+    Audit, Bundle, BundleId, CheckRun, CheckRunId, NoteId, OperatorNote, Plan, PlanId, PlanStatus, Review, ReviewId,
+    Role, TargetKind, Work, WorkId, WorkStatus,
 };
-use ipc::DaemonEvent;
+use ipc::{DaemonEvent, ShownAudit, ShownFinding};
 use store::{
     BundleUpdateError, BundleUpdateSink, CheckRunSink, PlanUpdateError, PlanUpdateSink, ReviewSink, Store, StoreError,
     WorkHistory, WorkUpdateError, WorkUpdateSink,
@@ -116,17 +116,28 @@ impl<S> SummaryFanout<S> {
         );
     }
 
-    /// Write the summary of a saved Plan, best-effort, and surface a terminal
-    /// or Stalled one on the `DaemonEvent` bus.
-    fn publish_plan(&self, plan: &Plan, children: &[Work]) {
-        if let Err(e) = summary::write_plan(&self.target, plan, children) {
+    /// Write the summary of a Plan, best-effort. The result is its final audits, the
+    /// first round first, as far as they can be read.
+    async fn write_plan(&self, plan: &Plan, children: &[Work]) -> Vec<Audit> {
+        let audits = self.store.audits().list_by_plan_id(&plan.id).await;
+        let audits = audits.map_err(|e| e.to_string());
+        let shown = audits.as_deref().map_err(String::as_str);
+        if let Err(e) = summary::write_plan(&self.target, plan, children, shown) {
             warn!(plan_id = %plan.id, error = %e, "summary::write_plan failed (non-fatal)");
         }
-        self.emit_plan_event(plan);
+        audits.unwrap_or_default()
     }
 
-    /// Emit a Plan lifecycle event on a terminal or Stalled transition.
-    fn emit_plan_event(&self, plan: &Plan) {
+    /// Write the summary of a saved Plan, best-effort, and surface a terminal
+    /// or Stalled one on the `DaemonEvent` bus.
+    async fn publish_plan(&self, plan: &Plan, children: &[Work]) {
+        let audits = self.write_plan(plan, children).await;
+        self.emit_plan_event(plan, &audits);
+    }
+
+    /// Emit a Plan lifecycle event on a terminal or Stalled transition. With the
+    /// verdict of its last audit, so that nobody takes a degraded one for a full one.
+    fn emit_plan_event(&self, plan: &Plan, audits: &[Audit]) {
         let event = if plan.status == PlanStatus::Stalled {
             "plan.stalled"
         } else if plan.status.is_terminal() {
@@ -139,7 +150,41 @@ impl<S> SummaryFanout<S> {
             serde_json::json!({
                 "plan_id": plan.id.to_string(),
                 "status": format!("{:?}", plan.status),
+                "final_audit": summary::audit::shown(audits, &[]).first().map(|audit| &audit.verdict),
                 "stalled_reason": plan.stalled_reason,
+            }),
+        );
+    }
+
+    /// The last audit of a Plan has changed: bring the summary of the Plan up to date,
+    /// best-effort. The result is that audit as a person reads it.
+    pub(crate) async fn refresh_audit(&self, plan_id: &PlanId) -> Option<ShownAudit> {
+        let (plan, children) = self.plan_with_children(plan_id).await?;
+        let audits = self.write_plan(&plan, &children).await;
+        summary::audit::shown(&audits, &children).into_iter().next()
+    }
+
+    /// Put `audit` on the `DaemonEvent` bus: a line for `loopr watch`, without the
+    /// scripts.
+    pub(crate) fn emit_audit_event(&self, event: &str, plan_id: &PlanId, audit: &ShownAudit) {
+        let named = |findings: &[ShownFinding]| -> Vec<String> {
+            let findings = findings.iter();
+            findings.map(|f| format!("[{}] {}", f.number, f.defect)).collect()
+        };
+        let red_checks: Vec<&str> = audit.red_checks.iter().map(|c| c.command.as_str()).collect();
+        self.emit(
+            event,
+            serde_json::json!({
+                "plan_id": plan_id.to_string(),
+                "audit_id": audit.audit_id.to_string(),
+                "round": audit.round,
+                "verdict": audit.verdict,
+                "degraded": audit.degraded,
+                "blocking": named(&audit.blocking),
+                "red_checks": red_checks,
+                "unanswered": named(&audit.unanswered),
+                "dismissed": named(&audit.dismissed),
+                "only_recorded": named(&audit.only_recorded),
             }),
         );
     }
@@ -188,7 +233,12 @@ impl<S> SummaryFanout<S> {
         // Future readers: if the parent-id type widens to a sum of
         // PlanId/SpecId/PhaseId, this is the call site that has to
         // dispatch on the variant.
-        let plan_id = &work.parent_id;
+        if let Some((plan, children)) = self.plan_with_children(&work.parent_id).await {
+            self.write_plan(&plan, &children).await;
+        }
+    }
+
+    async fn plan_with_children(&self, plan_id: &PlanId) -> Option<(Plan, Vec<Work>)> {
         let plan = match self.store.plans().get(plan_id).await {
             Ok(p) => p,
             Err(e) => {
@@ -197,26 +247,19 @@ impl<S> SummaryFanout<S> {
                     error = %e,
                     "summary_fanout: parent Plan not resolvable; skipping Plan-summary refresh"
                 );
-                return;
+                return None;
             }
         };
-        let children = match self.store.works().list_by_parent_id(plan_id).await {
-            Ok(c) => c,
+        match self.store.works().list_by_parent_id(plan_id).await {
+            Ok(children) => Some((plan, children)),
             Err(e) => {
                 debug!(
                     plan_id = %plan_id,
                     error = %e,
                     "summary_fanout: list_by_parent_id failed; skipping Plan-summary refresh"
                 );
-                return;
+                None
             }
-        };
-        if let Err(e) = summary::write_plan(&self.target, &plan, &children) {
-            warn!(
-                plan_id = %plan_id,
-                error = %e,
-                "summary::write_plan failed during Work-transition fanout (non-fatal)"
-            );
         }
     }
 }
@@ -317,7 +360,7 @@ where
             .update(plan.clone(), children, expected_updated_at, role, kind)
             .await?;
         plan.updated_at = persisted;
-        self.publish_plan(&plan, &children_for_summary);
+        self.publish_plan(&plan, &children_for_summary).await;
         Ok(persisted)
     }
 }
@@ -348,10 +391,10 @@ where
     async fn update_plan(&self, plan: Plan, expected_updated_at: i64) -> Result<(), StoreError> {
         self.store.update_plan(plan.clone(), expected_updated_at).await?;
         match self.store.list_works_for_plan(&plan.id).await {
-            Ok(children) => self.publish_plan(&plan, &children),
+            Ok(children) => self.publish_plan(&plan, &children).await,
             Err(e) => {
                 warn!(plan_id = %plan.id, error = %e, "Works not readable; Plan summary not refreshed (non-fatal)");
-                self.emit_plan_event(&plan);
+                self.emit_plan_event(&plan, &[]);
             }
         }
         Ok(())

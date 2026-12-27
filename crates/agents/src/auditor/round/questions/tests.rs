@@ -44,9 +44,7 @@ fn a_question_without_an_answer_stalls_and_names_the_finding() {
     };
     audit.findings = vec![AuditFinding::default(), missing];
     audit.reviewer(CODEX, ReviewerJob::Confirmation).outcome = Some(ReviewerOutcome::Failed("no login".to_string()));
-    let Err(Seen::Stall(why)) = all_are_known(&audit) else {
-        panic!("it goes on")
-    };
+    let why = all_are_known(&audit).unwrap_err();
     assert!(
         why.contains(":\n- [2] no table\nWho was asked:\n- codex: no login\n"),
         "{why}"

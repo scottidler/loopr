@@ -6,7 +6,6 @@
 
 mod checks;
 mod fix;
-mod opinions;
 mod repeat;
 mod reviewers;
 mod step;
@@ -16,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use domain::{Audit, AuditOutcome, Plan, PlanId, PlanStatus, Role, Work, WorkId};
-use llm::LlmClient;
+use llm::{LlmClient, StageRun};
 use store::StoreError;
 use tracing::{info, instrument};
 
@@ -205,44 +204,99 @@ where
     L: LlmClient + Send + Sync + 'static,
     R: Reviewers,
 {
-    let outcome = if ctx.audit_config.enabled {
-        let limit = ctx.audit_config.time_limit_secs;
-        let shutdown = ctx.shutdown();
-        let looking = llm::catch_panic(Box::pin(reviewers.look(plan, works, &mut audit)));
-        let looked = tokio::select! {
-            _ = shutdown.wait() => return Ok(Some(Ended::Done)),
-            looked = tokio::time::timeout(Duration::from_secs(limit), looking) => looked,
-        };
-        match looked {
-            Ok(Ok(Seen::Reviewed)) => AuditOutcome::Reviewed,
-            Ok(Ok(Seen::PlanLeft)) => return Ok(None),
-            Ok(Ok(Seen::Stall(reason))) => return Ok(Some(Ended::GaveUp(reason))),
-            Ok(Err(panic)) => {
-                *cut_short = Some(format!("it panicked: {}", panic_message(&*panic)));
-                return Ok(None);
-            }
-            Err(_) => {
-                *cut_short = Some(format!("it took longer than `audit.time-limit-secs`, which is {limit}"));
-                return Ok(None);
-            }
+    let mut stage = StageRun::new(ctx.auditor_call(&plan.id), "audit");
+    for (name, value) in [("audit_id", audit.id.as_ref()), ("head_commit", &audit.head_commit)] {
+        stage.input(name, value);
+    }
+    stage.input("base_commit", &audit.base_commit);
+    stage.input("round", &audit.round);
+    stage.start();
+    if let Some(shown) = ctx.summary_fanout.refresh_audit(&plan.id).await {
+        ctx.summary_fanout.emit_audit_event("audit.started", &plan.id, &shown);
+    }
+    let looked = look_within(ctx, plan, works, &mut audit, reviewers).await;
+    let ended = match looked {
+        Ok(outcome) => {
+            audit.outcome = Some(outcome);
+            save(ctx, &mut audit).await?;
+            info!(
+                audit_id = %audit.id,
+                round = audit.round,
+                head_commit = %audit.head_commit,
+                ?outcome,
+                findings = audit.findings.len(),
+                open_findings = audit.open_findings().count(),
+                spent_micros = audit.spent_micros(),
+                degraded = ?audit.degraded,
+                "the audit is finished"
+            );
+            Ok(None)
         }
-    } else {
-        AuditOutcome::Skipped
+        Err(NoResult::Shutdown) => return Ok(Some(Ended::Done)),
+        Err(NoResult::PlanLeft) => Err((None, "the Plan has left its audit".to_string())),
+        Err(NoResult::CutShort(why)) => {
+            *cut_short = Some(why.clone());
+            Err((None, why))
+        }
+        Err(NoResult::Stalled(why)) => Err((Some(Ended::GaveUp(why.clone())), why)),
     };
-    audit.outcome = Some(outcome);
-    save(ctx, &mut audit).await?;
-    info!(
-        audit_id = %audit.id,
-        round = audit.round,
-        head_commit = %audit.head_commit,
-        ?outcome,
-        findings = audit.findings.len(),
-        open_findings = audit.open_findings().count(),
-        spent_micros = audit.spent_micros(),
-        degraded = ?audit.degraded,
-        "the audit is finished"
-    );
-    Ok(None)
+    if let Some(shown) = ctx.summary_fanout.refresh_audit(&plan.id).await {
+        stage.output("audit", &shown);
+        ctx.summary_fanout.emit_audit_event("audit.ended", &plan.id, &shown);
+    }
+    match ended {
+        Ok(next) => {
+            stage.succeed();
+            Ok(next)
+        }
+        Err((next, why)) => {
+            stage.fail(why);
+            Ok(next)
+        }
+    }
+}
+
+/// Why an audit is not finished.
+enum NoResult {
+    /// The daemon ends.
+    Shutdown,
+    PlanLeft,
+    /// It begins again by itself.
+    CutShort(String),
+    Stalled(String),
+}
+
+/// The looks of the reviewers, within the time limit.
+async fn look_within<L, R>(
+    ctx: &DaemonContext<L>,
+    plan: &Plan,
+    works: &[Work],
+    audit: &mut Audit,
+    reviewers: &R,
+) -> Result<AuditOutcome, NoResult>
+where
+    L: LlmClient + Send + Sync + 'static,
+    R: Reviewers,
+{
+    if !ctx.audit_config.enabled {
+        return Ok(AuditOutcome::Skipped);
+    }
+    let limit = ctx.audit_config.time_limit_secs;
+    let shutdown = ctx.shutdown();
+    let looking = llm::catch_panic(Box::pin(reviewers.look(plan, works, audit)));
+    let looked = tokio::select! {
+        _ = shutdown.wait() => return Err(NoResult::Shutdown),
+        looked = tokio::time::timeout(Duration::from_secs(limit), looking) => looked,
+    };
+    match looked {
+        Ok(Ok(Seen::Reviewed)) => Ok(AuditOutcome::Reviewed),
+        Ok(Ok(Seen::PlanLeft)) => Err(NoResult::PlanLeft),
+        Ok(Ok(Seen::Stall(reason))) => Err(NoResult::Stalled(reason)),
+        Ok(Err(panic)) => Err(NoResult::CutShort(format!("it panicked: {}", panic_message(&*panic)))),
+        Err(_) => Err(NoResult::CutShort(format!(
+            "it took longer than `audit.time-limit-secs`, which is {limit}"
+        ))),
+    }
 }
 
 async fn order_fix<L: LlmClient + Send + Sync + 'static>(
@@ -275,6 +329,7 @@ async fn save<L: LlmClient + Send + Sync + 'static>(ctx: &DaemonContext<L>, audi
         .update(audit.clone(), audit.updated_at)
         .await
         .map_err(unsaved)?;
+    ctx.summary_fanout.refresh_audit(&audit.plan_id).await;
     Ok(())
 }
 

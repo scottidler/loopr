@@ -234,6 +234,9 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #     build-timeout-secs: 1800
 #     proof-timeout-secs: 90
 #
+#   `loopr show <plan-id>` and the summary.md of the Plan show what an audit found,
+#   what blocks, and the command that overrules a finding.
+#
 # agents:
 #   Per-role model routing (Phase 13). Each of `implementer.model` and
 #   `reviewer.model` accepts a tier name (`primary` / `lightweight` /

@@ -45,9 +45,24 @@ fn resolve_inner(explicit: Option<Format>, stdout_is_tty: bool) -> Format {
 /// Render a `Serialize` value as either JSON or YAML.
 pub fn render<T: Serialize>(value: &T, fmt: Format) -> Result<String, OutputError> {
     match fmt {
-        Format::Json => serde_json::to_string_pretty(value).map_err(OutputError::Json),
+        Format::Json => serde_json::to_string_pretty(value)
+            .map(|json| for_a_terminal(&json))
+            .map_err(OutputError::Json),
         Format::Yaml | Format::Text => serde_yaml::to_string(value).map_err(OutputError::Yaml),
     }
+}
+
+/// `json` with the control characters escaped that JSON allows as they are: a terminal
+/// can take them for a command. The data stays the same.
+pub(crate) fn for_a_terminal(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        match c {
+            '\u{7f}'..='\u{9f}' => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Errors producible by [`render`].

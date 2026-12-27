@@ -21,6 +21,7 @@
 //! This crate is intentionally I/O-free: no tokio, no sockets. Async
 //! transport lives in `loopr` per `crates/ipc/CLAUDE.md`.
 
+mod audit;
 mod envelope;
 mod error;
 mod frame;
@@ -38,6 +39,7 @@ pub const MAX_LINE_BYTES: usize = 1 << 20; // 1 MiB
 /// negotiated by `loopr` at Stage 4. See `crates/ipc/docs/design/2026-04-19-protocol.md`.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+pub use audit::{ShownAudit, ShownFinding, ShownProof};
 pub use envelope::{DaemonEvent, DaemonRequest, DaemonResponse, IpcMessage};
 pub use error::{RpcError, RpcErrorWire};
 pub use frame::{ParseError, decode_line, decode_request_line, encode_line};
@@ -49,7 +51,7 @@ pub use method::{
 };
 pub use records::{
     BundleSummary, PlanSummary, RecordGetParams, RecordKind, RecordListParams, RecordResult, RecordsResult,
-    ShownBundle, TickSummary, WorkSummary,
+    ShownBundle, ShownPlan, TickSummary, WorkSummary,
 };
 pub use stream::{STREAM_GAP_EVENT, STREAM_HEARTBEAT_EVENT, WatchFrame};
 

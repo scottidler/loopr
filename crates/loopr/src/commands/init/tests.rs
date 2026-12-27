@@ -267,7 +267,7 @@ fn reviewer_break_limits_are_in_the_template_with_their_defaults() {
 
 #[test]
 fn the_audit_is_in_the_template_with_its_defaults() {
-    let defaults = crate::config::AuditSection::default();
+    let defaults = agents::auditor::AuditConfig::default();
     let lines = format!(
         "#     max-rounds: {}\n#     time-limit-secs: {}\n",
         defaults.max_rounds, defaults.time_limit_secs

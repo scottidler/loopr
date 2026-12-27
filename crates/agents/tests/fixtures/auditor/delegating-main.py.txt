@@ -1,0 +1,57 @@
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+import database
+
+app = FastAPI()
+
+
+class BookmarkCreate(BaseModel):
+    title: str
+    url: str
+    tags: Optional[str] = ""
+
+
+class BookmarkUpdate(BaseModel):
+    title: Optional[str] = None
+    url: Optional[str] = None
+    tags: Optional[str] = None
+
+
+def found(row):
+    if not row:
+        raise HTTPException(status_code=404, detail="Bookmark not found")
+    return row
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/bookmarks", status_code=201)
+def create_bookmark(body: BookmarkCreate):
+    return database.create_bookmark(database.get_db_path(), body.title, body.url, body.tags or "")
+
+
+@app.get("/bookmarks")
+def list_bookmarks():
+    return database.list_bookmarks(database.get_db_path())
+
+
+@app.get("/bookmarks/{bookmark_id}")
+def get_bookmark(bookmark_id: int):
+    return found(database.get_bookmark(database.get_db_path(), bookmark_id))
+
+
+@app.put("/bookmarks/{bookmark_id}")
+def update_bookmark(bookmark_id: int, body: BookmarkUpdate):
+    return found(database.update_bookmark(database.get_db_path(), bookmark_id, body.title, body.url, body.tags))
+
+
+@app.delete("/bookmarks/{bookmark_id}")
+def delete_bookmark(bookmark_id: int):
+    found(database.delete_bookmark(database.get_db_path(), bookmark_id))
+    return {"deleted": bookmark_id}

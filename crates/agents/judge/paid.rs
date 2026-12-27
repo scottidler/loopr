@@ -2,12 +2,18 @@
 //! a cost cap that all calls of the test share. It is not in `tests/`, because
 //! the check that a test can fail breaks no file there.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use llm::{FatalReason, LlmClient, LlmError, Message, MessageContent, ToolCall, ToolSchema, Turn, Usage};
 use tokio::sync::Notify;
 
 use crate::price::price;
+
+use self::ledger::Ledger;
+
+#[path = "ledger.rs"]
+mod ledger;
 
 /// What one paid test may use.
 pub struct Limits {
@@ -28,6 +34,8 @@ pub struct Budget {
     cap: u64,
     limits: Limits,
     state: Mutex<State>,
+    /// `None` when the cap is for this process alone.
+    ledger: Option<Ledger>,
     /// A call has ended, so there can be room for another.
     settled: Notify,
 }
@@ -38,6 +46,8 @@ struct State {
     spent: u64,
     /// The most that the running calls can cost.
     reserved: u64,
+    /// A call did not fit any more.
+    refused: bool,
 }
 
 impl Budget {
@@ -57,8 +67,30 @@ impl Budget {
             cap: (cap * 1e6) as u64,
             limits,
             state: Mutex::default(),
+            ledger: None,
             settled: Notify::new(),
         })
+    }
+
+    /// The cap is for every run with the same `file`. What a killed run had on the way
+    /// counts at its highest price, because nobody knows what became of it.
+    #[allow(dead_code)] // not every test that includes this file has a ledger
+    pub fn kept_in(mut self, file: &Path) -> Result<Self, String> {
+        let (ledger, spent) = Ledger::open(file).map_err(|e| format!("the ledger {}: {e}", file.display()))?;
+        self.ledger = Some(ledger);
+        self.state.lock().unwrap().spent = spent;
+        Ok(self)
+    }
+
+    /// The cap has refused a call, so whatever asked for it did not get to its end.
+    #[allow(dead_code)]
+    pub fn has_refused(&self) -> bool {
+        self.state.lock().unwrap().refused
+    }
+
+    #[allow(dead_code)]
+    pub fn spent_dollars(&self) -> f64 {
+        self.state.lock().unwrap().spent as f64 / 1e6
     }
 
     pub fn cap_dollars(&self) -> f64 {
@@ -98,6 +130,7 @@ impl Budget {
                     return refuse(format!("the limit of {} calls stops the test", self.limits.most_calls));
                 }
                 if state.spent + most > self.cap {
+                    state.refused = true;
                     let dollars = |micros: u64| micros as f64 / 1e6;
                     return refuse(format!(
                         "the cost cap of ${:.2} stops the test: ${:.4} spent, and the next call can cost ${:.4}",
@@ -107,10 +140,19 @@ impl Budget {
                     ));
                 }
                 if state.spent + state.reserved + most <= self.cap {
+                    let number = state.calls;
+                    if let Some(ledger) = &self.ledger
+                        && let Err(e) = ledger.reserve(number, most)
+                    {
+                        return refuse(format!(
+                            "the ledger cannot be written, so the cost cap cannot hold: {e}"
+                        ));
+                    }
                     state.calls += 1;
                     state.reserved += most;
                     return Ok(Reserved {
                         budget: self,
+                        number,
                         most,
                         cost: 0,
                     });
@@ -124,6 +166,7 @@ impl Budget {
 /// Given back when it is dropped, so a call that is broken off holds nothing.
 struct Reserved<'a> {
     budget: &'a Budget,
+    number: usize,
     most: u64,
     cost: u64,
 }
@@ -132,7 +175,10 @@ impl Drop for Reserved<'_> {
     fn drop(&mut self) {
         let mut state = self.budget.state.lock().unwrap();
         state.reserved -= self.most;
-        state.spent += self.cost;
+        // A result that is not in the ledger counts there at its highest price.
+        let ledger = self.budget.ledger.as_ref();
+        let is_kept = ledger.is_none_or(|ledger| ledger.settle(self.number, self.cost).is_ok());
+        state.spent += if is_kept { self.cost } else { self.most };
         drop(state);
         self.budget.settled.notify_waiters();
     }

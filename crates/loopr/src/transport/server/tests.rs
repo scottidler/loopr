@@ -63,7 +63,7 @@ async fn ctx_for_test_with_timeouts(
         integrator::IntegratorConfig::default(),
         DirectorConfig::default(),
         decomposer::DecomposerConfig::default(),
-        crate::config::AuditSection::without_codex(),
+        crate::config::audit_without_codex(),
         AttemptCleanupPolicy::default(),
         snapshot,
         trace,

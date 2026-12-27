@@ -13,6 +13,7 @@
 //! stale summary is a debug-time inconvenience, not a run-stopping error.
 
 mod attempts;
+pub mod audit;
 pub mod bundle;
 mod markdown;
 pub mod plan;

@@ -24,7 +24,7 @@ mod shutdown;
 
 pub use action::AgentAction;
 pub use attempt::{AttemptEnd, AttemptFiles, KeptAttempt, finish_attempt};
-pub use check::{CheckOutcome, CheckRunner, ProductionCheckRunner};
+pub use check::{CheckOutcome, CheckRunner, ProductionCheckRunner, record as record_check};
 pub use config::{AgentsConfig, ConfigError, DirectorConfig, ImplementerConfig, ReviewerConfig};
 pub use director::{
     ActionFingerprint, DirectorAction, DirectorDeps, DirectorError, DirectorMode, DirectorPatternTracker,

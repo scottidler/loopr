@@ -129,8 +129,9 @@ impl CheckRunner for ProductionCheckRunner {
     }
 }
 
-/// Write one check to the trace, as soon as it ended: a later one can hang.
-pub(crate) fn record(outcome: &CheckOutcome) {
+/// Write one check to the trace, as soon as it ended: a later one can hang. For
+/// whoever runs a check in another way than [`ProductionCheckRunner`].
+pub fn record(outcome: &CheckOutcome) {
     CallContext::current().record(CHECK_KIND, trace_data(outcome));
 }
 

@@ -123,8 +123,8 @@ fn panic_message_handles_opaque_payload() {
 // ---------------------------------------------------------------------------
 
 /// Its model would be asked for real.
-pub(in crate::daemon) fn no_audit() -> crate::config::AuditSection {
-    crate::config::AuditSection {
+pub(in crate::daemon) fn no_audit() -> agents::auditor::AuditConfig {
+    agents::auditor::AuditConfig {
         enabled: false,
         ..Default::default()
     }

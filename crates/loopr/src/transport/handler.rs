@@ -14,7 +14,7 @@ use ipc::{
     DirectorChatParams, DirectorChatResult, DirectorStatusParams, DirectorStatusResult, DirectorStatusSnapshot,
     HandshakeParams, HandshakeResult, Method, PROTOCOL_VERSION, PlanCreateParams, PlanCreateResult, PlanOverrideParams,
     PlanOverrideResult, PlanSummary, RecordGetParams, RecordKind, RecordListParams, RecordResult, RecordsResult,
-    RpcError, ShownBundle, StatusResult, TickSummary, WorkOverrideParams, WorkOverrideResult, WorkSummary,
+    RpcError, ShownBundle, ShownPlan, StatusResult, TickSummary, WorkOverrideParams, WorkOverrideResult, WorkSummary,
 };
 use llm::LlmClient;
 use store::{PlanUpdateError, PlanUpdateSink, StoreError};
@@ -724,7 +724,10 @@ async fn handle_record_get<L: LlmClient + Send + Sync + 'static>(
     let result = match prefix {
         "pl" => match domain::PlanId::from_str(&params.id) {
             Ok(pid) => match ctx.store.plans().get(&pid).await {
-                Ok(plan) => RecordResult::Plan(plan),
+                Ok(plan) => match audits_of(ctx, &pid).await {
+                    Ok(audits) => RecordResult::Plan(ShownPlan { audits, plan }),
+                    Err(e) => return store_err_response(id, e, "audits"),
+                },
                 Err(e) => return store_err_response(id, e, "plans"),
             },
             Err(never) => match never {},
@@ -802,6 +805,16 @@ async fn handle_record_get<L: LlmClient + Send + Sync + 'static>(
         );
     }
     DaemonResponse::ok(id, value)
+}
+
+/// The final audits of a Plan, the last round first.
+async fn audits_of<L: LlmClient + Send + Sync + 'static>(
+    ctx: &DaemonContext<L>,
+    plan_id: &domain::PlanId,
+) -> Result<Vec<ipc::ShownAudit>, StoreError> {
+    let audits = ctx.store.audits().list_by_plan_id(plan_id).await?;
+    let works = ctx.store.works().list_by_parent_id(plan_id).await?;
+    Ok(crate::summary::audit::shown(&audits, &works))
 }
 
 /// Safety margin `record.get` reserves below `ipc::MAX_LINE_BYTES` for the

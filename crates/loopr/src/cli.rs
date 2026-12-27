@@ -100,7 +100,8 @@ pub enum Command {
     /// List all Ticks in the target's taskstore.
     Ticks,
 
-    /// Show a single record by ID (prefix-routed: pl-/wk-/bd-/tk-).
+    /// Show a single record by ID (prefix-routed: pl-/wk-/bd-/tk-). A Plan
+    /// comes with its final audits, a Bundle with its last review.
     Show {
         /// Record ID. The 2-char prefix picks the record type.
         id: String,
@@ -113,8 +114,8 @@ pub enum Command {
     },
 
     /// Stream the daemon's live event feed, one line per event
-    /// (work/bundle/plan transitions, budget events, director mode
-    /// changes). Long-lived: runs until the daemon shuts down or you
+    /// (work/bundle/plan transitions, final audits, budget events, director
+    /// mode changes). Long-lived: runs until the daemon shuts down or you
     /// interrupt it (ctrl-c). Phase 17 of
     /// `docs/design/2026-07-11-verified-swarm.md`. Does NOT fork a daemon:
     /// with no daemon running it prints "no daemon running" and exits.

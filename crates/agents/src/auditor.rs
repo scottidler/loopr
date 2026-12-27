@@ -7,30 +7,38 @@
 //! - [`ask_model`] and [`ask_codex`] ask one of them whether the plan demands what
 //!   another one has found.
 //!
+//! [`run_round`] calls them in the order that a round has, and [`conclude_round`] says
+//! what their looks are worth.
+//!
 //! In a round that follows another one, the look at the whole branch becomes one at
 //! what changed since, and only the sentences that were broken get their own.
 //!
 //! What they find goes into the [`Audit`], which [`AuditDesk`] saves after every
 //! model call and every conversation. So an audit that was cut short goes on with
-//! what is left. Nothing here decides what a finding or a gap means for the Plan.
+//! what is left. What a finding or a gap means for the Plan is said here and carried out
+//! in the daemon.
 
 mod changes;
 mod codex;
+mod config;
 mod look;
 mod opinion;
 mod report;
+mod round;
 
 use std::path::Path;
 use std::time::Duration;
 
-use context::{AuditChanges, AuditJob, AuditRequest, ContextBuilder};
-use domain::{Audit, AuditLook, AuditSentence, ReviewerJob, ReviewerOutcome, SentenceKind};
+use context::{AuditChanges, AuditJob, AuditRequest, ContextBuilder, one_line};
+use domain::{Audit, AuditFinding, AuditLook, AuditSentence, ReviewerJob, ReviewerOutcome, SentenceKind};
 use llm::{CallContext, LlmClient};
 use tracing::{info, instrument, warn};
 
-pub use self::codex::{CODEX, CodexConfig, CodexDeps, ask_codex, default_home, run_codex};
+pub use self::codex::{CODEX, CodexConfig, CodexDeps, ask_codex, codex_is_ready, run_codex};
+pub use self::config::AuditConfig;
 use self::look::{COMMAND_TIMEOUT, Looked};
 pub use self::opinion::ask_model;
+pub use self::round::{Due, RoundDeps, Shortfall, conclude_round, run_round};
 use crate::proof::{Checkouts, Version};
 
 /// How many sentences other than goals and non-goals share a conversation.
@@ -277,6 +285,14 @@ fn request<'a>(
         proof_seconds: config.run_timeout.as_secs(),
         start_seconds: config.start_timeout.as_secs(),
     }
+}
+
+/// One line per finding, with its number.
+pub fn listed(findings: &[(usize, &AuditFinding)]) -> String {
+    let lines = findings
+        .iter()
+        .map(|(number, finding)| format!("- [{number}] {}", one_line(&finding.defect)));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 struct Auditor<'a, L, C, D> {

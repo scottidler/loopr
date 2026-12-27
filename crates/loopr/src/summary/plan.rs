@@ -6,10 +6,10 @@ use std::fmt::Write;
 use std::io;
 use std::path::Path;
 
-use domain::{BackgroundItem, Plan, PlanStatus, Work};
+use domain::{Audit, BackgroundItem, Plan, PlanStatus, Work};
 
-use crate::summary::markdown::block;
-use crate::summary::{atomic_write, records_root};
+use crate::summary::markdown::{block, inline};
+use crate::summary::{atomic_write, audit, records_root};
 
 /// Render a Plan's summary markdown. Pure: no I/O.
 ///
@@ -17,11 +17,23 @@ use crate::summary::{atomic_write, records_root};
 /// `WorksStore::list_by_parent_id`). When the slice is empty, the children
 /// section is omitted; the plan summary is still useful at decomposition
 /// time before child Works land.
-pub fn render_plan(plan: &Plan, children: &[Work]) -> String {
+///
+/// `audits` are its final audits, the first round first, or why they cannot be read.
+pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str>) -> String {
+    let audits = audits.map(|audits| audit::shown(audits, children));
     let mut s = String::new();
     let _ = writeln!(s, "# Plan {}", plan.id);
     s.push('\n');
     let _ = writeln!(s, "**Status:** {}", status_str(plan.status));
+    match audits.as_deref() {
+        Ok([]) => {}
+        Ok([last, ..]) => {
+            let _ = writeln!(s, "**Final audit:** {}", inline(&last.verdict));
+        }
+        Err(why) => {
+            let _ = writeln!(s, "**Final audit:** it cannot be read: {}", inline(why));
+        }
+    }
     let _ = writeln!(s, "**Children:** {}", children.len());
     s.push('\n');
 
@@ -33,6 +45,8 @@ pub fn render_plan(plan: &Plan, children: &[Work]) -> String {
     if let Some(reason) = stalled_reason {
         let _ = writeln!(s, "## Stalled\n{reason}");
     }
+
+    audit::render(&mut s, audits.as_deref().unwrap_or_default());
 
     s.push_str("## Goal\n");
     s.push_str(&plan.goal);
@@ -113,12 +127,12 @@ fn work_status_str(status: domain::WorkStatus) -> &'static str {
 }
 
 /// Atomically write the rendered summary to disk under the target.
-pub fn write_plan(target: &Path, plan: &Plan, children: &[Work]) -> io::Result<()> {
+pub fn write_plan(target: &Path, plan: &Plan, children: &[Work], audits: Result<&[Audit], &str>) -> io::Result<()> {
     let path = records_root(target)
         .join("plans")
         .join(plan.id.as_ref())
         .join("summary.md");
-    atomic_write(&path, &render_plan(plan, children))
+    atomic_write(&path, &render_plan(plan, children, audits))
 }
 
 #[cfg(test)]
@@ -145,7 +159,7 @@ mod tests {
     #[test]
     fn render_plan_no_children_omits_table() {
         let p = sample_plan();
-        let out = render_plan(&p, &[]);
+        let out = render_plan(&p, &[], Ok(&[]));
         assert!(out.contains("# Plan pl-abc"));
         assert!(out.contains("**Status:** Active"));
         assert!(out.contains("**Children:** 0"));
@@ -160,7 +174,7 @@ mod tests {
             sample_work(&p.id, "wk-1", domain::WorkStatus::Done),
             sample_work(&p.id, "wk-2", domain::WorkStatus::Blocked),
         ];
-        let out = render_plan(&p, &children);
+        let out = render_plan(&p, &children, Ok(&[]));
         assert!(out.contains("**Children:** 2"));
         assert!(out.contains("## Children"));
         assert!(out.contains("| [wk-1](../../works/wk-1/summary.md) | Done | title wk-1 |"));
@@ -170,9 +184,9 @@ mod tests {
     #[test]
     fn render_plan_tells_no_background_from_one_that_is_not_recorded() {
         let mut p = sample_plan();
-        assert!(render_plan(&p, &[]).ends_with("## Background\nNot recorded.\n"));
+        assert!(render_plan(&p, &[], Ok(&[])).ends_with("## Background\nNot recorded.\n"));
         p.background = Some(Vec::new());
-        assert!(render_plan(&p, &[]).ends_with("## Background\nNone. Every item of the plan has a Work.\n"));
+        assert!(render_plan(&p, &[], Ok(&[])).ends_with("## Background\nNone. Every item of the plan has a Work.\n"));
     }
 
     #[test]
@@ -185,7 +199,7 @@ mod tests {
             context: vec!["Never build\nthese:".to_string(), "a cache".to_string()],
             reason: "not chosen".to_string(),
         }]);
-        let out = render_plan(&p, &[]);
+        let out = render_plan(&p, &[], Ok(&[]));
         assert!(
             out.ends_with("\n- [7] Alternatives > Option 2\n  Under: Never build these:\n  Under: a cache\n  Reason: not chosen\n\n  > | a |\n  > | - |\n"),
             "{out}"
@@ -195,11 +209,11 @@ mod tests {
     #[test]
     fn render_plan_says_why_it_stalled() {
         let mut p = sample_plan();
-        assert!(!render_plan(&p, &[]).contains("## Stalled"));
+        assert!(!render_plan(&p, &[], Ok(&[])).contains("## Stalled"));
         p.status = PlanStatus::Stalled;
-        assert!(render_plan(&p, &[]).contains("## Stalled\nNot recorded.\n"));
+        assert!(render_plan(&p, &[], Ok(&[])).contains("## Stalled\nNot recorded.\n"));
         p.stalled_reason = Some("no reply".to_string());
-        assert!(render_plan(&p, &[]).contains("## Stalled\n```\nno reply\n```\n\n## Goal\n"));
+        assert!(render_plan(&p, &[], Ok(&[])).contains("## Stalled\n```\nno reply\n```\n\n## Goal\n"));
     }
 
     /// The Director's own words stand in it, and what the attempts said.
@@ -208,7 +222,7 @@ mod tests {
         let mut p = sample_plan();
         let command = "    loopr plan override pl-abc --to active";
         p.stalled_reason = Some(format!("stop\r## Goal\n```\n## Goal\n\u{1b}[2J\n{command}"));
-        let out = render_plan(&p, &[]);
+        let out = render_plan(&p, &[], Ok(&[]));
         let shown = format!("stop\n## Goal\n```\n## Goal\n\\u{{1b}}[2J\n{command}");
         assert!(
             out.contains(&format!("## Stalled\n````\n{shown}\n````\n\n## Goal\nship X\n")),
@@ -217,10 +231,31 @@ mod tests {
     }
 
     #[test]
+    fn the_verdict_of_the_last_audit_stands_under_the_status() {
+        let p = sample_plan();
+        assert!(!render_plan(&p, &[], Ok(&[])).contains("audit"));
+        let mut first = Audit::new(p.id.clone(), 1, None, "c1".to_string());
+        first.outcome = Some(domain::AuditOutcome::Skipped);
+        let mut last = Audit::new(p.id.clone(), 2, None, "c2".to_string());
+        last.outcome = Some(domain::AuditOutcome::Reviewed);
+        let out = render_plan(&p, &[], Ok(&[first, last]));
+        assert!(
+            out.contains("**Status:** Active\n**Final audit:** PASSED\n**Children:** 0\n\n## Final audit\n"),
+            "{out}"
+        );
+        // Nobody may take that for a Plan without an audit.
+        let out = render_plan(&p, &[], Err("disk\n# full"));
+        assert!(
+            out.contains("**Final audit:** it cannot be read: disk\\\\n# full\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn write_plan_creates_file() {
         let td = tempfile::TempDir::new().unwrap();
         let p = sample_plan();
-        write_plan(td.path(), &p, &[]).unwrap();
+        write_plan(td.path(), &p, &[], Ok(&[])).unwrap();
         let path = td.path().join(".loopr/records/plans/pl-abc/summary.md");
         assert!(path.is_file());
         let body = std::fs::read_to_string(&path).unwrap();

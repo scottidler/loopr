@@ -116,6 +116,8 @@ fn result_of(output: &Value) -> String {
             .map(|a| a["action"].as_str().unwrap_or("unknown"))
             .collect::<Vec<_>>()
             .join(", ")
+    } else if let Some(verdict) = output["audit"]["verdict"].as_str() {
+        one_line(verdict)
     } else if output["goal_done"] == true {
         "the goal is done".to_string()
     } else if output["plan_inactive"] == true {

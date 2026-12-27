@@ -53,3 +53,20 @@ fn render_yaml_emits_readable_parseable() {
     assert_eq!(render(&sample(), Format::Text).unwrap(), out);
     let _: serde_yaml::Value = serde_yaml::from_str(&out).expect("yaml round-trip");
 }
+
+/// `\u{9b}` alone begins a command of a terminal, as `\u{1b}[` does.
+#[test]
+fn no_format_lets_a_text_drive_the_terminal() {
+    let sample = Sample {
+        id: "\u{9b}2J\u{1b}[2J\u{7f}".into(),
+        status: "one\ntwo\u{9b}2J\n".into(),
+    };
+    for format in [Format::Json, Format::Yaml] {
+        let out = render(&sample, format).unwrap();
+        let drives = |c: char| c.is_control() && c != '\n';
+        assert!(!out.contains(drives), "{format:?}: {out:?}");
+        let read: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        assert_eq!(read["id"], sample.id.as_str(), "{format:?}");
+        assert_eq!(read["status"], sample.status.as_str(), "{format:?}");
+    }
+}

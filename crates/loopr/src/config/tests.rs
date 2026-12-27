@@ -952,13 +952,13 @@ fn the_reviewer_and_the_money_of_the_audit_are_read_and_nonsense_is_refused() {
 /// A limit that Codex and its replacement alone use up would cut every audit short.
 #[test]
 fn the_time_limit_has_room_for_both_reviewers() {
-    let audit = |time_limit_secs, reviewers: &[&str]| crate::config::AuditSection {
+    let audit = |time_limit_secs, reviewers: &[&str]| agents::auditor::AuditConfig {
         time_limit_secs,
         reviewers: reviewers.iter().map(|r| r.to_string()).collect(),
-        ..crate::config::AuditSection::default()
+        ..agents::auditor::AuditConfig::default()
     };
     let both = ["claude-opus-4-7", "codex"];
-    crate::config::AuditSection::default().validate().expect("the default");
+    agents::auditor::AuditConfig::default().validate().expect("the default");
     audit(4800, &both).validate().expect("four times 1200");
     let refused = audit(4799, &both).validate().expect_err("too short").to_string();
     assert!(
@@ -992,7 +992,7 @@ fn the_config_says_how_codex_runs() {
 
 #[test]
 fn the_replacement_leaves_at_least_half_for_the_first_reviewer() {
-    let audit = crate::config::AuditSection::default();
+    let audit = agents::auditor::AuditConfig::default();
     assert_eq!(audit.replacement_micros(7_000_000), 2_500_000);
     assert_eq!(audit.replacement_micros(3_000_000), 1_500_000);
     assert_eq!(audit.replacement_micros(0), 0);
@@ -1011,13 +1011,13 @@ fn the_questions_may_use_what_the_first_round_leaves() {
 
 #[test]
 fn the_first_audit_leaves_money_for_the_second() {
-    let audit = crate::config::AuditSection::default();
+    let audit = agents::auditor::AuditConfig::default();
     assert_eq!(audit.allowance_micros(1, 0), 7_000_000);
     assert_eq!(audit.allowance_micros(2, 6_500_000), 3_500_000);
     assert_eq!(audit.allowance_micros(2, 11_000_000), 0);
-    let only_one = crate::config::AuditSection {
+    let only_one = agents::auditor::AuditConfig {
         max_rounds: 1,
-        ..crate::config::AuditSection::default()
+        ..agents::auditor::AuditConfig::default()
     };
     assert_eq!(only_one.allowance_micros(1, 0), 10_000_000);
 }

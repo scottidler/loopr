@@ -1,0 +1,152 @@
+//! What the looks of an audit are worth: whether the Plan may complete with them.
+
+use domain::{Audit, AuditReviewer, AuditSentence, ReviewerJob, ReviewerOutcome, SentenceKind};
+use tracing::warn;
+
+use super::questions;
+
+/// How much of a sentence the reason of a stall quotes.
+const QUOTE_CHARS: usize = 160;
+
+/// Say of each sentence why nobody looked at it, and mark an audit that is worth less
+/// than a full one. The error is the reason why the Plan cannot complete with it: no
+/// reviewer finished, or nobody looked at a goal, at a non-goal, or at anything at
+/// all. `last` is the round before.
+pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>) -> Result<(), String> {
+    audit.degraded.clear();
+    let what = at_once(audit);
+    let looks = || audit.reviewers.iter().filter(|r| r.job != ReviewerJob::Confirmation);
+    let failures: Vec<String> = looks().filter_map(failure).collect();
+    let ended = looks().filter(|r| r.outcome.is_some()).count();
+    let nobody_finished = ended > 0 && failures.len() == ended;
+    // An audit that goes on with another model has an entry for each.
+    let first = audit.reviewers.iter().rfind(|r| r.job == ReviewerJob::Sentences);
+    let why = first
+        .and_then(failure)
+        .unwrap_or_else(|| "the money of the audit ran out before".to_string());
+    // In a later round, only a broken sentence gets a look of its own.
+    let is_later = audit.follows.is_some();
+    let of_all = audit.reviewers.iter().rfind(|r| r.job.is_at_once()).and_then(not_done);
+    let of_all = of_all.unwrap_or_else(|| "nobody looked at the last change".to_string());
+    // The sentences that the first reviewer did not get to, by the reason.
+    let mut seen_with_the_rest: Vec<(String, Vec<String>)> = Vec::new();
+    for sentence in &mut audit.sentences {
+        let has_own_turn = !is_later || sentence.was_broken;
+        if sentence.looks.is_empty() {
+            let why = if has_own_turn { &why } else { &of_all };
+            sentence.unseen.get_or_insert_with(|| why.clone());
+            continue;
+        }
+        let own = sentence.unseen.take();
+        if !has_own_turn || sentence.was_audited_alone() {
+            continue;
+        }
+        let (why, number) = (own.unwrap_or_else(|| why.clone()), format!("[{}]", sentence.number));
+        match seen_with_the_rest.iter_mut().find(|(known, _)| *known == why) {
+            Some((_, numbers)) => numbers.push(number),
+            None => seen_with_the_rest.push((why, vec![number])),
+        }
+    }
+    if nobody_finished {
+        let failures = failures.join("\n- ");
+        return Err(format!("no reviewer finished the final audit:\n- {failures}"));
+    }
+
+    let spent = audit.spent_micros() as f64 / 1_000_000.0;
+    let nobody_looked = audit.sentences.iter().all(|s| s.looks.is_empty());
+    let needed: Vec<String> = audit
+        .unseen()
+        .filter(|s| nobody_looked || s.kind == SentenceKind::Rule)
+        .map(described)
+        .collect();
+    if !needed.is_empty() || nobody_looked {
+        return Err(format!(
+            "the final audit has cost ${spent:.2}, and nobody has looked at this part of the plan:\n- {}",
+            needed.join("\n- ")
+        ));
+    }
+
+    let mut degraded = without_a_full_look(audit, what);
+    degraded.extend(questions::degraded(audit));
+    degraded.extend(audit.unseen().map(|s| format!("nobody looked at {}", described(s))));
+    degraded.extend(seen_with_the_rest.into_iter().map(|(why, numbers)| {
+        format!(
+            "only the look at {what} covers {}: {}",
+            numbers.join(", "),
+            context::one_line(&why)
+        )
+    }));
+    // This round leaves most to the one before, so it is worth no more.
+    let last = last.filter(|_| is_later).into_iter();
+    let earlier = last.flat_map(|last| last.degraded.iter().map(|line| (last.round, line)));
+    degraded.extend(earlier.map(|(round, line)| match line.starts_with("round ") {
+        true => line.clone(),
+        false => format!("round {round}: {line}"),
+    }));
+    audit.degraded = degraded;
+    if !audit.degraded.is_empty() {
+        warn!(audit_id = %audit.id, degraded = ?audit.degraded, "the audit is degraded");
+    }
+    Ok(())
+}
+
+fn failure(reviewer: &AuditReviewer) -> Option<String> {
+    match &reviewer.outcome {
+        Some(ReviewerOutcome::Failed(why)) => Some(format!("{}: {why}", reviewer.model)),
+        _ => None,
+    }
+}
+
+/// What whoever looks at everything at once has before it.
+fn at_once(audit: &Audit) -> &'static str {
+    match audit.follows {
+        Some(_) => "the last change",
+        None => "the whole branch",
+    }
+}
+
+/// Who did not finish, and why.
+pub(super) fn not_done(reviewer: &AuditReviewer) -> Option<String> {
+    let why = match reviewer.outcome.as_ref()? {
+        ReviewerOutcome::Finished => return None,
+        ReviewerOutcome::OutOfMoney => "its money ran out",
+        ReviewerOutcome::CutOff(why) | ReviewerOutcome::Failed(why) => why,
+    };
+    Some(format!("{}: {why}", reviewer.model))
+}
+
+/// What is missing at the look at `what`, which is everything at once.
+fn without_a_full_look(audit: &Audit, what: &str) -> Vec<String> {
+    let branch = || audit.reviewers.iter().filter(|r| r.job.is_at_once());
+    if branch().next().is_none() {
+        return vec!["`audit.reviewers` has no second reviewer, so nobody looked at the branch as a whole".to_string()];
+    }
+    let replacement = branch().find(|r| r.outcome == Some(ReviewerOutcome::Finished));
+    let missing = branch().filter_map(|r| {
+        let why = match r.outcome.as_ref()? {
+            ReviewerOutcome::Finished => return None,
+            ReviewerOutcome::OutOfMoney => "its money ran out",
+            ReviewerOutcome::CutOff(why) | ReviewerOutcome::Failed(why) => why,
+        };
+        let instead = match replacement {
+            Some(other) => format!(", so {} did it instead", other.model),
+            None => String::new(),
+        };
+        let why = context::one_line(why);
+        Some(format!("{} did not finish its look at {what}{instead}: {why}", r.model))
+    });
+    missing.collect()
+}
+
+fn described(sentence: &AuditSentence) -> String {
+    let text = context::one_line(&sentence.text);
+    let quote = match text.char_indices().nth(QUOTE_CHARS) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text,
+    };
+    let why = sentence.unseen.as_deref().unwrap_or("nobody had the turn");
+    format!("[{}] {quote} ({})", sentence.number, context::one_line(why))
+}
+
+#[cfg(test)]
+mod tests;

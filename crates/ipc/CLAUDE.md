@@ -12,7 +12,9 @@ Typed wire protocol between the daemon and its clients (short-lived CLI dispatch
 
 ## What a record.get returns
 
-`RecordResult` holds the whole record, except for a Bundle: that is `ShownBundle`, the Bundle with its `last_review`.
+`RecordResult` holds the whole record. Two have more around it: a Bundle is `ShownBundle`, with its `last_review`, and a Plan is `ShownPlan`, with its final audits, the last round first.
+
+`ShownAudit` (`audit.rs`) is no `domain::Audit`: it is what a person needs of one, in the order in which they need it. `loopr` makes it (`summary/audit.rs`), and `summary.md`, `loopr show`, the trace and `loopr watch` all use that one.
 
 ## Out of scope
 

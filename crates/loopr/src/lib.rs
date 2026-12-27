@@ -372,7 +372,8 @@ fn plan_create_command(target: &Path, goal: String, output_format: Option<output
     println!("{rendered}");
     // The daemon answers before it decomposes, so the result is not known here.
     eprintln!(
-        "`loopr show {}` lists what no Work of this Plan owns, once it is decomposed, and why it stalled, if it did",
+        "`loopr show {}` lists what no Work of this Plan owns, once it is decomposed, why it stalled, if it did, and \
+         what its final audit found",
         result.plan.id
     );
     Ok(())

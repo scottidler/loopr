@@ -136,7 +136,9 @@ fn every_rule_shows_its_status_and_none_of_them_blocked() {
     ];
     let out = shown(&review);
     for line in [
-        "## Goals and non-goals of the plan (never block)\n- tested: [1] (Goals) rule 1\n",
+        "## Goals and non-goals of the plan (never block)\nThis is about the tests that this Bundle adds.",
+        "UNTESTED is no gap in the merged branch",
+        "\n\n- tested: [1] (Goals) rule 1\n",
         "`one` fails when the rule is violated.\n",
         "- UNTESTED: [2] (Goals) rule 2\n  `two` and all checks pass with this edit of `src/two.rs`:\n  ```\n",
         "- not testable: [3] (Goals) rule 3\n  needs a network\n",

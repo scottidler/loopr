@@ -187,6 +187,16 @@ fn stages_that_failed_or_never_ended_say_so() {
     );
 }
 
+/// A Plan can complete with less than a full audit, and its line says so.
+#[test]
+fn the_end_of_an_audit_shows_its_verdict() {
+    let verdict = "PASSED. DEGRADED, which is less than a full audit, for 1 reason";
+    let ended = json!({ "event": "output", "stage": "audit", "outcome": "ok", "error": null,
+                        "output": { "audit": { "verdict": verdict } } });
+    let shown = render(&entries(&[line(1, "stage", None, 0, ended)]), false, utc());
+    assert!(shown.contains(&format!("stage audit ok: {verdict}")), "{shown}");
+}
+
 #[test]
 fn a_pass_of_the_director_says_why_it_did_nothing() {
     let pass = |second, output| {

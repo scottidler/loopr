@@ -43,16 +43,23 @@ fn kind_from_prefix_accepts_truncated_id_with_dash() {
 
 #[test]
 fn validate_kind_match_accepts_matching_kind() {
-    let result = RecordResult::Plan(domain::Plan::new("goal".to_string()));
+    let result = a_plan();
     assert!(validate_kind_match(&result, RecordKind::Plan).is_ok());
 }
 
 #[test]
 fn validate_kind_match_rejects_mismatched_kind() {
     // Prefix said Work but the daemon returned a Plan: a protocol mismatch.
-    let result = RecordResult::Plan(domain::Plan::new("goal".to_string()));
+    let result = a_plan();
     match validate_kind_match(&result, RecordKind::Work) {
         Err(LooprError::ClientIo(msg)) => assert!(msg.contains("protocol mismatch"), "got: {msg}"),
         other => panic!("expected ClientIo protocol mismatch, got {other:?}"),
     }
+}
+
+fn a_plan() -> RecordResult {
+    RecordResult::Plan(ipc::ShownPlan {
+        audits: Vec::new(),
+        plan: domain::Plan::new("goal".to_string()),
+    })
 }

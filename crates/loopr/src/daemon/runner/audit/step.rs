@@ -1,9 +1,8 @@
 //! What the audit of a Plan does next, from the records and the tip of its branch
 //! alone. So a restart and a revival go on where the last write left it.
 
+use agents::auditor::listed;
 use domain::{Audit, Work};
-
-use super::fix::listed;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Step {

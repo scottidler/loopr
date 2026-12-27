@@ -2,6 +2,7 @@ use serde_json::json;
 
 use domain::Plan;
 
+use crate::audit::{ShownAudit, ShownFinding, ShownProof};
 use crate::envelope::{DaemonEvent, DaemonRequest, DaemonResponse};
 use crate::error::RpcError;
 use crate::frame::{ParseError, decode_line, decode_request_line, encode_line};
@@ -10,7 +11,8 @@ use crate::method::{
     PlanCreateResult, StatusResult,
 };
 use crate::records::{
-    BundleSummary, PlanSummary, RecordGetParams, RecordKind, RecordListParams, RecordResult, RecordsResult, ShownBundle,
+    BundleSummary, PlanSummary, RecordGetParams, RecordKind, RecordListParams, RecordResult, RecordsResult,
+    ShownBundle, ShownPlan,
 };
 use crate::{IpcMessage, MAX_LINE_BYTES, PROTOCOL_VERSION};
 
@@ -612,13 +614,55 @@ fn records_result_plans_roundtrip_with_summaries() {
 #[test]
 fn record_result_plan_roundtrip() {
     let plan = Plan::new("one".into());
-    let before = RecordResult::Plan(plan.clone());
-    let bytes = serde_json::to_vec(&before).unwrap();
-    let after: RecordResult = serde_json::from_slice(&bytes).unwrap();
+    let finding = ShownFinding {
+        number: 3,
+        defect: "it deletes".to_string(),
+        breaks: None,
+        why: "it is proven".to_string(),
+        found_by: Some("codex".to_string()),
+        files: vec!["tool.sh".to_string()],
+        proof: Some(ShownProof {
+            old: "holds".to_string(),
+            new: "is broken".to_string(),
+            start_command: "true".to_string(),
+            script: "exit 10".to_string(),
+            output: String::new(),
+        }),
+        dismiss: None,
+    };
+    let audit = ShownAudit {
+        verdict: "BLOCKED by 1 finding".to_string(),
+        audit_id: "ad-one".parse().unwrap(),
+        round: 1,
+        commit: "c1".to_string(),
+        degraded: Vec::new(),
+        blocking: vec![finding],
+        red_checks: Vec::new(),
+        unanswered: Vec::new(),
+        repaired_by: Some("wk-one".parse().unwrap()),
+        repaired: Vec::new(),
+        dismissed: Vec::new(),
+        only_recorded: Vec::new(),
+        not_looked_at: Vec::new(),
+        reviewers: Vec::new(),
+        green_checks: Vec::new(),
+        interruptions: Vec::new(),
+    };
+    let before = RecordResult::Plan(ShownPlan {
+        audits: vec![audit.clone()],
+        plan: plan.clone(),
+    });
+    let text = serde_json::to_string(&before).unwrap();
+    assert!(
+        text.find("verdict") < text.find("goal"),
+        "the verdict comes first: {text}"
+    );
+    let after: RecordResult = serde_json::from_str(&text).unwrap();
     match after {
         RecordResult::Plan(p) => {
-            assert_eq!(p.id, plan.id);
-            assert_eq!(p.goal, plan.goal);
+            assert_eq!(p.plan.id, plan.id);
+            assert_eq!(p.plan.goal, plan.goal);
+            assert_eq!(p.audits, [audit]);
         }
         other => panic!("expected Plan, got {other:?}"),
     }

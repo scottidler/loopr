@@ -6,8 +6,9 @@
 //! the reason, and its revival runs the checks again.
 
 use std::sync::Arc;
+use std::time::Instant;
 
-use agents::{CheckRunner, ProductionCheckRunner};
+use agents::{CheckOutcome, CheckRunner, ProductionCheckRunner, record_check};
 use context::cut::cut;
 use domain::{Audit, AuditCheck};
 use llm::{CallContext, LlmClient};
@@ -61,12 +62,25 @@ where
                     None => Err("it was not run".to_string()),
                 }
             } else {
+                let begun = Instant::now();
                 let limit = ctx.integrator_config.validation_timeout;
                 let validated = integrator::validate(command, limit, checkout.path()).await;
-                match validated.exit_code {
+                let ran = match validated.exit_code {
                     Some(code) if !NOT_RUNNABLE.contains(&code) => Ok((code, validated.output)),
                     _ => Err(validated.output),
-                }
+                };
+                // The other checks write this line themselves.
+                let traced = CheckOutcome {
+                    command: command.clone(),
+                    exit_code: validated.exit_code.unwrap_or(-1),
+                    combined_output: ran.as_ref().map_or_else(String::clone, |(_, output)| output.clone()),
+                    persisted_output_path: None,
+                    duration_ms: begun.elapsed().as_millis() as u64,
+                    environment_error: ran.as_ref().err().cloned(),
+                };
+                let record = async { record_check(&traced) };
+                CallContext::scope(ctx.auditor_call(&audit.plan_id), record).await;
+                ran
             };
             match &ran {
                 Ok(_) => break,
