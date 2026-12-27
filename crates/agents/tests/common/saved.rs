@@ -11,9 +11,8 @@ use context::InlineContextBuilder;
 use domain::{
     AcceptanceCriteria, Bundle, BundleId, BundleStatus, Plan, PlanId, RecordedRuns, Review, Role, Verdict, Work, WorkId,
 };
-use llm::{LlmClient, Usage};
+use llm::LlmClient;
 use store::Store;
-use telemetry::digest::cost::cost_micros;
 
 /// The `advisor` tier, which reviewed the saved runs.
 pub const REVIEWER_MODEL: &str = "claude-opus-4-7";
@@ -62,17 +61,6 @@ pub struct SavedCheck {
     pub exit_code: i32,
     pub output: String,
     pub duration_ms: u64,
-}
-
-/// At list price, in millionths of a dollar.
-pub fn price(usage: &Usage) -> u64 {
-    cost_micros(
-        REVIEWER_MODEL,
-        usage.input_tokens,
-        usage.output_tokens,
-        usage.cache_creation_input_tokens,
-        usage.cache_read_input_tokens,
-    )
 }
 
 /// One Bundle to review, in a checkout of its commit `head`.

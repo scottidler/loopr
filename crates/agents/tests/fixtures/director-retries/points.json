@@ -1,0 +1,252 @@
+{
+ "works": {
+  "wk-mre5i": {
+   "title": "Test suite and project config: test_api.py + pyproject.toml",
+   "files": [
+    "test_api.py",
+    "pyproject.toml"
+   ],
+   "criteria": [
+    "`pytest test_api.py -v` exits with code 0 (all 10 tests pass).",
+    "`test_health` asserts `response.status_code == 200` and `response.json() == {\"status\": \"ok\"}`.",
+    "`test_create_bookmark` asserts `response.status_code == 201`, `isinstance(data['id'], int)`, `data['tags'] == ''`.",
+    "`test_list_empty` asserts `response.json() == []`.",
+    "`test_list_after_create` asserts `len(response.json()) == 1`.",
+    "`test_get_bookmark` asserts `response.status_code == 200` and correct `id`, `title`, `url` values.",
+    "`test_get_not_found` asserts `response.status_code == 404`.",
+    "`test_update_bookmark` asserts `response.status_code == 200` and `data['title'] == 'Updated'`.",
+    "`test_update_not_found` asserts `response.status_code == 404`.",
+    "`test_delete_bookmark` asserts `response.status_code == 200`, `response.json() == {'deleted': id}`, and follow-up GET returns 404.",
+    "`test_delete_not_found` asserts `response.status_code == 404`.",
+    "`uv sync` completes successfully using the declared dependencies in `pyproject.toml`.",
+    "Each test runs against an isolated SQLite database (no cross-test state leakage)."
+   ],
+   "brief": null
+  },
+  "wk-ocx4z": {
+   "title": "Test suite and project config: test_api.py + pyproject.toml",
+   "files": [
+    "test_api.py",
+    "pyproject.toml"
+   ],
+   "criteria": [
+    "assert `pytest test_api.py -v` exits with code 0 and reports exactly 10 tests passed",
+    "assert test_health passes: GET /health returns {\"status\": \"ok\"}",
+    "assert test_create_bookmark passes: POST /bookmarks returns 201 with an integer id field",
+    "assert test_list_bookmarks_empty passes: GET /bookmarks on a fresh db returns []",
+    "assert test_list_bookmarks_after_create passes: list contains the posted bookmark",
+    "assert test_get_bookmark passes: GET /bookmarks/{id} returns correct fields",
+    "assert test_get_bookmark_not_found passes: GET /bookmarks/99999 returns 404",
+    "assert test_update_bookmark passes: PUT /bookmarks/{id} returns updated title",
+    "assert test_update_bookmark_not_found passes: PUT /bookmarks/99999 returns 404",
+    "assert test_delete_bookmark passes: DELETE /bookmarks/{id} returns {\"deleted\": id}",
+    "assert test_delete_bookmark_not_found passes: DELETE /bookmarks/99999 returns 404",
+    "assert each test uses a separate SQLite file (inserting in one test does not affect another)",
+    "assert `uv run pytest` resolves all imports without installing anything outside pyproject.toml"
+   ],
+   "brief": "## Overview\n\nRewrite `test_api.py` with a full pytest suite and update `pyproject.toml` to declare all required dependencies.\n\n## pyproject.toml\n\nEnsure the following dependencies are present under `[project.dependencies]` or as appropriate for the `uv`-managed project:\n\n- `fastapi>=0.115`\n- `uvicorn[standard]>=0.32`\n- `httpx>=0.28`\n- `pytest>=8.3`\n\nDo NOT use pip or requirements.txt. The file already exists; update it rather than replacing it wholesale if it has other valid content.\n\n## test_api.py\n\nUse `fastapi.testclient.TestClient`. The test module must import `app` from `main` and `os`.\n\n### Fixture\n\n```python\n@pytest.fixture(autouse=True)\ndef isolated_db(tmp_path, monkeypatch):\n    monkeypatch.setenv(\"DATABASE_PATH\", str(tmp_path / \"test.db\"))\n    # re-initialize the schema for each test\n    import database\n    database.init_db(str(tmp_path / \"test.db\"))\n    yield\n```\n\nThe `monkeypatch` fixture restores `DATABASE_PATH` after each test automatically.\n\n### Test functions (exactly these 10)\n\n1. **`test_health`** — `GET /health` → 200, body `{\"status\": \"ok\"}`.\n2. **`test_create_bookmark`** — `POST /bookmarks` with title and url → 201, body has integer `id`.\n3. **`test_list_bookmarks_empty`** — `GET /bookmarks` on fresh db → 200, body is `[]`.\n4. **`test_list_bookmarks_after_create`** — POST one bookmark, then `GET /bookmarks` → list has length 1 with correct title.\n5. **`test_get_bookmark`** — POST then `GET /bookmarks/{id}` → 200, correct fields.\n6. **`test_get_bookmark_not_found`** — `GET /bookmarks/99999` → 404.\n7. **`test_update_bookmark`** — POST, then `PUT /bookmarks/{id}` with new title → 200, returned title matches new value.\n8. **`test_update_bookmark_not_found`** — `PUT /bookmarks/99999` → 404.\n9. **`test_delete_bookmark`** — POST, then `DELETE /bookmarks/{id}` → 200, body `{\"deleted\": id}`.\n10. **`test_delete_bookmark_not_found`** — `DELETE /bookmarks/99999` → 404.\n\nEach test must create its own `TestClient(app)` or use a module-level client — the fixture's isolation comes from the env var, not from client recreation. Use `TestClient(app)` per test or as a module-level variable; either is acceptable as long as each test sees the per-test database path at request time (the app reads `get_db_path()` on every request, so a module-level client is fine).\n"
+  },
+  "wk-acqmb": {
+   "title": "Phase 1: gitignore-aware walker",
+   "files": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "src/cli.rs",
+    "src/config.rs",
+    "src/walker.rs",
+    "src/lib.rs"
+   ],
+   "criteria": [
+    "assert `cargo test --lib walker` exits 0 with nine new tests all passing",
+    "assert `cargo build --release` exits 0",
+    "assert `target/release/whitespace --help | grep -c -- '--no-gitignore'` outputs `1`",
+    "assert `Cargo.toml` contains an `ignore` dependency entry",
+    "assert the `gitignored_dir_is_skipped` unit test exists in `src/walker.rs` and passes",
+    "assert the `no_gitignore_scans_ignored_dir` unit test exists in `src/walker.rs` and passes",
+    "assert the `tracked_ignored_file_is_still_found` unit test exists in `src/walker.rs` and passes",
+    "assert the `tracked_dotfile_still_found` unit test exists in `src/walker.rs` and passes",
+    "assert the `non_git_dir_scans_everything` unit test exists in `src/walker.rs` and passes",
+    "assert the `excluded_root_yields_nothing` unit test exists in `src/walker.rs` and passes",
+    "assert the `dash_root_is_a_path_not_stdin` unit test exists in `src/walker.rs` and passes",
+    "assert the `malformed_child_gitignore_counts_an_error` unit test exists in `src/walker.rs` and passes",
+    "assert the `subdir_root_honors_repo_gitignore` unit test exists in `src/walker.rs` and passes",
+    "assert `src/config.rs` has a `gitignore: bool` field in `RuntimeConfig`",
+    "assert `src/cli.rs` has a `no_gitignore` field in `Cli`"
+   ],
+   "brief": "## Overview\n\nRewrite `collect_files_counted` in `src/walker.rs` to use the `ignore` crate instead of `walkdir`, add a `tracked_ignored` helper that calls `git ls-files -z -c -i --exclude-standard`, wire a new `--no-gitignore` flag through the CLI, config, and `FileWalker`, and add nine unit tests.\n\n## Cargo changes\n\nIn `Cargo.toml`, add `ignore = \"0.4\"` as a dependency. Remove the direct `walkdir` dependency only if nothing in `src/` uses it after the rewrite (check `src/ports/fs.rs`; leave `walkdir` there if it is still needed). Run `cargo add ignore` or edit `Cargo.toml` manually; do not pin to a sub-patch you have memorised.\n\n## `src/cli.rs`\n\nAdd a `--no-gitignore` flag to the `Cli` struct:\n\n```rust\n/// Do not apply git ignore rules when walking (scan every non-excluded file)\n#[arg(long, default_value_t = false)]\npub no_gitignore: bool,\n```\n\n## `src/config.rs`\n\nAdd `gitignore: bool` to `RuntimeConfig`. Set it from `!cli.no_gitignore`. Every place that constructs a literal `Cli` in `config.rs` tests must add `no_gitignore: false` (or the equivalent) to compile.\n\n## `src/walker.rs` — `FileWalker`\n\nAdd a `gitignore: bool` field. `FileWalker::new` defaults it to `true`. Add:\n\n```rust\npub fn with_gitignore(self, gitignore: bool) -> Self;\n```\n\n### Free function `is_excluded_path`\n\nMove or promote the per-entry exclusion logic into:\n\n```rust\nfn is_excluded_path(exclude_paths: &[String], path: &Path) -> bool;\n```\n\nThe `WalkBuilder::filter_entry` closure must be `'static`, so it captures an `Arc<Config>` clone and calls this free function. The match logic is unchanged from today.\n\n### Free function `tracked_ignored`\n\n```rust\n/// Returns paths (relative to `root`) that are both tracked and matched by an ignore rule.\n/// Returns `None` when `root` is not inside a git work tree.\n/// Returns `Err` when `root` is inside a work tree but `git` fails.\nfn tracked_ignored(root: &Path) -> Result<Option<Vec<PathBuf>>>;\n```\n\nDetect a work tree: walk from `root` up to the filesystem root looking for a `.git` dir or file. If none found, return `Ok(None)`. If found, run:\n\n```\ngit -C <root> ls-files -z -c -i --exclude-standard -- .\n```\n\nParse the NUL-delimited output into a `Vec<PathBuf>`. On non-zero exit, return `Err`. On `git` not found (IO error), return `Err` — fail closed.\n\n### Rewrite `collect_files_counted`\n\nBuild an `ignore::WalkBuilder` with these settings:\n\n| Setting | Value |\n|---|---|\n| `git_ignore` | `self.gitignore` |\n| `git_exclude` | `self.gitignore` |\n| `git_global` | `self.gitignore` |\n| `parents` | `self.gitignore` |\n| `require_git` | `true` (default; outside a repo no git rule applies) |\n| `ignore` (`.ignore` files) | `false` |\n| `hidden` | `false` (scan dotfiles, same as today) |\n| `follow_links` | `false` (default) |\n| `max_depth` | `Some(1)` when `!recursive`, else `None` |\n| `filter_entry` | calls `is_excluded_path` via captured `Arc<Config>` |\n\nLoop over entries:\n- Read `entry.error()` **before** the directory skip. If present, increment error count and `warn!`.\n- Skip entries where `entry.file_type().map_or(true, |ft| ft.is_dir())`.\n- Apply `should_process_file` as today.\n\n**Root exclusion gap (depth 0).** Before building the walker, check whether `root` itself is excluded:\n\n```rust\nif is_excluded_path(&self.config.exclude_paths, root) {\n    return Ok((vec![], 0));\n}\n```\n\n**`-` root gap.** If `root == Path::new(\"-\")`, rewrite it to `Path::new(\"./-\")` before passing to the builder.\n\n**Tracked add-back.** Only when `self.gitignore` is `true`:\n- Call `tracked_ignored(root)?` — propagate any `Err`.\n- If `Some(paths)`, join each with `root`, filter to those without a path separator in the relative part when `!recursive`, deduplicate with the walk results, and re-apply `is_excluded_path` and `should_process_file`.\n\n## `src/lib.rs`\n\nIn `process_directory`, pass `runtime_config.gitignore` to `walker.with_gitignore(runtime_config.gitignore)`.\n\n## Unit tests in `src/walker.rs`\n\nAll tests live in a `#[cfg(test)] mod tests` block inside `src/walker.rs`. Each creates a `tempfile::TempDir`, runs `git init` (and sets `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_SYSTEM=/dev/null`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*` env vars so git works in CI without global config), and constructs a `FileWalker` using `MemFs` or the real `LocalFs`. Use fixture names that do not appear on common global-ignore lists — for example `gen/` rather than `target/`.\n\nRequired tests (one assertion guard each so a failure names the test):\n\n1. **`gitignored_dir_is_skipped`** — create `gen/out.txt` with trailing whitespace, add `gen/` to `.gitignore`, assert the file is NOT in `collect_files_counted` results.\n2. **`no_gitignore_scans_ignored_dir`** — same fixture, `with_gitignore(false)`, assert the file IS in results.\n3. **`tracked_ignored_file_is_still_found`** — commit `gen/keep.txt`, then add `gen/` to `.gitignore`, assert `gen/keep.txt` IS in results.\n4. **`tracked_dotfile_still_found`** — commit `.hidden`, then add `.hidden` to `.gitignore`, assert it IS in results.\n5. **`non_git_dir_scans_everything`** — no `git init`, plain dirty file, assert it IS in results.\n6. **`excluded_root_yields_nothing`** — set an `exclude-paths` entry matching the root, assert results are empty and no error.\n7. **`dash_root_is_a_path_not_stdin`** — create a directory literally named `--`, or a file `./dash-test`, pass `Path::new(\"-\")` as root; assert the walker does not block reading from stdin (timeout guard or check the returned error type is not stdin-related). A simpler approach: create a temp dir with a file `-/dirty.txt`... actually since `-` as a filename is awkward, create a file at a path that starts with `./-` and assert the walker returns without hanging.\n8. **`malformed_child_gitignore_counts_an_error`** — create `sub/.gitignore` containing `a[` (a bad glob), put a file in `sub/`, assert the error count returned by `collect_files_counted` is > 0.\n9. **`subdir_root_honors_repo_gitignore`** — repo-root `.gitignore` has `gen/`, call `collect_files_counted` with `root = repo/subdir` (which is clean), and a `gen/` dir at the repo root, assert the `gen/` entries are not returned (parents flag).\n\nExisting walker tests must remain green.\n\n## Success criteria (checked by CI)\n\n- `cargo test --lib walker` passes, all nine new tests included.\n- `cargo build --release` succeeds.\n- `target/release/whitespace --help` output contains `--no-gitignore`.\n"
+  },
+  "wk-g1le4": {
+   "title": "Phase 1: gitignore-aware walker with tracked-file add-back",
+   "files": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "src/cli.rs",
+    "src/config.rs",
+    "src/walker.rs",
+    "src/lib.rs"
+   ],
+   "criteria": [
+    "assert `cargo test --lib walker` exits 0 and output includes exactly 9 new test names: gitignored_dir_is_skipped, no_gitignore_scans_ignored_dir, tracked_ignored_file_is_still_found, tracked_dotfile_still_found, non_git_dir_scans_everything, excluded_root_yields_nothing, dash_root_is_a_path_not_stdin, malformed_child_gitignore_counts_an_error, subdir_root_honors_repo_gitignore",
+    "assert `cargo test --lib` exits 0 (all existing lib tests still pass)",
+    "assert `cargo build --release` exits 0",
+    "assert `target/release/whitespace --help | grep -c -- '--no-gitignore'` prints 1",
+    "assert `Cargo.toml` contains `ignore` in `[dependencies]`",
+    "assert `src/config.rs` defines a `gitignore` field on `RuntimeConfig` that equals `!cli.no_gitignore`",
+    "assert `src/walker.rs` defines a `with_gitignore` method on `FileWalker`",
+    "assert `src/walker.rs` defines a free function `tracked_ignored` that returns `Result<Option<Vec<PathBuf>>>`",
+    "assert `src/walker.rs` defines a free function `is_excluded_path` that takes `&[String]` and `&Path`",
+    "assert the `gitignored_dir_is_skipped` test: a file inside a gitignored directory does NOT appear in `collect_files_counted` results when `gitignore=true`",
+    "assert the `no_gitignore_scans_ignored_dir` test: the same file DOES appear when `with_gitignore(false)` is used",
+    "assert the `tracked_ignored_file_is_still_found` test: a committed file still appears even after its directory is added to `.gitignore`",
+    "assert the `excluded_root_yields_nothing` test: `collect_files_counted` returns an empty vec when the root itself matches `exclude-paths`",
+    "assert the `malformed_child_gitignore_counts_an_error` test: a malformed `.gitignore` glob causes the returned error count to be greater than 0"
+   ],
+   "brief": "## Overview\n\nRewrite `collect_files_counted` in `src/walker.rs` to use the `ignore` crate instead of `walkdir` directly, adding gitignore-aware pruning and a tracked-file add-back for files that are tracked but match a `.gitignore` pattern. Add `--no-gitignore` to the CLI and wire it through to the walker.\n\n## Cargo.toml changes\n\n- Add `ignore = \"0.4\"` as a dependency. Source it from crates.io; do NOT guess a version from memory—run `cargo add ignore` to pick up the latest 0.4.x.\n- If `walkdir` is a direct dependency in `[dependencies]` and nothing else in `src/` uses it after the rewrite, remove it from `[dependencies]`. It will still be an indirect dependency via `ignore`.\n\n## `src/cli.rs`\n\nAdd a `--no-gitignore` boolean flag to `Cli`:\n\n```rust\n/// Skip git ignore rules and scan every file (today's behaviour)\n#[arg(long, default_value_t = false)]\npub no_gitignore: bool,\n```\n\n## `src/config.rs`\n\nAdd `gitignore: bool` to `RuntimeConfig`, derived as `!cli.no_gitignore`. Every place in `config.rs` tests that constructs a `Cli` literal must also set `no_gitignore: false` (or `true` for tests that need the old behaviour).\n\n## `src/walker.rs` — full rewrite of `collect_files_counted`\n\n### New field and constructors\n\n```rust\npub struct FileWalker<F: FileSystem> {\n    // existing fields …\n    gitignore: bool,   // default true\n}\n\nimpl<F: FileSystem> FileWalker<F> {\n    pub fn new(config: Arc<Config>, fs: Arc<F>) -> Self {\n        Self { /* existing */ gitignore: true }\n    }\n    pub fn with_gitignore(self, gitignore: bool) -> Self {\n        Self { gitignore, ..self }\n    }\n}\n```\n\n### Free function `is_excluded_path`\n\nMove the exclusion-match logic out of the `&self` method (so it can be captured in a `'static` closure for `WalkBuilder::filter_entry`):\n\n```rust\nfn is_excluded_path(exclude_paths: &[String], path: &Path) -> bool;\n```\n\n`should_process_file` and `filter_entry` both delegate to this.\n\n### Free function `tracked_ignored`\n\n```rust\n/// Returns None when `root` is not inside a git work tree.\n/// Returns Err when `git ls-files` fails inside a work tree.\n/// Returns Ok(Some(paths)) on success; paths are relative to `root`.\nfn tracked_ignored(root: &Path) -> Result<Option<Vec<PathBuf>>>;\n```\n\nImplementation:\n1. Walk up from `root` looking for a `.git` directory or file. If none found, return `Ok(None)`.\n2. Run `git -C <root> ls-files -z -c -i --exclude-standard -- .`\n3. If the command exits non-zero, return `Err(…)` (fail closed—do not silently skip).\n4. Split on NUL, convert each entry to `PathBuf`.\n\n### `collect_files_counted` rewrite\n\n```rust\npub fn collect_files_counted(\n    &self,\n    root: &Path,\n    recursive: bool,\n) -> Result<(Vec<PathBuf>, usize)>;\n```\n\nSteps:\n\n1. **`-` root rewrite.** If `root == Path::new(\"-\")`, rewrite it to `Path::new(\"./-\")` before any further processing. This prevents the `ignore` crate from treating `-` as stdin.\n\n2. **Root exclusion check (depth-0 gap).** Call `is_excluded_path` on the root before building the walker. If excluded, return `Ok((vec![], 0))` immediately. This matches today's behaviour where `walkdir`'s `filter_entry` excludes an explicitly named excluded root.\n\n3. **Build `WalkBuilder`.** Settings:\n\n   | Setting | Value |\n   |---|---|\n   | `git_ignore` | `self.gitignore` |\n   | `git_exclude` | `self.gitignore` |\n   | `git_global` | `self.gitignore` |\n   | `parents` | `self.gitignore` |\n   | `require_git` | `true` (default) |\n   | `ignore` (`.ignore` files) | `false` |\n   | `hidden` | `false` |\n   | `follow_links` | `false` (default) |\n   | `max_depth` | `Some(1)` when `!recursive`, `None` otherwise |\n   | `filter_entry` | closure capturing `Arc<Config>` clone; calls `is_excluded_path` |\n\n4. **Collect walk results.** Iterate the walk. For each entry:\n   - **Read `entry.error()` before the directory skip** (the `ignore` crate can attach errors to dir entries). If `entry.error()` is `Some`, emit a `warn!` and increment the error counter.\n   - Skip directories (they are not files to lint).\n   - Apply `should_process_file` as today.\n   - Add passing entries to the result `Vec`.\n   - On an `Err` item from the iterator, emit `warn!` and increment the error counter.\n\n5. **Tracked add-back (only when `self.gitignore` is `true`).** Call `tracked_ignored(root)`:\n   - `Ok(None)`: not a work tree; no add-back.\n   - `Err(e)`: propagate (fail closed).\n   - `Ok(Some(paths))`:\n     - If `!recursive`, filter to paths with no `/` separator.\n     - For each path, join with root to get an absolute `PathBuf`.\n     - Deduplicate against the already-collected set.\n     - Apply `is_excluded_path` and `should_process_file` to each candidate.\n     - Append survivors.\n\n6. Return `(files, error_count)`.\n\n## `src/lib.rs`\n\nIn `process_directory` (or wherever `FileWalker` is constructed and used), call `.with_gitignore(runtime_config.gitignore)` after `FileWalker::new`.\n\n## Unit tests in `src/walker.rs`\n\nAll tests live in a `#[cfg(test)] mod tests` block inside `src/walker.rs`. Each test:\n- Creates a `tempfile::TempDir`.\n- Runs `git init` (and sets `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_SYSTEM=/dev/null`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*` env vars so git works in CI without a user config).\n- Uses fixture file names that do NOT appear in common global-exclude lists (use `gen/` not `target/`, `keep.txt` not `.DS_Store`).\n- Has one focused assertion per test so the guard is clear.\n\nRequired tests (name each exactly as shown):\n\n1. **`gitignored_dir_is_skipped`** — create `gen/out.txt` with trailing whitespace, add `gen/` to `.gitignore`; assert the file does NOT appear in walk results.\n2. **`no_gitignore_scans_ignored_dir`** — same fixture; use `with_gitignore(false)`; assert the file DOES appear.\n3. **`tracked_ignored_file_is_still_found`** — create `gen/keep.txt`, `git add` and `git commit` it, then add `gen/` to `.gitignore`; assert the file appears in walk results (add-back).\n4. **`tracked_dotfile_still_found`** — create `.hidden`, `git add` and `git commit` it, then add `.hidden` to `.gitignore`; assert it appears.\n5. **`non_git_dir_scans_everything`** — create a temp dir without `git init`; create `gen/out.txt`; assert the file appears (no git rules apply outside a repo).\n6. **`excluded_root_yields_nothing`** — configure `exclude-paths` to include the root dir name; call `collect_files_counted` with the root as target; assert result is empty and no errors.\n7. **`dash_root_is_a_path_not_stdin`** — create a file literally named `-` (via `./-`); call `collect_files_counted` with `Path::new(\"-\")`; assert it does not hang or error on stdin; assert the file is found (or the directory walk returns normally).\n8. **`malformed_child_gitignore_counts_an_error`** — create `sub/.gitignore` containing `a[` (invalid glob); assert `collect_files_counted` returns a non-zero error count.\n9. **`subdir_root_honors_repo_gitignore`** — create `gen/out.txt`, add `gen/` to the repo-root `.gitignore`, call `collect_files_counted` with `sub/` as the root (with `parents(true)` default); assert `gen/out.txt` does NOT appear.\n\nExisting walker tests must remain green without modification.\n\n## Success criteria (enforced by acceptance_criteria below)"
+  },
+  "wk-o30nz": {
+   "title": "Phase 1: Gitignore-aware walker with tracked-file add-back",
+   "files": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "src/cli.rs",
+    "src/config.rs",
+    "src/walker.rs",
+    "src/lib.rs"
+   ],
+   "criteria": [
+    "assert `cargo test --lib walker` exits 0 and output contains 'test walker::tests::gitignored_dir_is_skipped ... ok'",
+    "assert `cargo test --lib walker` output contains 'test walker::tests::no_gitignore_scans_ignored_dir ... ok'",
+    "assert `cargo test --lib walker` output contains 'test walker::tests::tracked_ignored_file_is_still_found ... ok'",
+    "assert `cargo test --lib walker` output contains 'test walker::tests::tracked_dotfile_still_found ... ok'",
+    "assert `cargo test --lib walker` output contains 'test walker::tests::non_git_dir_scans_everything ... ok'",
+    "assert `cargo test --lib walker` output contains 'test walker::tests::excluded_root_yields_nothing ... ok'",
+    "assert `cargo test --lib walker` output contains 'test walker::tests::dash_root_is_a_path_not_stdin ... ok'",
+    "assert `cargo test --lib walker` output contains 'test walker::tests::malformed_child_gitignore_counts_an_error ... ok'",
+    "assert `cargo test --lib walker` output contains 'test walker::tests::subdir_root_honors_repo_gitignore ... ok'",
+    "assert `cargo build --release` exits 0",
+    "assert `target/release/whitespace --help | grep -c -- '--no-gitignore'` prints 1",
+    "assert `cargo test --lib` exits 0 (all existing tests remain green)",
+    "assert `Cargo.toml` contains an `ignore` dependency entry",
+    "assert that in a tempfile git repo the walker with gitignore=true skips a gitignored file and gitignore=false finds it (covered by gitignored_dir_is_skipped and no_gitignore_scans_ignored_dir tests)",
+    "assert that `tracked_ignored` returns Ok(None) when called on a path with no .git ancestor",
+    "assert that `tracked_ignored` returns Ok(Some(_)) containing the tracked-ignored path when called inside a git work tree where a tracked file matches .gitignore"
+   ],
+   "brief": "## Overview\n\nRewrite `collect_files_counted` in `src/walker.rs` to use the `ignore` crate instead of `walkdir` directly, adding back tracked-but-gitignored files via `git ls-files -c -i`, and wire a new `--no-gitignore` flag through the CLI, config, and engine layers.\n\n## Cargo.toml changes\n\n- Add `ignore = \"0.4\"` to `[dependencies]`. Check the current `Cargo.toml` to see if `walkdir` is a direct dependency; if nothing else in `src/` uses it directly, remove it. `ignore` re-exports a `WalkBuilder` that pulls `walkdir` transitively.\n- Run `cargo add ignore` or edit `Cargo.toml` manually; the lockfile will update.\n\n## `src/cli.rs`\n\nAdd a `--no-gitignore` boolean flag to `Cli`:\n\n```rust\n/// Skip git-ignore rules; scan every non-excluded file (today's behaviour)\n#[arg(long, default_value_t = false)]\npub no_gitignore: bool,\n```\n\nThis is a CLI-only flag; there is no config-file key for it.\n\n## `src/config.rs`\n\nAdd `gitignore: bool` to `RuntimeConfig` (derived as `!cli.no_gitignore`). Every place in this file that constructs a literal `Cli` struct (in unit tests) must also set `no_gitignore: false`.\n\n## `src/walker.rs` — full rewrite of `collect_files_counted`\n\n### `FileWalker` struct changes\n\nAdd field `gitignore: bool` defaulting to `true` in `FileWalker::new`. Add builder method:\n\n```rust\npub fn with_gitignore(self, gitignore: bool) -> Self;\n```\n\n### Free function `is_excluded_path`\n\nMove the existing excluded-path matching logic out of any `&self` method into a free function:\n\n```rust\nfn is_excluded_path(exclude_paths: &[String], path: &Path) -> bool;\n```\n\nThe closure passed to `WalkBuilder::filter_entry` must be `'static`, so it captures an `Arc<Config>` clone and calls this free function. `should_process_file` continues to call it too.\n\n### Free function `tracked_ignored`\n\n```rust\n/// Returns paths (relative to `root`) of files that are both tracked and\n/// gitignored. Returns `None` when `root` is not inside a git work tree.\n/// Returns `Err` when `root` is inside a work tree but `git` fails.\nfn tracked_ignored(root: &Path) -> Result<Option<Vec<PathBuf>>>;\n```\n\nDetect a work tree by walking ancestors for a `.git` directory or file. If not found, return `Ok(None)`.\n\nWhen inside a work tree, run:\n\n```\ngit -C <root> ls-files -z -c -i --exclude-standard -- .\n```\n\nParse the NUL-delimited output into relative `PathBuf`s. If `git` exits non-zero or is not found on PATH, return `Err` (do **not** silently skip the add-back).\n\n### `collect_files_counted` rewrite\n\n```\npub fn collect_files_counted(&self, root: &Path, recursive: bool) -> Result<(Vec<PathBuf>, usize)>\n```\n\n**Step 0 — root exclusion check (depth-0 gap fix).** Before building the walker, call `is_excluded_path` on the root. If it matches, return `Ok((vec![], 0))` immediately. This replicates the behaviour of today's `walkdir` path where an excluded root is pruned before any files are visited (verified: `whitespace -r --check /var/tmp/ws-probe/build` on today's binary exits 0 with no output).\n\n**Step 1 — `-` root fix.** If `root == Path::new(\"-\")`, rewrite it to `Path::new(\"./-\")` before passing to `WalkBuilder`. The `ignore` crate treats a literal `-` path as stdin.\n\n**Step 2 — build `WalkBuilder`.** Settings:\n\n| Setting | When `gitignore = true` | When `gitignore = false` |\n|---|---|---|\n| `git_ignore` | `true` | `false` |\n| `git_exclude` | `true` | `false` |\n| `git_global` | `true` | `false` |\n| `parents` | `true` | `false` |\n| `require_git` | `true` (default) | — |\n| `ignore` (`.ignore` files) | `false` | `false` |\n| `hidden` | `false` | `false` |\n| `follow_links` | `false` (default) | — |\n| `max_depth` | `Some(1)` if `!recursive`, else `None` | same |\n\nAttach a `filter_entry` closure that captures `Arc::clone(&self.config)` and calls `is_excluded_path` using the config's `exclude_paths`.\n\n**Step 3 — walk and collect.** Iterate `WalkBuilder::build()`. For each item:\n- If the item is an `Err(_)`: log a `warn!`, increment walk-error counter, continue.\n- If `entry.error().is_some()`: log a `warn!`, increment walk-error counter (but still process the entry if it's a valid path that passed ignore rules).\n- If it is a directory: skip (do not add to files, same as today).\n- Otherwise: apply `should_process_file`; if it passes, push to results.\n\n**Step 4 — tracked add-back (only when `gitignore = true`).** Call `tracked_ignored(root)`. On `Err`, propagate (fail closed). On `Ok(None)` (not a work tree), skip. On `Ok(Some(paths))`:\n- If `!recursive`, filter to paths with no `/` separator (top-level only).\n- For each path, resolve to absolute by joining with `root`. If the absolute path is already in the results set (use a `HashSet` for dedup), skip. Otherwise apply `is_excluded_path` and `should_process_file`; if both pass, add to results.\n- Increment walk-error counter appropriately if any add-back path is unreadable (best effort; the main error is from the `git` call).\n\nReturn `(results_vec, error_count)`.\n\n## `src/lib.rs`\n\nIn `process_directory` (or wherever `FileWalker` is constructed), pass `runtime_config.gitignore` via `.with_gitignore(runtime_config.gitignore)`.\n\n## Unit tests in `src/walker.rs`\n\nAll tests live in a `#[cfg(test)]` module inside `src/walker.rs`. Every test:\n- Creates a `tempfile::TempDir`.\n- Runs `git init` and sets `git config user.email` / `git config user.name` so commits work.\n- Uses fixture names that are **not** on common global git-exclude lists: use `gen/` not `target/`, `keep.txt` not `.DS_Store`.\n- Sets `HOME`, `GIT_CONFIG_GLOBAL`, and `GIT_CONFIG_SYSTEM` env vars on any `Command` to isolate from the developer's config.\n\nRequired tests (one guard assertion each — if the guard fails the test must fail meaningfully rather than pass vacuously):\n\n1. **`gitignored_dir_is_skipped`** — write a dirty file in `gen/file.txt`, add `gen/` to `.gitignore`. Assert the file is NOT in results when `gitignore = true`.\n2. **`no_gitignore_scans_ignored_dir`** — same setup, assert the file IS in results when `gitignore = false`.\n3. **`tracked_ignored_file_is_still_found`** — commit `gen/keep.txt` (stage and commit), then add `gen/` to `.gitignore`. Assert `gen/keep.txt` IS in results when `gitignore = true`.\n4. **`tracked_dotfile_still_found`** — commit `.hidden` file, add `.hidden` to `.gitignore`. Assert it IS in results.\n5. **`non_git_dir_scans_everything`** — no `git init`. Write a dirty file. Assert it IS in results (outside a git repo, every non-excluded file is scanned).\n6. **`excluded_root_yields_nothing`** — configure `exclude_paths` to match the temp dir root. Assert results are empty and no crash (depth-0 gap).\n7. **`dash_root_is_a_path_not_stdin`** — create a directory literally named `.-` (or use the rewrite logic and assert it doesn't hang/fail on stdin). Create a file inside; assert it is found rather than the walker blocking on stdin.\n8. **`malformed_child_gitignore_counts_an_error`** — write `a[` as the content of `sub/.gitignore` (a glob that `globset` rejects). Assert the returned error count is > 0.\n9. **`subdir_root_honors_repo_gitignore`** — `git init` at repo root, write `gen/` to root `.gitignore`, create `sub/gen/file.txt`, walk from `sub/` as root. Assert the file is NOT in results (the `parents` setting makes the walker honor the repo-root `.gitignore`).\n\nExisting walker tests must remain green without modification.\n\n## Success criteria\n\n- `cargo test --lib walker` passes, all nine new tests included.\n- `cargo build --release` succeeds.\n- `target/release/whitespace --help | grep -c -- '--no-gitignore'` prints `1`."
+  },
+  "wk-ipkza": {
+   "title": "Add --version to main.rs with a test",
+   "files": [
+    "src/main.rs"
+   ],
+   "criteria": [
+    "`./e2e-target --version` prints the version string from Cargo.toml",
+    "`./e2e-target` with no flags prints the existing Hello World message",
+    "`cargo test` passes and contains a test of the version output"
+   ],
+   "brief": null
+  },
+  "wk-dzs1f": {
+   "title": "Database layer: database.py",
+   "files": [
+    "database.py"
+   ],
+   "criteria": [
+    "`init_db()` creates the table `bookmarks`",
+    "`create_bookmark` returns the new row with an integer id",
+    "`list_bookmarks` returns all rows",
+    "`get_bookmark` returns None for a missing id",
+    "`update_bookmark` changes only the given fields",
+    "`delete_bookmark` returns whether a row was deleted"
+   ],
+   "brief": null
+  }
+ },
+ "reviews": {
+  "scope": {
+   "kind": "change_requested",
+   "summary": "pyproject.toml was not modified in this bundle though Criterion 12 depends on it; also Criterion 13 requires isolated SQLite databases but tests use in-memory state.",
+   "reasons": [
+    {
+     "severity": "error",
+     "file": "pyproject.toml",
+     "line": null,
+     "message": "The Work's acceptance criteria include pyproject.toml (Criterion 12: `uv sync` completes successfully using declared dependencies), and pyproject.toml is in Allowed Files, but the Bundle's paths list only contains test_api.py. The diff shows no changes to pyproject.toml. While `uv sync` passes in the recorded runs, the Bundle does not include pyproject.toml as a changed path, meaning this Work is incomplete relative to its scope — pyproject.toml should be part of the bundle if it was authored/updated as part of this Work, or the Work needs to confirm the existing file already satisfies the criterion.",
+     "suggestion": "Include pyproject.toml in the Bundle paths if it was created/modified as part of this Work. If the existing pyproject.toml already satisfies Criterion 12, add a noop justification or confirm."
+    },
+    {
+     "severity": "error",
+     "file": "test_api.py",
+     "line": 8,
+     "message": "Criterion 13 requires each test to run against an isolated SQLite database. The implementation uses an in-memory Python dict (main._bookmarks) reset via an autouse fixture, not a SQLite database. No SQLite isolation (e.g., per-test tmp file or in-memory SQLite with dependency override) is set up.",
+     "suggestion": "If the application backing store is actually SQLite, use a per-test SQLite database (e.g., tmp_path fixture + FastAPI dependency_overrides) rather than resetting in-memory module globals. If the app is intentionally in-memory, clarify whether Criterion 13 is interpreted as 'isolated per-test state'."
+    }
+   ]
+  },
+  "pyproject": {
+   "kind": "change_requested",
+   "summary": "Bundle paths list only test_api.py; pyproject.toml was not modified in this bundle despite being a required deliverable",
+   "reasons": [
+    {
+     "severity": "error",
+     "file": "pyproject.toml",
+     "line": null,
+     "message": "The Brief requires updating pyproject.toml to declare fastapi>=0.115, uvicorn[standard]>=0.32, httpx>=0.28, pytest>=8.3, and the Work title explicitly names pyproject.toml as a deliverable. The Bundle's paths list only test_api.py and the diff shows no change to pyproject.toml. Criterion 13 (uv run pytest resolves all imports without installing anything outside pyproject.toml) cannot be verified from the diff — it may pass only because the dependencies happen to already be present, but the Brief binds this Work to ensure they are declared.",
+     "suggestion": "Include pyproject.toml in the Bundle: verify the four required dependencies are declared (add any that are missing) and include the file in the commit so the Bundle's paths cover both deliverables."
+    }
+   ]
+  },
+  "redtest": {
+   "kind": "change_requested",
+   "summary": "Test suite is red: malformed_child_gitignore_counts_an_error fails, and clippy fails with -D warnings.",
+   "reasons": [
+    {
+     "severity": "error",
+     "file": "src/walker.rs",
+     "line": 713,
+     "message": "The `malformed_child_gitignore_counts_an_error` test fails: expected error count > 0, got 0. The ignore crate is not surfacing the malformed `a[` glob as an entry.error() in this fixture, so the test (and AC 12) is not satisfied.",
+     "suggestion": "Investigate how the ignore crate reports partial gitignore parse errors (it may surface them via the top-level Err branch of the iterator rather than entry.error()); ensure the walker counts them. Consider using a glob that reliably triggers an error (e.g. an unmatched bracket not covered by allow_unclosed_class), or handle Err entries containing Error::Partial / WithLineNumber appropriately. Re-run `cargo test --lib walker` to confirm."
+    },
+    {
+     "severity": "error",
+     "file": "src/walker.rs",
+     "line": 92,
+     "message": "clippy -D warnings fails: `entry.file_type().map_or(true, |ft| ft.is_dir())` triggers clippy::unnecessary_map_or.",
+     "suggestion": "Replace with `entry.file_type().is_none_or(|ft| ft.is_dir())`."
+    },
+    {
+     "severity": "error",
+     "file": "src/walker.rs",
+     "line": 115,
+     "message": "clippy -D warnings fails: collapsible_if on the `if self.gitignore { if let Some(tracked) = ... }` block.",
+     "suggestion": "Collapse to `if self.gitignore && let Some(tracked) = tracked_ignored(root)? { ... }` or restructure to avoid the nested if."
+    },
+    {
+     "severity": "warning",
+     "file": "src/walker.rs",
+     "line": 536,
+     "message": "`dash_root_is_a_path_not_stdin` discards the result with `let _ = result;` and asserts nothing. It verifies no hang only via the test harness's implicit non-timeout, but does not verify the `-` → `./-` rewrite nor that the call returned a specific non-stdin error/empty success. This weakens the evidence for AC 11.",
+     "suggestion": "Create a file under `./-/...` relative to a known CWD (or chdir into the tempdir) and assert the file is found, or assert the returned error kind is not an stdin-read error. At minimum, assert result.is_ok() or match on a specific expected outcome."
+    }
+   ]
+  },
+  "evidence": {
+   "kind": "change_requested",
+   "summary": "Tests pass but pyproject.toml dependency criterion is not verified or shown; Bundle only modifies test_api.py.",
+   "reasons": []
+  },
+  "testfile": {
+   "kind": "change_requested",
+   "summary": "Implementation looks correct but no tests were added covering the acceptance criteria.",
+   "reasons": [
+    {
+     "severity": "error",
+     "file": "database.py",
+     "line": null,
+     "message": "no test covers the acceptance criteria.",
+     "suggestion": "add test_database.py"
+    }
+   ]
+  }
+ },
+ "asked-for-help": "Criterion 13 requires each test to run against an isolated SQLite database, but `main.py` (not in Allowed Files) uses an in-memory Python dict with no SQLite or dependency injection support. Satisfying this criterion requires either: (a) modifying `main.py` to use SQLite with a dependency-injected database connection that tests can override via `app.dependency_overrides`, or (b) clarifying that the criterion means 'isolated per-test state' (which the current autouse fixture already provides via clearing the dict). I cannot add SQLite to the app without modifying `main.py`, which is outside my allowed scope (only `test_api.py` and `pyproject.toml` are allowed). Please either add `main.py` to the allowed files, or clarify whether criterion 13 should be interpreted as 'no cross-test state leakage' (already satisfied by the reset_state fixture)."
+}

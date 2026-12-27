@@ -135,8 +135,18 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 Three tests replay saved Bundles through `run_reviewer`. They share `tests/common/saved.rs` (one saved Work and Bundle, one review), and each has offline twins with scripted replies.
 
 - `tests/live_reviewer_brief.rs` and `tests/live_reviewer_plan_text.rs` measure the verdict, with `tests/common/replay.rs`: recorded checks, and an empty list as the answer to the request for breaks. A judge reads the word order of a refusal, because the reviewer's text is free: `judge/words.rs` is shared, `judge/symlink.rs` belongs to the second test.
-- `tests/live_reviewer_breaks.rs` measures the breaks: real checkouts of the recorded run, real checks in a jail without network and home folder (`judge/jail.rs`), one cost cap for all reviews (`judge/paid.rs`), and the pass conditions in `judge/breaks.rs`. Run `rehearsal_with_scripted_replies` before you pay: it does the same for free. The jail shows every copy of a checkout at the same path, so that the copied build cache stays valid.
+- `tests/live_reviewer_breaks.rs` measures the breaks: real checkouts of the recorded run, real checks in a jail without network and home folder (`judge/jail.rs`), one cost cap for all calls (`judge/paid.rs`), and the pass conditions in `judge/breaks.rs`. Run `rehearsal_with_scripted_replies` before you pay: it does the same for free. The jail shows every copy of a checkout at the same path, so that the copied build cache stays valid.
 - `judge/` is not part of the library. It lies outside `tests/`, so that `plan-bite` can break it.
+- `judge/paid.rs` holds the most that a running call can cost. A call that fits only without those waits for them, and one that does not fit at all is refused. A model without a known price is refused too.
+
+## The paid tests of the Director
+
+Both ask the Director through `run_director`, for one pass (`tests/common/director.rs`), and read its decision from the last reply (`judge/order.rs`). The status of the Plan says something else: loopr refuses some orders and stalls the Plan. A reply with `open_attempt` is answered inside the pass.
+
+- `tests/live_director_retries.rs` measures the choice at 15 recorded decision points, five tries each. `judge/points.rs` has the condition of each point. The points without one run last, so that the limit of 100 calls costs no result. The Works, reviews and logs are fixtures.
+- `tests/live_implementer_guidance.rs` measures second attempts of two recorded Works, with and without the Director's guidance. It repeats what the daemon does for a retry (`loopr/src/daemon/context/retry.rs`): the carry, the feedback and the cap of the guidance. When that changes, change `second_attempt` too.
+- A paid Implementer works in `judge/workshop.rs`: every command in the jail, every file tool inside its own repository. It could read the evidence of the recorded runs otherwise. Its repository has the rejected commit and nothing newer, because a run can hold the later fix.
+- Run `rehearsal_on_the_recorded_attempts` before you pay for the second one.
 
 ## System-prompt cache locality
 

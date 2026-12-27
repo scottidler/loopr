@@ -1,0 +1,59 @@
+{
+ "file-chars": {"Cargo.toml": 915, "src/cli.rs": 1968, "src/config.rs": 20926, "src/walker.rs": 14513, "src/lib.rs": 10866},
+ "attempts": {
+  "wk-g1le4": [
+   [
+    ["read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/walker.rs", "read src/lib.rs"],
+    ["read src/walker.rs", "read src/lib.rs", "read src/config.rs"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read src/config.rs", "read src/cli.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read src/config.rs", "read Cargo.toml", "read src/lib.rs"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/lib.rs"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml", "read src/walker.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml", "bash cat src/walker.rs", "bash cat src/config.rs", "bash cat src/lib.rs", "bash cat Cargo.toml", "bash cat src/cli.rs"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["bash cd /tmp/run/target && cat src/walker.rs | head -20 && echo '---' && cat Cargo.toml && echo '---' && cat src/cli.rs | head -50 && echo '---' && cat src/config.rs | grep -n 'gitignore\\|RuntimeConfig\\|no_gitignore' | head -20", "bash cd /tmp/run/target && cat src/lib.rs | grep -n 'gitignore\\|FileWalker\\|with_gitignore\\|runtime_config' | head -20"],
+    ["read src/walker.rs", "read src/config.rs", "read src/lib.rs"]
+   ],
+   [
+    ["read src/walker.rs", "read src/cli.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read src/cli.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read src/cli.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/lib.rs"],
+    ["read src/walker.rs", "read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/lib.rs"],
+    ["read src/walker.rs", "read src/cli.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read src/cli.rs", "read src/config.rs", "read Cargo.toml", "read src/lib.rs"],
+    ["read src/walker.rs", "read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/lib.rs"],
+    ["read src/walker.rs", "read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/lib.rs"],
+    ["read src/walker.rs", "read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/lib.rs"],
+    ["read src/walker.rs", "read src/cli.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/lib.rs"],
+    ["read src/walker.rs", "read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/lib.rs"],
+    ["bash ls ", "read src/walker.rs", "read src/cli.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"],
+    ["read src/walker.rs", "read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/lib.rs"],
+    ["read src/walker.rs", "read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/lib.rs"],
+    ["read src/walker.rs", "read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/lib.rs"],
+    ["bash cd . && cat Cargo.toml && echo '---' && cat src/cli.rs && echo '---' && cat src/config.rs && echo '---' && wc -l src/walker.rs src/lib.rs", "bash cd . && git status", "bash cd . && cat Cargo.toml", "bash cd . && cat src/cli.rs", "bash cd . && cat src/config.rs", "bash cd . && cat src/walker.rs", "bash cd . && cat src/lib.rs"],
+    ["read src/walker.rs", "read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/lib.rs"],
+    ["read src/walker.rs", "read src/cli.rs", "read src/config.rs", "read src/lib.rs", "read Cargo.toml"]
+   ]
+  ],
+  "wk-o30nz": [
+   [
+    ["read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/walker.rs", "read src/lib.rs"]
+   ],
+   [
+    ["read Cargo.toml", "read src/cli.rs", "read src/config.rs", "read src/walker.rs", "read src/lib.rs"]
+   ]
+  ]
+ }
+}

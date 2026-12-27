@@ -34,6 +34,8 @@ use replay::{Reviewed, review, scripted};
 use saved::{REVIEWER_MODEL, SavedBundle, SavedWork};
 use words::{starts_with_any, words};
 
+#[path = "common/price.rs"]
+mod price;
 #[path = "common/replay.rs"]
 mod replay;
 #[path = "common/repo.rs"]

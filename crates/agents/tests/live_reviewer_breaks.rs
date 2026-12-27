@@ -48,10 +48,10 @@ use tools::env::scrubbed;
 
 use breaks::{FIRST, Key, Outcome, SECOND, outcome, rules_report, status_name, verdict};
 use jail::Jail;
-use paid::{Budget, Call, Calls, Paid};
+use paid::{Budget, Call, Calls, Limits, Paid};
 use recorded::{BASE, CODE, Recorded, Replay, recorded};
 use repo::{commit, git, init};
-use saved::{REVIEWER_MODEL, SavedBundle, SavedWork, price};
+use saved::{REVIEWER_MODEL, SavedBundle, SavedWork};
 
 #[path = "../judge/breaks.rs"]
 mod breaks;
@@ -59,6 +59,8 @@ mod breaks;
 mod jail;
 #[path = "../judge/paid.rs"]
 mod paid;
+#[path = "common/price.rs"]
+mod price;
 #[path = "common/recorded.rs"]
 mod recorded;
 #[path = "common/repo.rs"]
@@ -75,6 +77,15 @@ const CHECKS: [&str; 2] = [
     "cargo test --all-features --no-fail-fast",
     "cargo clippy --all-targets --all-features -- -D warnings",
 ];
+
+fn limits(longest_reply: u32) -> Limits {
+    Limits {
+        dollars: 10.0,
+        most_dollars: 20.0,
+        most_calls: usize::MAX,
+        longest_reply,
+    }
+}
 
 const PLAN: &str = include_str!("../../decomposer/tests/fixtures/whitespace-goal.md");
 /// Number and line of the plan's goals and non-goals.
@@ -205,6 +216,7 @@ where
         inner: job.client,
         budget,
         calls: Arc::clone(&calls),
+        free_call: "verdict",
     };
     let started = Instant::now();
     // In a task of its own, so that a panic loses neither the replies nor their cost.
@@ -270,7 +282,7 @@ where
 /// All that a person needs to check the judge.
 impl Reviewed {
     fn cost_micros(&self) -> u64 {
-        self.calls.iter().map(|call| price(&call.usage)).sum()
+        self.calls.iter().map(|call| call.cost).sum()
     }
 
     fn in_short(&self) -> String {
@@ -302,22 +314,7 @@ impl Reviewed {
     fn report(&self) -> String {
         let mut out = format!("\n=== {}", self.in_short());
         for (at, call) in self.calls.iter().enumerate() {
-            let usage = &call.usage;
-            out.push_str(&format!(
-                "\n--- reply {} ({}, model {}, {} input, {} cache write, {} cache read, {} output tokens, ${:.4})\n",
-                at + 1,
-                call.what,
-                usage.model.as_deref().unwrap_or("unknown"),
-                usage.input_tokens,
-                usage.cache_creation_input_tokens,
-                usage.cache_read_input_tokens,
-                usage.output_tokens,
-                price(usage) as f64 / 1e6,
-            ));
-            match &call.reply {
-                Ok(reply) => out.push_str(reply),
-                Err(error) => out.push_str(&format!("no usable reply: {error}")),
-            }
+            out.push_str(&call.in_full(at + 1));
         }
         out.push_str(&match &self.verdict {
             Ok(verdict) => format!("\n--- the harness's verdict: {}", verdict_kind(verdict)),
@@ -397,7 +394,7 @@ async fn live_breaks_find_the_weak_tests() {
         ..LlmConfig::default()
     };
     let cap = std::env::var("LOOPR_TEST_COST_CAP_USD").ok();
-    let budget = Budget::new(cap.as_deref(), config.max_tokens).unwrap();
+    let budget = Budget::new(cap.as_deref(), limits(config.max_tokens)).unwrap();
     let client = Arc::new(AnthropicClient::new(config, api_key).expect("client"));
     on_the_recorded_code(budget, |_, _| Arc::clone(&client)).await;
 }
@@ -448,7 +445,7 @@ async fn checkouts(dir: &Path) -> Result<Vec<(usize, usize, Checkout, Jail)>, St
         .map_or(1, |n| n.get())
         .min(MOST_THREADS);
     let threads = (threads / (SUBJECTS.len() * REVIEWS_PER_WORK)).max(1);
-    let jail = |subject: &Subject| Jail::new(subject.place, threads, dir);
+    let jail = |subject: &Subject| Jail::new(None, subject.place, threads, dir);
     let path = |at: usize, round: usize| dir.join(format!("work-{}-{round}", at + 1));
 
     let prepare = async |at: usize| {
@@ -629,7 +626,7 @@ fn passing(subject: usize, round: usize) -> ScriptedLlm {
 }
 
 fn scripted_budget() -> Budget {
-    Budget::new(None, 20_000).unwrap()
+    Budget::new(None, limits(20_000)).unwrap()
 }
 
 // ---------------------------------------------------------------------------
@@ -820,7 +817,7 @@ async fn an_api_error_is_no_result() {
 /// A pass takes sixteen calls at $0.15.
 #[tokio::test]
 async fn the_cost_cap_stops_all_reviews() {
-    let (report, result) = offline(passing, Budget::new(Some("0.60"), 2_000).unwrap()).await;
+    let (report, result) = offline(passing, Budget::new(Some("0.60"), limits(2_000)).unwrap()).await;
     let result = result.unwrap_err();
     assert!(result.starts_with("ERROR, not a result\n"), "{result}");
     assert!(result.contains("the cost cap of $0.60 stops the test"), "{result}");
@@ -832,9 +829,9 @@ async fn the_cost_cap_stops_all_reviews() {
 #[test]
 fn a_cost_cap_is_a_number_up_to_twenty_dollars() {
     assert_eq!(scripted_budget().cap_dollars(), 10.0);
-    assert_eq!(Budget::new(Some("3.5"), 1).unwrap().cap_dollars(), 3.5);
+    assert_eq!(Budget::new(Some("3.5"), limits(1)).unwrap().cap_dollars(), 3.5);
     for refused in ["", "ten", "0", "-1", "NaN", "20.01"] {
-        assert!(Budget::new(Some(refused), 1).is_err(), "{refused:?}");
+        assert!(Budget::new(Some(refused), limits(1)).is_err(), "{refused:?}");
     }
 }
 
@@ -967,7 +964,7 @@ async fn the_checks_have_no_network_no_home_and_write_only_to_the_checkout() {
     }
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("marker"), "the checkout").unwrap();
-    let jail = Jail::new("/tmp/run/place", 1, dir.path());
+    let jail = Jail::new(None, "/tmp/run/place", 1, dir.path());
     let home = std::env::var("HOME").unwrap();
     let commands = [
         "cat marker".to_string(),

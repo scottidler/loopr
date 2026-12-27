@@ -12,8 +12,9 @@ use agents::{CheckOutcome, CheckRunner, parse_verdict};
 use domain::{Plan, Verdict};
 use llm::{LlmClient, LlmError, Message, MessageContent, ScriptedLlm, ToolCall, ToolSchema, Usage};
 
+use crate::price::price;
 use crate::repo::{commit, init};
-use crate::saved::{self, SavedBundle, SavedCheck, SavedWork, price};
+use crate::saved::{self, REVIEWER_MODEL, SavedBundle, SavedCheck, SavedWork};
 
 /// Hands back the recorded outcomes of the configured checks.
 struct StoredChecks(Vec<SavedCheck>);
@@ -141,7 +142,7 @@ impl Reviewed {
     /// At list price, in millionths of a dollar.
     pub fn cost_micros(&self) -> u64 {
         let replies = self.calls.iter().filter_map(|call| call.reply.as_ref().ok());
-        replies.map(|(_, usage)| price(usage)).sum()
+        replies.map(|(_, usage)| price(REVIEWER_MODEL, usage)).sum()
     }
 
     pub fn print_replies(&self) {
@@ -155,7 +156,7 @@ impl Reviewed {
                     usage.cache_creation_input_tokens,
                     usage.cache_read_input_tokens,
                     usage.output_tokens,
-                    price(usage) as f64 / 1e6,
+                    price(REVIEWER_MODEL, usage) as f64 / 1e6,
                 ),
                 Err(error) => println!("--- call {} failed: {error}", i + 1),
             }

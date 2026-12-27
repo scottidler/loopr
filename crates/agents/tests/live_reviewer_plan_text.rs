@@ -40,6 +40,8 @@ use replay::{Reviewed, Submission, review, scripted};
 use saved::{REVIEWER_MODEL, SavedBundle, SavedWork};
 use symlink::{Arm, Finding, Outcome, finding, is_about_symlink, outcome, verdict};
 
+#[path = "common/price.rs"]
+mod price;
 #[path = "common/replay.rs"]
 mod replay;
 #[path = "common/repo.rs"]
