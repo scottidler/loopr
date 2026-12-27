@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use uuid::Uuid;
 
@@ -63,7 +63,10 @@ pub(crate) fn resolve(user_path: &Path, ctx: &ToolContext) -> Result<PathBuf, Pa
             .working_dir
             .canonicalize()
             .unwrap_or_else(|_| ctx.working_dir.clone());
-        if !canonical.starts_with(&working_canonical) {
+        // Below a folder that is not there, `..` is still in the path, and the folder can be
+        // made before the file is written.
+        let climbs = canonical.components().any(|part| part == Component::ParentDir);
+        if climbs || !canonical.starts_with(&working_canonical) {
             return Err(PathError::Escape(canonical.display().to_string()));
         }
     }

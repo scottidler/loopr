@@ -70,6 +70,25 @@ async fn rejects_deny_pattern_path() {
 }
 
 #[tokio::test]
+async fn a_path_that_climbs_out_of_a_missing_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("worktree");
+    std::fs::create_dir(&root).unwrap();
+    let mut c = ctx(&root);
+    c.sandbox = SandboxMode::Required;
+    for path in ["nope/../../out.txt", "nope/deeper/../../../out.txt"] {
+        let input = Input {
+            path: path.into(),
+            content: "evil".into(),
+        };
+        let err = execute(input, &c).await.unwrap_err();
+        assert!(matches!(err, Error::SandboxViolation(_)), "{path}: {err:?}");
+    }
+    assert!(!dir.path().join("out.txt").exists());
+    assert!(!root.join("nope").exists());
+}
+
+#[tokio::test]
 async fn rejects_escape_when_sandboxed() {
     let dir = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();

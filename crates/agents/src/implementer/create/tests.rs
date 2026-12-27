@@ -93,22 +93,19 @@ async fn a_new_file_that_is_no_free_choice_is_not_written() {
     };
     for (path, why, may_ask) in [
         ("till.txt", "the phase \"Phase 2: Till\" may change it", true),
-        ("csv/x/y.txt", "the phase \"Phase 3: CSV\" may change it", true),
-        (
-            "old/new.txt",
-            "the plan names it or a folder above it: \"`old/` stays as it is\" (Non-Goals)",
-            true,
-        ),
         (".loopr/notes.txt", "it belongs to git or to loopr", false),
         ("deep/out.log", "git ignores it", false),
-        ("alias/new.txt", "the plan names it or a folder above it", true),
+        ("alias/till.txt", "the phase \"Phase 3: Old till\" may change it", true),
     ] {
         let model = Model::of([
             asks([write("a.txt"), write(path), propose()]),
             asks([bash(&format!("test ! -e {path}")), propose()]),
         ]);
         let mut attempted = Attempted::with(model);
-        attempted.others = vec![phase("Phase 2: Till", "till.txt"), phase("Phase 3: CSV", "csv/")];
+        attempted.others = vec![
+            phase("Phase 2: Till", "till.txt"),
+            phase("Phase 3: Old till", "old/till.txt"),
+        ];
         let prepare = |worktree: &std::path::Path, _: &mut Work| {
             std::os::unix::fs::symlink("old", worktree.join("alias")).unwrap();
         };
@@ -130,9 +127,24 @@ async fn a_new_file_that_is_no_free_choice_is_not_written() {
     }
 }
 
+/// The Reviewer and the final audit look at the non-goals. Neither a folder that another
+/// phase may change nor one that a non-goal names keeps a phase from creating a file.
+#[tokio::test]
+async fn a_new_file_in_a_folder_that_somebody_names_is_free() {
+    let mut other = Work::new(PlanId::new(), "Phase 3: CSV".to_string());
+    other.files = vec!["csv/".to_string()];
+    let model = Model::of([asks([write("csv/new.txt"), write("old/new.txt"), propose()])]);
+    let mut attempted = Attempted::with(model);
+    attempted.others = vec![other];
+    let played = run_attempt(attempted, |_, _| {}).await;
+    assert_eq!(played.result.as_ref().unwrap().paths, ["csv/new.txt", "old/new.txt"]);
+}
+
 /// The Director allows what is no free choice, and then it is written like any other file.
 #[tokio::test]
 async fn a_new_file_that_the_director_allows_can_be_created() {
+    let mut other = Work::new(PlanId::new(), "Phase 2: Old".to_string());
+    other.files = vec!["old/new.txt".to_string()];
     let mut allowed = entry("old/new.txt", "allow");
     allowed["sentences"] = json!([{ "number": 1, "forbids": "no", "why": "it is beside the others" }]);
     let model = Model::of([
@@ -141,7 +153,9 @@ async fn a_new_file_that_the_director_allows_can_be_created() {
         asks([write("old/new.txt"), propose()]),
     ])
     .directs(say(&[allowed]));
-    let played = play(model).await;
+    let mut attempted = Attempted::with(model);
+    attempted.others = vec![other];
+    let played = run_attempt(attempted, |_, _| {}).await;
     assert_eq!(played.result.as_ref().unwrap().paths, ["old/new.txt"]);
     let by_the_director = ("old/new.txt", FileAnswer::Allow, AnsweredBy::Director, Some(1));
     assert_eq!(played.requests(), [by_the_director]);

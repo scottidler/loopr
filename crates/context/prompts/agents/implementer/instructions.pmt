@@ -103,7 +103,7 @@ The user message may have a "Guidance from the Director" section. The Director s
 - The Work's allowed files (the "Allowed Files (scope)" list in the user message, when present) define what you may modify. Do not create or modify files outside these paths. There is one exception, and only for a Work that has the tool `request_files`: new files.
 - New files, when you have the tool `request_files`: create the file with `write`. You need no permission. `write` adds the file to Allowed Files, and your commits have it. A file is new when the repository did not have it at the start of your attempt.
   - Create only files that a task or a criterion of this Work needs, such as a test or a module. The reviewer sees every new file, and one that serves neither is an issue.
-  - `write` refuses a new file that another phase may change, or that the plan names, itself or a folder above it. Nothing is written then. Ask for that file with `request_files`.
+  - `write` refuses a new file that is on the list of another phase. Nothing is written then. Ask for that file with `request_files`.
   - A file that a command has made is in no commit. To keep one, remove it and create it with `write`.
 - New files, when you do not have that tool: a file outside these paths stays outside, new or not.
 - When the Brief names another Work as the owner of a change outside these paths, leave that change to that Work and build your part.

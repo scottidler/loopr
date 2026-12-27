@@ -555,8 +555,8 @@ request_files -> code checks -> one call to the Director's model
 - When the Implementer of a phase creates a file with its `write` tool, code adds it to the list and stores an `allow` that code gave. No request, no model call, and it does not count towards the limit.
 - New means that the file is neither on the disk nor in the commit that the attempt started from. A file that was deleted and written again is an existing one.
 - What a command leaves behind stays out of the commit, as before: caches, logs, build output. The note about it says that `write` is the way to keep such a file.
-- Two cases are no free choice. A file that another phase may change needs the Director, because its phase builds it. A path that code refuses stays refused.
-- A new file that a goal, a non-goal or a decision names needs the Director too, so that each such sentence gets its answer.
+- Two cases are no free choice. A file that is on the list of another phase by its own name needs the Director, because that phase builds it. A path that code refuses stays refused, and so does one that git ignores.
+- A folder is no reason to ask, neither one on the list of another phase nor one that a non-goal names. The first version asked then, and 5 of 11 made-up new files in four docs would have needed the Director. That is what Scott does not want. The Reviewer and the final audit look at the non-goals.
 - The Reviewer sees the file as a new one that the Implementer added. A file that serves no task or criterion of the phase is an issue. The final audit compares the branch with the non-goals, as before.
 - A Plan from a goal and the fix Work of the audit keep their rules, because Works of a goal can run at the same time.
 - The Director is told this rule, so that it can refuse an existing file and point to a new one.

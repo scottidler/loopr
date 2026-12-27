@@ -5,7 +5,7 @@ use std::process::Output;
 use std::time::Instant;
 
 use context::ContextBuilder;
-use domain::{DocSentence, FileRequest, now_millis, scope_allows};
+use domain::{FileRequest, now_millis};
 use llm::LlmClient;
 use serde_json::Value;
 use tokio::process::Command;
@@ -23,10 +23,6 @@ use crate::dispatch::{ActionResult, DispatchError, ToolExecutor, dispatch_action
 use crate::scope::out_of_scope_paths;
 
 const TOOL: &str = "write";
-
-/// How many sentences of the doc a refusal quotes, and how much of each.
-const QUOTED_SENTENCES: usize = 3;
-const QUOTED_CHARS: usize = 200;
 
 /// What a path that is not on the list is to a phase.
 #[derive(Debug, PartialEq, Eq)]
@@ -189,23 +185,12 @@ fn cannot_tell(git: &Output) -> Unlisted {
     Unlisted::Impossible(format!("git cannot tell whether it is new: {}", error.trim()))
 }
 
+/// Another phase names this very file, so it builds it. A folder on its list is no claim to
+/// everything that will ever be in it.
 fn why_the_director_decides(phase: &PhaseContext, path: &str) -> Option<String> {
-    let builds_it = |other: &&domain::Work| scope_allows(&other.files, path);
-    if let Some(other) = phase.others.iter().find(builds_it) {
-        return Some(format!("the phase {:?} may change it", other.title));
-    }
-    let rules: Vec<&DocSentence> = phase.sentences_about(path).into_iter().filter(|s| s.is_rule).collect();
-    let quoted = rules.iter().take(QUOTED_SENTENCES).map(|sentence| {
-        let text: String = sentence.text.chars().take(QUOTED_CHARS).collect();
-        let cut = if text.len() < sentence.text.len() { " ..." } else { "" };
-        format!("{:?} ({})", format!("{text}{cut}"), sentence.place)
-    });
-    let quoted: Vec<String> = quoted.collect();
-    let more = match rules.len() - quoted.len() {
-        0 => String::new(),
-        more => format!(" and {more} more"),
-    };
-    (!quoted.is_empty()).then(|| format!("the plan names it or a folder above it: {}{more}", quoted.join(", ")))
+    let builds_it = |other: &&domain::Work| other.files.iter().any(|file| file == path);
+    let other = phase.others.iter().find(builds_it)?;
+    Some(format!("the phase {:?} may change it", other.title))
 }
 
 #[cfg(test)]

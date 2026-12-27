@@ -230,7 +230,7 @@ fn prompts_ask_for_a_file_only_over_a_scope_gap_nobody_owns_or_that_blocks_the_w
             "The result of `request_files` is an answer of the Director",
             "There is one exception, and only for a Work that has the tool `request_files`: new files",
             "create the file with `write`. You need no permission",
-            "`write` refuses a new file that another phase may change, or that the plan names",
+            "`write` refuses a new file that is on the list of another phase.",
             "when you do not have that tool: a file outside these paths stays outside, new or not",
         ],
     );
