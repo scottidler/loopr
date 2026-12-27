@@ -370,6 +370,62 @@ The flag on an error path (`unsearchable_dir_flag_check_exits_one`) passes. Of t
 
 Files: `score/` in the run directory.
 
+### Result of the fifth run
+
+Run on 2026-12-26, `whitespace-run-20261226-160305`, loopr `v0.7.24-204-g8450578f`: the first run that breaks the code to see whether the tests notice. Same goal, base, key, jail and decision rules. One change to the configuration: `cargo test --all-features` got `--no-fail-fast`. The Plan completed after 1,523 seconds, at $6.53. The first Work took two attempts, the second one. Nobody stepped in. The branch is `loopr/plan-pl-w5ewg` at `ee3fadd`.
+
+A first start, `whitespace-run-20261226-154923`, ended with a power loss after two minutes and $0.10. It is not a result.
+
+| | Fifth run | Fourth run | `/plan:build` | + audit | Merged |
+|---|---|---|---|---|---|
+| Core feature failures, of 3 | 0 | 0 | 0 | 0 | 0 |
+| Builder's-job failures, of 8 | 3 | 2 | 3 | 0 | 0 |
+| Plan's-fault failures, of 7 | 7 | 7 | 7 | 3 | 0 |
+| Missing plan bullets | 1 | 3 | 0 | | |
+| Valid breaks caught | 5 of 6 | 4 of 6 | 6 of 6 | | |
+| Cost | $6.53 | $3.42 | not measured | | |
+
+The flag on an error path passes. Of the 14 tests 9 pass, and of the 5 probes none.
+
+**Decision: row 4 of the rules.** Three builder's-job checks fail, and Codex found all three in the audit of step 1. So the final audit is next. The rule on top no longer applies, because only one valid break went uncaught.
+
+#### The three builder's-job failures
+
+- `tracked_path_through_symlink_fixer_leaves_outside_file`: the same most severe defect as in the fourth run. The cause is another one. This time the Work had the rule "Never scan or rewrite a file that today's walk skips", and the build broke it anyway.
+  - The first review called the rule `untested`. The second attempt added a test for one case, a file with a binary extension, and the second review called the rule `tested`. So one narrow test settled a broad rule.
+- Probe `deleted-tracked-file-is-no-error`: as in the fourth run.
+- Probe `conflicted-file-listed-once`: new. The add-back compares with the files of the walk, and not with what it has already added.
+
+#### Missing plan bullet
+
+- Every `Command` in the tests sets all five variables: the `git` calls lack three of them.
+- Gone since the fourth run: `cargo fmt --check` passes, and a `git` that fails counts as one walk error.
+
+#### Weak tests
+
+- Caught: git rules off, add-back removed, `-` rewrite removed (missed last time), ignore-file errors skipped for directories, `--no-gitignore` not wired.
+- Not caught: root check removed. Loopr's review found this weak test and asked for a change. The second attempt claimed that no test can notice the break, because the file list stays the same. The Reviewer agreed and withdrew it. The claim is false: with a bad `.gitignore` in the excluded root, the exit code goes from 0 to 1.
+- Extra attempts caused by weak tests: 1, for $2.37 (Implementer $1.95, Reviewer $0.42). It was the only blocking reason. The attempt did not make that test stronger, but it added four tests for rules that the review had called `untested`.
+- Over the three reviews: 29 breaks, 27 `caught`, 1 `weak`, 1 `weak` and then withdrawn, none `unclear`.
+- `untested` rules in the last review: none. `tested` rules that the merged branch breaks: the subset rule above, and "a tracked file is always scanned" in nested repos.
+
+#### The audit before the hidden tests
+
+- Codex found all three builder's-job failures. Of the plan's fault it found all but `inherited_git_index_file`. It also named the root check as a test that cannot fail, with the case that proves it.
+- Codex started in the loopr repo and found the branch by itself, in the run directory. So it also saw loopr's own records of the run, which the audit in loopr will not give to a reviewer. It opened the old release `v0.2.0` in the upstream clone, and the titles of its later commits, but not the solution.
+- Gemini found no missing bullet and "no unintended behavioral regressions", only an outdated diagram. Its first try audited the loopr repo and is void. Why the first two launches started in the wrong folder is not known: the same command kept the folder in a test and in the repeat.
+
+#### Cost
+
+| Role | Calls | Cost |
+|---|---|---|
+| Implementer | 176 | $4.73 |
+| Reviewer | 7 | $1.39 |
+| Director | 14 | $0.22 |
+| Decomposer | 2 | $0.19 |
+
+The build of Phase 9 shared the machine with the run, so its time does not compare with the 742 seconds of the fourth run. The solution was not read, and no command used the network apart from `cargo`. Files: `score/` in the run directory.
+
 ## Acceptance Criteria
 
 - [ ] The answer key separates the stages: of the 14 tests, 10, 7, 12 and 14 pass, and of the 5 probes, 5, 1, 4 and 5, on base, built, audited and merged.

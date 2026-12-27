@@ -779,6 +779,10 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - Approved by author: standing approval in CLAUDE.md, one paid `whitespace` run, capped at $20 (2026-12-26)
 - As in `docs/plan/2026-12-25-whitespace-comparison-run.md`, Phases 1 to 4: same goal, key and rules. One change to the fixed configuration: `cargo test --all-features` gets `--no-fail-fast`. The six deliberate breaks stay out of every prompt.
 - Reported: breaks caught of 6 (last time 4), extra attempts caused by weak tests, their cost, withdrawn and unclear breaks, and `untested` rules that the merged branch breaks.
+- **Result (2026-12-26, $6.53): the Plan completed, and the tests catch 5 of 6 breaks (last time 4).** Details: "Result of the fifth run" in that doc.
+  - One extra attempt because of a weak test, for $2.37. Its break was withdrawn on a false claim of the Implementer, and it is the one that stays uncaught. No break was `unclear`.
+  - No rule was `untested` at the end. The branch still breaks two rules that the review called `tested`, because one narrow test was enough for a broad rule.
+  - Three builder's-job checks fail, the write through a symlink among them. Codex found all three in its audit, so the rules of that doc name the final audit (Part 4) as next.
 
 #### Operator step 4: the Director's choice, and whether guidance helps (after Phase 15)
 - Approved by author: standing approval in CLAUDE.md, up to 100 Director calls capped at $5, and 12 second attempts with their reviews capped at $20 (2026-12-26)
