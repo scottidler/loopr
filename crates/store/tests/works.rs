@@ -119,6 +119,7 @@ async fn create_same_id_twice_returns_already_exists() {
         plan_criteria: vec![2],
         fixes_audit: None,
         sorted_paths: vec![],
+        unsorted_paths: vec![],
         rules: vec![domain::PlanRule {
             number: 3,
             text: "walk".to_string(),

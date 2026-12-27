@@ -71,6 +71,14 @@ pub fn render_work(work: &Work) -> String {
         s.push('\n');
     }
 
+    if !work.unsorted_paths.is_empty() {
+        s.push_str("## Paths that were not sorted\nThe phase names them, and the model did not say what for.\n");
+        for path in &work.unsorted_paths {
+            let _ = writeln!(s, "- {}", code(path));
+        }
+        s.push('\n');
+    }
+
     if !work.dependencies.is_empty() {
         s.push_str("## Dependencies\n");
         for dep in &work.dependencies {
@@ -168,6 +176,8 @@ mod tests {
             path: path.to_string(),
             purpose,
         };
+        assert!(!render_work(&w).contains("not sorted"));
+        w.unsorted_paths = vec!["c.rs".to_string()];
         w.sorted_paths = vec![
             sorted("~/x.yml", PathUse::Example),
             sorted("a.rs", PathUse::Read),
@@ -175,7 +185,11 @@ mod tests {
         ];
         let out = render_work(&w);
         assert!(
-            out.contains("only the first kind.\n- change: `b.rs`\n- read: `a.rs`\n- example: `~/x.yml`\n\n## Raw"),
+            out.contains(
+                "only the first kind.\n- change: `b.rs`\n- read: `a.rs`\n- example: `~/x.yml`\n\n\
+                 ## Paths that were not sorted\nThe phase names them, and the model did not say what for.\n\
+                 - `c.rs`\n\n## Raw"
+            ),
             "{out}"
         );
     }

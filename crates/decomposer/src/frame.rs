@@ -5,6 +5,8 @@
 //!
 //! [`Frame::merge`] puts both together, and `owners` checks the result.
 
+mod answers;
+mod asked;
 mod paths;
 mod reply;
 
@@ -22,6 +24,8 @@ use crate::tool::{BackgroundEntry, DecomposeChild, DecomposeResponse, Requiremen
 use paths::{Tree, abbreviated, conflicts, invalid_change, is_among, named_paths, paths_to_change, sort_paths};
 use reply::{DocReply, FilledPhase};
 
+pub(crate) use answers::Answers;
+pub(crate) use asked::Asked;
 pub(crate) use paths::{THROUGH_A_LINK, goes_through_a_link};
 pub(crate) use reply::{read_doc_reply, submit_phases_schema};
 
@@ -54,8 +58,13 @@ pub(crate) struct Merged {
     pub response: DecomposeResponse,
     /// Per phase, the paths that the model sorted.
     pub sorted: Vec<Vec<SortedPath>>,
+    /// Per phase, the paths that it names and the model did not sort, also when it was
+    /// asked for them. Without a use, a path has no permission.
+    pub unsorted: Vec<Vec<String>>,
     /// What is wrong with the reply, apart from the owners of the items.
     pub faults: Vec<String>,
+    /// The unsorted paths that `faults` asks for.
+    pub asks_for: BTreeSet<(usize, String)>,
 }
 
 /// What the prompt says about a phase.
@@ -123,15 +132,22 @@ impl Frame {
         (BRIEFS_MAX_WORDS / self.doc.phases.len()).clamp(BRIEF_MIN_WORDS, BRIEF_MAX_WORDS)
     }
 
+    /// The place of the phase with this heading.
+    fn place(&self, heading: &str) -> Option<usize> {
+        let heading = one_line(heading);
+        self.doc.phases.iter().position(|phase| phase.heading == heading)
+    }
+
     /// Put `reply` into the frame. The doc is right wherever both say something:
-    /// a phase keeps its heading, its place and its items.
-    pub fn merge(&self, reply: DocReply) -> Merged {
+    /// a phase keeps its heading, its place and its items. `asked` is what earlier replies
+    /// were asked.
+    pub fn merge(&self, reply: DocReply, asked: &Asked) -> Merged {
         let phases = &self.doc.phases;
         let mut faults = Faults::default();
         let mut filled: Vec<Option<FilledPhase>> = phases.iter().map(|_| None).collect();
         for entry in reply.phases {
             let heading = one_line(&entry.phase);
-            match phases.iter().position(|phase| phase.heading == heading) {
+            match self.place(&heading) {
                 None => faults.unknown.push(format!("{heading:?}")),
                 Some(at) if filled[at].is_some() => faults.doubled.push(format!("{heading:?}")),
                 Some(at) => filled[at] = Some(entry),
@@ -140,6 +156,8 @@ impl Frame {
 
         let mut children: Vec<DecomposeChild> = Vec::new();
         let mut sorted = Vec::new();
+        let mut unsorted = Vec::new();
+        let mut asks_for = BTreeSet::new();
         for (at, entry) in filled.into_iter().enumerate() {
             let phase = &phases[at];
             let name = format!("{:?}", phase.heading);
@@ -179,18 +197,24 @@ impl Frame {
                     }
                 }
                 let changed = || paths.iter().filter(|p| p.purpose == PathUse::Change);
-                let is_sorted = |named: &str| is_among(named, &self.tree, paths.iter());
                 let kept = self.to_change[at].iter();
-                let kept = kept.filter(|path| is_sorted(path) && !is_among(path, &self.tree, changed()));
+                let kept = kept.filter(|path| !is_among(path, &self.tree, changed()));
                 faults
                     .paths
                     .extend(kept.map(|path| format!("{name} has a task to change `{path}`, and may not change it")));
-                let unsorted = self.named[at].iter().filter(|named| !is_sorted(named));
-                let unsorted: Vec<String> = unsorted.map(|path| format!("`{path}`")).collect();
-                if !unsorted.is_empty() {
-                    faults.unsorted.push(format!("{name}: {}", unsorted.join(", ")));
-                }
             }
+            let left_out = match is_filled {
+                true => self.left_out(at, &paths),
+                false => Vec::new(),
+            };
+            let new = left_out.iter().map(|path| (at, path.clone()));
+            let new: Vec<(usize, String)> = new.filter(|path| !asked.paths.contains(path)).collect();
+            if !new.is_empty() {
+                let new: Vec<String> = new.iter().map(|(_, path)| format!("`{path}`")).collect();
+                faults.unsorted.push(format!("{name}: {}", new.join(", ")));
+            }
+            asks_for.extend(new);
+            unsorted.push(left_out);
             sorted.push(paths);
 
             let requirements = entry.plan_requirements.into_iter().map(|owned| RequirementEntry {
@@ -233,8 +257,20 @@ impl Frame {
         Merged {
             response: DecomposeResponse { children, background },
             sorted,
+            unsorted,
             faults: faults.into_texts(),
+            asks_for,
         }
+    }
+
+    /// The paths that the phase names and `sorted` does not have. One that a task says to
+    /// change is not among them: that is a fault of its own, however often it comes back.
+    fn left_out(&self, at: usize, sorted: &[SortedPath]) -> Vec<String> {
+        let bare = |path: &str| path.trim_end_matches('/').to_string();
+        let has_to_change = |named: &str| self.to_change[at].iter().any(|path| bare(path) == bare(named));
+        let named = self.named[at].iter();
+        let left_out = named.filter(|path| !has_to_change(path) && !is_among(path, &self.tree, sorted.iter()));
+        left_out.cloned().collect()
     }
 
     /// `entries` without the items that the model does not assign. An item of another
@@ -384,7 +420,8 @@ impl Faults {
         add(
             self.unsorted,
             "; ",
-            "Paths that a phase names and the reply does not sort",
+            "Paths that a phase names and the reply does not sort. One that the text only mentions is an `example`, \
+             written as the doc has it",
         );
         texts
     }

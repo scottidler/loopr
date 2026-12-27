@@ -36,10 +36,14 @@ where
     let mut stage = llm::StageRun::new(ctx.decomposer_call(&plan.id), "decompose");
     stage.input("plan", &plan);
     stage.input("config", &ctx.decomposer_config);
+    let config = decomposer::DecomposerConfig {
+        final_audit: ctx.audit_config.enabled,
+        ..ctx.decomposer_config.clone()
+    };
     stage.start();
     let caught = llm::catch_panic(llm::CallContext::scope(
         stage.context.clone(),
-        decomposer::decompose(&plan, &ctx.target, &*ctx.llm, &ctx.decomposer_config),
+        decomposer::decompose(&plan, &ctx.target, &*ctx.llm, &config),
     ))
     .await;
     match stage.or_panic(caught) {

@@ -22,7 +22,7 @@ The implementer can change only the paths with the use `change`. A phase that la
 1. `change`: the phase creates, changes or deletes the file. Think of what the text does not say: the tests, the module or package file that has to name a new file, the manifest and its lock file for a new dependency, a config template, a doc that the phase calls for.
 2. `read`: the phase needs the file and leaves it as it is, such as a module that it calls or a fixture.
 3. `example`: the text only mentions the path: a place on the user's machine, the output of a command, a file of another repository, something that a later phase builds.
-4. That the text names a path is no permission. Decide for each one what the phase does with it. Sort every path of the list "paths" that stands with the phase, even when it is an example.
+4. That the text names a path is no permission. Decide for each one what the phase does with it. Sort every path of the list "paths" that stands with the phase, even when it is an example. An example is written as the list has it.
 5. A path that is changed or read is relative to the root of the repository. Look it up in the file tree and write it in full, also when the doc leaves out the first folders. A new file at the root whose name is also in a folder is `./README.md`. No wildcards, nothing outside the repository, nothing behind a symbolic link.
 6. A folder ends in `/` and allows everything in it: name one under `change` only when the phase really can touch any file there. When a file in it has the use `read`, name the files that change instead.
 
@@ -43,9 +43,14 @@ Only the items about the whole doc have a number in front: `[23]`. They are not 
 
 - Every numbered item goes to each phase that must meet it, or to `background` with a reason. Never both. A reply that leaves one out is rejected.
 - loopr copies each item, word for word, into every phase that owns it. Where your text contradicts an item, the item wins.
-- Goals, non-goals and decisions are requirements: a reply that puts one in `background` is rejected. Decide for each one which phases change the code that it is about. Never give them all to one phase.
+- Goals, non-goals and decisions are requirements. Decide for each one which phases change the code that it is about. Never give them all to one phase. A decision about how something is built goes to the phase that builds it: its implementer never sees an item that its phase does not own.
+{{#if final_audit}}
+- A few of them ask for no work: a sentence that only introduces the others, something that is done already, something that is put off or excluded and that no change of these phases could break. Those go to `background`, and the reason says which of it is true and why. You are asked once more about each of them. When in doubt, a phase owns it.
+{{else}}
+- A reply that puts a goal, a non-goal or a decision in `background` is rejected.
+{{/if}}
 - When several phases own a requirement, each one says its `part` in one line. The part is what is done when that phase ends: a reviewer refuses a phase that lacks any of its part, and sees only the headings of the later ones. A reply without the parts is rejected. When one phase owns an item alone, it has to build all of it: leave `part` out. `plan_criteria` has no parts, so a shared goal, non-goal or decision never goes there.
-- A non-goal, or a rule that every change has to keep, goes to each phase that could break it, with "keep it" and what that means there as the `part`.
+- A non-goal, or a rule that every change has to keep, goes to each phase that could break it, also when nobody has to build anything for it, with "keep it" and what that means there as the `part`.
 - An acceptance criterion of the whole doc goes into `plan_criteria` of the first phase after which it can pass, and of a later one only when that one can break it. A criterion that no single phase can meet goes to `background`, and the reason says what it needs. That is true when it needs a person, a release, or several repositories. It is not true when it is only hard. The user is told that no phase checks it.
 - What the design sections say goes to the phases that build it. A fenced block of the proposed solution is never background.
 - Background is history, the reasons for the change, recorded observations and risks that no code handles.

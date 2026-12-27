@@ -199,6 +199,10 @@ pub struct Work {
     /// for a Plan from a goal, and on rows from before the field.
     #[serde(default)]
     pub sorted_paths: Vec<crate::SortedPath>,
+    /// The paths that the phase names and the decomposer left unsorted, also when it was
+    /// asked for them. The Work may not change them, unless they are in `files`.
+    #[serde(default)]
+    pub unsorted_paths: Vec<String>,
 }
 
 impl Work {
@@ -238,6 +242,7 @@ impl Work {
             rules: Vec::new(),
             fixes_audit: None,
             sorted_paths: Vec::new(),
+            unsorted_paths: Vec::new(),
         }
     }
 

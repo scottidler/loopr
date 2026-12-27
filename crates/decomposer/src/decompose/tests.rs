@@ -168,7 +168,10 @@ async fn too_many_children_errors_after_retry() {
     for reply in every_time(&response) {
         llm.queue_tool(reply);
     }
-    let config = DecomposerConfig { max_children: 1 };
+    let config = DecomposerConfig {
+        max_children: 1,
+        ..Default::default()
+    };
     let err = super::decompose(&plan, dir.path(), &llm, &config)
         .await
         .expect_err("over max-children");

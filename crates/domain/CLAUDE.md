@@ -16,7 +16,8 @@ Records + FSM transition tables. The pure symbol layer of v5. No I/O, no persist
 - `BackgroundItem` on `Plan`: an item of the plan that no Work owns, with its headings, its lead-ins and parent bullets, and the reason. `Plan.background` is `None` when it was not recorded, and an empty list when there is none.
 - `SourceDoc` on `Plan.doc`: the Plan is from a planning doc, whose whole text is `Plan.goal`. Then each phase is one Work. It has what a person needs to see: the title, the phases with their `Model:` line, which chooses no model, and the operator steps before and after them. `None` is a Plan from a goal.
 - `SortedPath` on `Work.sorted_paths`: what a path that the phase names is for. Only `PathUse::Change` is a permission, and those are the `Work.files`.
-- `BackgroundItem.checked_by_no_work`: an acceptance criterion of the whole plan that a person has to check.
+- `Work.unsorted_paths`: paths that the phase names and the model did not sort. They give no permission.
+- `BackgroundItem.checked_by_no_work`: an acceptance criterion, a goal, a non-goal or a decision of the whole plan that no Work owns.
 - `Plan.branch` is the branch that its Works start from and are merged into, and `Plan.base_commit` where that branch was at the start. Both are `None` on a Plan from before them. `own_plan_branch` makes the name of a branch that loopr creates.
 - `PlanStatus`: `Complete` is reached from `Auditing` alone, and only by the Reactor. No override skips the audit. `PlanStatus::is_live` (`Active` or `Auditing`) says that the Plan needs a runner; ask `Active` only for what builds Works.
 - `Audit`: one round of the final audit of a Plan. `outcome` is `None` until it is finished, and `Audit::allows_completion_at` is the one check before `Auditing -> Complete`. `Work.fixes_audit` names the audit whose findings a Work fixes.

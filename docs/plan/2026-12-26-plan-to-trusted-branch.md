@@ -516,12 +516,18 @@ So code can read phases, order and criteria. It cannot read which files a phase 
 | Tasks and success criteria of the phase, copied word for word | code |
 | Each Work depends on the one before | code |
 | Operator steps, alternatives, references, `Observed on main` lines: background, with the reason. Never a goal, a non-goal or a decision | code |
+| A goal, a non-goal or a decision that asks for no work: background, with the reason | the model, and only when it says so again after a question |
 | The sentence over a list ("Never change these files:") binds with each item under it, for a plain goal too | code |
 | Allowed files | the model. It sorts every path that the phase names into change, read or example, and `loopr show` prints the result. A named path is no permission |
 | Which Works meet a goal, a non-goal, a decision or an acceptance criterion of the whole doc, and which part of it | the model |
 | Brief and sharper criteria | the model |
 
 - The checks on owners and the two retries stay. They run on the merged result, so a reply that moves an item of a phase is refused.
+- A refusal has to protect the build from a wrong result. What cannot make it wrong is asked for once per split. When it comes back in a later reply, it is recorded, and `loopr show` lists it (2026-12-27):
+  - A goal, a non-goal or a decision that no Work owns, with the reason. The final audit compares each of them with the merged branch, whoever owns it. Without the audit (`audit.enabled: false`), it is refused every time.
+  - A path that the phase names and the reply does not sort. It has no permission anyhow.
+- A retry that does not mention an item or a named path at all keeps the last valid answer of an earlier reply for the same doc. Where it says anything about it, the new reply counts.
+- An item that no reply has answered is refused every time, and so is a path that a task clearly says to change. When a Work owns an item that the reply calls background too, the Work counts.
 - A path of the reply is one that the build will accept: the check and the build use the same matcher. A name that can be several files, a folder that would allow a file that is only read, and a path behind a symbolic link are faults of the reply. When a task begins with a verb such as `Edit` and a path in full, that path has to be allowed.
 - A goal that several Works share needs a part for each, so it cannot be a criterion there. Without it, the Reviewer could refuse Phase 1 for something that Phase 4 completes.
 - `max-children` does not apply: a doc with 12 phases gives 12 Works.

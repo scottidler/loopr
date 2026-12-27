@@ -803,6 +803,15 @@ fn any_dep_irrecoverable_done_returns_none() {
 }
 
 #[test]
+fn a_work_from_before_the_unsorted_paths_loads() {
+    let work = Work::new(domain::PlanId::new(), "a".to_string());
+    let mut row = serde_json::to_value(&work).unwrap();
+    row.as_object_mut().unwrap().remove("unsorted_paths").unwrap();
+    let work: Work = serde_json::from_value(row).unwrap();
+    assert!(work.unsorted_paths.is_empty());
+}
+
+#[test]
 fn a_work_from_before_the_sorted_paths_loads_and_a_path_says_its_use() {
     let work = Work::new(domain::PlanId::new(), "a".to_string());
     let mut row = serde_json::to_value(&work).unwrap();

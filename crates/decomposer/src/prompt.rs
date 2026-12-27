@@ -29,11 +29,18 @@ use crate::frame::{Frame, PhaseToFill};
 pub(crate) const RETRY_ERROR_MAX_BYTES: usize = 2048;
 
 /// The same for a planning doc, where one reply can have faults in each of many phases.
-const DOC_RETRY_ERROR_MAX_BYTES: usize = 8192;
+pub(crate) const DOC_RETRY_ERROR_MAX_BYTES: usize = 8192;
 
 #[derive(Serialize)]
 struct DecomposeSystemCtx {
     tree: Block,
+}
+
+#[derive(Serialize)]
+struct DocSystemCtx {
+    tree: Block,
+    /// Whether a goal that asks for no work can be background.
+    final_audit: bool,
 }
 
 #[derive(Serialize)]
@@ -65,24 +72,28 @@ pub(crate) struct FailedAttempt {
 
 #[tracing::instrument(level = "debug", skip_all, fields(tree_chars = tree.len()))]
 pub(crate) fn assemble_system(loader: &PromptLoader, tree: &str) -> Result<String, DecomposerError> {
-    render_system(loader, "decompose/work/rules.pmt", tree)
-}
-
-/// The rules for a planning doc.
-pub(crate) fn assemble_doc_system(loader: &PromptLoader, tree: &str) -> Result<String, DecomposerError> {
-    render_system(loader, "decompose/doc/rules.pmt", tree)
-}
-
-fn render_system(loader: &PromptLoader, template: &str, tree: &str) -> Result<String, DecomposerError> {
     let ctx = DecomposeSystemCtx {
         tree: Block::indented(tree),
     };
-    let rendered = loader.render(template, &ctx)?;
-    tracing::debug!(
-        tree_chars = tree.len(),
-        rendered_chars = rendered.len(),
-        "decomposer: assemble_system ok"
-    );
+    render_system(loader, "decompose/work/rules.pmt", &ctx)
+}
+
+/// The rules for a planning doc.
+pub(crate) fn assemble_doc_system(
+    loader: &PromptLoader,
+    tree: &str,
+    final_audit: bool,
+) -> Result<String, DecomposerError> {
+    let ctx = DocSystemCtx {
+        tree: Block::indented(tree),
+        final_audit,
+    };
+    render_system(loader, "decompose/doc/rules.pmt", &ctx)
+}
+
+fn render_system(loader: &PromptLoader, template: &str, ctx: &impl Serialize) -> Result<String, DecomposerError> {
+    let rendered = loader.render(template, ctx)?;
+    tracing::debug!(rendered_chars = rendered.len(), "decomposer: assemble_system ok");
     Ok(rendered)
 }
 

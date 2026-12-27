@@ -77,7 +77,8 @@ pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str
     let unchecked = plan.background.iter().flatten().filter(|item| item.checked_by_no_work);
     let mut unchecked = unchecked.peekable();
     if unchecked.peek().is_some() {
-        s.push_str("## Checked by no Work\nAcceptance criteria that are left to you.\n");
+        s.push_str("## Checked by no Work\nThe final audit compares them with the merged branch. What a branch cannot show, such as a check \
+             after the release, is left to you.\n");
         unchecked.for_each(|item| push_background_item(&mut s, item));
         s.push('\n');
     }
@@ -253,7 +254,8 @@ mod tests {
         assert!(!render_plan(&p, &[], Ok(&[])).contains("Checked by no Work"));
         p.background = Some(vec![item(1, false), item(2, true)]);
         let out = render_plan(&p, &[], Ok(&[]));
-        let section = "## Checked by no Work\nAcceptance criteria that are left to you.\n\n\
+        let section = "## Checked by no Work\nThe final audit compares them with the merged branch. What a branch \
+                       cannot show, such as a check after the release, is left to you.\n\n\
                        - [2] Acceptance Criteria\n  Reason: two repos\n\n  > text 2\n\n## Background\n";
         assert!(out.contains(section), "{out}");
     }

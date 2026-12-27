@@ -6,12 +6,14 @@ use tempfile::TempDir;
 use domain::{PathUse, Plan, SortedPath, Work};
 use llm::{LlmError, ScriptedLlm, ToolCall};
 
-use super::Frame;
+use super::{Asked, Frame, read_doc_reply};
 use crate::config::DecomposerConfig;
 use crate::decompose::{Decomposition, decompose};
 use crate::doc::read_doc;
 use crate::error::DecomposerError;
 use crate::{binding_sentences, numbered_plan, plan_items};
+
+mod asked;
 
 const REPO: &str = "acme/shop";
 const CART: &str = "Phase 1: Add the cart";
@@ -177,6 +179,14 @@ async fn refused(reply: &Value) -> String {
         DecomposerError::Phases(text) => text,
         other => panic!("{other:?}"),
     }
+}
+
+/// The faults of `reply` in its paths, when it is the first one. The target has `files`.
+fn first_faults(reply: Value, files: &[&str]) -> String {
+    let files: Vec<String> = files.iter().map(ToString::to_string).collect();
+    let frame = Frame::new(read_doc(DOC, REPO).expect("a good doc"), &files, Path::new("."));
+    let reply = read_doc_reply(&reply).expect("a reply");
+    frame.merge(reply, &Asked::default()).faults.join("\n")
 }
 
 fn criteria(work: &Work) -> Vec<&str> {
@@ -451,24 +461,6 @@ async fn a_shared_goal_without_parts_is_refused() {
 }
 
 #[tokio::test]
-async fn a_goal_a_non_goal_and_a_decision_are_never_background() {
-    let mut reply = reply();
-    let rules = items(&["No accounts", "never wrong", "are integers", "Two shops"]);
-    reply["phases"][0]["plan_requirements"][1]["items"] = json!([]);
-    reply["phases"][2]["plan_requirements"] = json!([]);
-    reply["phases"][1]["plan_requirements"][1]["items"] = json!([]);
-    reply["background"] = json!([{"items": rules, "reason": "no phase does it"}]);
-    let text = refused(&reply).await;
-    let fault = format!(
-        "Goals, non-goals and decisions in `background`, which belong to a Work: {}-{}, {}.",
-        item("never wrong"),
-        item("No accounts"),
-        item("are integers")
-    );
-    assert!(text.contains(&fault), "{text}");
-}
-
-#[tokio::test]
 async fn an_item_that_nobody_owns_is_refused() {
     let mut reply = reply();
     reply["background"] = json!([]);
@@ -509,8 +501,9 @@ async fn a_path_that_cannot_be_allowed_is_refused() {
         text.contains(&format!("{CART:?} sorts \"src/lib.rs\" in two ways")),
         "{text}"
     );
+    let text = first_faults(twice, &[]);
     assert!(
-        text.contains(&format!("does not sort: {CART:?}: `docs/shop.md`.")),
+        text.contains(&format!("as the doc has it: {CART:?}: `docs/shop.md`.")),
         "{text}"
     );
 }
@@ -587,15 +580,14 @@ async fn a_shared_goal_as_a_criterion_is_refused() {
     );
 }
 
-#[tokio::test]
-async fn a_file_that_only_looks_like_the_named_one_is_no_use_for_it() {
+#[test]
+fn a_file_that_only_looks_like_the_named_one_is_no_use_for_it() {
     for wrong in ["src", "cart.rs"] {
-        let result = run_on(DOC, &["src/cart.rs"], |reply| {
-            reply["phases"][0]["paths"][0]["path"] = json!(wrong);
-        });
-        let text = result.await.expect_err(wrong);
+        let mut reply = reply();
+        reply["phases"][0]["paths"][0]["path"] = json!(wrong);
+        let text = first_faults(reply, &["src/cart.rs"]);
         assert!(
-            text.contains(&format!("does not sort: {CART:?}: `src/cart.rs`.")),
+            text.contains(&format!("as the doc has it: {CART:?}: `src/cart.rs`.")),
             "{wrong}: {text}"
         );
     }

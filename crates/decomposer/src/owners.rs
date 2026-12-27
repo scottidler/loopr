@@ -1,7 +1,8 @@
 //! Checks that every item of the plan has an owner: a Work, or the background
 //! with a reason. Whether it is the right one is not checked here, except where a
-//! heading says it. Goals, non-goals and decisions are never background, and
-//! neither is a fenced block of the proposed solution. An acceptance criterion of
+//! heading says it. Goals, non-goals and decisions are never background, apart from
+//! those of a planning doc that the model puts there again after it was asked. A fenced
+//! block of the proposed solution is never background. An acceptance criterion of
 //! the whole plan is background only when no Work can meet it. The success
 //! criteria of a phase have to go to a Work that builds it, and nothing in a phase that some
 //! Work builds is background.
@@ -51,27 +52,46 @@ impl OwnedItems {
 /// Read who owns the items. The error names every fault of the reply at once,
 /// because the model gets only a few tries.
 pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> Result<Owners, DecomposerError> {
-    assign(items, response, None)
+    assign(items, response, None).map_err(|refused| DecomposerError::PlanItems(refused.why))
 }
 
-/// The same for a planning doc, whose phases are the Works. Only the items in `open`
+/// The items of a planning doc that the model assigns, and what it was asked about them.
+pub(crate) struct OpenItems<'a> {
+    pub open: &'a BTreeSet<usize>,
+    /// The goals, non-goals and decisions that may be background, because the model was
+    /// asked once whether they ask for no work. `None`: none ever may.
+    pub asked: Option<&'a BTreeSet<usize>>,
+}
+
+/// A reply with faults in its owners.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub why: String,
+    /// The goals, non-goals and decisions that `why` asks about.
+    pub asks_about: BTreeSet<usize>,
+    /// Who owns what, as far as the reply says it.
+    pub owners: Owners,
+    /// The items with a wrong answer. A missing one has none, and is not among them.
+    pub faulty: BTreeSet<usize>,
+}
+
+/// The same for a planning doc, whose phases are the Works. Only the open items
 /// were assigned by the model, so only they can be in the wrong place. An acceptance
 /// criterion of the whole doc may be background: the phases are fixed, and it can be
-/// that none of them alone can meet it.
+/// that none of them alone can meet it. An item that a Work owns is no background,
+/// whatever else the reply says.
 pub(crate) fn assign_open_items(
     items: &[PlanItem],
     response: &DecomposeResponse,
-    open: &BTreeSet<usize>,
-) -> Result<Owners, DecomposerError> {
-    assign(items, response, Some(open))
+    of_doc: &OpenItems,
+) -> Result<Owners, Refused> {
+    assign(items, response, Some(of_doc))
 }
 
-#[tracing::instrument(level = "debug", skip_all, fields(item_count = items.len(), open = open.map(BTreeSet::len)))]
-fn assign(
-    items: &[PlanItem],
-    response: &DecomposeResponse,
-    open: Option<&BTreeSet<usize>>,
-) -> Result<Owners, DecomposerError> {
+#[tracing::instrument(level = "debug", skip_all, fields(item_count = items.len(), open = of_doc.map(|doc| doc.open.len())))]
+fn assign(items: &[PlanItem], response: &DecomposeResponse, of_doc: Option<&OpenItems>) -> Result<Owners, Refused> {
+    let open = of_doc.map(|doc| doc.open);
+    let asked = of_doc.and_then(|doc| doc.asked);
     let mut entries = EntryReader::new(items.len());
     let mut owners = Owners::default();
     let mut without_reason = BTreeSet::new();
@@ -128,6 +148,10 @@ fn assign(
     }
 
     let is_owned = |number: usize| owners.works.iter().any(|w| w.owns(number));
+    if of_doc.is_some() {
+        owners.background.retain(|number, _| !is_owned(*number));
+        without_reason.retain(|number| !is_owned(*number));
+    }
     let is_background = |number: usize| owners.background.contains_key(&number) || without_reason.contains(&number);
     let numbers_of = |is_faulty: &dyn Fn(usize) -> bool| -> BTreeSet<usize> {
         items.iter().map(|i| i.number).filter(|n| is_faulty(*n)).collect()
@@ -151,7 +175,9 @@ fn assign(
     for item in items.iter().filter(|i| is_background(i.number) && is_open(i.number)) {
         match section_of(item, items) {
             Some((Section::Rules | Section::Decisions, _)) => {
-                wrongly_background.insert(item.number);
+                if asked.is_none_or(|asked| !asked.contains(&item.number)) {
+                    wrongly_background.insert(item.number);
+                }
             }
             // The criteria of a phase are in `faults_of_phases`.
             Some((Section::AcceptanceCriteria, _))
@@ -175,14 +201,22 @@ fn assign(
         &missing,
         "Items with neither a Work nor a `background` entry",
     );
-    add(
-        &mut faults,
-        &wrongly_background,
-        "Goals, non-goals and decisions in `background`, which belong to a Work",
-    );
+    let (what, advice) = match asked {
+        None => (
+            "Goals, non-goals and decisions in `background`, which belong to a Work",
+            // Without this the model moved all of them into its last Work.
+            " Decide for each one: it goes to the Works that change the code it is about.",
+        ),
+        Some(_) => (
+            "Goals, non-goals and decisions in `background`, to look at once more",
+            " Decide for each one. When a phase does something for it or has to know it, or a change could break it, it goes \
+             to those phases. When it really asks for no work, leave it in `background`, and say in the reason why: \
+             then it is accepted.",
+        ),
+    };
+    add(&mut faults, &wrongly_background, what);
     if let Some(fault) = faults.last_mut().filter(|_| !wrongly_background.is_empty()) {
-        // Without this the model moved all of them into its last Work.
-        fault.push_str(" Decide for each one: it goes to the Works that change the code it is about.");
+        fault.push_str(advice);
     }
     add(
         &mut faults,
@@ -204,6 +238,16 @@ fn assign(
         &without_reason,
         "Items in `background` with a blank `reason`",
     );
+    let mut faulty: BTreeSet<usize> = [
+        &wrongly_background,
+        &dropped_criteria,
+        &shared_criteria,
+        &without_reason,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+    .collect();
     for (child, owned) in response.children.iter().zip(&owners.works) {
         let without_part: BTreeSet<usize> = owned
             .requirements
@@ -211,6 +255,7 @@ fn assign(
             .filter(|(number, part)| part.is_none() && owners.works.iter().filter(|w| w.owns(**number)).count() > 1)
             .map(|(number, _)| *number)
             .collect();
+        faulty.extend(&without_part);
         add(
             &mut faults,
             &without_part,
@@ -220,9 +265,11 @@ fn assign(
             ),
         );
     }
+    let drawn = numbers_of(&|n| is_background(n) && is_open(n) && is_drawn_design(&items[n - 1], items));
+    faulty.extend(&drawn);
     add(
         &mut faults,
-        &numbers_of(&|n| is_background(n) && is_open(n) && is_drawn_design(&items[n - 1], items)),
+        &drawn,
         "Fenced blocks of the proposed solution in `background`, which belong to the Work that builds what they show",
     );
     if open.is_none() {
@@ -252,7 +299,12 @@ fn assign(
         }
         message.push_str(&quote);
     }
-    Err(DecomposerError::PlanItems(message))
+    Err(Refused {
+        why: message,
+        asks_about: wrongly_background,
+        owners,
+        faulty,
+    })
 }
 
 /// Per phase, one fault for success criteria at the wrong Works, and one for

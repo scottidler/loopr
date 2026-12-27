@@ -429,6 +429,67 @@ async fn the_daemon_refuses_a_doc_that_it_cannot_build() {
     daemon.stop().await;
 }
 
+/// [`filled`], and the goal of the first phase asks for no work.
+fn without_an_owner(doc: &str) -> Value {
+    let mut reply = filled(doc, 1);
+    reply["phases"][0]["plan_requirements"].as_array_mut().unwrap().pop();
+    let goal = item(doc, "the oldest").to_string();
+    let entry = json!({ "items": [goal], "reason": "nothing else is there" });
+    reply["background"].as_array_mut().unwrap().push(entry);
+    reply
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goal_that_no_work_owns_is_audited_on_the_merged_branch() {
+    if !tools::detect_bwrap_functional() {
+        eprintln!("skipped: bwrap is not functional on this host");
+        return;
+    }
+    let text = doc(1);
+    let models = Models::new(without_an_owner(&text));
+    let target = target();
+    let with_audit = |config: &mut Config| {
+        quick(config);
+        config.audit.enabled = true;
+    };
+    let daemon = target.start(&models, with_audit).await;
+    let plan = create(&daemon, &text).await;
+    wait_until("the Plan is complete", async || {
+        daemon.plan(&plan).await.status == PlanStatus::Complete
+    })
+    .await;
+    assert_eq!(models.fill_calls(), 2, "it is asked about once");
+    let goal = item(&text, "the oldest");
+    let background = daemon.plan(&plan).await.background.unwrap();
+    let kept = background.iter().find(|b| b.number == goal).unwrap();
+    assert!(kept.checked_by_no_work);
+    let audits = daemon.ctx.store.audits().list_by_plan_id(&plan).await.unwrap();
+    let sentence = audits[0].sentences.iter().find(|s| s.number == goal).unwrap();
+    assert!(!sentence.looks.is_empty(), "nobody has looked at it: {sentence:?}");
+    let audited = models.audited.lock().unwrap().clone();
+    let asked = format!("# Your sentences\n\n## [{goal}] Goals\n\n```\nThe first part is the oldest\n");
+    assert!(audited.iter().any(|shown| shown.contains(&asked)), "{audited:?}");
+    daemon.stop().await;
+}
+
+/// Without the audit nobody would check it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_the_audit_a_goal_that_no_work_owns_stalls_the_plan() {
+    let text = doc(1);
+    let models = Models::new(without_an_owner(&text));
+    let target = target();
+    let daemon = target.start(&models, quick).await;
+    let plan = create(&daemon, &text).await;
+    let reason = stalls(&daemon, &plan).await;
+    let fault = format!(
+        "in `background`, which belong to a Work: {}.",
+        item(&text, "the oldest")
+    );
+    assert!(reason.contains(&fault), "{reason}");
+    assert_eq!(models.fill_calls(), 3);
+    daemon.stop().await;
+}
+
 /// Three such replies stall the Plan, and it says why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_goal_that_two_works_share_without_parts_stalls_the_plan() {
