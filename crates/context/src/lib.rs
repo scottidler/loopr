@@ -16,12 +16,14 @@ mod director;
 mod history;
 mod implementer;
 mod loader;
+mod opinion;
 mod reviewer;
 mod text;
 
 pub use auditor::{AuditChanges, AuditJob, AuditRequest};
 pub use director::changed_files;
 pub use history::trim_history;
+pub use opinion::{Claim, OpinionRequest};
 
 pub use implementer::InlineContextBuilder;
 pub use loader::{BAKED_PROMPTS, PromptError, PromptLoader, RetiredPrompt, baked_prompts, retired_prompts};
@@ -349,6 +351,12 @@ pub trait ContextBuilder: Send + Sync {
         Err(ContextError::Assembly("this builder has no audit".to_string()))
     }
 
+    /// Assemble the question whether the plan demands what a reviewer has found. The
+    /// default refuses the call, as above.
+    fn build_for_opinion(&self, _request: &OpinionRequest<'_>) -> Result<AssembledContext, ContextError> {
+        Err(ContextError::Assembly("this builder has no audit".to_string()))
+    }
+
     /// Assemble the Director's context for one turn. Message order:
     ///   `[trimmed prior history] + [fresh state summary (current user turn)]`
     ///
@@ -401,6 +409,10 @@ impl<C: ContextBuilder + ?Sized> ContextBuilder for std::sync::Arc<C> {
 
     fn build_for_auditor(&self, request: &AuditRequest<'_>) -> Result<AssembledContext, ContextError> {
         (**self).build_for_auditor(request)
+    }
+
+    fn build_for_opinion(&self, request: &OpinionRequest<'_>) -> Result<AssembledContext, ContextError> {
+        (**self).build_for_opinion(request)
     }
 
     fn build_for_director(

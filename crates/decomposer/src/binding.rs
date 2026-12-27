@@ -31,11 +31,6 @@ pub fn binding_sentences(plan: &str, works: &[Work]) -> Vec<AuditSentence> {
         let owns = |w: &Work| w.plan_requirements.contains(number) || w.plan_criteria.contains(number);
         works.iter().any(owns)
     };
-    let kind_of = |section: Section| match section {
-        Section::Rules => SentenceKind::Rule,
-        Section::Decisions => SentenceKind::Decision,
-        Section::AcceptanceCriteria => SentenceKind::Criterion,
-    };
 
     let mut sentences = Vec::new();
     let mut others = Vec::new();
@@ -51,11 +46,9 @@ pub fn binding_sentences(plan: &str, works: &[Work]) -> Vec<AuditSentence> {
     if !sentences.iter().any(|s| s.kind == SentenceKind::Rule) {
         let nothing_is_owned = !items.iter().any(is_owned);
         let requirements = others.into_iter().filter(|i| nothing_is_owned || is_owned(i));
-        sentences.extend(requirements.map(|item| {
-            let headings = headings_below_title(item, &items).iter().map(|h| h.text.as_str());
-            let above = path(headings.chain(item.context.iter().map(String::as_str)));
-            sentence(item.number, SentenceKind::Requirement, above, &item.text)
-        }));
+        sentences.extend(
+            requirements.map(|item| sentence(item.number, SentenceKind::Requirement, place(item, &items), &item.text)),
+        );
     }
     sentences.sort_by_key(|s| {
         let first = match s.kind {
@@ -69,6 +62,36 @@ pub fn binding_sentences(plan: &str, works: &[Work]) -> Vec<AuditSentence> {
     sentences
 }
 
+/// The items of `plan` with these numbers, whatever they are, in the order of the plan.
+/// Words that make no item are number 1.
+pub fn sentences_named(plan: &str, numbers: &[usize]) -> Vec<AuditSentence> {
+    let items = plan_items(plan);
+    if items.is_empty() {
+        let all = sentence(1, SentenceKind::Requirement, String::new(), plan.trim());
+        return numbers.contains(&1).then_some(all).into_iter().collect();
+    }
+    let named = items.iter().filter(|item| numbers.contains(&item.number));
+    let sentences = named.map(|item| match section_of(item, &items) {
+        Some((section, heading)) => sentence(item.number, kind_of(section), heading, &item.text),
+        None => sentence(item.number, SentenceKind::Requirement, place(item, &items), &item.text),
+    });
+    sentences.collect()
+}
+
+fn kind_of(section: Section) -> SentenceKind {
+    match section {
+        Section::Rules => SentenceKind::Rule,
+        Section::Decisions => SentenceKind::Decision,
+        Section::AcceptanceCriteria => SentenceKind::Criterion,
+    }
+}
+
+/// The headings and lead-ins above an item.
+fn place(item: &PlanItem, items: &[PlanItem]) -> String {
+    let headings = headings_below_title(item, items).iter().map(|h| h.text.as_str());
+    path(headings.chain(item.context.iter().map(String::as_str)))
+}
+
 fn sentence(number: usize, kind: SentenceKind, heading: String, text: &str) -> AuditSentence {
     AuditSentence {
         number,
@@ -77,6 +100,7 @@ fn sentence(number: usize, kind: SentenceKind, heading: String, text: &str) -> A
         text: text.to_string(),
         looks: Vec::new(),
         unseen: None,
+        was_broken: false,
     }
 }
 

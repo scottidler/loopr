@@ -174,6 +174,7 @@ fn sentences(kinds: &[SentenceKind]) -> Vec<AuditSentence> {
         text: format!("sentence {}", at + 1),
         looks: Vec::new(),
         unseen: None,
+        was_broken: false,
     });
     sentences.collect()
 }
@@ -206,9 +207,11 @@ impl Room {
 
     pub(super) fn plan() -> AuditedPlan {
         AuditedPlan {
+            text: "- sentence 1".to_string(),
             numbered: "- [1] sentence 1".to_string(),
-            item_count: 9,
+            items: (1..=9).map(|number| format!("sentence {number}")).collect(),
             given_up: Vec::new(),
+            dismissed: Vec::new(),
         }
     }
 
@@ -230,9 +233,10 @@ impl Room {
             },
         };
         let (target, plan, audit) = (self.target.path(), Self::plan(), &mut self.audit);
-        match job {
-            ReviewerJob::Sentences => run_auditor(target, &plan, audit, &self.checkouts, &deps).await,
-            ReviewerJob::Branch => run_branch_auditor(target, &plan, audit, &self.checkouts, &deps).await,
+        if job.is_at_once() {
+            run_branch_auditor(target, &plan, audit, &self.checkouts, &deps).await
+        } else {
+            run_auditor(target, &plan, audit, &self.checkouts, &deps).await
         }
     }
 
@@ -388,6 +392,40 @@ async fn at_its_limit_it_reports_what_it_has() {
     assert_eq!(model.told(7), "exit 0\nagain\n");
     assert_eq!(room.looks(1), [None]);
     assert_eq!(room.verdicts(), [BROKEN, BROKEN]);
+}
+
+/// After a repair, one reviewer looks at that change alone, and the others only at the
+/// sentences that were broken.
+#[tokio::test]
+async fn a_later_round_shows_the_last_change_and_asks_about_broken_sentences() {
+    let Some(mut room) = Room::new(&[Rule, Rule]).await else {
+        return;
+    };
+    let follows = room.audit.head_commit.clone();
+    let head = room.target.commit("repair");
+    room.audit.head_commit = head.clone();
+    room.audit.follows = Some(follows.clone());
+    room.audit.sentences[1].was_broken = true;
+    let looks_and_reports = || [bash("true"), report(json!([]))];
+    let model = Model::new([looks_and_reports(), looks_and_reports()].concat());
+    let end = room.run_job(&model, &Desk::new([]), ReviewerJob::Branch).await;
+    assert_eq!(end, AuditorEnd::Ended);
+    let told = model.told(0);
+    let (_, change) = told.split_once("# The last change").unwrap();
+    assert!(change.contains("b/repair") && !change.contains("b/feature"), "{change}");
+    assert!(told.contains(&format!("`git diff {follows} {head}`")), "{told}");
+    assert_eq!(room.audit.reviewers[0].job, ReviewerJob::Fix);
+    assert!(room.audit.sentences.iter().all(|s| s.looks[0].job == ReviewerJob::Fix));
+
+    assert_eq!(room.run_at(&model, &Desk::new([])).await, AuditorEnd::Ended);
+    assert!(model.replies.lock().unwrap().is_empty());
+    let told = model.told(2);
+    assert!(told.contains("## [2]") && !told.contains("## [1]"), "{told}");
+    assert!(
+        told.contains("b/feature") && told.contains("b/repair"),
+        "it sees all of the branch"
+    );
+    assert_eq!((room.looks(0).len(), room.looks(1).len()), (1, 2));
 }
 
 /// Without a report, nobody knows whether it has looked.

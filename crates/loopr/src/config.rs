@@ -136,8 +136,9 @@ pub struct AuditSection {
     pub codex_program: PathBuf,
     /// The folder with the login of Codex. Default: `$CODEX_HOME`, or `~/.codex`.
     pub codex_home: Option<PathBuf>,
-    /// The model that looks at the whole branch when Codex cannot: a tier name or a
-    /// model id.
+    /// The model that looks at the whole branch when Codex cannot, and that says whether
+    /// the plan demands a finding when the other reviewer cannot: a tier name or a
+    /// model id. Another one than the first reviewer.
     pub replacement: String,
     /// How many replies it has.
     pub replacement_rounds: u32,
@@ -241,6 +242,13 @@ impl AuditSection {
                 ));
             }
         }
+        if self.replacement == self.reviewers[0] {
+            return refused(format!(
+                "replacement: it has to be another model than the first reviewer, {}. It says whether the plan demands \
+                 what that one has found",
+                self.reviewers[0]
+            ));
+        }
         if self.has_codex() && self.time_limit_secs < self.timeout_secs.saturating_mul(BRANCH_LOOKS + 1) {
             return refused(format!(
                 "time-limit-secs must be at least {} times timeout-secs: Codex can need two tries and then a \
@@ -286,6 +294,14 @@ impl AuditSection {
         let kept = if round == 1 && self.max_rounds > 1 { self.second_round_cost_usd } else { 0.0 };
         let micros = (self.max_cost_usd - kept) * 1_000_000.0;
         (micros.round() as u64).saturating_sub(others)
+    }
+
+    /// The same for the questions whether the plan demands a finding, in every round.
+    /// They cost little, and an answer that is missing stalls the Plan. So they may
+    /// use what is kept for the second round.
+    pub fn question_micros(&self, others: u64) -> u64 {
+        let micros = (self.max_cost_usd * 1_000_000.0).round() as u64;
+        micros.saturating_sub(others)
     }
 
     /// What the replacement of Codex may spend in all, when the audit has `left` without

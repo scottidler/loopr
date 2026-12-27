@@ -86,3 +86,20 @@ fn a_plan_of_one_item_or_of_none_has_a_sentence() {
     }
     assert_eq!(binding_sentences("---\n", &[])[0].text, "---");
 }
+
+/// Whatever its section is. The final audit names what is broken by its number.
+#[test]
+fn an_item_is_given_by_its_number() {
+    let plan = "## Goals\n\n- a list\n\n## Steps\n\nFirst:\n\n- a step\n";
+    let all: Vec<_> = plan_items(plan).iter().map(|item| item.number).collect();
+    let named = sentences_named(plan, &all);
+    assert_eq!(named.len(), all.len());
+    let step = named.iter().find(|s| s.text == "a step").unwrap();
+    assert_eq!(
+        (step.kind, step.heading.as_str()),
+        (SentenceKind::Requirement, "Steps > First:")
+    );
+    assert_eq!(named[0].kind, SentenceKind::Rule);
+    assert!(sentences_named(plan, &[99]).is_empty());
+    assert_eq!(sentences_named("build it", &[1])[0].text, "build it");
+}

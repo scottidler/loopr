@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use context::{AuditJob, ContextBuilder};
-use domain::{Audit, AuditFinding, AuditSentence, ReviewerJob};
+use domain::{Audit, AuditFinding, AuditSentence};
 use llm::{CallContext, LlmClient, MessageContent, StopReason, ToolSchema, Turn, Usage};
 use serde_json::Value;
 use telemetry::digest::cost::{cost_micros, rate_for};
@@ -168,18 +168,15 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
 
     fn begin(&self, audit: &Audit, sentences: &[AuditSentence]) -> Result<(String, Conversation), Stop> {
         let config = &self.deps.config;
-        let job = match self.job {
-            ReviewerJob::Sentences => AuditJob::Sentences {
-                sentences,
-                rounds: config.max_rounds,
-            },
-            ReviewerJob::Branch => AuditJob::Branch {
-                rounds: config.max_rounds,
-                time: config.max_time,
-            },
+        let rounds = config.max_rounds;
+        let job = if self.job.is_at_once() {
+            let time = config.max_time;
+            AuditJob::Branch { rounds, time }
+        } else {
+            AuditJob::Sentences { sentences, rounds }
         };
         let builds = self.checkouts.build_commands();
-        let request = request(self.plan, audit, self.checkouts, &self.changes, &builds, job);
+        let request = request(self.plan, audit, self.checkouts, &self.changes, &builds, self.job, job);
         let assembled = self.deps.context.build_for_auditor(&request);
         let assembled = assembled.map_err(|e| Stop::Failed(format!("the prompt of the reviewer: {e}")))?;
         let blocks = assembled.messages.iter().flat_map(|m| &m.content);
@@ -250,7 +247,7 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
 
     /// The answer to a report that does not end the conversation is the error.
     async fn report(&self, input: &Value, talk: &mut Talk<'_>) -> Result<Ran, ResultText> {
-        let reported = read_report(input, self.plan.item_count, self.job).map_err(|wrong| {
+        let reported = read_report(input, self.plan.items.len(), self.job).map_err(|wrong| {
             warn!(%wrong, "auditor: the report cannot be read; the reviewer is told");
             ResultText::error(format!("The report cannot be read: {wrong}. Send all of it again."))
         })?;
@@ -311,7 +308,7 @@ fn without_report(limit: Option<Limit>, first: Option<Vec<AuditFinding>>) -> Loo
 
 /// By the model that answered. When its name has no price, by the one that was asked:
 /// a call that counts as free would lift the limit.
-fn price(usage: &Usage, asked: &str) -> u64 {
+pub(super) fn price(usage: &Usage, asked: &str) -> u64 {
     let answered = usage.model.as_deref().filter(|model| rate_for(model).is_some());
     cost_micros(
         answered.unwrap_or(asked),

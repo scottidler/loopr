@@ -108,6 +108,7 @@ When a rejection reason quotes the Brief, use it as a pointer to that requiremen
 ## Rules
 
 - Run tests after making changes. Fix failures before proposing a Bundle.
+- Never delete or weaken a test that was there before: do not skip it, drop an assertion, or make it accept more. A test that fails after your change says that your change is wrong. One exception: when a criterion or a binding part of the Brief demands other behaviour than the test expects, change what it expects and keep its name.
 - Propose only when every acceptance criterion has an executed run made after the last file write and the binding parts of the Brief are built.
 - Create small, focused commits with descriptive messages.
 - When you encounter an ambiguity, emit `need_help` and ask for help; do not guess. Doubt about whether a sentence of the Brief is binding is not a reason to ask: treat it as advice.

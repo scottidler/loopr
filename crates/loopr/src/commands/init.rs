@@ -201,7 +201,9 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   When Codex is missing, fails twice or takes too long, the model `replacement`
 #   looks at the whole branch in its place, and the audit is degraded. It may cost
 #   `replacement-cost-usd` per audit, and never more than half of the money that
-#   the audit has left:
+#   the audit has left. It also answers for a reviewer that cannot say whether the
+#   plan demands what the other one has found, so it has to be another model than
+#   the first of `reviewers`:
 #
 #     replacement: claude-sonnet-4-6
 #     replacement-rounds: 60
@@ -214,6 +216,10 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #
 #     max-cost-usd: 10
 #     second-round-cost-usd: 3
+#
+#   Every audit also runs `reviewer.check-commands` and
+#   `integrator.validation-commands` on the merged branch. A red one blocks like a
+#   finding, and nobody can overrule it. One that cannot run stalls the Plan.
 #
 #   A finding of an audit needs a proof: a script that loopr runs on the code
 #   from before the Plan and on the merged branch. For that, loopr builds both in

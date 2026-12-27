@@ -26,6 +26,7 @@ fn audit(sentences: &[(SentenceKind, bool)], outcome: ReviewerOutcome) -> Audit 
                 .into_iter()
                 .collect(),
             unseen: None,
+            was_broken: false,
         })
         .collect();
     audit
@@ -38,7 +39,7 @@ use SentenceKind::{Criterion, Decision, Requirement, Rule};
 fn an_audit_that_looked_at_everything_has_no_gap() {
     let mut full = audit(&[(Rule, true), (Decision, true)], Finished);
     full.degraded = vec!["from before".to_string()];
-    assert_eq!(conclude(&mut full), Ok(()));
+    assert_eq!(conclude(&mut full, None), Ok(()));
     assert!(full.degraded.is_empty());
 }
 
@@ -46,7 +47,7 @@ fn an_audit_that_looked_at_everything_has_no_gap() {
 fn a_gap_outside_of_the_goals_is_named() {
     let mut gap = audit(&[(Rule, true), (Decision, false), (Criterion, false)], OutOfMoney);
     gap.sentences[1].unseen = Some("the model refused\nto look".to_string());
-    assert_eq!(conclude(&mut gap), Ok(()));
+    assert_eq!(conclude(&mut gap, None), Ok(()));
     assert_eq!(
         gap.degraded,
         [
@@ -59,7 +60,7 @@ fn a_gap_outside_of_the_goals_is_named() {
 #[test]
 fn a_goal_that_nobody_looked_at_keeps_the_plan() {
     let mut gap = audit(&[(Rule, true), (Rule, false), (Decision, false)], OutOfMoney);
-    let why = conclude(&mut gap).unwrap_err();
+    let why = conclude(&mut gap, None).unwrap_err();
     assert_eq!(
         why,
         "the final audit has cost $1.23, and nobody has looked at this part of the plan:\n\
@@ -72,11 +73,14 @@ fn a_goal_that_nobody_looked_at_keeps_the_plan() {
 #[test]
 fn an_audit_without_a_look_is_never_clean() {
     let mut nothing = audit(&[(Requirement, false), (Decision, false)], OutOfMoney);
-    let why = conclude(&mut nothing).unwrap_err();
+    let why = conclude(&mut nothing, None).unwrap_err();
     assert!(why.contains("- [1] ") && why.contains("- [2] "), "{why}");
-    assert!(conclude(&mut audit(&[], Finished)).is_err());
+    assert!(conclude(&mut audit(&[], Finished), None).is_err());
     assert_eq!(
-        conclude(&mut audit(&[(Requirement, true), (Requirement, false)], OutOfMoney)),
+        conclude(
+            &mut audit(&[(Requirement, true), (Requirement, false)], OutOfMoney),
+            None
+        ),
         Ok(())
     );
 }
@@ -89,7 +93,7 @@ fn what_only_the_second_reviewer_saw_is_a_gap_and_no_stall() {
     let mut seen = audit(&sentences, OutOfMoney);
     seen.branch_was_seen("codex", Vec::new(), None);
     seen.sentences[2].unseen = Some("the model refused\nto look".to_string());
-    assert_eq!(conclude(&mut seen), Ok(()));
+    assert_eq!(conclude(&mut seen, None), Ok(()));
     assert_eq!(
         seen.degraded,
         [
@@ -101,7 +105,7 @@ fn what_only_the_second_reviewer_saw_is_a_gap_and_no_stall() {
 
     let mut failed = audit(&sentences, Failed("no key".to_string()));
     failed.branch_was_seen("codex", Vec::new(), None);
-    assert_eq!(conclude(&mut failed), Ok(()));
+    assert_eq!(conclude(&mut failed, None), Ok(()));
     assert_eq!(
         failed.degraded,
         ["only the look at the whole branch covers [2], [3], [4]: opus: no key"]
@@ -117,7 +121,7 @@ fn a_missing_look_at_the_whole_branch_degrades_the_audit() {
         for (model, outcome) in others {
             full.reviewer(model, ReviewerJob::Branch).outcome = Some(outcome.clone());
         }
-        assert_eq!(conclude(&mut full), Ok(()));
+        assert_eq!(conclude(&mut full, None), Ok(()));
         full.degraded
     };
     let codex = ("codex", Failed("no login\nat all".to_string()));
@@ -144,14 +148,65 @@ fn only_an_audit_that_nobody_finished_stalls_for_its_reviewers() {
     let mut failed = audit(&[(Rule, true), (Decision, false)], Failed("no key".to_string()));
     failed.reviewer("codex", ReviewerJob::Branch).outcome = Some(Failed("no login".to_string()));
     assert_eq!(
-        conclude(&mut failed).unwrap_err(),
+        conclude(&mut failed, None).unwrap_err(),
         "no reviewer finished the final audit:\n- opus: no key\n- codex: no login"
     );
     assert_eq!(failed.sentences[1].unseen.as_deref(), Some("opus: no key"));
 
     failed.reviewer("sonnet", ReviewerJob::Branch).outcome = Some(Finished);
     failed.branch_was_seen("sonnet", Vec::new(), None);
-    assert_eq!(conclude(&mut failed), Ok(()));
+    assert_eq!(conclude(&mut failed, None), Ok(()));
+}
+
+/// Two goals, of which the second one was broken, after a round that was degraded.
+fn later_round(fix: Option<ReviewerOutcome>) -> (Audit, Audit) {
+    let mut last = audit(&[(Rule, true)], Finished);
+    last.degraded = vec!["codex had no login".to_string(), "round 0: older".to_string()];
+    let mut next = audit(&[(Rule, false), (Rule, true)], Finished);
+    next.reviewers.retain(|r| r.model == "opus");
+    next.follows = Some("c0".to_string());
+    next.sentences[1].was_broken = true;
+    if let Some(outcome) = fix {
+        next.reviewer("codex", ReviewerJob::Fix).outcome = Some(outcome);
+    }
+    (last, next)
+}
+
+#[test]
+fn in_a_later_round_the_look_at_the_change_is_enough_for_a_goal_that_was_not_broken() {
+    let (last, mut next) = later_round(Some(Finished));
+    next.branch_was_seen("codex", Vec::new(), None);
+    assert_eq!(conclude(&mut next, Some(&last)), Ok(()));
+    assert_eq!(next.degraded, ["round 1: codex had no login", "round 0: older"]);
+}
+
+#[test]
+fn a_later_round_without_a_look_at_the_change_stalls() {
+    let (last, mut next) = later_round(Some(CutOff("60 rounds".to_string())));
+    next.branch_was_seen("codex", Vec::new(), Some("60 rounds".to_string()));
+    let why = conclude(&mut next, Some(&last)).unwrap_err();
+    assert!(why.ends_with(":\n- [1] sentence\\n1 (codex: 60 rounds)"), "{why}");
+}
+
+/// Whoever only answers questions has looked at nothing.
+#[test]
+fn an_answer_is_no_look_and_a_missing_one_is_named() {
+    let mut failed = audit(&[(Rule, true)], Failed("no key".to_string()));
+    failed.reviewers.retain(|r| r.model == "opus");
+    failed.reviewer("sonnet", ReviewerJob::Confirmation).outcome = Some(Finished);
+    assert!(
+        conclude(&mut failed, None)
+            .unwrap_err()
+            .starts_with("no reviewer finished")
+    );
+
+    let mut full = audit(&[(Rule, true)], Finished);
+    full.reviewer("codex", ReviewerJob::Confirmation).outcome = Some(Failed("too slow".to_string()));
+    assert_eq!(conclude(&mut full, None), Ok(()));
+    let [line] = &full.degraded[..] else {
+        panic!("{:?}", full.degraded)
+    };
+    assert!(line.contains("because codex could not: codex: too slow"), "{line}");
 }
 
 #[test]
@@ -161,7 +216,11 @@ fn a_work_is_given_up_when_it_was_abandoned_or_replaced() {
         work.status = status;
         work
     };
+    // What a repair left is still a defect.
+    let mut repair = work("repair", WorkStatus::Abandoned);
+    repair.fixes_audit = Some(domain::AuditId::new());
     let works = [
+        repair,
         work("built", WorkStatus::Done),
         work("abandoned", WorkStatus::Abandoned),
         work("replaced", WorkStatus::Superseded),

@@ -103,13 +103,13 @@ pub(super) fn settings(home: &Path) -> Result<String, String> {
     toml::to_string(&settings).map_err(|e| e.to_string())
 }
 
-/// The form of the report, as the API wants it: every field is required.
-pub(super) fn report_schema(finding: Value) -> String {
+/// The form of the last message, as the API wants it: every field is required.
+pub(super) fn report_schema(entry: Value, list: &str) -> String {
     serde_json::json!({
         "type": "object",
-        "required": ["findings"],
+        "required": [list],
         "additionalProperties": false,
-        "properties": { "findings": { "type": "array", "items": finding } },
+        "properties": { list: { "type": "array", "items": entry } },
     })
     .to_string()
 }

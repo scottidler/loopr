@@ -130,7 +130,7 @@ impl CheckRunner for ProductionCheckRunner {
 }
 
 /// Write one check to the trace, as soon as it ended: a later one can hang.
-fn record(outcome: &CheckOutcome) {
+pub(crate) fn record(outcome: &CheckOutcome) {
     CallContext::current().record(CHECK_KIND, trace_data(outcome));
 }
 

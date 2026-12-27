@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 
-use super::{NO_EXIT_CODE, cap_head_tail, run_validation};
+use super::{NO_EXIT_CODE, cap_head_tail, run_validation, validate};
 
 fn temp_dir() -> TempDir {
     tempfile::tempdir().unwrap()
@@ -149,4 +149,15 @@ async fn second_command_failure_preserves_first_commands_outcome() {
     assert_eq!(failure.outcomes[0].exit_code, 0);
     assert_eq!(failure.outcomes[1].command, "false");
     assert_eq!(failure.outcomes[1].exit_code, 1);
+}
+
+#[tokio::test]
+async fn one_command_says_how_it_ended_or_that_it_did_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let limit = Duration::from_millis(300);
+    let red = validate("echo two are red; exit 2", limit, dir.path()).await;
+    assert_eq!((red.exit_code, red.output.as_str()), (Some(2), "two are red\n"));
+    let late = validate("sleep 20", limit, dir.path()).await;
+    assert_eq!(late.exit_code, None);
+    assert!(late.output.contains("timed out"), "{}", late.output);
 }

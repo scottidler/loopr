@@ -50,14 +50,21 @@ impl Model {
 }
 
 impl LlmClient for Model {
+    /// Whether the plan demands a finding.
     async fn complete_with_tool(
         &self,
         _: &str,
         _: &str,
-        _: ToolSchema,
-        _: Option<&str>,
+        tool: ToolSchema,
+        model: Option<&str>,
     ) -> Result<(ToolCall, Usage), LlmError> {
-        panic!("only the reviewer calls the model")
+        assert_eq!((tool.name.as_str(), model), ("answer", Some("claude-sonnet-4-6")));
+        let no = json!({ "finding": 1, "answer": "no", "quote": "build it", "why": "" });
+        let call = ToolCall {
+            tool_name: tool.name,
+            input: json!({ "answers": [no] }),
+        };
+        Ok((call, Usage::default()))
     }
 
     async fn complete_free(&self, _: &str, _: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
@@ -249,6 +256,7 @@ async fn a_finding_is_recorded_with_its_proof() {
         (proof.old.verdict(), proof.new.verdict()),
         (ProofVerdict::Broken, ProofVerdict::Broken)
     );
+    assert!(!finding.blocking && !finding.opinion.as_ref().unwrap().demanded);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

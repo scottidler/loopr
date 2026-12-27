@@ -45,6 +45,31 @@ pub struct Audit {
     /// complete with it.
     #[serde(default)]
     pub degraded: Vec<String>,
+    /// The commit that the round before looked at. This round then has less to do: the
+    /// proofs of that round again, the sentences that were broken, and what changed
+    /// since. `None` for a look at everything.
+    #[serde(default)]
+    pub follows: Option<String>,
+    /// The configured checks on `head_commit`. Each one ran to its end: one that could
+    /// not run stalls the Plan and leaves the audit unfinished.
+    #[serde(default)]
+    pub checks: Vec<AuditCheck>,
+}
+
+/// One configured check on the merged branch. Nobody can dismiss a red one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditCheck {
+    pub command: String,
+    pub exit_code: i32,
+    /// The end of what it printed.
+    pub output: String,
+}
+
+impl AuditCheck {
+    pub fn is_red(&self) -> bool {
+        self.exit_code != 0
+    }
 }
 
 /// One reviewer of an audit, and what it cost.
@@ -76,6 +101,17 @@ pub enum ReviewerJob {
     Sentences,
     /// The whole branch in one go.
     Branch,
+    /// What changed since the round before, against all goals and non-goals.
+    Fix,
+    /// Whether the plan demands what another reviewer has found.
+    Confirmation,
+}
+
+impl ReviewerJob {
+    /// It looked at the code for every goal and non-goal at once.
+    pub fn is_at_once(self) -> bool {
+        matches!(self, Self::Branch | Self::Fix)
+    }
 }
 
 /// The tokens of a program that loopr does not pay by itself.
@@ -119,6 +155,16 @@ pub struct AuditSentence {
     /// Why nobody looked at it, when an audit has ended without that.
     #[serde(default)]
     pub unseen: Option<String>,
+    /// The round before had an open finding about it.
+    #[serde(default)]
+    pub was_broken: bool,
+}
+
+impl AuditSentence {
+    /// Not only by somebody who looked at everything at once.
+    pub fn was_audited_alone(&self) -> bool {
+        self.looks.iter().any(|look| look.job == ReviewerJob::Sentences)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,11 +202,12 @@ pub enum AuditOutcome {
     Reviewed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuditFinding {
     pub defect: String,
-    /// The Plan cannot complete with it, unless it is dismissed.
+    /// The Plan cannot complete with it, unless it is dismissed. [`Self::judge`]
+    /// writes it.
     pub blocking: bool,
     /// Why the operator overruled it.
     #[serde(default)]
@@ -175,6 +222,57 @@ pub struct AuditFinding {
     /// The model that reported it. `None` as above.
     #[serde(default)]
     pub found_by: Option<String>,
+    /// The files that have to change to repair it, as its reviewer says.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Whether the plan demands it. Asked only when `proof` does not show that the
+    /// Plan broke it.
+    #[serde(default)]
+    pub opinion: Option<Opinion>,
+    /// The audit of the round before, which had this finding too. Its proof ran again.
+    #[serde(default)]
+    pub repeats: Option<AuditId>,
+}
+
+/// What another reviewer says about a finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Opinion {
+    /// The model that says it, or `codex`.
+    pub by: String,
+    pub demanded: bool,
+    /// The plan's own words for it. Loopr has found them in the plan.
+    pub quote: String,
+    pub why: String,
+}
+
+impl AuditFinding {
+    fn verdicts(&self) -> Option<(ProofVerdict, ProofVerdict)> {
+        let proof = self.proof.as_ref()?;
+        Some((proof.old.verdict(), proof.new.verdict()))
+    }
+
+    /// It is proven on the new code, but the old code did not hold either, and nobody
+    /// has said yet whether the plan demands it.
+    pub fn needs_opinion(&self) -> bool {
+        let is_open = self.opinion.is_none() && self.dismissed.is_none() && !self.blocking;
+        is_open && matches!(self.verdicts(), Some((old, ProofVerdict::Broken)) if old != ProofVerdict::Holds)
+    }
+
+    /// Set `blocking` from the proof and the opinion. One that blocked in the round
+    /// before is gone only when its proof holds: a script that cannot tell any more
+    /// does not show a repair.
+    pub fn judge(&mut self) {
+        let blocked_before = self.blocking && self.repeats.is_some();
+        self.blocking = match self.verdicts() {
+            None => false,
+            Some((_, ProofVerdict::Holds)) => false,
+            Some(_) if blocked_before => true,
+            Some((ProofVerdict::Holds, ProofVerdict::Broken)) => true,
+            Some((_, ProofVerdict::Broken)) => self.opinion.as_ref().is_some_and(|o| o.demanded),
+            Some((_, ProofVerdict::CouldNotTell)) => false,
+        };
+    }
 }
 
 /// A script that shows a defect, and what it did on the code before the Plan and
@@ -248,6 +346,8 @@ impl Audit {
             reviewers: Vec::new(),
             sentences: Vec::new(),
             degraded: Vec::new(),
+            follows: None,
+            checks: Vec::new(),
         }
     }
 
@@ -258,6 +358,7 @@ impl Audit {
             self.head_commit = head_commit;
             self.sentences.clear();
             self.findings.clear();
+            self.checks.clear();
             self.reviewers.iter_mut().for_each(|r| r.outcome = None);
         }
     }
@@ -284,15 +385,31 @@ impl Audit {
         &mut self.reviewers[at]
     }
 
-    /// The end of a look at the whole branch, with `findings`. When it was cut off
+    /// The job of whoever looks at everything at once in this round.
+    pub fn job_at_once(&self) -> ReviewerJob {
+        match self.follows {
+            Some(_) => ReviewerJob::Fix,
+            None => ReviewerJob::Branch,
+        }
+    }
+
+    /// Whether `sentence` still needs a look of its own in this round. A look at
+    /// everything at once does not count.
+    pub fn needs_own_look(&self, sentence: &AuditSentence) -> bool {
+        let is_due = self.follows.is_none() || sentence.was_broken;
+        is_due && !sentence.was_audited_alone()
+    }
+
+    /// The end of a look at everything at once, with `findings`. When it was cut off
     /// at a limit, it counts only for the sentences that it reported on.
     pub fn branch_was_seen(&mut self, model: &str, findings: Vec<AuditFinding>, cut_off: Option<String>) {
+        let job = self.job_at_once();
         let reported: Vec<usize> = findings.iter().filter_map(|f| f.sentence).collect();
         for sentence in &mut self.sentences {
             if cut_off.is_none() || reported.contains(&sentence.number) {
                 sentence.looks.push(AuditLook {
                     model: model.to_string(),
-                    job: ReviewerJob::Branch,
+                    job,
                     cut_off: cut_off.clone(),
                 });
             }
@@ -307,14 +424,29 @@ impl Audit {
 
     /// The findings that keep the Plan from completing.
     pub fn open_findings(&self) -> impl Iterator<Item = &AuditFinding> {
-        self.findings.iter().filter(|f| f.blocking && f.dismissed.is_none())
+        self.numbered_open_findings().map(|(_, finding)| finding)
+    }
+
+    /// The same with their numbers, which count from 1 over all findings of this audit.
+    pub fn numbered_open_findings(&self) -> impl Iterator<Item = (usize, &AuditFinding)> {
+        let numbered = (1..).zip(&self.findings);
+        numbered.filter(|(_, f)| f.blocking && f.dismissed.is_none())
+    }
+
+    pub fn red_checks(&self) -> impl Iterator<Item = &AuditCheck> {
+        self.checks.iter().filter(|c| c.is_red())
+    }
+
+    /// Something keeps the Plan from completing.
+    pub fn is_blocked(&self) -> bool {
+        self.open_findings().next().is_some() || self.red_checks().next().is_some()
     }
 
     /// Whether the Plan may complete with `tip` as the last commit of its
-    /// branch: this audit is finished, looked at that commit, and has no open
-    /// finding.
+    /// branch: this audit is finished, looked at that commit, and nothing in it
+    /// blocks.
     pub fn allows_completion_at(&self, tip: &str) -> bool {
-        self.outcome.is_some() && self.head_commit == tip && self.open_findings().next().is_none()
+        self.outcome.is_some() && self.head_commit == tip && !self.is_blocked()
     }
 }
 

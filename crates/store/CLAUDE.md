@@ -30,7 +30,7 @@ The crate exposes three `*UpdateSink` traits — `BundleUpdateSink`, `WorkUpdate
 
 ## Audits
 
-`AuditsStore` refuses a second audit of the same round of a Plan, and `update` takes the version that it changes, like the other stores. It has no sink, because only the runner of the Plan writes.
+`AuditsStore` refuses a second audit of the same round of a Plan, and `update` takes the version that it changes, like the other stores. It has no sink, because only the runner of the Plan writes, and the operator through `audit.dismiss` while no runner can.
 
 ## What a review reads
 

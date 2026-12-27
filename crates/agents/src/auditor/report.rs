@@ -7,14 +7,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::proof::{Checkouts, Version};
+use tools::jail::{CHECKOUT, OTHER_CHECKOUT};
 
 /// Each one costs loopr four runs.
 pub(super) fn max_findings(job: ReviewerJob) -> usize {
-    match job {
-        ReviewerJob::Sentences => 10,
-        // Codex proved up to 11 on one branch.
-        ReviewerJob::Branch => 20,
-    }
+    // Codex proved up to 11 on one branch.
+    if job.is_at_once() { 20 } else { 10 }
 }
 
 fn text(what: &str) -> Value {
@@ -25,7 +23,7 @@ pub(super) fn finding_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["sentence", "defect", "start_command", "script"],
+        "required": ["sentence", "defect", "start_command", "script", "files"],
         "properties": {
             "sentence": {
                 "type": "integer",
@@ -34,6 +32,11 @@ pub(super) fn finding_schema() -> Value {
             "defect": text("What the new code does, on which input, and what the sentence demands instead."),
             "start_command": text("Shows that the built program starts."),
             "script": text("The bash script that proves the defect."),
+            "files": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "The files that have to change to repair it, relative to the checkout.",
+            },
         },
     })
 }
@@ -91,6 +94,8 @@ pub(super) struct Reported {
     pub(super) defect: String,
     pub(super) start_command: String,
     pub(super) script: String,
+    #[serde(default)]
+    pub(super) files: Vec<String>,
 }
 
 /// The findings of a report, or what is wrong with it. One finding that cannot be
@@ -107,7 +112,7 @@ pub(super) fn read_report(input: &Value, item_count: usize, job: ReviewerJob) ->
     }
     let read = findings.iter().enumerate().map(|(at, finding)| {
         let number = at + 1;
-        let read: Reported =
+        let mut read: Reported =
             serde_json::from_value(finding.clone()).map_err(|e| format!("finding {number} does not fit: {e}"))?;
         for (field, text) in [
             ("defect", &read.defect),
@@ -124,9 +129,21 @@ pub(super) fn read_report(input: &Value, item_count: usize, job: ReviewerJob) ->
                 "finding {number} names item {got}, and the items of the plan go from 1 to {item_count}"
             ));
         }
+        read.files = read.files.iter().filter_map(|file| in_repo(file)).collect();
         Ok(read)
     });
     read.collect()
+}
+
+/// `file` relative to the repository. A reviewer sees the code at two places.
+fn in_repo(file: &str) -> Option<String> {
+    let file = file.trim();
+    let file = [CHECKOUT, OTHER_CHECKOUT]
+        .iter()
+        .find_map(|root| file.strip_prefix(root))
+        .unwrap_or(file);
+    let parts: Vec<&str> = file.split('/').filter(|part| !matches!(*part, "" | ".")).collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 /// Run the proofs. Whether a finding blocks is not decided here.
@@ -137,6 +154,7 @@ pub(super) async fn prove(reported: Vec<Reported>, checkouts: &Checkouts, model:
         defect,
         start_command,
         script,
+        files,
     } in reported
     {
         findings.push(AuditFinding {
@@ -146,6 +164,8 @@ pub(super) async fn prove(reported: Vec<Reported>, checkouts: &Checkouts, model:
             proof: Some(checkouts.prove(&start_command, &script).await),
             sentence: Some(sentence),
             found_by: Some(model.to_string()),
+            files,
+            ..AuditFinding::default()
         });
     }
     findings
@@ -185,18 +205,7 @@ fn of_finding(finding: &AuditFinding) -> String {
     text.push_str(&dynamic_fence(&finding.defect));
     let versions = finding.proof.iter().flat_map(|p| [("old", &p.old), ("new", &p.new)]);
     for (version, runs) in versions {
-        let verdict = match runs.verdict() {
-            ProofVerdict::Holds => "the sentence holds",
-            ProofVerdict::Broken => "the sentence is broken",
-            ProofVerdict::CouldNotTell => "the proof could not tell",
-        };
-        let exits: Vec<String> = runs.runs.iter().map(|r| r.exit_code.to_string()).collect();
-        let exits = if exits.is_empty() {
-            "it did not run".to_string()
-        } else {
-            format!("exit {}", exits.join(" and "))
-        };
-        text.push_str(&format!("\nOn the {version} code {verdict} ({exits}). "));
+        text.push_str(&format!("\nOn the {version} code {}. ", in_words(runs)));
         match (&runs.not_run, runs.runs.first()) {
             (Some(why), _) => text.push_str(&format!("The reason:\n\n{}", dynamic_fence(why))),
             (None, Some(run)) if !run.output.trim().is_empty() => {
@@ -209,6 +218,20 @@ fn of_finding(finding: &AuditFinding) -> String {
         }
     }
     text
+}
+
+/// The verdict and the exit codes.
+pub(super) fn in_words(runs: &ProofRuns) -> String {
+    let verdict = match runs.verdict() {
+        ProofVerdict::Holds => "the sentence holds",
+        ProofVerdict::Broken => "the sentence is broken",
+        ProofVerdict::CouldNotTell => "the proof could not tell",
+    };
+    let exits: Vec<String> = runs.runs.iter().map(|r| r.exit_code.to_string()).collect();
+    if exits.is_empty() {
+        return format!("{verdict} (it did not run)");
+    }
+    format!("{verdict} (exit {})", exits.join(" and "))
 }
 
 #[cfg(test)]

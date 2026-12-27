@@ -924,6 +924,10 @@ fn the_reviewer_and_the_money_of_the_audit_are_read_and_nonsense_is_refused() {
         ("reviewers: [codex, codex]", "reviewers"),
         ("reviewers: [advisor, codex, codex]", "reviewers"),
         ("replacement: claude-unknown-9", "replacement"),
+        (
+            "replacement: claude-opus-4-7",
+            "replacement: it has to be another model than the first reviewer",
+        ),
         ("replacement-rounds: 1", "replacement-rounds"),
         ("replacement-cost-usd: 0", "replacement-cost-usd"),
         ("replacement-cost-usd: .nan", "replacement-cost-usd"),
@@ -992,6 +996,17 @@ fn the_replacement_leaves_at_least_half_for_the_first_reviewer() {
     assert_eq!(audit.replacement_micros(7_000_000), 2_500_000);
     assert_eq!(audit.replacement_micros(3_000_000), 1_500_000);
     assert_eq!(audit.replacement_micros(0), 0);
+}
+
+/// Otherwise a first reviewer that uses up its share would leave no answer to a
+/// question that costs a few cents.
+#[test]
+fn the_questions_may_use_what_the_first_round_leaves() {
+    let audit = Config::default().audit;
+    assert_eq!(audit.allowance_micros(1, 0), 7_000_000);
+    assert_eq!(audit.question_micros(0), 10_000_000);
+    assert_eq!(audit.question_micros(9_000_000), 1_000_000);
+    assert_eq!(audit.question_micros(11_000_000), 0);
 }
 
 #[test]

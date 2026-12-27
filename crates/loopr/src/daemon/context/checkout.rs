@@ -8,7 +8,7 @@ use tracing::{error, instrument, warn};
 
 use agents::ReviewerError;
 use agents::breaks::restore_leftover;
-use domain::Bundle;
+use domain::{Audit, Bundle};
 
 /// Returns `(checkout_path, ephemeral, guard)`:
 /// - the warm implementer worktree when present (`ephemeral = false`, no
@@ -76,6 +76,18 @@ pub(super) async fn resolve_review_checkout(
     Ok((ephemeral, true, Some(guard)))
 }
 
+/// A checkout of the merged branch for the configured checks of `audit`. It goes away
+/// with the guard.
+pub(crate) async fn checkout_for_audit(target: &Path, audit: &Audit) -> Result<EphemeralCheckout, String> {
+    let root = target.join(".loopr").join("worktrees");
+    let path = worktree::audit_checkout(&root, &audit.id);
+    create_ephemeral_checkout(target, &path, &audit.head_commit).await?;
+    Ok(EphemeralCheckout {
+        repo: target.to_path_buf(),
+        path,
+    })
+}
+
 /// Create an ephemeral, detached worktree at `path` checked out at
 /// `reference`. Removes the one of a killed review and prunes stale
 /// registrations first, because both block `git worktree add`.
@@ -114,9 +126,15 @@ async fn create_ephemeral_checkout(target: &Path, path: &Path, reference: &str) 
 /// failed cleanup logs and defers to the startup reconcile sweep. Held for the
 /// duration of the review so every return path (verdict, error, panic-unwind)
 /// reaps the checkout.
-pub(super) struct EphemeralCheckout {
+pub(crate) struct EphemeralCheckout {
     repo: PathBuf,
     path: PathBuf,
+}
+
+impl EphemeralCheckout {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
 }
 
 impl Drop for EphemeralCheckout {

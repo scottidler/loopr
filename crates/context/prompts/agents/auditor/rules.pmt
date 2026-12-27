@@ -24,5 +24,6 @@ You audit only the sentences at the end of the first message. Other audits have 
 
 - Call `report` once, when you are done. A report without findings is a valid result.
 - `sentence` is the number that stands in brackets in front of the broken item in the plan. It is one of yours, unless you came across a defect that breaks another one.
+{{> files}}
 - When a proof could not tell, you get it back once, with its output.
 - What you have not reported when your rounds are used up is lost.

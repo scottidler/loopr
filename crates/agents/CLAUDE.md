@@ -131,7 +131,23 @@ For the two that are models of loopr:
 - **Money:** no call begins when the next two could cost more than is left, and no conversation with less than `START_MICROS`. The price is that of the model that answered, or of the one that was asked when the answer names one without a price.
 - **A report** is read whole or not at all, and the reviewer is told what is wrong. Its proofs run at once. A proof that could not tell goes back once, with its output and `REPAIR_ROUNDS`. The second report has only these findings, and one that it leaves out is withdrawn. When no second report comes, the first version is recorded. Code that does not build is no reason to send a proof back.
 - `blocking` is always `false` here. What a finding or a gap means for the Plan is decided in `loopr`.
+- A later round (`Audit.follows`): the look at everything at once becomes one at the last change (`ReviewerJob::Fix`), with that diff alone, and `run_auditor` takes only the sentences that were broken.
 - An error of the model or of the sandbox ends the reviewer as `Failed`, and what it has seen is kept.
+
+## Does the plan demand it
+
+`auditor/opinion.rs`. `ask_model` and `codex/opinion.rs:ask_codex` ask one reviewer about the findings of another one. Whom to ask is decided in `loopr`.
+
+- One question holds all open findings, each with its sentence, its proof and what the proof did.
+- **An answer counts only with a quote that code finds in the plan** (`is_quote`): `QUOTE_WORDS` words in a row, or a whole item. The same holds for a `no`. Anything else, such as a second answer about the same finding, is asked for once more, and the answers that count are kept.
+- What is open after that has no `Opinion`. Never turn that into a no or a yes here.
+
+## The review of a repair
+
+A Work with `fixes_audit` goes through `run_reviewer` like any other, with two additions that do not depend on the reviewer:
+
+- `proof::WithProofs` is its `CheckRunner`: behind the configured checks it runs the proofs of the audit on the commit of the Bundle, built as the audit builds it. A red one turns an accept into `ChangeRequested`. They are `CheckRun` records, because here a nonzero exit is a failure, and the criteria cite them. The breaks do not run them.
+- `reviewer/fix.rs`: `breaks::gone_tests` compares the tests of both commits, and each one that is gone is an `error` issue. A renamed test is gone, a moved one is not. For every other Work only the prompts forbid it.
 
 ## Codex in the final audit
 

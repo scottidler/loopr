@@ -23,6 +23,11 @@ pub struct AuditRequest<'a> {
     pub old_unusable: Option<&'a str>,
     /// The titles of the Works that were given up.
     pub given_up: &'a [String],
+    /// The findings that the operator has overruled, one line each.
+    pub dismissed: &'a [String],
+    /// The commit before the last change. `Some` when the look at everything at once
+    /// is about that change alone, and `changes` are the ones since then.
+    pub fix_base: Option<&'a str>,
     pub job: AuditJob<'a>,
     pub command_seconds: u64,
     pub proof_seconds: u64,
@@ -61,7 +66,8 @@ struct RulesCtx {
 }
 
 #[derive(Serialize)]
-struct WholeCtx {
+struct WholeCtx<'a> {
+    fix_base: Option<&'a str>,
     own_shell: bool,
     rounds: Option<u32>,
     minutes: Option<u64>,
@@ -76,6 +82,8 @@ struct BranchCtx<'a> {
     head_commit: &'a str,
     build_commands: &'a [String],
     given_up: &'a [String],
+    dismissed: &'a [String],
+    fix_base: Option<&'a str>,
     old_unusable: Option<Block>,
     diff: Option<Block>,
     files: Option<Block>,
@@ -128,6 +136,8 @@ impl InlineContextBuilder {
             head_commit: request.head_commit,
             build_commands: request.build_commands,
             given_up: request.given_up,
+            dismissed: request.dismissed,
+            fix_base: request.fix_base,
             old_unusable: request.old_unusable.map(Block::fenced),
             no_change: diff.is_none() && files.is_none(),
             diff,
@@ -136,6 +146,7 @@ impl InlineContextBuilder {
         let whole = |own_shell, rounds, time: Option<Duration>, rules| {
             let minutes = time.map(|time| (time.as_secs() / 60).max(1));
             let whole = WholeCtx {
+                fix_base: request.fix_base,
                 own_shell,
                 rounds,
                 minutes,

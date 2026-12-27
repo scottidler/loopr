@@ -4,6 +4,11 @@
 //!   non-goal, and one per group of the other sentences.
 //! - [`run_codex`] looks at the whole branch in one go. Codex is a program of its own.
 //! - [`run_branch_auditor`] does the same with a model of loopr, when Codex cannot.
+//! - [`ask_model`] and [`ask_codex`] ask one of them whether the plan demands what
+//!   another one has found.
+//!
+//! In a round that follows another one, the look at the whole branch becomes one at
+//! what changed since, and only the sentences that were broken get their own.
 //!
 //! What they find goes into the [`Audit`], which [`AuditDesk`] saves after every
 //! model call and every conversation. So an audit that was cut short goes on with
@@ -12,6 +17,7 @@
 mod changes;
 mod codex;
 mod look;
+mod opinion;
 mod report;
 
 use std::path::Path;
@@ -22,8 +28,9 @@ use domain::{Audit, AuditLook, AuditSentence, ReviewerJob, ReviewerOutcome, Sent
 use llm::{CallContext, LlmClient};
 use tracing::{info, instrument, warn};
 
-pub use self::codex::{CODEX, CodexConfig, CodexDeps, default_home, run_codex};
+pub use self::codex::{CODEX, CodexConfig, CodexDeps, ask_codex, default_home, run_codex};
 use self::look::{COMMAND_TIMEOUT, Looked};
+pub use self::opinion::ask_model;
 use crate::proof::{Checkouts, Version};
 
 /// How many sentences other than goals and non-goals share a conversation.
@@ -77,11 +84,16 @@ pub struct AuditorDeps<'a, L, C, D> {
 /// The plan as the reviewer sees it.
 #[derive(Debug, Clone)]
 pub struct AuditedPlan {
-    /// With `[N]` in front of each item.
+    /// The plan's own words.
+    pub text: String,
+    /// The same with `[N]` in front of each item.
     pub numbered: String,
-    pub item_count: usize,
+    /// The text of each item. `[N]` is `items[N - 1]`.
+    pub items: Vec<String>,
     /// The titles of the Works that were given up.
     pub given_up: Vec<String>,
+    /// The findings that the operator has overruled, one line each.
+    pub dismissed: Vec<String>,
 }
 
 /// How the reviewer ended. The audit has the rest.
@@ -131,7 +143,8 @@ where
     run(target, plan, audit, checkouts, deps, ReviewerJob::Sentences).await
 }
 
-/// Look at the whole branch in one conversation.
+/// Look at the whole branch in one conversation, or at what changed since the round
+/// before.
 #[instrument(
     name = "auditor.run_branch",
     level = "info",
@@ -150,7 +163,8 @@ where
     C: ContextBuilder,
     D: AuditDesk,
 {
-    run(target, plan, audit, checkouts, deps, ReviewerJob::Branch).await
+    let job = audit.job_at_once();
+    run(target, plan, audit, checkouts, deps, job).await
 }
 
 async fn run<L, C, D>(
@@ -168,7 +182,7 @@ where
 {
     let model = &deps.config.model;
     audit.reviewer(model, job).outcome = None;
-    let ended = match changes_of(target, audit, deps.config.diff_byte_cap).await {
+    let ended = match changes_of(target, audit, job, deps.config.diff_byte_cap).await {
         Ok(changes) => {
             let mut auditor = Auditor {
                 job,
@@ -178,9 +192,10 @@ where
                 deps,
                 last_call_micros: 0,
             };
-            match job {
-                ReviewerJob::Sentences => auditor.look_at_all(audit).await,
-                ReviewerJob::Branch => auditor.look_at_branch(audit).await,
+            if job.is_at_once() {
+                auditor.look_at_branch(audit).await
+            } else {
+                auditor.look_at_all(audit).await
             }
         }
         Err(why) => Err(why),
@@ -188,10 +203,17 @@ where
     end(audit, deps.desk, model, job, ended).await
 }
 
-async fn changes_of(target: &Path, audit: &Audit, cap: usize) -> Result<AuditChanges, Stop> {
-    changes::changes(target, audit.base_commit.as_deref(), &audit.head_commit, cap)
+/// What the reviewer with this job is shown as the change.
+async fn changes_of(target: &Path, audit: &Audit, job: ReviewerJob, cap: usize) -> Result<AuditChanges, Stop> {
+    let base = fix_base(audit, job).or(audit.base_commit.as_deref());
+    changes::changes(target, base, &audit.head_commit, cap)
         .await
         .map_err(Stop::Failed)
+}
+
+/// The commit before the last change, for whoever looks at that alone.
+fn fix_base(audit: &Audit, job: ReviewerJob) -> Option<&str> {
+    audit.follows.as_deref().filter(|_| job == ReviewerJob::Fix)
 }
 
 /// Save how the reviewer ended.
@@ -233,6 +255,7 @@ fn request<'a>(
     checkouts: &'a Checkouts,
     changes: &'a AuditChanges,
     build_commands: &'a [String],
+    does: ReviewerJob,
     job: AuditJob<'a>,
 ) -> AuditRequest<'a> {
     let config = checkouts.config();
@@ -247,6 +270,8 @@ fn request<'a>(
             None => None,
         },
         given_up: &plan.given_up,
+        dismissed: &plan.dismissed,
+        fix_base: fix_base(audit, does),
         job,
         command_seconds: COMMAND_TIMEOUT.as_secs(),
         proof_seconds: config.run_timeout.as_secs(),
@@ -344,11 +369,11 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
 
 /// The places of the sentences that still need a look of their own, in their order. A
 /// goal or non-goal is alone, up to [`GROUP`] others of one kind are together. A look
-/// at the whole branch does not count: this reviewer is there for what that misses.
+/// at everything at once does not count: this reviewer is there for what that misses.
 fn groups(audit: &Audit) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (at, sentence) in audit.sentences.iter().enumerate() {
-        if sentence.looks.iter().any(|look| look.job == ReviewerJob::Sentences) {
+        if !audit.needs_own_look(sentence) {
             continue;
         }
         let fits = |group: &&mut Vec<usize>| {

@@ -134,6 +134,7 @@ fn blocking(defect: &str) -> AuditFinding {
         proof: None,
         sentence: None,
         found_by: None,
+        ..AuditFinding::default()
     }
 }
 
@@ -256,17 +257,23 @@ async fn row_2_findings_without_a_fix_get_one_work() {
     left.ctx.shutdown().request();
     assert_eq!(fixes.len(), 1);
     assert_eq!(fixes[0].fixes_audit, Some(audit.id));
-    assert_eq!(fixes[0].files, ["it.txt"]);
+    assert_eq!(fixes[0].files, ["it.txt", "tests/"]);
     let criteria: Vec<_> = fixes[0].acceptance_criteria.iter().map(|c| c.text.as_str()).collect();
     assert_eq!(
         criteria,
         [
-            "This defect is gone: it writes outside",
-            "This defect is gone: it deletes"
+            "Finding 1 is repaired: it writes outside",
+            "A test in the repository covers finding 1, and passes.",
+            "Finding 3 is repaired: it deletes",
+            "A test in the repository covers finding 3, and passes.",
         ]
     );
     let brief = fixes[0].brief.as_deref().unwrap();
-    assert!(brief.ends_with("\n- it writes outside\n- it deletes\n"), "{brief}");
+    assert!(
+        brief.contains("## Finding 1\n") && brief.contains("```\nit deletes\n```"),
+        "{brief}"
+    );
+    assert!(!brief.contains("it is slow"), "that one is dismissed: {brief}");
     assert_eq!(left.audits().await.len(), 1);
 }
 
@@ -313,7 +320,10 @@ async fn row_5_the_last_round_stalls_until_its_finding_is_dismissed() {
         let mut last = left.audited(2, Some(AuditOutcome::Reviewed), findings).await;
         left.restart().await;
         let reason = left.stalls().await;
-        assert!(reason.ends_with("still open:\n- it deletes"), "{reason}");
+        assert!(
+            reason.contains("still open:\n- [1] it deletes\n`loopr audit dismiss"),
+            "{reason}"
+        );
         left.revive().await;
         assert_eq!(left.stalls().await, reason);
         assert!(left.fixes().await.is_empty());

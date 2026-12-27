@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 use super::super::breaks;
 use super::*;
 
+mod repair;
 mod rules;
 
 const CODE: &str = "\

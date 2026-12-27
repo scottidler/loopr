@@ -67,6 +67,24 @@ pub(crate) struct ValidationFailure {
     pub outcomes: Vec<CommandOutcome>,
 }
 
+/// What one command said about a checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Validated {
+    /// `None` when it says nothing about the code: it timed out, was killed, or could
+    /// not be started.
+    pub exit_code: Option<i32>,
+    pub output: String,
+}
+
+/// Run one validation command in `checkout`, as after a merge.
+pub async fn validate(command: &str, limit: Duration, checkout: &Path) -> Validated {
+    let (outcome, _) = run_one(command, limit, checkout).await;
+    Validated {
+        exit_code: Some(outcome.exit_code).filter(|code| *code != NO_EXIT_CODE),
+        output: outcome.output_excerpt,
+    }
+}
+
 pub(crate) async fn run_validation(
     commands: &[String],
     cmd_timeout: Duration,

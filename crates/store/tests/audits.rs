@@ -5,8 +5,8 @@
 use tempfile::TempDir;
 
 use domain::{
-    Audit, AuditFinding, AuditId, AuditLook, AuditOutcome, AuditSentence, PlanId, Proof, ProofRun, ProofRuns,
-    ReviewerJob, ReviewerOutcome, SentenceKind, TokenCount, Work,
+    Audit, AuditCheck, AuditFinding, AuditId, AuditLook, AuditOutcome, AuditSentence, Opinion, PlanId, Proof, ProofRun,
+    ProofRuns, ReviewerJob, ReviewerOutcome, SentenceKind, TokenCount, Work,
 };
 use store::{AuditsStore, Store, StoreError, TASKSTORE_SUBPATH};
 
@@ -55,6 +55,14 @@ async fn a_finished_audit_survives_a_reopened_store() {
         }),
         sentence: Some(7),
         found_by: Some("opus".to_string()),
+        files: vec!["src/a.rs".to_string()],
+        opinion: Some(Opinion {
+            by: "codex".to_string(),
+            demanded: true,
+            quote: "nothing outside".to_string(),
+            why: "it says so".to_string(),
+        }),
+        repeats: Some(AuditId::new()),
     }];
     saved.reviewer("opus", ReviewerJob::Sentences).spent_micros = 120;
     saved.reviewer("opus", ReviewerJob::Sentences).outcome = Some(ReviewerOutcome::Failed("no answer".to_string()));
@@ -76,6 +84,13 @@ async fn a_finished_audit_survives_a_reopened_store() {
             cut_off: Some("20 rounds".to_string()),
         }],
         unseen: Some("no".to_string()),
+        was_broken: true,
+    }];
+    saved.follows = Some("c0".to_string());
+    saved.checks = vec![AuditCheck {
+        command: "make test".to_string(),
+        exit_code: 2,
+        output: "red".to_string(),
     }];
     saved.degraded = vec!["the money ran out".to_string()];
     saved.updated_at = store.audits().update(saved.clone(), saved.updated_at).await.unwrap();

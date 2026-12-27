@@ -844,6 +844,35 @@ fn work_override_params_round_trip() {
     assert_eq!(params, back);
 }
 
+// --- audit.dismiss ---
+
+#[test]
+fn a_dismissal_names_the_audit_the_finding_and_the_reason() {
+    let name: &'static str = crate::method::MethodName::AuditDismiss.into();
+    assert_eq!(name, "audit.dismiss");
+    let request = |params| DaemonRequest {
+        id: 33,
+        method: name.into(),
+        params,
+    };
+    let whole = json!({ "audit_id": "ad-abc12", "finding": 2, "reason": "not demanded" });
+    assert_eq!(
+        Method::try_from(&request(whole)).unwrap(),
+        Method::AuditDismiss(crate::method::AuditDismissParams {
+            audit_id: "ad-abc12".to_string(),
+            finding: 2,
+            reason: "not demanded".to_string(),
+        })
+    );
+    for wrong in [
+        json!({ "audit_id": "ad-abc12", "finding": 2 }),
+        json!({ "audit_id": "ad-abc12", "finding": 2, "reason": "no", "all": true }),
+    ] {
+        let refused = Method::try_from(&request(wrong));
+        assert!(matches!(refused, Err(RpcError::InvalidParams(_))), "{refused:?}");
+    }
+}
+
 // --- director.status (Phase 2 follow-ups, Item 3) ---
 
 #[test]

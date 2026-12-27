@@ -17,6 +17,7 @@ fn finding(blocking: bool, dismissed: Option<&str>) -> AuditFinding {
         proof: None,
         sentence: None,
         found_by: None,
+        ..AuditFinding::default()
     }
 }
 
@@ -46,6 +47,7 @@ fn a_row_with_the_required_fields_alone_loads() {
     assert_eq!((audit.base_commit, audit.outcome), (None, None));
     assert!(audit.interruptions.is_empty() && audit.findings.is_empty());
     assert!(audit.reviewers.is_empty() && audit.sentences.is_empty() && audit.degraded.is_empty());
+    assert!(audit.follows.is_none() && audit.checks.is_empty());
 }
 
 #[test]
@@ -54,6 +56,8 @@ fn an_old_finding_has_no_proof() {
     let finding: AuditFinding = serde_json::from_str(row).unwrap();
     assert_eq!((finding.dismissed, finding.proof), (None, None));
     assert_eq!((finding.sentence, finding.found_by), (None, None));
+    assert_eq!((finding.opinion, finding.repeats), (None, None));
+    assert!(finding.files.is_empty());
 }
 
 fn sentence(number: usize, looks: Vec<AuditLook>) -> AuditSentence {
@@ -64,6 +68,7 @@ fn sentence(number: usize, looks: Vec<AuditLook>) -> AuditSentence {
         text: "It prints a list".to_string(),
         looks,
         unseen: None,
+        was_broken: false,
     }
 }
 
@@ -144,4 +149,143 @@ fn two_equal_runs_are_a_verdict_and_nothing_else_is() {
     for exits in [&[0, 10][..], &[10, 0], &[1, 1], &[101, 101], &[0], &[10], &[]] {
         assert_eq!(verdict(exits), ProofVerdict::CouldNotTell, "{exits:?}");
     }
+}
+
+// ---------- What blocks ----------
+
+fn runs(exit_code: i32) -> ProofRuns {
+    let run = ProofRun {
+        exit_code,
+        output: String::new(),
+    };
+    ProofRuns {
+        not_run: None,
+        runs: vec![run.clone(), run],
+    }
+}
+
+/// A finding whose proof ended with these codes.
+fn proven(old: i32, new: i32) -> AuditFinding {
+    AuditFinding {
+        proof: Some(Proof {
+            start_command: "true".to_string(),
+            script: "exit 10".to_string(),
+            old: runs(old),
+            new: runs(new),
+        }),
+        ..finding(false, None)
+    }
+}
+
+fn opinion(demanded: bool) -> Option<Opinion> {
+    Some(Opinion {
+        by: "codex".to_string(),
+        demanded,
+        quote: "It prints a list".to_string(),
+        why: String::new(),
+    })
+}
+
+fn blocks(mut finding: AuditFinding) -> bool {
+    finding.judge();
+    finding.blocking
+}
+
+#[test]
+fn a_proven_defect_blocks_when_the_old_code_held_or_the_plan_demands_it() {
+    assert!(blocks(proven(0, 10)));
+    assert!(!proven(0, 10).needs_opinion());
+    // A missing feature is broken on the old code too, or its script cannot start there.
+    for old in [10, 97] {
+        assert!(proven(old, 10).needs_opinion(), "{old}");
+        assert!(!blocks(proven(old, 10)), "nobody has said that the plan demands it");
+        for demanded in [true, false] {
+            let asked = AuditFinding {
+                opinion: opinion(demanded),
+                ..proven(old, 10)
+            };
+            assert!(!asked.needs_opinion());
+            assert_eq!(blocks(asked), demanded, "{old}");
+        }
+    }
+}
+
+#[test]
+fn what_is_not_proven_on_the_new_code_never_blocks() {
+    let without_a_proof = AuditFinding {
+        opinion: opinion(true),
+        ..finding(true, None)
+    };
+    assert!(!blocks(without_a_proof));
+    for (old, new) in [(0, 0), (10, 0), (0, 1), (10, 97), (1, 1)] {
+        let finding = AuditFinding {
+            opinion: opinion(true),
+            ..proven(old, new)
+        };
+        assert!(!blocks(finding), "{old} {new}");
+        assert!(!proven(old, new).needs_opinion(), "{old} {new}");
+    }
+    let dismissed = AuditFinding {
+        dismissed: Some("no".to_string()),
+        ..proven(10, 10)
+    };
+    assert!(!dismissed.needs_opinion());
+}
+
+/// A repair that breaks the script of its proof has not shown anything.
+#[test]
+fn a_finding_that_blocked_is_gone_only_when_its_proof_holds() {
+    let again = |blocking, new| AuditFinding {
+        blocking,
+        repeats: Some(AuditId::new()),
+        ..proven(0, new)
+    };
+    assert!(!blocks(again(true, 0)));
+    assert!(blocks(again(true, 10)) && blocks(again(true, 97)));
+    assert!(blocks(again(false, 10)), "the repair broke it");
+    assert!(!blocks(again(false, 97)));
+}
+
+#[test]
+fn a_red_check_blocks_and_a_green_one_does_not() {
+    let check = |exit_code| AuditCheck {
+        command: "make test".to_string(),
+        exit_code,
+        output: String::new(),
+    };
+    let mut audit = finished(Vec::new());
+    audit.checks = vec![check(0)];
+    assert!(audit.allows_completion_at("c1"));
+    audit.checks.push(check(2));
+    assert!(audit.is_blocked() && !audit.allows_completion_at("c1"));
+    audit.go_on_at("c2".to_string());
+    assert!(audit.checks.is_empty(), "they ran on another commit");
+}
+
+#[test]
+fn a_later_round_owes_an_own_look_to_the_broken_sentences_alone() {
+    let mut audit = finished(Vec::new());
+    let mut broken = sentence(2, Vec::new());
+    broken.was_broken = true;
+    let other = sentence(1, Vec::new());
+    assert_eq!(audit.job_at_once(), ReviewerJob::Branch);
+    assert!(audit.needs_own_look(&broken) && audit.needs_own_look(&other));
+    audit.follows = Some("c0".to_string());
+    assert_eq!(audit.job_at_once(), ReviewerJob::Fix);
+    assert!(audit.needs_own_look(&broken) && !audit.needs_own_look(&other));
+    audit.sentences = vec![broken.clone()];
+    audit.branch_was_seen("codex", Vec::new(), None);
+    assert_eq!(audit.sentences[0].looks[0].job, ReviewerJob::Fix);
+    assert!(audit.needs_own_look(&audit.sentences[0]), "that was no look of its own");
+}
+
+#[test]
+fn an_open_finding_keeps_its_number() {
+    let audit = finished(vec![
+        finding(false, None),
+        finding(true, Some("no")),
+        finding(true, None),
+    ]);
+    let numbers: Vec<usize> = audit.numbered_open_findings().map(|(number, _)| number).collect();
+    assert_eq!(numbers, [3]);
 }

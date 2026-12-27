@@ -29,7 +29,7 @@ pub use error::WorktreeError;
 pub use excludes::ensure_loopr_excludes;
 pub use handle::Worktree;
 pub use info::WorktreeInfo;
-pub use review::{remove_review_checkout, remove_review_checkouts, review_checkout};
+pub use review::{audit_checkout, remove_review_checkout, remove_review_checkouts, review_checkout};
 
 /// List loopr-managed worktrees visible in `repo_path`'s git registry,
 /// filtered to paths under `worktree_root`. Entries for user-created

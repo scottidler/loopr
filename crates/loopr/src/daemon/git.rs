@@ -46,6 +46,24 @@ pub async fn tip_of(target: &Path, branch: &str) -> Result<String, std::io::Erro
     commit_of(target, &format!("refs/heads/{branch}")).await
 }
 
+/// Every file of `commit`, relative to the repository.
+pub async fn files_of(target: &Path, commit: &str) -> Result<Vec<String>, std::io::Error> {
+    let listed = scrubbed(Command::new("git"))
+        .arg("-C")
+        .arg(target)
+        .args(["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit])
+        .output()
+        .await?;
+    if !listed.status.success() {
+        return Err(std::io::Error::other(format!(
+            "git ls-tree {commit} failed: {}",
+            String::from_utf8_lossy(&listed.stderr).trim()
+        )));
+    }
+    let files = String::from_utf8_lossy(&listed.stdout);
+    Ok(files.split_terminator('\0').map(str::to_string).collect())
+}
+
 async fn commit_of(target: &Path, rev: &str) -> Result<String, std::io::Error> {
     let commit = scrubbed(Command::new("git"))
         .arg("-C")

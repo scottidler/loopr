@@ -15,6 +15,7 @@ fn sentence(number: usize, text: &str) -> AuditSentence {
         text: text.to_string(),
         looks: Vec::new(),
         unseen: None,
+        was_broken: false,
     }
 }
 
@@ -27,6 +28,8 @@ fn request<'a>(changes: &'a AuditChanges, sentences: &'a [AuditSentence]) -> Aud
         build_commands: &[],
         old_unusable: None,
         given_up: &[],
+        dismissed: &[],
+        fix_base: None,
         job: AuditJob::Sentences { sentences, rounds: 20 },
         command_seconds: 240,
         proof_seconds: 90,
@@ -157,4 +160,45 @@ fn the_branch_is_the_same_for_all_sentences() {
     let (one, other) = (built(&request(&diff, &one)), built(&request(&diff, &other)));
     assert_eq!(one[..2], other[..2]);
     assert_ne!(one[2], other[2]);
+}
+
+/// Whoever holds a repair against the plan sees that change and nothing else.
+#[test]
+fn a_look_at_the_last_change_has_its_own_job() {
+    let diff = AuditChanges::Diff("+repaired".to_string());
+    let dismissed = ["- [4] it is slow".to_string()];
+    let job = AuditJob::Branch { rounds: 60, time: None };
+    let request = AuditRequest {
+        job,
+        fix_base: Some("c5"),
+        dismissed: &dismissed,
+        ..request(&diff, &[])
+    };
+    let built = InlineContextBuilder::new().build_for_auditor(&request).unwrap();
+    let message = built.first_user_text().unwrap();
+    for words in [
+        "\n- The last change of the new code: `git diff c5 c1` in the new version.",
+        "decided that they are no defects. Do not report them again:\n\n- [4] it is slow\n",
+        "\n# The last change\n\n```\n+repaired\n```\n",
+    ] {
+        assert!(message.contains(words), "{words}: {message}");
+    }
+    let rules = built.system_prompt;
+    assert!(rules.contains("You audit the last change of the branch.") && rules.contains("`git show c5:<path>`"));
+    assert!(
+        !rules.contains("You audit the whole plan") && !rules.contains("Walk the plan"),
+        "{rules}"
+    );
+}
+
+/// Without it, half of the proofs of a missing feature could not tell.
+#[test]
+fn every_reviewer_learns_how_a_script_treats_old_code_and_which_files_to_name() {
+    let diff = AuditChanges::Diff("+a".to_string());
+    let [rules, ..] = built(&request(&diff, &[]));
+    let [whole, _] = whole(AuditJob::Branch { rounds: 60, time: None });
+    for prompt in [rules, whole] {
+        assert!(prompt.contains("Measure both versions in the same way"), "{prompt}");
+        assert!(prompt.contains("\n- `files` has the paths"), "{prompt}");
+    }
 }

@@ -19,9 +19,8 @@ use tracing::{debug, error, info, instrument, warn};
 use uuid::Uuid;
 
 use agents::{
-    AttemptEnd, AttemptFiles, CheckRunner, Deps, DirectorConfig, DirectorStatusSnapshot, ImplementerConfig,
-    ImplementerError, ProductionCheckRunner, RealTools, ReviewerConfig, ReviewerDeps, ReviewerError, Shutdown,
-    finish_attempt, run_implementer, run_reviewer,
+    AttemptEnd, AttemptFiles, Deps, DirectorConfig, DirectorStatusSnapshot, ImplementerConfig, ImplementerError,
+    RealTools, ReviewerConfig, ReviewerDeps, ReviewerError, Shutdown, finish_attempt, run_implementer, run_reviewer,
 };
 use context::{InlineContextBuilder, StateSummary};
 use domain::{
@@ -1041,16 +1040,13 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         stage.input("check_commands", &self.reviewer_config.check_commands);
         let checkout =
             checkout::resolve_review_checkout(&self.target, &self.reviewer_config.check_commands, &bundle).await;
-        let reviewer_result = match checkout {
+        let check_runner = self.checks_of_review(&work, &bundle).await;
+        let reviewer_result = match checkout.and_then(|checkout| Ok((checkout, check_runner?))) {
             Err(e) => Ok(Err(e)),
-            Ok((checkout_path, ephemeral_checkout, _ephemeral_guard)) => {
+            Ok(((checkout_path, ephemeral_checkout, _ephemeral_guard), check_runner)) => {
                 stage.input("checkout_path", &checkout_path.display().to_string());
                 stage.input("ephemeral_checkout", &ephemeral_checkout);
                 stage.start();
-                let check_runner: Arc<dyn CheckRunner> = Arc::new(ProductionCheckRunner::new(
-                    self.router.clone(),
-                    self.check_output_dir(&bundle),
-                ));
 
                 // Phase 6: pass the SummaryFanout decorator as the BundleUpdateSink
                 // so per-Bundle summaries land transactionally with the OCC
@@ -1255,6 +1251,10 @@ mod retry;
 use retry::unfinished_attempt;
 
 mod checkout;
+pub(crate) use checkout::checkout_for_audit;
+
+mod proofs;
+pub(crate) use proofs::proof_name;
 
 mod owner;
 

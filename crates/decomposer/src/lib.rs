@@ -13,7 +13,7 @@ mod section;
 mod tool;
 mod tree;
 
-pub use binding::{binding_sentences, numbered_plan};
+pub use binding::{binding_sentences, numbered_plan, sentences_named};
 pub use config::DecomposerConfig;
 pub use decompose::{Decomposition, decompose};
 pub use error::DecomposerError;

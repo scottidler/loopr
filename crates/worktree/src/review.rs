@@ -1,10 +1,11 @@
 //! The checkout that a review makes for itself when the worktree of the attempt
 //! is gone: `<work-id>-<attempt>-review`, at a commit and without a branch. A
-//! killed review leaves it behind, and `list` does not show it.
+//! killed review leaves it behind, and `list` does not show it. The final audit runs
+//! the configured checks in one of its own, `<audit-id>-review`.
 
 use std::path::{Path, PathBuf};
 
-use domain::WorkId;
+use domain::{AuditId, WorkId};
 use tracing::{instrument, warn};
 
 use crate::cleanup_at;
@@ -15,6 +16,11 @@ const SUFFIX: &str = "-review";
 /// Where the checkout for a review of this attempt goes.
 pub fn review_checkout(worktree_root: &Path, work_id: &WorkId, attempt: u32) -> PathBuf {
     worktree_root.join(format!("{work_id}-{attempt}{SUFFIX}"))
+}
+
+/// Where the checkout for the configured checks of a final audit goes.
+pub fn audit_checkout(worktree_root: &Path, audit_id: &AuditId) -> PathBuf {
+    worktree_root.join(format!("{audit_id}{SUFFIX}"))
 }
 
 /// Remove the review checkout at `path`, also when git does not know it, because
@@ -48,8 +54,14 @@ pub fn remove_review_checkouts(repo_path: &Path, worktree_root: &Path) -> Result
 
 fn is_review_checkout(path: &Path) -> bool {
     let name = path.file_name().and_then(|name| name.to_str());
-    let attempt = name.and_then(|name| name.strip_suffix(SUFFIX)?.rsplit_once('-'));
-    attempt.is_some_and(|(work_id, attempt)| work_id.starts_with("wk-") && attempt.parse::<u32>().is_ok())
+    let Some(owner) = name.and_then(|name| name.strip_suffix(SUFFIX)) else {
+        return false;
+    };
+    let is_audit = owner
+        .strip_prefix("ad-")
+        .is_some_and(|id| !id.is_empty() && !id.contains('-'));
+    let attempt = owner.rsplit_once('-');
+    is_audit || attempt.is_some_and(|(work_id, attempt)| work_id.starts_with("wk-") && attempt.parse::<u32>().is_ok())
 }
 
 #[cfg(test)]
@@ -65,14 +77,25 @@ mod tests {
         let init = crate::ops::git_cmd(dir.path()).args(["init", "-q"]).status();
         assert!(init.unwrap().success());
         let ours = review_checkout(&root, &WorkId::new(), 2);
-        std::fs::create_dir_all(ours.join("target")).unwrap();
-        let others = ["wk-abc12-2", "my-2-review", "wk-abc12-x-review", "review"];
+        let of_audit = audit_checkout(&root, &AuditId::new());
+        for ours in [&ours, &of_audit] {
+            std::fs::create_dir_all(ours.join("target")).unwrap();
+        }
+        let others = [
+            "wk-abc12-2",
+            "my-2-review",
+            "wk-abc12-x-review",
+            "review",
+            "ad-abc12",
+            "ad--review",
+            "ad-abc12-2-review",
+        ];
         for name in others {
             std::fs::create_dir(root.join(name)).unwrap();
             assert!(remove_review_checkout(dir.path(), &root.join(name)).is_err());
         }
-        assert_eq!(remove_review_checkouts(dir.path(), &root).unwrap(), 1);
-        assert!(!ours.exists());
+        assert_eq!(remove_review_checkouts(dir.path(), &root).unwrap(), 2);
+        assert!(!ours.exists() && !of_audit.exists());
         for name in others {
             assert!(root.join(name).exists(), "{name}");
         }

@@ -54,10 +54,11 @@ mod shown;
 mod source;
 mod trace;
 
-pub use added::{NewTest, NewTests, new_tests};
+pub use added::{NewTest, NewTests, gone_tests, new_tests};
 pub use applied::restore_leftover;
 pub use ask::{AskError, Asker, break_tests};
 pub use baseline::put_back;
+pub use paths::{is_test_file, test_scope};
 pub use round::{Earlier, Round, Ruling};
 pub use shown::{Sources, sources};
 

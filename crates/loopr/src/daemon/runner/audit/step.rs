@@ -3,6 +3,8 @@
 
 use domain::{Audit, Work};
 
+use super::fix::listed;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Step {
     /// A Work is open, for example a fix. The Plan goes back to `Active`.
@@ -35,7 +37,7 @@ pub(super) fn next_step(audits: &[Audit], works: &[Work], tip: &str, max_rounds:
         return Step::Complete;
     }
     // Nothing is open, but the branch has moved, or a fix is there to look at.
-    if last.open_findings().next().is_none() || is_fixed_by_any(last, works) {
+    if !last.is_blocked() || is_fixed_by_any(last, works) {
         return next_round;
     }
     if last.round < max_rounds {
@@ -57,9 +59,26 @@ fn why_it_stalls(audits: &[Audit], last: &Audit, works: &[Work]) -> String {
         "the last audit ({}, round {}) of commit {} has blocking findings that are still open:",
         last.id, last.round, last.head_commit
     );
-    for finding in last.open_findings() {
-        reason.push_str(&format!("\n- {}", finding.defect));
+    let open: Vec<_> = last.numbered_open_findings().collect();
+    if !open.is_empty() {
+        reason.push_str(&format!("\n{}", listed(&open)));
     }
+    for check in last.red_checks() {
+        reason.push_str(&format!(
+            "\n- the configured check `{}` ended with exit {}. It cannot be overruled",
+            check.command, check.exit_code
+        ));
+    }
+    if !open.is_empty() {
+        reason.push_str(&format!(
+            "\n`loopr audit dismiss {} <finding> --reason \"...\"` overrules the one with that number",
+            last.id
+        ));
+    }
+    reason.push_str(&format!(
+        "\n`loopr plan override {} --to active` goes on, also after a repair on the branch of the Plan",
+        last.plan_id
+    ));
     if let Some(fixed) = audits.iter().rev().find(|a| is_fixed_by_any(a, works)) {
         reason.push_str(&format!("\nThe commit before the last fix is {}", fixed.head_commit));
     }

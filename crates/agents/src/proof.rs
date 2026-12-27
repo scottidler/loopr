@@ -5,6 +5,7 @@
 //! Each run then gets the built checkout as it was, in a [`Jail`] without a
 //! network, and what it changes is thrown away.
 
+mod checks;
 mod folder;
 mod workshop;
 
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use domain::{Audit, Proof, ProofRun, ProofRuns};
+use domain::{Audit, AuditId, Proof, ProofRun, ProofRuns};
 use thiserror::Error;
 use tokio::process::Command;
 use tools::env::scrubbed;
@@ -20,6 +21,7 @@ use tools::jail::{Jail, JailRun, Packages};
 use tools::{KillStrategy, PersistConfig, spawn_with_process_group};
 use tracing::{debug, info, instrument};
 
+pub use self::checks::{FixProof, WithProofs};
 use self::folder::Folder;
 pub use self::folder::remove_leftovers;
 pub use self::workshop::Workshop;
@@ -133,7 +135,26 @@ impl Checkouts {
     /// no error: every proof on it could not tell. The target is only read.
     #[instrument(name = "proof.checkouts", level = "info", skip_all, fields(audit_id = %audit.id), err)]
     pub async fn make(target: &Path, audit: &Audit, config: ProofConfig) -> Result<Self, ProofError> {
-        let folder = Folder::new(target, &audit.id)?;
+        let old = audit.base_commit.as_deref();
+        let old = old.ok_or("the commit that the Plan started from is not recorded");
+        Self::of(target, &audit.id, old, &audit.head_commit, config).await
+    }
+
+    /// `head` alone, as [`Version::New`], for the proofs of `audit`.
+    #[instrument(name = "proof.checkout_of", level = "info", skip_all, fields(audit_id = %audit, head), err)]
+    pub async fn of_head(target: &Path, audit: &AuditId, head: &str, config: ProofConfig) -> Result<Self, ProofError> {
+        Self::of(target, audit, Err("nobody needs the old code"), head, config).await
+    }
+
+    /// `old` is a commit, or why there is none.
+    async fn of(
+        target: &Path,
+        audit: &AuditId,
+        old: Result<&str, &str>,
+        head: &str,
+        config: ProofConfig,
+    ) -> Result<Self, ProofError> {
+        let folder = Folder::new(target, audit)?;
         let packages = Packages::new(folder.path().join("packages"))?;
         let empty = folder.path().join("empty");
         std::fs::create_dir(&empty)?;
@@ -146,18 +167,11 @@ impl Checkouts {
         }
 
         // One after the other: both builds write into the same `packages`.
-        let old = match &audit.base_commit {
-            Some(commit) => build(target, commit, folder.path().join("old"), &packages, &config).await?,
-            None => Err("the commit that the Plan started from is not recorded".to_string()),
+        let old = match old {
+            Ok(commit) => build(target, commit, folder.path().join("old"), &packages, &config).await?,
+            Err(why) => Err(why.to_string()),
         };
-        let new = build(
-            target,
-            &audit.head_commit,
-            folder.path().join("new"),
-            &packages,
-            &config,
-        )
-        .await?;
+        let new = build(target, head, folder.path().join("new"), &packages, &config).await?;
         info!(old_unusable = ?old.as_ref().err(), new_unusable = ?new.as_ref().err(), "proof: checkouts made");
         Ok(Self {
             config,

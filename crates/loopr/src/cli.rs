@@ -145,6 +145,12 @@ pub enum Command {
         cmd: DirectorCmd,
     },
 
+    /// The final audit of a Plan.
+    Audit {
+        #[command(subcommand)]
+        cmd: AuditCmd,
+    },
+
     /// Operator budget-brake interaction. Phase 15 of
     /// `docs/design/2026-07-11-verified-swarm.md`.
     Budget {
@@ -194,6 +200,9 @@ impl Command {
             Command::Director { cmd } => match cmd {
                 DirectorCmd::Chat { .. } => "director-chat",
                 DirectorCmd::Status { .. } => "director-status",
+            },
+            Command::Audit { cmd } => match cmd {
+                AuditCmd::Dismiss { .. } => "audit-dismiss",
             },
             Command::Budget { cmd } => match cmd {
                 BudgetCmd::Reset => "budget-reset",
@@ -321,6 +330,23 @@ pub enum DirectorCmd {
     Status {
         /// Target Plan id, e.g. `pl-abc12`.
         plan_id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AuditCmd {
+    /// Overrule one finding that keeps a Plan from completing. The reason is stored
+    /// and shown. A red configured check cannot be overruled, and nothing skips the
+    /// audit. When the Plan has stalled, `loopr plan override <plan-id> --to active`
+    /// goes on with it afterwards.
+    Dismiss {
+        /// The audit, e.g. `ad-abc12`. The reason of the stall names it.
+        audit_id: String,
+        /// The number of the finding, as the reason of the stall shows it.
+        finding: usize,
+        /// Why the plan does not demand its repair.
+        #[arg(long)]
+        reason: String,
     },
 }
 

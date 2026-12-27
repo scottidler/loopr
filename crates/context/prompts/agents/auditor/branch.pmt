@@ -6,6 +6,9 @@
 {{else}}
 - The new code is commit {{head_commit}}. The commit of the old code is not recorded, so there is only the new code here.
 {{/if}}
+{{#if fix_base}}
+- The last change of the new code: `git diff {{fix_base}} {{head_commit}}` in the new version. It repairs what an earlier comparison with the plan has found.
+{{/if}}
 {{#if build_commands}}
 - Each version was built with these commands, in this order:
 {{#each build_commands}}
@@ -22,6 +25,14 @@
 {{else}}
 - No part of the plan was given up.
 {{/if}}
+{{#if dismissed}}
+
+Whoever wrote the plan has looked at these findings and decided that they are no defects. Do not report them again:
+
+{{#each dismissed}}
+{{this}}
+{{/each}}
+{{/if}}
 {{#if old_unusable}}
 
 The old code is there to read, but it could not be built, so no proof can tell anything about it:
@@ -35,7 +46,11 @@ Loopr put the numbers in brackets in front of the items.
 
 {{plan}}
 
+{{#if fix_base}}
+# The last change
+{{else}}
 # The change
+{{/if}}
 
 {{#if diff}}
 {{diff}}

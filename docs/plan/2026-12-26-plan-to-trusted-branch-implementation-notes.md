@@ -11561,3 +11561,686 @@ Both tests also passed with empty caches (`CARGO_HOME` and `UV_CACHE_DIR` set to
   }
 ]
 ```
+
+## Phase 20: Fix what was found, and audit again
+
+### Design decisions
+
+- `domain/src/audit.rs:AuditFinding::judge` is the one place that sets `blocking`, from the proof and the opinion. A script that cannot tell on the old code counts like one that is broken there: the other reviewer is asked. That is the usual case for a feature that nobody built, because its script cannot even start on the old code.
+- **The question** (`agents/src/auditor/opinion.rs`, `loopr/src/daemon/runner/audit/opinions.rs`): Codex is asked about the findings of the first reviewer, and the first reviewer about those of Codex. The replacement answers when the other one cannot, and in an audit without Codex. Nobody is asked about its own findings, so the config refuses a replacement that is the first reviewer.
+- **What an answer is worth:** `is_quote` looks for the quote in the plan. It needs four words in a row, or a whole item. Line breaks and the marks for bold text and code do not count. A `no` needs its quote too. A wrong, missing, double or unreadable answer is asked for once more. After that the replacement is asked. When nobody gives an answer that counts, the Plan stalls and names the finding. So a doubt is neither a yes nor a no.
+- Codex's findings are asked about before the first reviewer looks at its sentences, because that one can use up its money. The questions may also use what the first round leaves for the second one.
+- **The configured checks** (`audit/checks.rs`) are `reviewer.check-commands` and `integrator.validation-commands`. Each runs as it does in a review or after a merge, in a checkout of its own at the audited commit, before any model.
+- **The fix Work** (`audit/fix.rs`): the numbers of the plan items say who owns a sentence. A finding has a new field `files`: the reviewers name only files without which no repair is possible. When no Work had one of them, the Plan stalls before any Work exists. After a repair by hand on the branch, its revival begins another round.
+- **"Each proof exits 0" is checked by loopr** (`agents/src/proof/checks.rs:WithProofs`): the review of the fix Work runs the proofs on the commit of the Bundle, built as in the audit. They are checks of the review, so a red one turns an accept into a change request, and a criterion can cite one. An Implementer that repairs nothing, or one defect out of two, does not get past the review.
+- **The rule on existing tests:** `breaks::gone_tests` compares both commits with the reader of Part 2. A test that moved is not gone, a renamed one is. In a language that is not read, a deleted test file counts.
+- **The second round** is told apart by `Audit.follows`, the commit of the round before. The stored proofs run on the new code alone, because the old code has not changed. Codex looks at the last change, or its replacement, or the first reviewer when the config has no Codex. A goal that this look did not reach stalls the Plan.
+- A finding that blocked is gone only when its proof holds. One whose script cannot tell any more still blocks.
+- `loopr audit dismiss` takes the number that the reason of the stall shows. It works on the last audit of a Plan. On an unfinished one it works only while the Plan has no runner, because the runner would lose the dismissal or its own finding. It does not start the Plan. The answer says what still blocks and how to go on.
+- A dismissed finding stays dismissed in later rounds, and the reviewers get the list with the reasons. Otherwise the next one would report it again. When it is dismissed while its fix Work runs, the review does not run its proof any more.
+- A fix Work that was given up is not in the list of the parts that were given up on purpose, or its defects would be excused.
+- **Changed prompts:** `partials/proof.pmt` says how a script treats old code without the feature: what the sentence demands and the old code cannot do is broken, what it forbids and the old code does not do holds, and the script does not ask whether the feature is there. Step 5 had shown that two proofs of one defect differed in this. Both ways lead to a correct result in code. The rule only saves questions. The prompts of the Implementer and the Reviewer have the rule on existing tests, with one exception: a test whose expectation the plan itself changes.
+
+### Deviations
+
+- **A configured check that could not run stalls the Plan, and no Work is ordered.** The plan says that it blocks, and it does. But no Work can repair a missing program, and a finished audit with it could never be finished again. So the audit stays unfinished, and a revival runs the checks again. Such a check gets a second run first, because a build in a new checkout can use up its time.
+- "One new Work for all blocking findings": a red check gets into the same Work, with the files of all Works, because it names no sentence. So does a sentence that no Work owns.
+- The review of a fix Work stores the runs of the proofs as `CheckRun` records. The plan says that the runs of a proof are none, because a nonzero exit there is wanted. In this review it is a failure, and the criteria need something to cite.
+- In a round after the first one, `Audit.sentences` has the goals, the non-goals and the broken sentences. Decisions and criteria that were not broken are not looked at again, as the plan says. The lines of `degraded` of the earlier rounds are taken over, so a Plan cannot lose that mark through its repair.
+- A round that follows because somebody moved the branch is such a second round too, and not a full one. It holds the change against all goals.
+- The number of answers per question: the plan speaks of one finding at a time. All open findings of a reviewer go into one question, each with its own answer.
+
+### Tradeoffs
+
+- One question for all findings vs one each: Codex would need up to eleven conversations of its own, and a model would pay for the plan each time. The price is that the answers are not independent.
+- A stall when nobody gives a valid answer vs a fix Work anyway: a repair of something that the plan does not demand could change what works. A person can settle it with one command.
+- A stall at once when a finding names a file of nobody vs an Implementer that asks for help: it is decided in code, and costs no attempt. A reviewer that names a file without need stalls a Plan for nothing, so the prompt asks for certainty.
+- The first reviewer looks at the repair when there is no Codex vs a round without that look: one reviewer has to do it by the plan.
+
+### Open questions
+
+- **Every proven defect blocks, however small.** The plan has no severity, and none was added. Codex proved 9 to 12 defects per try on the recorded `whitespace` branch. One fix Work with that many findings has twice as many criteria, and at most three attempts. Operator step 6 will show whether that works.
+- A flaky configured check that is red in the last round stalls the Plan, and only a new commit on the branch gets another round. Shall a revival run a red check again?
+- A red check of the last round cannot be overruled, by the plan. When the check itself is wrong, the operator has to change the config and move the branch.
+- With questions to Codex, one audit can need more than the four times `timeout-secs` that the config demands of `time-limit-secs`. Then it counts as cut short and goes on from what is saved.
+- The new prompts are not measured. No paid call was made.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "any answer confirms a finding",
+    "file": "crates/domain/src/audit.rs",
+    "old": "Some((_, ProofVerdict::Broken)) => self.opinion.as_ref().is_some_and(|o| o.demanded),",
+    "new": "Some((_, ProofVerdict::Broken)) => self.opinion.is_some(),",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_proven_defect_blocks_when_the_old_code_held_or_the_plan_demands_it"
+    ]
+  },
+  {
+    "break": "a proof that could not tell blocks after a yes",
+    "file": "crates/domain/src/audit.rs",
+    "old": "Some((_, ProofVerdict::CouldNotTell)) => false,",
+    "new": "Some((_, ProofVerdict::CouldNotTell)) => self.opinion.is_some(),",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::what_is_not_proven_on_the_new_code_never_blocks"
+    ]
+  },
+  {
+    "break": "a repair may break the script of its proof",
+    "file": "crates/domain/src/audit.rs",
+    "old": "Some(_) if blocked_before => true,",
+    "new": "Some(_) if blocked_before && false => true,",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_finding_that_blocked_is_gone_only_when_its_proof_holds"
+    ]
+  },
+  {
+    "break": "a red check does not block",
+    "file": "crates/domain/src/audit.rs",
+    "old": "self.open_findings().next().is_some() || self.red_checks().next().is_some()",
+    "new": "self.open_findings().next().is_some()",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_red_check_blocks_and_a_green_one_does_not"
+    ]
+  },
+  {
+    "break": "a later round looks at every sentence alone",
+    "file": "crates/domain/src/audit.rs",
+    "old": "self.follows.is_none() || sentence.was_broken;",
+    "new": "self.follows.is_none() || sentence.number > 0;",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_later_round_owes_an_own_look_to_the_broken_sentences_alone"
+    ]
+  },
+  {
+    "break": "the findings count from 0",
+    "file": "crates/domain/src/audit.rs",
+    "old": "let numbered = (1..).zip(&self.findings);",
+    "new": "let numbered = (0..).zip(&self.findings);",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::an_open_finding_keeps_its_number"
+    ]
+  },
+  {
+    "break": "the first message does not know the last change",
+    "file": "crates/context/src/auditor.rs",
+    "old": "            dismissed: request.dismissed,\n            fix_base: request.fix_base,",
+    "new": "            dismissed: request.dismissed,\n            fix_base: None,",
+    "run": "cargo test -p context --lib auditor",
+    "tests": [
+      "auditor::tests::a_look_at_the_last_change_has_its_own_job"
+    ]
+  },
+  {
+    "break": "no rule for old code without the feature",
+    "file": "crates/context/prompts/partials/proof.pmt",
+    "old": "- Measure both versions in the same way, also when",
+    "new": "- Look at both versions, also when",
+    "run": "cargo test -p context --lib auditor",
+    "tests": [
+      "auditor::tests::every_reviewer_learns_how_a_script_treats_old_code_and_which_files_to_name"
+    ]
+  },
+  {
+    "break": "a sentence can forge a section",
+    "file": "crates/context/src/opinion.rs",
+    "old": "sentence: Block::fenced(claim.sentence),",
+    "new": "sentence: Block::trusted(claim.sentence),",
+    "run": "cargo test -p context --lib opinion",
+    "tests": [
+      "opinion::tests::it_shows_the_plan_and_each_finding_with_its_proof"
+    ]
+  },
+  {
+    "break": "a quote of one word is enough",
+    "file": "crates/agents/src/auditor/opinion.rs",
+    "old": "(is_long && (is_there",
+    "new": "((is_long || !quote.is_empty()) && (is_there",
+    "run": "cargo test -p agents --lib auditor::opinion",
+    "tests": [
+      "auditor::opinion::tests::a_quote_has_to_be_in_the_plan"
+    ]
+  },
+  {
+    "break": "a no is a yes",
+    "file": "crates/agents/src/auditor/opinion.rs",
+    "old": "Some(\"no\") => false,",
+    "new": "Some(\"no\") => true,",
+    "run": "cargo test -p agents --lib auditor::opinion",
+    "tests": [
+      "auditor::opinion::tests::a_yes_and_a_no_with_their_quotes_are_opinions"
+    ]
+  },
+  {
+    "break": "the reviewer is not told what was wrong",
+    "file": "crates/agents/src/auditor/opinion.rs",
+    "old": "        message.push_str(&ask_again(&why));\n",
+    "new": "",
+    "run": "cargo test -p agents --lib auditor::opinion",
+    "tests": [
+      "auditor::opinion::tests::an_answer_that_does_not_count_is_asked_for_once_more"
+    ]
+  },
+  {
+    "break": "answers that do not count finish the question",
+    "file": "crates/agents/src/auditor/opinion.rs",
+    "old": "Err(Stop::Failed(format!(\"its answers do not count:\\n{wrong}\")))",
+    "new": "Ok(if wrong.is_empty() { ReviewerOutcome::OutOfMoney } else { ReviewerOutcome::Finished })",
+    "run": "cargo test -p agents --lib auditor::opinion",
+    "tests": [
+      "auditor::opinion::tests::without_an_answer_that_counts_there_is_no_opinion"
+    ]
+  },
+  {
+    "break": "a stalled Plan is still asked about",
+    "file": "crates/agents/src/auditor/opinion.rs",
+    "old": "Permit::PlanLeft => return Err(Stop::PlanLeft),",
+    "new": "Permit::PlanLeft => {}",
+    "run": "cargo test -p agents --lib auditor::opinion",
+    "tests": [
+      "auditor::opinion::tests::nobody_is_asked_for_a_plan_that_has_left_its_audit"
+    ]
+  },
+  {
+    "break": "Codex gets the form of a report",
+    "file": "crates/agents/src/auditor/codex/opinion.rs",
+    "old": "self.begin(audit, answer_schema(), ANSWERS)",
+    "new": "self.begin(audit, super::finding_schema(), ANSWERS)",
+    "run": "cargo test -p agents --lib auditor::codex::tests",
+    "tests": [
+      "auditor::codex::tests::codex_says_whether_the_plan_demands_a_finding"
+    ]
+  },
+  {
+    "break": "Codex is not told what was wrong",
+    "file": "crates/agents/src/auditor/codex/opinion.rs",
+    "old": "(conversation, ask_again(&why))",
+    "new": "(conversation, first.clone())",
+    "run": "cargo test -p agents --lib auditor::codex::tests",
+    "tests": [
+      "auditor::codex::tests::a_wrong_answer_of_codex_goes_back_to_the_same_conversation"
+    ]
+  },
+  {
+    "break": "a path of the sandbox is kept",
+    "file": "crates/agents/src/auditor/report.rs",
+    "old": ".find_map(|root| file.strip_prefix(root))",
+    "new": ".find_map(|root| file.strip_prefix(root).filter(|_| false))",
+    "run": "cargo test -p agents --lib auditor::report",
+    "tests": [
+      "auditor::report::tests::the_files_of_a_finding_are_named_as_in_the_repository"
+    ]
+  },
+  {
+    "break": "the look at the repair gets the whole diff",
+    "file": "crates/agents/src/auditor.rs",
+    "old": "audit.follows.as_deref().filter(|_| job == ReviewerJob::Fix)",
+    "new": "audit.follows.as_deref().filter(|_| job == ReviewerJob::Confirmation)",
+    "run": "cargo test -p agents --lib auditor::tests",
+    "tests": [
+      "auditor::tests::a_later_round_shows_the_last_change_and_asks_about_broken_sentences"
+    ]
+  },
+  {
+    "break": "a proof that cannot tell is green",
+    "file": "crates/agents/src/proof/checks.rs",
+    "old": "if runs.verdict() == ProofVerdict::Holds {",
+    "new": "if runs.verdict() != ProofVerdict::Broken {",
+    "run": "cargo test -p agents --lib proof::checks",
+    "tests": [
+      "proof::checks::tests::a_proof_is_green_only_when_it_holds_on_the_commit_of_the_bundle"
+    ]
+  },
+  {
+    "break": "a commit that is missing is a red check",
+    "file": "crates/agents/src/proof/checks.rs",
+    "old": "failed.environment_error = Some(e.to_string());",
+    "new": "failed.combined_output = e.to_string();",
+    "run": "cargo test -p agents --lib proof::checks",
+    "tests": [
+      "proof::checks::tests::code_that_does_not_build_is_red_and_a_missing_commit_is_no_result"
+    ]
+  },
+  {
+    "break": "the proofs run after a check that could not",
+    "file": "crates/agents/src/proof/checks.rs",
+    "old": "outcomes.iter().all(|o| o.environment_error.is_none())",
+    "new": "outcomes.iter().all(|o| o.duration_ms < u64::MAX)",
+    "run": "cargo test -p agents --lib proof::checks",
+    "tests": [
+      "proof::checks::tests::the_proofs_wait_for_the_configured_checks_and_stay_out_of_the_breaks"
+    ]
+  },
+  {
+    "break": "a deleted test is not listed",
+    "file": "crates/agents/src/reviewer/breaks/added.rs",
+    "old": "in gone.into_iter().map(|g| g.label).chain(unread) {",
+    "new": "in gone.into_iter().map(|g| g.label).filter(|_| false).chain(unread) {",
+    "run": "cargo test -p agents --lib breaks::added",
+    "tests": [
+      "reviewer::breaks::added::tests::a_test_that_is_deleted_or_renamed_is_gone"
+    ]
+  },
+  {
+    "break": "a test that moved is gone",
+    "file": "crates/agents/src/reviewer/breaks/added.rs",
+    "old": "            gone.swap_remove(at);\n",
+    "new": "            let _ = at;\n",
+    "run": "cargo test -p agents --lib breaks::added",
+    "tests": [
+      "reviewer::breaks::added::tests::a_test_that_is_changed_or_has_moved_is_not_gone"
+    ]
+  },
+  {
+    "break": "a deleted test file that is not read is passed over",
+    "file": "crates/agents/src/reviewer/breaks/added.rs",
+    "old": "(Some(old), None) if !is_elsewhere(old) =>",
+    "new": "(Some(old), None) if is_elsewhere(old) =>",
+    "run": "cargo test -p agents --lib breaks::added",
+    "tests": [
+      "reviewer::breaks::added::tests::a_test_file_that_cannot_be_read_counts_as_one"
+    ]
+  },
+  {
+    "break": "the scope ends above the folder of the tests",
+    "file": "crates/agents/src/reviewer/breaks/paths.rs",
+    "old": "folders[..=at]",
+    "new": "folders[..at]",
+    "run": "cargo test -p agents --lib breaks::paths",
+    "tests": [
+      "reviewer::breaks::paths::tests::the_scope_of_the_tests_is_their_folders_and_the_files_beside_the_code"
+    ]
+  },
+  {
+    "break": "a repair may remove tests",
+    "file": "crates/agents/src/reviewer/fix.rs",
+    "old": "if gone.is_empty() {",
+    "new": "if gone.len() < 1000 {",
+    "run": "cargo test -p agents --lib weak::repair",
+    "tests": [
+      "reviewer::tests::weak::repair::a_repair_that_removes_a_test_is_sent_back",
+      "reviewer::tests::weak::repair::a_change_request_names_the_missing_test_too"
+    ]
+  },
+  {
+    "break": "no repair is accepted",
+    "file": "crates/agents/src/reviewer/fix.rs",
+    "old": "if gone.is_empty() {",
+    "new": "if gone.len() > 1000 {",
+    "run": "cargo test -p agents --lib weak::repair",
+    "tests": [
+      "reviewer::tests::weak::repair::a_repair_that_keeps_every_test_is_accepted"
+    ]
+  },
+  {
+    "break": "the rule holds for every Work",
+    "file": "crates/agents/src/reviewer/fix.rs",
+    "old": "(&work.fixes_audit, &bundle.base_commit",
+    "new": "(&Some(work), &bundle.base_commit",
+    "run": "cargo test -p agents --lib weak::repair",
+    "tests": [
+      "reviewer::tests::weak::repair::another_work_may_remove_a_test"
+    ]
+  },
+  {
+    "break": "without a configured check, the proofs do not run",
+    "file": "crates/agents/src/reviewer.rs",
+    "old": "deps.config.check_commands.is_empty() && work.fixes_audit.is_none()",
+    "new": "deps.config.check_commands.is_empty()",
+    "run": "cargo test -p agents --lib weak::repair",
+    "tests": [
+      "reviewer::tests::weak::repair::the_checks_of_a_repair_run_without_a_configured_one"
+    ]
+  },
+  {
+    "break": "the wrong items are given",
+    "file": "crates/decomposer/src/binding.rs",
+    "old": "filter(|item| numbers.contains(&item.number))",
+    "new": "filter(|item| !numbers.contains(&item.number))",
+    "run": "cargo test -p decomposer --lib binding",
+    "tests": [
+      "binding::tests::an_item_is_given_by_its_number"
+    ]
+  },
+  {
+    "break": "a command that timed out has an exit code",
+    "file": "crates/integrator/src/validation.rs",
+    "old": "Some(outcome.exit_code).filter(|code| *code != NO_EXIT_CODE)",
+    "new": "Some(outcome.exit_code)",
+    "run": "cargo test -p integrator --lib validation",
+    "tests": [
+      "validation::tests::one_command_says_how_it_ended_or_that_it_did_not"
+    ]
+  },
+  {
+    "break": "the checkout of an audit is not removed",
+    "file": "crates/worktree/src/review.rs",
+    "old": "is_audit || attempt",
+    "new": "is_audit && attempt",
+    "run": "cargo test -p worktree --lib review",
+    "tests": [
+      "review::tests::only_a_folder_with_the_name_of_a_review_checkout_is_removed"
+    ]
+  },
+  {
+    "break": "the method has another name",
+    "file": "crates/ipc/src/method.rs",
+    "old": "serialize = \"audit.dismiss\"",
+    "new": "serialize = \"audit.drop\"",
+    "run": "cargo test -p ipc --lib dismissal",
+    "tests": [
+      "tests::a_dismissal_names_the_audit_the_finding_and_the_reason"
+    ]
+  },
+  {
+    "break": "a dismissal needs no reason",
+    "file": "crates/loopr/src/cli.rs",
+    "old": "        #[arg(long)]\n        reason: String,",
+    "new": "        #[arg(long, default_value = \"\")]\n        reason: String,",
+    "run": "cargo test -p loopr --lib cli::",
+    "tests": [
+      "cli::tests::a_dismissal_needs_a_finding_and_a_reason"
+    ]
+  },
+  {
+    "break": "the questions have no limit",
+    "file": "crates/loopr/src/config.rs",
+    "old": "        micros.saturating_sub(others)\n",
+    "new": "        micros.max(others)\n",
+    "run": "cargo test -p loopr --lib config::tests::the_",
+    "tests": [
+      "config::tests::the_questions_may_use_what_the_first_round_leaves"
+    ]
+  },
+  {
+    "break": "the first reviewer may answer for itself",
+    "file": "crates/loopr/src/config.rs",
+    "old": "if self.replacement == self.reviewers[0] {",
+    "new": "if self.replacement.is_empty() {",
+    "run": "cargo test -p loopr --lib config::tests::the_",
+    "tests": [
+      "config::tests::the_reviewer_and_the_money_of_the_audit_are_read_and_nonsense_is_refused"
+    ]
+  },
+  {
+    "break": "the repair gets the files of all Works",
+    "file": "crates/loopr/src/daemon/runner/audit/fix.rs",
+    "old": "needs_all |= owners.is_empty();",
+    "new": "needs_all |= owners.len() < 1000;",
+    "run": "cargo test -p loopr --lib audit::fix",
+    "tests": [
+      "daemon::runner::audit::fix::tests::it_may_change_the_files_of_the_owners_and_tests"
+    ]
+  },
+  {
+    "break": "a file that a finding names never counts",
+    "file": "crates/loopr/src/daemon/runner/audit/fix.rs",
+    "old": "is_test_file(file) || works.iter().any(|w| may_change(w, file))",
+    "new": "is_test_file(file)",
+    "run": "cargo test -p loopr --lib audit::fix",
+    "tests": [
+      "daemon::runner::audit::fix::tests::a_file_that_a_finding_names_counts_when_a_work_had_it"
+    ]
+  },
+  {
+    "break": "a file of nobody counts",
+    "file": "crates/loopr/src/daemon/runner/audit/fix.rs",
+    "old": "is_test_file(file) || works.iter().any(|w| may_change(w, file))",
+    "new": "is_test_file(file) || works.len() < 1000",
+    "run": "cargo test -p loopr --lib audit::fix",
+    "tests": [
+      "daemon::runner::audit::fix::tests::a_file_that_no_work_had_is_the_reason_why_there_is_no_repair"
+    ]
+  },
+  {
+    "break": "without an owner, the repair gets tests alone",
+    "file": "crates/loopr/src/daemon/runner/audit/fix.rs",
+    "old": "    if needs_all {",
+    "new": "    if needs_all && works.is_empty() {",
+    "run": "cargo test -p loopr --lib audit::fix",
+    "tests": [
+      "daemon::runner::audit::fix::tests::without_an_owner_the_files_of_all_works_count"
+    ]
+  },
+  {
+    "break": "the criteria do not name the proof",
+    "file": "crates/loopr/src/daemon/runner/audit/fix.rs",
+    "old": "[proof.unwrap_or_else(gone), test]",
+    "new": "[proof.filter(|p| p.is_empty()).unwrap_or_else(gone), test]",
+    "run": "cargo test -p loopr --lib audit::fix",
+    "tests": [
+      "daemon::runner::audit::fix::tests::each_finding_has_its_proof_and_a_test_as_criteria"
+    ]
+  },
+  {
+    "break": "the finder confirms itself",
+    "file": "crates/loopr/src/daemon/runner/audit/opinions.rs",
+    "old": "if finder != Some(first) {",
+    "new": "if finder.is_some() {",
+    "run": "cargo test -p loopr --lib audit::opinions",
+    "tests": [
+      "daemon::runner::audit::opinions::tests::the_other_reviewer_is_asked_and_then_the_replacement"
+    ]
+  },
+  {
+    "break": "a question without an answer is forgotten",
+    "file": "crates/loopr/src/daemon/runner/audit/opinions.rs",
+    "old": "    if open.is_empty() {\n        return Ok(());",
+    "new": "    if open.len() < 1000 {\n        return Ok(());",
+    "run": "cargo test -p loopr --lib audit::opinions",
+    "tests": [
+      "daemon::runner::audit::opinions::tests::a_question_without_an_answer_stalls_and_names_the_finding"
+    ]
+  },
+  {
+    "break": "a dismissed finding breaks its sentence",
+    "file": "crates/loopr/src/daemon/runner/audit/repeat.rs",
+    "old": "last.open_findings().filter_map(|f| f.sentence)",
+    "new": "last.findings.iter().filter_map(|f| f.sentence)",
+    "run": "cargo test -p loopr --lib audit::repeat",
+    "tests": [
+      "daemon::runner::audit::repeat::tests::a_later_round_has_the_goals_and_what_was_broken"
+    ]
+  },
+  {
+    "break": "the findings are taken over again",
+    "file": "crates/loopr/src/daemon/runner/audit/repeat.rs",
+    "old": " && audit.findings.iter().all(|f| f.repeats.is_none())",
+    "new": "",
+    "run": "cargo test -p loopr --lib audit::repeat",
+    "tests": [
+      "daemon::runner::audit::repeat::tests::the_findings_are_taken_over_once"
+    ]
+  },
+  {
+    "break": "a later round owes every sentence two looks",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "let has_own_turn = !is_later || sentence.was_broken;",
+    "new": "let has_own_turn = !is_later || sentence.number > 0;",
+    "run": "cargo test -p loopr --lib audit::reviewers",
+    "tests": [
+      "daemon::runner::audit::reviewers::tests::in_a_later_round_the_look_at_the_change_is_enough_for_a_goal_that_was_not_broken",
+      "daemon::runner::audit::reviewers::tests::a_later_round_without_a_look_at_the_change_stalls"
+    ]
+  },
+  {
+    "break": "an answer counts as a look",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": ".filter(|r| r.job != ReviewerJob::Confirmation);",
+    "new": ".filter(|r| r.spent_micros < u64::MAX);",
+    "run": "cargo test -p loopr --lib audit::reviewers",
+    "tests": [
+      "daemon::runner::audit::reviewers::tests::an_answer_is_no_look_and_a_missing_one_is_named"
+    ]
+  },
+  {
+    "break": "a red check completes the Plan at the next round",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "if !last.is_blocked() ||",
+    "new": "if last.open_findings().next().is_none() ||",
+    "run": "cargo test -p loopr --lib audit::step",
+    "tests": [
+      "daemon::runner::audit::step::tests::a_red_check_gets_a_fix_and_stalls_the_last_round"
+    ]
+  },
+  {
+    "break": "the reason is not stored",
+    "file": "crates/loopr/src/transport/handler/dismiss.rs",
+    "old": "    finding.dismissed = Some(reason.clone());\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib tests::dismiss",
+    "tests": [
+      "transport::handler::tests::dismiss::a_dismissal_is_stored_and_says_what_is_left"
+    ]
+  },
+  {
+    "break": "a finding that does not block can be dismissed",
+    "file": "crates/loopr/src/transport/handler/dismiss.rs",
+    "old": "if !finding.blocking && !finding.needs_opinion() {",
+    "new": "if !finding.blocking && finding.needs_opinion() {",
+    "run": "cargo test -p loopr --lib tests::dismiss",
+    "tests": [
+      "transport::handler::tests::dismiss::what_cannot_be_overruled_is_refused_and_changes_nothing"
+    ]
+  },
+  {
+    "break": "the stored proofs do not run again",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "let repeat_is_due = repeat::is_due(audit, last);",
+    "new": "let repeat_is_due = repeat::is_due(audit, last) && audit.round > 1000;",
+    "run": "cargo test -p loopr --test final_audit",
+    "tests": [
+      "a_proven_defect_is_repaired_and_the_second_audit_is_clean",
+      "a_dismissal_holds_in_the_next_round"
+    ]
+  },
+  {
+    "break": "a no confirms a missing feature",
+    "file": "crates/domain/src/audit.rs",
+    "old": "Some((_, ProofVerdict::Broken)) => self.opinion.as_ref().is_some_and(|o| o.demanded),",
+    "new": "Some((_, ProofVerdict::Broken)) => self.opinion.is_some(),",
+    "run": "cargo test -p loopr --test final_audit",
+    "tests": [
+      "a_missing_feature_blocks_after_a_yes_and_not_after_a_no"
+    ]
+  },
+  {
+    "break": "a finding without a proof blocks",
+    "file": "crates/domain/src/audit.rs",
+    "old": "Some((_, ProofVerdict::CouldNotTell)) => false,",
+    "new": "Some((_, ProofVerdict::CouldNotTell)) => true,",
+    "run": "cargo test -p loopr --test final_audit",
+    "tests": [
+      "a_finding_without_a_proof_never_blocks"
+    ]
+  },
+  {
+    "break": "Codex is never asked",
+    "file": "crates/loopr/src/daemon/runner/audit/opinions.rs",
+    "old": "let codex_can = config.has_codex() && branch_was_audited_by(audit, CODEX);",
+    "new": "let codex_can = config.has_codex() && branch_was_audited_by(audit, \"nobody\");",
+    "run": "cargo test -p loopr --test final_audit",
+    "tests": [
+      "codex_confirms_what_opus_found_and_both_proofs_go_into_one_work"
+    ]
+  },
+  {
+    "break": "a repair may delete an old test",
+    "file": "crates/agents/src/reviewer/fix.rs",
+    "old": "if gone.is_empty() {",
+    "new": "if gone.len() < 1000 {",
+    "run": "cargo test -p loopr --test final_audit",
+    "tests": [
+      "a_repair_that_deletes_an_old_test_is_sent_back"
+    ]
+  },
+  {
+    "break": "the proofs are green in every review",
+    "file": "crates/agents/src/proof/checks.rs",
+    "old": "(Some(runs), _) => (exit_code(runs), output(runs)),",
+    "new": "(Some(runs), _) => (exit_code(runs) * 0, output(runs)),",
+    "run": "cargo test -p loopr --test final_audit",
+    "tests": [
+      "a_repair_of_nothing_or_of_one_defect_out_of_two_is_sent_back"
+    ]
+  },
+  {
+    "break": "nobody looks at the repair",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "(config.has_codex() || audit.follows.is_some()) && ",
+    "new": "config.has_codex() && ",
+    "run": "cargo test -p loopr --test final_audit",
+    "tests": [
+      "a_repair_that_breaks_another_goal_is_found_in_the_second_round"
+    ]
+  },
+  {
+    "break": "a dismissed finding still blocks",
+    "file": "crates/domain/src/audit.rs",
+    "old": "numbered.filter(|(_, f)| f.blocking && f.dismissed.is_none())",
+    "new": "numbered.filter(|(_, f)| f.blocking)",
+    "run": "cargo test -p loopr --test final_audit",
+    "tests": [
+      "the_same_defect_after_the_last_round_stalls_until_it_is_dismissed"
+    ]
+  },
+  {
+    "break": "a repair that needs a file of nobody is ordered",
+    "file": "crates/loopr/src/daemon/runner/audit/fix.rs",
+    "old": "if !outside.is_empty() {",
+    "new": "if outside.len() > 1000 {",
+    "run": "cargo test -p loopr --test final_audit",
+    "tests": [
+      "a_repair_that_needs_a_file_of_nobody_is_left_to_the_operator"
+    ]
+  },
+  {
+    "break": "a finding that nobody judged lets the Plan complete",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "        })?;\n        known\n",
+    "new": "        })?;\n        known.or(Ok(()))\n",
+    "run": "cargo test -p loopr --test final_audit",
+    "tests": [
+      "a_finding_that_nobody_can_judge_stalls_the_plan"
+    ]
+  },
+  {
+    "break": "every check is recorded as green",
+    "file": "crates/loopr/src/daemon/runner/audit/checks.rs",
+    "old": "            exit_code,\n            output: cut(",
+    "new": "            exit_code: 0 * exit_code,\n            output: cut(",
+    "run": "cargo test -p loopr --test final_audit",
+    "tests": [
+      "a_red_check_on_the_merged_branch_blocks_like_a_finding"
+    ]
+  },
+  {
+    "break": "a missing program is a red check",
+    "file": "crates/loopr/src/daemon/runner/audit/checks.rs",
+    "old": "= [126, 127];",
+    "new": "= [126, 126];",
+    "run": "cargo test -p loopr --test final_audit",
+    "tests": [
+      "a_check_that_cannot_run_stalls_the_plan"
+    ]
+  },
+  {
+    "break": "the Work of an audit is not found again",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "w.fixes_audit.as_ref() == Some(&audit.id)",
+    "new": "w.fixes_audit.is_none() && audit.round > 1000",
+    "run": "cargo test -p loopr --test final_audit",
+    "tests": [
+      "a_restart_during_the_repair_goes_on_with_the_same_work"
+    ]
+  }
+]
+```

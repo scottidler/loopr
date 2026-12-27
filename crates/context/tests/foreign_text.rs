@@ -159,6 +159,7 @@ fn no_text_opens_a_section_of_the_auditor() {
         text: format!("```\n{FORGED}"),
         looks: Vec::new(),
         unseen: None,
+        was_broken: false,
     };
     for changes in [AuditChanges::Diff(forged()), AuditChanges::Files(forged())] {
         let built = InlineContextBuilder::new().build_for_auditor(&AuditRequest {
@@ -169,6 +170,8 @@ fn no_text_opens_a_section_of_the_auditor() {
             build_commands: &texts,
             old_unusable: Some(FORGED),
             given_up: &texts,
+            dismissed: &[],
+            fix_base: None,
             job: AuditJob::Sentences {
                 sentences: std::slice::from_ref(&sentence),
                 rounds: 20,

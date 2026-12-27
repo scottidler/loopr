@@ -63,18 +63,44 @@ impl NewTests {
 /// file or to another one, is not new.
 #[instrument(level = "debug", skip(repo), fields(repo = %repo.display()), err)]
 pub async fn new_tests(repo: &Path, base: &str, head: &str) -> io::Result<NewTests> {
+    Ok(compare(repo, base, head).await?.0)
+}
+
+/// The tests that `base` has and `head` has not, one line each. A test that moved is
+/// not gone, and one with another name is. In a language that is not read here, and
+/// for a computed title, only the file is known.
+#[instrument(level = "debug", skip(repo), fields(repo = %repo.display()), err)]
+pub async fn gone_tests(repo: &Path, base: &str, head: &str) -> io::Result<Vec<String>> {
+    Ok(compare(repo, base, head).await?.1)
+}
+
+/// A test that is not in its file any more.
+struct Gone {
+    language: Language,
+    name: String,
+    label: String,
+}
+
+async fn compare(repo: &Path, base: &str, head: &str) -> io::Result<(NewTests, Vec<String>)> {
     let mut added = NewTests::default();
-    let mut gone = Vec::new();
+    let mut gone: Vec<Gone> = Vec::new();
+    let mut unread = Vec::new();
     let mut found = Vec::new();
-    for file in changed(repo, base, head).await? {
-        let path = file.path;
+    let files = changed(repo, base, head).await?;
+    let is_elsewhere = |blob: &String| files.iter().any(|f| f.new.as_ref() == Some(blob));
+    for file in &files {
+        let path = file.path.clone();
         if !is_code(&path) {
             continue;
         }
         let language = Language::of(&path);
         if language == Language::Other {
-            if file.new.is_some() && is_test_file(&path) {
-                added.unlisted.push(path);
+            if is_test_file(&path) {
+                match (&file.old, &file.new) {
+                    (_, Some(_)) => added.unlisted.push(path),
+                    (Some(old), None) if !is_elsewhere(old) => unread.push(format!("the file {}", one_line(&path))),
+                    _ => {}
+                }
             }
             continue;
         }
@@ -83,20 +109,26 @@ pub async fn new_tests(repo: &Path, base: &str, head: &str) -> io::Result<NewTes
         if new.unnamed > old.unnamed {
             added.unlisted.push(path.clone());
         }
+        if new.unnamed < old.unnamed {
+            let count = old.unnamed - new.unnamed;
+            unread.push(format!("{count} with a computed title in {}", one_line(&path)));
+        }
         let (before, after): (HashSet<_>, HashSet<_>) = (old.tests.iter().collect(), new.tests.iter().collect());
-        gone.extend(
-            old.tests
-                .iter()
-                .filter(|t| !after.contains(t))
-                .map(|t| (language, t.name.clone())),
-        );
+        gone.extend(old.tests.iter().filter(|t| !after.contains(t)).map(|t| {
+            let (file, name) = (path.clone(), t.full_name(language));
+            Gone {
+                language,
+                name: t.name.clone(),
+                label: NewTest { file, name }.label(),
+            }
+        }));
         let mut seen = HashSet::new();
         for test in new.tests.iter().filter(|t| !before.contains(t) && seen.insert(*t)) {
             found.push((language, path.clone(), test.clone()));
         }
     }
     for (language, file, test) in found {
-        if let Some(at) = gone.iter().position(|(l, name)| *l == language && *name == test.name) {
+        if let Some(at) = gone.iter().position(|g| g.language == language && g.name == test.name) {
             gone.swap_remove(at);
             continue;
         }
@@ -105,12 +137,19 @@ pub async fn new_tests(repo: &Path, base: &str, head: &str) -> io::Result<NewTes
             name: test.full_name(language),
         });
     }
+    let mut labels: Vec<String> = Vec::new();
+    for label in gone.into_iter().map(|g| g.label).chain(unread) {
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
     debug!(
         tests = added.tests.len(),
         unlisted = added.unlisted.len(),
-        "breaks: new tests listed"
+        gone = labels.len(),
+        "breaks: tests compared"
     );
-    Ok(added)
+    Ok((added, labels))
 }
 
 /// Whether `commit` has a test that `named` can mean. A name in a test file that

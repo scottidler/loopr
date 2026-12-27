@@ -5,6 +5,12 @@ use super::*;
 
 /// The files of a base commit and of the commit on top of it. `None` deletes.
 async fn compare(files: &[(&str, Option<&str>, Option<&str>)]) -> NewTests {
+    let (repo, base) = changed_repo(files);
+    new_tests(repo.path(), &base, &repo.head).await.unwrap()
+}
+
+/// The repo, and its base commit.
+fn changed_repo(files: &[(&str, Option<&str>, Option<&str>)]) -> (Repo, String) {
     let mut repo = Repo::new();
     for (path, old, _) in files {
         if let Some(old) = old {
@@ -20,7 +26,7 @@ async fn compare(files: &[(&str, Option<&str>, Option<&str>)]) -> NewTests {
         }
     }
     repo.commit();
-    new_tests(repo.path(), &base, &repo.head).await.unwrap()
+    (repo, base)
 }
 
 /// `(file, name)` of each test that the change of `path` adds.
@@ -140,4 +146,59 @@ async fn a_change_without_tests_has_nothing_to_ask() {
     let found = compare(&[("src/walk.rs", Some(RUST), Some("fn walk() { }\n"))]).await;
     assert!(found.is_empty());
     assert_eq!(found.note(), None);
+}
+
+// ---------- The tests that are gone ----------
+
+/// The labels of the tests that a change of these files removes.
+async fn gone(files: &[(&str, Option<&str>, Option<&str>)]) -> Vec<String> {
+    let (repo, base) = changed_repo(files);
+    gone_tests(repo.path(), &base, &repo.head).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_test_that_is_deleted_or_renamed_is_gone() {
+    let without = RUST.replace("    #[test]\n    fn old() { walk(); }\n", "");
+    assert_eq!(
+        gone(&[("src/walk.rs", Some(RUST), Some(&without))]).await,
+        ["src/walk.rs: tests::old"]
+    );
+    let renamed = RUST.replace("fn old()", "fn other()");
+    assert_eq!(
+        gone(&[("src/walk.rs", Some(RUST), Some(&renamed))]).await,
+        ["src/walk.rs: tests::old"]
+    );
+    let file = [("tests/test_walk.py", Some(PYTHON), None)];
+    assert_eq!(gone(&file).await, ["tests/test_walk.py: test_old"]);
+}
+
+#[tokio::test]
+async fn a_test_that_is_changed_or_has_moved_is_not_gone() {
+    let changed = RUST.replace("{ walk(); }", "{ walk(); walk(); }");
+    assert!(gone(&[("src/walk.rs", Some(RUST), Some(&changed))]).await.is_empty());
+    let moved = [
+        ("src/walk.rs", Some(RUST), None),
+        ("src/walk/tests.rs", None, Some(RUST)),
+    ];
+    assert!(gone(&moved).await.is_empty());
+}
+
+/// Of a language that is not read, only the file is known.
+#[tokio::test]
+async fn a_test_file_that_cannot_be_read_counts_as_one() {
+    let shell = "assert walk\n";
+    assert_eq!(
+        gone(&[("tests/walk.sh", Some(shell), None)]).await,
+        ["the file tests/walk.sh"]
+    );
+    let moved = [
+        ("tests/walk.sh", Some(shell), None),
+        ("tests/all/walk.sh", None, Some(shell)),
+    ];
+    assert!(gone(&moved).await.is_empty());
+    let (two, one) = ("test(name(1), f);\ntest(name(2), f);\n", "test(name(1), f);\n");
+    assert_eq!(
+        gone(&[("tests/walk.test.js", Some(two), Some(one))]).await,
+        ["1 with a computed title in tests/walk.test.js"]
+    );
 }

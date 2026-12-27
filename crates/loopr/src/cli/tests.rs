@@ -93,6 +93,31 @@ fn test_cli_parses_work_override() {
 }
 
 #[test]
+fn a_dismissal_needs_a_finding_and_a_reason() {
+    let words = ["loopr", "audit", "dismiss", "ad-abc12", "2", "--reason", "not demanded"];
+    match Cli::parse_from(words).command.unwrap() {
+        Command::Audit {
+            cmd:
+                crate::cli::AuditCmd::Dismiss {
+                    audit_id,
+                    finding,
+                    reason,
+                },
+        } => assert_eq!(
+            (audit_id.as_str(), finding, reason.as_str()),
+            ("ad-abc12", 2, "not demanded")
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(Cli::try_parse_from(&words[..5]).is_err(), "without a reason");
+    assert!(
+        Cli::try_parse_from([&words[..4], &words[5..]].concat()).is_err(),
+        "without a finding"
+    );
+    assert!(Cli::try_parse_from(["loopr", "audit", "skip", "ad-abc12"]).is_err());
+}
+
+#[test]
 fn test_cli_parses_work_override_status_rejects_unknown() {
     // Only the two operator edges (ready|blocked) are valid; a pipeline-
     // internal status like `inreview` must be rejected at parse time.

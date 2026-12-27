@@ -1,0 +1,38 @@
+# The plan
+
+Loopr put the numbers in brackets in front of the items. They are not part of a quote.
+
+{{plan}}
+{{#if given_up}}
+
+These parts of the plan were given up on purpose. The branch does not have to have what only they should have built:
+
+{{#each given_up}}
+- {{this}}
+{{/each}}
+{{/if}}
+
+# The findings
+{{#each claims}}
+
+## Finding {{number}}, about item [{{sentence_number}}]
+
+The sentence:
+
+{{sentence}}
+
+The defect, in the words of the reviewer:
+
+{{defect}}
+
+The start command:
+
+{{start_command}}
+
+The script. It exits 0 when the sentence holds, 10 when it is broken, and with any other code when it could not tell:
+
+{{script}}
+
+- On the code from before the plan: {{old}}
+- On the finished branch: {{new}}
+{{/each}}

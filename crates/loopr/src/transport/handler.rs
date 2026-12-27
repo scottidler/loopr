@@ -24,6 +24,8 @@ use crate::daemon::git::{self, NewBranch};
 use crate::daemon::runner::{self, Ended};
 use crate::daemon::{DAEMON_VERSION, DaemonContext};
 
+mod dismiss;
+
 /// Per-connection handshake state. Every new connection starts `Pending`;
 /// after the client sends `system.handshake` with a matching protocol
 /// version the state flips to `Complete`. Any other method received while
@@ -84,6 +86,7 @@ where
         Method::DirectorChat(params) => handle_director_chat(req.id, params, ctx).await,
         Method::PlanOverride(params) => handle_plan_override(req.id, params, ctx).await,
         Method::WorkOverride(params) => handle_work_override(req.id, params, ctx).await,
+        Method::AuditDismiss(params) => dismiss::handle_audit_dismiss(req.id, params, ctx).await,
         Method::DirectorStatus(params) => handle_director_status(req.id, params, ctx).await,
         Method::BudgetReset => handle_budget_reset(req.id, ctx).await,
         // `events.subscribe` is a LONG-LIVED stream intercepted in

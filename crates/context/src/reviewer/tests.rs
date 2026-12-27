@@ -335,7 +335,7 @@ fn system_prompt_states_the_evidence_rule() {
         "Never ask for a file outside Allowed Files",
         "Require tests as files only when a test file is in Allowed Files",
         "the Work has no scope restriction, and you may ask for test files",
-        "Test coverage notes (item 8) do not count toward the three",
+        "Test coverage notes (item 9) do not count toward the three",
     ] {
         assert!(s.contains(required), "reviewer system prompt must state: {required}");
     }
@@ -708,8 +708,8 @@ fn system_prompt_never_decides_from_the_criteria_alone() {
     for decision in [
         "Your verdict derives",
         "1. **Correctness**",
-        "8. Test coverage gaps",
-        "12. Documentation drift",
+        "9. Test coverage gaps",
+        "13. Documentation drift",
         "- `accept`: every AC met",
         "- `change_requested`: one or more AC unmet",
         "prefer `change_requested` unless",

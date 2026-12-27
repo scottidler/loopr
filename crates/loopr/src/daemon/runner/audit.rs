@@ -4,19 +4,23 @@
 //! branch, and every step saves what it did before the next one. So it does not
 //! matter where a restart cuts in.
 
+mod checks;
+mod fix;
+mod opinions;
+mod repeat;
 mod reviewers;
 mod step;
 
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use domain::{AcceptanceCriteria, Audit, AuditOutcome, Plan, PlanId, PlanStatus, Role, Work, WorkId};
+use domain::{Audit, AuditOutcome, Plan, PlanId, PlanStatus, Role, Work, WorkId};
 use llm::LlmClient;
 use store::StoreError;
 use tracing::{info, instrument};
 
+use self::fix::fix_for;
 pub(super) use self::reviewers::Auditors;
 use self::step::{Step, next_step};
 use super::Ended;
@@ -113,8 +117,7 @@ where
             Ok(Some(Ended::Done))
         }
         Step::Begin { round } => {
-            let audit = Audit::new(plan_id.clone(), round, plan.base_commit.clone(), tip);
-            ctx.store.audits().create(audit.clone()).await.map_err(unsaved)?;
+            let audit = begin(ctx, &plan, &audits, round, tip).await?;
             look(ctx, &plan, &works, audit, reviewers, cut_short).await
         }
         Step::BeginAgain(mut audit) => {
@@ -147,7 +150,18 @@ where
             look(ctx, &plan, &works, audit, reviewers, cut_short).await
         }
         Step::Fix(audit) => {
-            let id = order_fix(ctx, fix_for(&audit, &works)).await?;
+            let files = git::files_of(&ctx.target, &audit.head_commit).await;
+            let files = files.map_err(|e| format!("the files of the audited commit could not be listed: {e}"))?;
+            let fix = match fix_for(&audit, &plan.goal, &works, &files) {
+                Ok(fix) => fix,
+                // Somebody changed the branch, so it may be repaired.
+                Err(_) if audit.head_commit != tip => {
+                    let next = begin(ctx, &plan, &audits, audit.round + 1, tip).await?;
+                    return look(ctx, &plan, &works, next, reviewers, cut_short).await;
+                }
+                Err(why) => return Ok(Some(Ended::GaveUp(why))),
+            };
+            let id = order_fix(ctx, fix).await?;
             info!(audit_id = %audit.id, work_id = %id, "the audit has blocking findings; a new Work fixes them");
             Ok(None)
         }
@@ -158,6 +172,22 @@ where
         }
         Step::Stall(reason) => Ok(Some(Ended::GaveUp(reason))),
     }
+}
+
+/// Save a new audit of `tip`. After a round that reviewers have finished, it only looks
+/// at what can have changed.
+async fn begin<L: LlmClient + Send + Sync + 'static>(
+    ctx: &DaemonContext<L>,
+    plan: &Plan,
+    earlier: &[Audit],
+    round: u32,
+    tip: String,
+) -> Result<Audit, String> {
+    let mut audit = Audit::new(plan.id.clone(), round, plan.base_commit.clone(), tip);
+    let last = earlier.last().filter(|a| a.outcome == Some(AuditOutcome::Reviewed));
+    audit.follows = last.map(|a| a.head_commit.clone());
+    ctx.store.audits().create(audit.clone()).await.map_err(unsaved)?;
+    Ok(audit)
 }
 
 /// Run the reviewers on `audit`, which is saved, and save what they found. The
@@ -213,24 +243,6 @@ where
         "the audit is finished"
     );
     Ok(None)
-}
-
-/// The Work that fixes the open findings of `audit`. It may change what the
-/// Works of the Plan could change.
-fn fix_for(audit: &Audit, works: &[Work]) -> Work {
-    let defects: Vec<&str> = audit.open_findings().map(|f| f.defect.as_str()).collect();
-    let mut fix = Work::new(audit.plan_id.clone(), format!("Fix what the audit {} found", audit.id));
-    fix.brief = Some(format!(
-        "The merged branch was compared with the plan, at commit {}. It breaks the plan here. Fix each defect.\n\n- {}\n",
-        audit.head_commit,
-        defects.join("\n- ")
-    ));
-    fix.acceptance_criteria =
-        AcceptanceCriteria::from_texts(defects.iter().map(|d| format!("This defect is gone: {d}")).collect());
-    let files: BTreeSet<&String> = works.iter().flat_map(|w| &w.files).collect();
-    fix.files = files.into_iter().cloned().collect();
-    fix.fixes_audit = Some(audit.id.clone());
-    fix
 }
 
 async fn order_fix<L: LlmClient + Send + Sync + 'static>(

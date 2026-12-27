@@ -14,6 +14,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use super::*;
+use crate::auditor::opinion::tests::{answer, missing};
 use crate::auditor::tests::{BROKEN, Desk, PROOF, Room, finding};
 use crate::proof::tests::{dropped_while_running, runs, soon};
 
@@ -563,4 +564,80 @@ async fn the_proxy_is_its_only_way_out() {
 fn only_the_server_of_codex_is_allowed() {
     let config = CodexConfig::new(PathBuf::new(), PathBuf::new());
     assert_eq!(config.allowed_hosts, ["chatgpt.com:443"]);
+}
+
+// ---------- What it says about the findings of another reviewer ----------
+
+/// A bash command with which the stand-in answers.
+fn answers(answers: &Value) -> String {
+    let text = json!(json!({ "answers": answers }).to_string()).to_string();
+    format!("printf -v text '%s' '{}'; say \"$text\"\n", &text[1..text.len() - 1])
+}
+
+impl Stage {
+    async fn answers(&mut self) -> ReviewerOutcome {
+        self.room.audit.findings = vec![missing("opus")];
+        let deps = CodexDeps {
+            context: &InlineContextBuilder::new(),
+            desk: &Desk::new([]),
+            config: self.config.clone(),
+        };
+        let Room { checkouts, audit, .. } = &mut self.room;
+        assert_eq!(
+            ask_codex(&Room::plan(), audit, &[0], checkouts, &deps).await,
+            AuditorEnd::Ended
+        );
+        assert_eq!(audit.reviewers[0].job, ReviewerJob::Confirmation);
+        audit.reviewers[0].outcome.clone().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn codex_says_whether_the_plan_demands_a_finding() {
+    let stand_in = format!(
+        r#"[[ $question == *"Your last message is a JSON object with the list"*"Finding 1, about item [2]"* ]] || exit 8
+        grep -q '"quote"' /work/codex-home/schema.json || exit 7
+        began; {}used 5"#,
+        answers(&json!([answer(1, "yes", "sentence 2")]))
+    );
+    let Some(mut stage) = Stage::new(&stand_in).await else {
+        return;
+    };
+    assert_eq!(stage.answers().await, ReviewerOutcome::Finished);
+    let opinion = stage.room.audit.findings[0].opinion.clone().unwrap();
+    assert_eq!((opinion.by.as_str(), opinion.demanded), ("codex", true));
+    assert_eq!(stage.input_tokens(), 5);
+    assert!(stage.room.looks(0).is_empty(), "that is no look at the branch");
+}
+
+#[tokio::test]
+async fn a_wrong_answer_of_codex_goes_back_to_the_same_conversation() {
+    let wrong = answers(&json!([answer(1, "yes", "it was never in the plan")]));
+    let right = answers(&json!([answer(1, "no", "sentence 2")]));
+    let stand_in = format!(
+        r#"if [ -z "$thread" ]; then began; {wrong} exit; fi
+        [[ $question == *"These answers do not count"*"This is not in the plan"* ]] || exit 8
+        {right}"#
+    );
+    let Some(mut stage) = Stage::new(&stand_in).await else {
+        return;
+    };
+    assert_eq!(stage.answers().await, ReviewerOutcome::Finished);
+    assert!(!stage.room.audit.findings[0].opinion.as_ref().unwrap().demanded);
+
+    for (stand_in, why) in [
+        (format!("began; {wrong}"), "Its second try: its answers do not count"),
+        ("began; say 'no JSON'".to_string(), "`answers` is not a list"),
+        ("exit 3".to_string(), "Its second try: it ended with exit 3"),
+    ] {
+        let Some(mut stage) = Stage::new(&stand_in).await else {
+            return;
+        };
+        let ended = stage.answers().await;
+        assert!(
+            matches!(&ended, ReviewerOutcome::Failed(said) if said.contains(why)),
+            "{why}: {ended:?}"
+        );
+        assert!(stage.room.audit.findings[0].opinion.is_none());
+    }
 }

@@ -54,6 +54,15 @@ impl Runners {
         }
     }
 
+    pub(crate) fn has(&self, plan_id: &PlanId) -> bool {
+        self.0.contains_key(plan_id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_for_test(&mut self, plan_id: &PlanId) {
+        self.0.insert(plan_id.clone(), false);
+    }
+
     fn take_again(&mut self, plan_id: &PlanId) -> bool {
         self.0.get_mut(plan_id).is_some_and(std::mem::take)
     }

@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used)]
 
 pub mod audited;
+pub mod codex;
 pub mod harness;
 
 use std::fs;

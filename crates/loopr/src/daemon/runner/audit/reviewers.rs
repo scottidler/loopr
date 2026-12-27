@@ -13,15 +13,15 @@ use agents::auditor::{
 };
 use agents::proof::{Checkouts, Version};
 use context::InlineContextBuilder;
-use decomposer::{binding_sentences, numbered_plan, plan_items};
+use decomposer::{numbered_plan, plan_items};
 use domain::{
-    Audit, AuditReviewer, AuditSentence, Plan, PlanId, PlanStatus, ReviewerJob, ReviewerOutcome, SentenceKind, Work,
-    WorkStatus,
+    Audit, AuditFinding, AuditReviewer, AuditSentence, Plan, PlanId, PlanStatus, ReviewerJob, ReviewerOutcome,
+    SentenceKind, Work, WorkStatus,
 };
 use llm::{CallContext, LlmClient};
 use tracing::warn;
 
-use super::{Reviewers, Seen, save};
+use super::{Reviewers, Seen, checks, opinions, repeat, save};
 use crate::daemon::DaemonContext;
 
 /// How much of a sentence the reason of a stall quotes.
@@ -49,24 +49,36 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
             .reviewers
             .first()
             .ok_or_else(|| stall("`audit.reviewers` is empty"))?;
+        let earlier = self.earlier(audit).await?;
+        let last = earlier.last();
         if audit.sentences.is_empty() {
-            audit.sentences = binding_sentences(&plan.goal, works);
+            audit.sentences = repeat::sentences(audit, plan, works, last);
         }
         // Written anew when it ends: the reason can be another one now.
         audit.sentences.iter_mut().for_each(|s| s.unseen = None);
         let desk = Desk { ctx, plan_id: &plan.id };
-        // The checkouts can take long, so ask before them too.
-        match desk.permit().await {
-            Permit::Granted => {}
-            Permit::PlanLeft => return Err(Seen::PlanLeft),
-            Permit::Refused(why) => return Err(Seen::Stall(why)),
+        // The checks and the checkouts can take long, so ask before them too.
+        go_on_with(desk.permit().await)?;
+        if audit.checks.is_empty() {
+            audit.checks = checks::run(ctx, audit).await.map_err(|why| {
+                stall(format!(
+                    "a configured check could not run on the merged branch, so nobody knows what it says about it. \
+                     {why}\nRepair what it needs. Then `loopr plan override {} --to active` goes on with the audit",
+                    plan.id
+                ))
+            })?;
+            save(ctx, audit).await.map_err(stall)?;
         }
 
-        let allowance = config.allowance_micros(audit.round, self.spent_by_others(audit).await?);
-        let branch_is_due = config.has_codex() && !branch_was_audited(audit);
+        let others = earlier.iter().map(Audit::spent_micros).sum();
+        let allowance = config.allowance_micros(audit.round, others);
+        let repeat_is_due = repeat::is_due(audit, last);
+        // After a repair somebody has to look at it, also without a second reviewer.
+        let branch_is_due = (config.has_codex() || audit.follows.is_some()) && !branch_was_audited(audit);
         // A reviewer that was cut short after its last look has nothing left to do.
-        let sentences_are_due = audit.sentences.iter().any(|s| !was_audited_alone(s));
-        if branch_is_due || (sentences_are_due && may_begin(audit, allowance)) {
+        let sentences_are_due = audit.sentences.iter().any(|s| audit.needs_own_look(s));
+        let looks_begin = branch_is_due || (sentences_are_due && may_begin(audit, allowance));
+        if looks_begin || repeat_is_due || !opinions::open(audit).is_empty() {
             let checkouts = Checkouts::make(&ctx.target, audit, config.proof_config())
                 .await
                 .map_err(|e| stall(format!("the final audit cannot run: {e}")))?;
@@ -76,22 +88,35 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
                      `audit.build-commands` says how to build it. {why}"
                 )));
             }
+            if let Some(last) = last.filter(|_| repeat_is_due) {
+                repeat::run(audit, last, &checkouts).await;
+                save(ctx, audit).await.map_err(stall)?;
+            }
             let room = Room {
                 ctx,
                 desk: &desk,
                 checkouts: &checkouts,
                 plan: AuditedPlan {
+                    text: plan.goal.clone(),
                     numbered: numbered_plan(&plan.goal),
-                    item_count: plan_items(&plan.goal).len().max(1),
+                    items: items_of(&plan.goal),
                     given_up: given_up(works),
+                    dismissed: dismissed(audit),
                 },
                 call: ctx.auditor_call(&plan.id),
             };
+            let for_questions = config.question_micros(others);
             if branch_is_due {
                 room.audit_branch(audit, allowance).await?;
+                // Before the first reviewer spends the money on its sentences.
+                opinions::ask(&room, audit, for_questions).await?;
             }
-            room.audit_sentences(audit, model, allowance).await?;
-        } else {
+            if looks_begin {
+                room.audit_sentences(audit, model, allowance).await?;
+            }
+            opinions::ask(&room, audit, for_questions).await?;
+        }
+        if !looks_begin {
             audit.reviewer(model, ReviewerJob::Sentences).outcome = Some(if sentences_are_due {
                 ReviewerOutcome::OutOfMoney
             } else {
@@ -99,7 +124,9 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
             });
         }
 
-        let concluded = conclude(audit);
+        audit.findings.iter_mut().for_each(AuditFinding::judge);
+        let concluded = conclude(audit, last);
+        let known = opinions::all_are_known(audit);
         save(ctx, audit).await.map_err(stall)?;
         concluded.map_err(|why| {
             let help = format!(
@@ -108,27 +135,26 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
                 plan.id
             );
             stall(format!("{why}\n{help}"))
-        })
+        })?;
+        known
     }
 
-    async fn spent_by_others(&self, audit: &Audit) -> Result<u64, Seen> {
+    /// The other audits of the Plan, the first round first.
+    async fn earlier(&self, audit: &Audit) -> Result<Vec<Audit>, Seen> {
         let audits = self.0.store.audits().list_by_plan_id(&audit.plan_id).await;
-        let audits = audits.map_err(|e| stall(format!("the earlier audits could not be read: {e}")))?;
-        Ok(audits
-            .iter()
-            .filter(|a| a.id != audit.id)
-            .map(Audit::spent_micros)
-            .sum())
+        let mut audits = audits.map_err(|e| stall(format!("the earlier audits could not be read: {e}")))?;
+        audits.retain(|a| a.id != audit.id);
+        Ok(audits)
     }
 }
 
 /// Everything that the reviewers of one audit share.
-struct Room<'a, L: LlmClient + Send + Sync + 'static> {
-    ctx: &'a DaemonContext<L>,
-    desk: &'a Desk<'a, L>,
-    checkouts: &'a Checkouts,
-    plan: AuditedPlan,
-    call: CallContext,
+pub(super) struct Room<'a, L: LlmClient + Send + Sync + 'static> {
+    pub(super) ctx: &'a DaemonContext<L>,
+    pub(super) desk: &'a Desk<'a, L>,
+    pub(super) checkouts: &'a Checkouts,
+    pub(super) plan: AuditedPlan,
+    pub(super) call: CallContext,
 }
 
 impl<L: LlmClient + Send + Sync + 'static> Room<'_, L> {
@@ -139,18 +165,22 @@ impl<L: LlmClient + Send + Sync + 'static> Room<'_, L> {
         go_on(CallContext::scope(self.call.clone(), looking).await)
     }
 
-    /// Codex, or its replacement when Codex cannot. The audit says whether one of them
-    /// has finished.
+    /// Codex, or its replacement when Codex cannot. Without Codex in the config, the
+    /// first reviewer. The audit says whether one of them has finished.
     async fn audit_branch(&self, audit: &mut Audit, allowance: u64) -> Result<(), Seen> {
         let config = &self.ctx.audit_config;
-        let model = config.replacement.as_str();
+        let job = audit.job_at_once();
+        let model = match config.has_codex() {
+            true => config.replacement.as_str(),
+            false => config.reviewers[0].as_str(),
+        };
         // After a restart, the replacement goes on, and Codex does not fail once more.
         // One that has ended without a result is no reason to skip Codex: the operator
         // may have repaired it before the revival.
-        let mut branch = audit.reviewers.iter().filter(|r| r.job == ReviewerJob::Branch);
+        let mut branch = audit.reviewers.iter().filter(|r| r.job == job);
         let codex_failed = branch.clone().any(|r| r.model == CODEX && r.outcome.is_some());
         let is_replaced = codex_failed && branch.any(|r| r.model != CODEX && r.outcome.is_none());
-        if !is_replaced {
+        if config.has_codex() && !is_replaced {
             let deps = CodexDeps {
                 context: &*self.ctx.context_builder,
                 desk: self.desk,
@@ -161,11 +191,11 @@ impl<L: LlmClient + Send + Sync + 'static> Room<'_, L> {
             if branch_was_audited(audit) {
                 return Ok(());
             }
-            audit.reviewer(model, ReviewerJob::Branch).outcome = None;
+            audit.reviewer(model, job).outcome = None;
             save(self.ctx, audit).await.map_err(stall)?;
             warn!(audit_id = %audit.id, model, "codex could not audit the branch; the replacement does it");
         }
-        let own = audit.reviewer(model, ReviewerJob::Branch).spent_micros;
+        let own = audit.reviewer(model, job).spent_micros;
         let others = audit.spent_micros() - own;
         let share = config.replacement_micros(allowance.saturating_sub(others));
         let time = Duration::from_secs(config.timeout_secs);
@@ -180,7 +210,7 @@ impl<L: LlmClient + Send + Sync + 'static> Room<'_, L> {
         go_on(CallContext::scope(self.call.clone(), looking).await)
     }
 
-    fn deps(
+    pub(super) fn deps(
         &self,
         model: &str,
         max_rounds: u32,
@@ -202,7 +232,7 @@ impl<L: LlmClient + Send + Sync + 'static> Room<'_, L> {
     }
 }
 
-fn go_on(end: AuditorEnd) -> Result<(), Seen> {
+pub(super) fn go_on(end: AuditorEnd) -> Result<(), Seen> {
     match end {
         AuditorEnd::Ended => Ok(()),
         AuditorEnd::PlanLeft => Err(Seen::PlanLeft),
@@ -210,53 +240,91 @@ fn go_on(end: AuditorEnd) -> Result<(), Seen> {
     }
 }
 
+fn go_on_with(permit: Permit) -> Result<(), Seen> {
+    match permit {
+        Permit::Granted => Ok(()),
+        Permit::PlanLeft => Err(Seen::PlanLeft),
+        Permit::Refused(why) => Err(Seen::Stall(why)),
+    }
+}
+
+/// Somebody has finished the look at everything at once.
 fn branch_was_audited(audit: &Audit) -> bool {
     let finished = Some(ReviewerOutcome::Finished);
     audit
         .reviewers
         .iter()
-        .any(|r| r.job == ReviewerJob::Branch && r.outcome == finished)
+        .any(|r| r.job.is_at_once() && r.outcome == finished)
 }
 
-/// Not only by somebody who looked at the whole branch.
-fn was_audited_alone(sentence: &AuditSentence) -> bool {
-    sentence.looks.iter().any(|look| look.job == ReviewerJob::Sentences)
+pub(super) fn branch_was_audited_by(audit: &Audit, model: &str) -> bool {
+    let finished = Some(ReviewerOutcome::Finished);
+    let mut reviewers = audit.reviewers.iter().filter(|r| r.model == model);
+    reviewers.any(|r| r.job.is_at_once() && r.outcome == finished)
 }
 
-fn stall(why: impl Into<String>) -> Seen {
+/// The text of each item of the plan. Words that make no item are one.
+fn items_of(plan: &str) -> Vec<String> {
+    let items: Vec<String> = plan_items(plan).into_iter().map(|item| item.text).collect();
+    if items.is_empty() { vec![plan.trim().to_string()] } else { items }
+}
+
+/// One line per finding that the operator has overruled. Without them, the next
+/// reviewer would report each one again.
+fn dismissed(audit: &Audit) -> Vec<String> {
+    let findings = audit.findings.iter().filter_map(|f| Some((f, f.dismissed.as_ref()?)));
+    findings
+        .map(|(finding, reason)| {
+            let sentence = finding.sentence.map(|s| format!("[{s}] ")).unwrap_or_default();
+            format!("- {sentence}{} (the reason: {reason})", finding.defect)
+        })
+        .collect()
+}
+
+pub(super) fn stall(why: impl Into<String>) -> Seen {
     Seen::Stall(why.into())
 }
 
 fn given_up(works: &[Work]) -> Vec<String> {
     let given_up = works
         .iter()
-        .filter(|w| matches!(w.status, WorkStatus::Abandoned | WorkStatus::Superseded));
+        .filter(|w| matches!(w.status, WorkStatus::Abandoned | WorkStatus::Superseded))
+        // It was no part of the plan, and what it did not repair is still a defect.
+        .filter(|w| w.fixes_audit.is_none());
     given_up.map(|w| w.title.clone()).collect()
 }
 
 /// Say of each sentence why nobody looked at it, and mark an audit that is worth less
 /// than a full one. The error is the reason why the Plan cannot complete with it: no
 /// reviewer finished, or nobody looked at a goal, at a non-goal, or at anything at
-/// all.
-fn conclude(audit: &mut Audit) -> Result<(), String> {
+/// all. `last` is the round before.
+fn conclude(audit: &mut Audit, last: Option<&Audit>) -> Result<(), String> {
     audit.degraded.clear();
-    let failures: Vec<String> = audit.reviewers.iter().filter_map(failure).collect();
-    let ended = audit.reviewers.iter().filter(|r| r.outcome.is_some()).count();
+    let what = at_once(audit);
+    let looks = || audit.reviewers.iter().filter(|r| r.job != ReviewerJob::Confirmation);
+    let failures: Vec<String> = looks().filter_map(failure).collect();
+    let ended = looks().filter(|r| r.outcome.is_some()).count();
     let nobody_finished = ended > 0 && failures.len() == ended;
     // An audit that goes on with another model has an entry for each.
     let first = audit.reviewers.iter().rfind(|r| r.job == ReviewerJob::Sentences);
     let why = first
         .and_then(failure)
         .unwrap_or_else(|| "the money of the audit ran out before".to_string());
+    // In a later round, only a broken sentence gets a look of its own.
+    let is_later = audit.follows.is_some();
+    let of_all = audit.reviewers.iter().rfind(|r| r.job.is_at_once()).and_then(not_done);
+    let of_all = of_all.unwrap_or_else(|| "nobody looked at the last change".to_string());
     // The sentences that the first reviewer did not get to, by the reason.
     let mut seen_with_the_rest: Vec<(String, Vec<String>)> = Vec::new();
     for sentence in &mut audit.sentences {
+        let has_own_turn = !is_later || sentence.was_broken;
         if sentence.looks.is_empty() {
+            let why = if has_own_turn { &why } else { &of_all };
             sentence.unseen.get_or_insert_with(|| why.clone());
             continue;
         }
         let own = sentence.unseen.take();
-        if was_audited_alone(sentence) {
+        if !has_own_turn || sentence.was_audited_alone() {
             continue;
         }
         let (why, number) = (own.unwrap_or_else(|| why.clone()), format!("[{}]", sentence.number));
@@ -284,14 +352,22 @@ fn conclude(audit: &mut Audit) -> Result<(), String> {
         ));
     }
 
-    let mut degraded = without_a_full_look(audit);
+    let mut degraded = without_a_full_look(audit, what);
+    degraded.extend(opinions::degraded(audit));
     degraded.extend(audit.unseen().map(|s| format!("nobody looked at {}", described(s))));
     degraded.extend(seen_with_the_rest.into_iter().map(|(why, numbers)| {
         format!(
-            "only the look at the whole branch covers {}: {}",
+            "only the look at {what} covers {}: {}",
             numbers.join(", "),
             context::one_line(&why)
         )
+    }));
+    // This round leaves most to the one before, so it is worth no more.
+    let last = last.filter(|_| is_later).into_iter();
+    let earlier = last.flat_map(|last| last.degraded.iter().map(|line| (last.round, line)));
+    degraded.extend(earlier.map(|(round, line)| match line.starts_with("round ") {
+        true => line.clone(),
+        false => format!("round {round}: {line}"),
     }));
     audit.degraded = degraded;
     if !audit.degraded.is_empty() {
@@ -307,9 +383,27 @@ fn failure(reviewer: &AuditReviewer) -> Option<String> {
     }
 }
 
-/// What is missing at the look at the whole branch.
-fn without_a_full_look(audit: &Audit) -> Vec<String> {
-    let branch = || audit.reviewers.iter().filter(|r| r.job == ReviewerJob::Branch);
+/// What whoever looks at everything at once has before it.
+fn at_once(audit: &Audit) -> &'static str {
+    match audit.follows {
+        Some(_) => "the last change",
+        None => "the whole branch",
+    }
+}
+
+/// Who did not finish, and why.
+pub(super) fn not_done(reviewer: &AuditReviewer) -> Option<String> {
+    let why = match reviewer.outcome.as_ref()? {
+        ReviewerOutcome::Finished => return None,
+        ReviewerOutcome::OutOfMoney => "its money ran out",
+        ReviewerOutcome::CutOff(why) | ReviewerOutcome::Failed(why) => why,
+    };
+    Some(format!("{}: {why}", reviewer.model))
+}
+
+/// What is missing at the look at `what`, which is everything at once.
+fn without_a_full_look(audit: &Audit, what: &str) -> Vec<String> {
+    let branch = || audit.reviewers.iter().filter(|r| r.job.is_at_once());
     if branch().next().is_none() {
         return vec!["`audit.reviewers` has no second reviewer, so nobody looked at the branch as a whole".to_string()];
     }
@@ -325,10 +419,7 @@ fn without_a_full_look(audit: &Audit) -> Vec<String> {
             None => String::new(),
         };
         let why = context::one_line(why);
-        Some(format!(
-            "{} did not finish its look at the whole branch{instead}: {why}",
-            r.model
-        ))
+        Some(format!("{} did not finish its look at {what}{instead}: {why}", r.model))
     });
     missing.collect()
 }
@@ -344,7 +435,7 @@ fn described(sentence: &AuditSentence) -> String {
 }
 
 /// What a reviewer may do, from the store and the budget of the run.
-struct Desk<'a, L: LlmClient + Send + Sync + 'static> {
+pub(super) struct Desk<'a, L: LlmClient + Send + Sync + 'static> {
     ctx: &'a DaemonContext<L>,
     plan_id: &'a PlanId,
 }

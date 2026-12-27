@@ -23,6 +23,7 @@ fn found(round: u32, defects: &[&str]) -> Audit {
             proof: None,
             sentence: None,
             found_by: None,
+            ..AuditFinding::default()
         })
         .collect();
     audit
@@ -93,8 +94,11 @@ fn an_open_finding_after_the_last_round_stalls_and_names_the_commits() {
         reason,
         format!(
             "the last audit ({}, round 2) of commit c9 has blocking findings that are still open:\n\
-             - it still writes outside\n- it deletes\nThe commit before the last fix is c5",
-            last.id
+             - [1] it still writes outside\n- [2] it deletes\n\
+             `loopr audit dismiss {} <finding> --reason \"...\"` overrules the one with that number\n\
+             `loopr plan override {} --to active` goes on, also after a repair on the branch of the Plan\n\
+             The commit before the last fix is c5",
+            last.id, last.id, last.plan_id
         )
     );
     // Somebody changed the branch, so the finding may be gone.
@@ -107,4 +111,25 @@ fn a_dismissed_finding_is_not_open() {
     last.findings[0].dismissed = Some("not demanded".to_string());
     assert_eq!(next(&[last.clone()], &[], TIP), Step::Complete);
     assert_eq!(next(&[last], &[], "c10"), Step::Begin { round: 3 });
+}
+
+/// It blocks like a finding, and there is nothing to overrule.
+#[test]
+fn a_red_check_gets_a_fix_and_stalls_the_last_round() {
+    let red = |round| {
+        let mut audit = found(round, &[]);
+        audit.checks = vec![domain::AuditCheck {
+            command: "make test".to_string(),
+            exit_code: 2,
+            output: String::new(),
+        }];
+        audit
+    };
+    let first = red(1);
+    assert_eq!(next(std::slice::from_ref(&first), &[], TIP), Step::Fix(first));
+    let Step::Stall(reason) = next(&[red(2)], &[], TIP) else {
+        panic!("no stall");
+    };
+    let line = "\n- the configured check `make test` ended with exit 2. It cannot be overruled\n";
+    assert!(reason.contains(line) && !reason.contains("audit dismiss"), "{reason}");
 }

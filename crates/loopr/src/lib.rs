@@ -117,7 +117,7 @@ pub fn run(cli: Cli) -> Result<(), LooprError> {
                 .map_err(|e| LooprError::DaemonStartup(format!("runtime build: {e}")))?;
             return rt.block_on(daemon::daemon_main(effective, *accept_corruption, &directive));
         }
-        Command::Plan { .. } | Command::Work { .. } | Command::Director { .. } => {
+        Command::Plan { .. } | Command::Work { .. } | Command::Audit { .. } | Command::Director { .. } => {
             // Client commands that need a live daemon: ensure one exists
             // before the parent installs its own telemetry subscriber.
             // `work override` (Phase 18) aborts/retries an in-flight Work,
@@ -229,6 +229,20 @@ fn dispatch(
             cli::WorkCmd::Override { work_id, status } => work_override_command(target, work_id, status, output_format),
         },
         Command::Plans => commands::list::run(target, output_format, ipc::RecordKind::Plan),
+        Command::Audit { cmd } => match cmd {
+            cli::AuditCmd::Dismiss {
+                audit_id,
+                finding,
+                reason,
+            } => {
+                let params = ipc::AuditDismissParams {
+                    audit_id,
+                    finding,
+                    reason,
+                };
+                audit_dismiss_command(target, &params, output_format)
+            }
+        },
         Command::Works => commands::list::run(target, output_format, ipc::RecordKind::Work),
         Command::Bundles => commands::list::run(target, output_format, ipc::RecordKind::Bundle),
         Command::Ticks => commands::list::run(target, output_format, ipc::RecordKind::Tick),
@@ -422,6 +436,28 @@ fn work_override_command(
     let fmt = output::Format::resolve(output_format);
     let rendered =
         output::render(&result, fmt).map_err(|e| LooprError::ClientIo(format!("render work.override: {e}")))?;
+    println!("{rendered}");
+    Ok(())
+}
+
+/// `loopr audit dismiss <audit-id> <finding> --reason "..."` body. The daemon decides
+/// whether the finding can be overruled.
+#[tracing::instrument(
+    name = "client.audit_dismiss_command",
+    level = "info",
+    skip_all,
+    fields(target = %target.display(), audit_id = %params.audit_id, finding = params.finding, subcommand = "audit-dismiss"),
+    err,
+)]
+fn audit_dismiss_command(
+    target: &Path,
+    params: &ipc::AuditDismissParams,
+    output_format: Option<output::Format>,
+) -> Result<(), LooprError> {
+    let result: ipc::AuditDismissResult = transport::ipc_call(target, ipc::MethodName::AuditDismiss, params)?;
+    let fmt = output::Format::resolve(output_format);
+    let rendered =
+        output::render(&result, fmt).map_err(|e| LooprError::ClientIo(format!("render audit.dismiss: {e}")))?;
     println!("{rendered}");
     Ok(())
 }

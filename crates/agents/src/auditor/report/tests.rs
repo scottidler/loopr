@@ -43,6 +43,28 @@ fn a_report_is_read_whole_or_not_at_all() {
     }
 }
 
+/// A reviewer sees the code at two places, and neither is in the repository.
+#[test]
+fn the_files_of_a_finding_are_named_as_in_the_repository() {
+    let files = |files: Value| {
+        let mut finding = finding(1);
+        finding["files"] = files;
+        let read = read_report(&json!({ "findings": [finding] }), 3, ReviewerJob::Sentences);
+        read.map(|read| read[0].files.clone())
+    };
+    let named = json!([
+        "src/a.rs",
+        "./src//b.rs",
+        "/work/checkout/src/c.rs",
+        " /work/other/d.rs",
+        "",
+        "/work/checkout"
+    ]);
+    assert_eq!(files(named).unwrap(), ["src/a.rs", "src/b.rs", "src/c.rs", "d.rs"]);
+    assert_eq!(files(json!([])).unwrap(), Vec::<String>::new());
+    assert!(files(json!("src/a.rs")).is_err());
+}
+
 /// Codex proved up to 11 defects of one branch.
 #[test]
 fn a_look_at_the_whole_branch_may_report_more() {
@@ -88,6 +110,7 @@ fn proven(old: ProofRuns, new: ProofRuns) -> AuditFinding {
         }),
         sentence: Some(4),
         found_by: None,
+        ..AuditFinding::default()
     }
 }
 

@@ -142,22 +142,23 @@ Rules on the schema:
 4. Security or safety regressions. Credentials exposed, injection vectors, unsound unsafe, lost invariants.
 5. Contract violations. Breaking API changes without a deprecation path, incompatible schema migrations, removed error variants callers depend on.
 6. Out-of-scope file modifications. Changes to files outside the Work's allowed files (the "Allowed Files (scope)" list, when present).
+7. A test that was there before and is deleted or weaker now: it is skipped or ignored, an assertion is gone or accepts more, its input no longer reaches the code. One exception: a criterion or a binding requirement of the Brief demands other behaviour than the test expected, and the test now checks the new behaviour just as strictly. Quote the test and the line that changed.
 
 ## Notes (issues of `warning` or `info` severity)
 
 They are issues only inside a `change_requested`. An `accept` has no field for them.
 
-7. Readability. Names, comment density, nested complexity.
-8. Test coverage gaps that violate neither an AC nor a binding requirement of the Brief.
-9. Style inconsistencies with neighbouring code.
-10. TODO markers left in place.
-11. Potential future fragility that does not bite today.
-12. Documentation drift that is orthogonal to the AC and to the binding requirements of the Brief.
+8. Readability. Names, comment density, nested complexity.
+9. Test coverage gaps that violate neither an AC nor a binding requirement of the Brief.
+10. Style inconsistencies with neighbouring code.
+11. TODO markers left in place.
+12. Potential future fragility that does not bite today.
+13. Documentation drift that is orthogonal to the AC and to the binding requirements of the Brief.
 
 ## Verdict thresholds
 
 - `accept`: every AC met under the "Evidence rule" and cited in `evidence`; no binding requirement of the Brief broken; no blocking issues; fewer than three warnings. One or two warnings, or any number of `info` notes, do not force a change request.
-- `change_requested`: one or more AC unmet or not covered by executed evidence, OR a broken binding requirement of the Brief, OR one or more blocking issues, BUT the Implementer is likely to converge with concrete structured feedback. Equivalent to "request_changes" in older versions; issued when an error-severity issue or three or more warnings are present. Test coverage notes (item 8) do not count toward the three and never force `change_requested` on their own.
+- `change_requested`: one or more AC unmet or not covered by executed evidence, OR a broken binding requirement of the Brief, OR one or more blocking issues, BUT the Implementer is likely to converge with concrete structured feedback. Equivalent to "request_changes" in older versions; issued when an error-severity issue or three or more warnings are present. Test coverage notes (item 9) do not count toward the three and never force `change_requested` on their own.
 - `reject`: the approach is wrong enough that iterating on it is wasted work; a rewrite is warranted. Reserve for fundamental design flaws or unresolvable security vulnerabilities.
 
 ## `force_proposed` guidance

@@ -43,6 +43,10 @@ pub enum MethodName {
     /// `plan.override`.
     #[strum(serialize = "work.override")]
     WorkOverride,
+    /// The operator overrules one finding of a final audit, with a reason. There is no
+    /// method that skips an audit.
+    #[strum(serialize = "audit.dismiss")]
+    AuditDismiss,
     /// Read the Director's per-iteration status snapshot for a Plan.
     /// Phase 2 follow-ups (Item 3) of
     /// `docs/design/2026-05-12-director-phase-2-followups.md`. Returns
@@ -81,6 +85,7 @@ pub enum Method {
     DirectorChat(DirectorChatParams),
     PlanOverride(PlanOverrideParams),
     WorkOverride(WorkOverrideParams),
+    AuditDismiss(AuditDismissParams),
     DirectorStatus(DirectorStatusParams),
     BudgetReset,
     EventsSubscribe,
@@ -177,6 +182,31 @@ pub struct WorkOverrideResult {
     pub work: Work,
 }
 
+/// `audit.dismiss` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditDismissParams {
+    pub audit_id: String,
+    /// Its number in the audit. Counts from 1.
+    pub finding: usize,
+    pub reason: String,
+}
+
+/// `audit.dismiss` response, as the operator reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditDismissResult {
+    pub audit_id: String,
+    pub finding: usize,
+    pub defect: String,
+    /// As it was stored.
+    pub reason: String,
+    /// What still blocks in this audit, one line each. A red check cannot be dismissed.
+    pub still_open: Vec<String>,
+    /// What goes on, and how.
+    pub next: String,
+}
+
 /// `director.status` request: name the Plan whose Director snapshot
 /// the operator wants to read. Phase 2 follow-ups (Item 3) of
 /// `docs/design/2026-05-12-director-phase-2-followups.md`.
@@ -267,6 +297,11 @@ impl TryFrom<&DaemonRequest> for Method {
                 let params: WorkOverrideParams =
                     serde_json::from_value(req.params.clone()).map_err(|e| RpcError::InvalidParams(e.to_string()))?;
                 Ok(Method::WorkOverride(params))
+            }
+            MethodName::AuditDismiss => {
+                let params: AuditDismissParams =
+                    serde_json::from_value(req.params.clone()).map_err(|e| RpcError::InvalidParams(e.to_string()))?;
+                Ok(Method::AuditDismiss(params))
             }
             MethodName::DirectorStatus => {
                 let params: DirectorStatusParams =

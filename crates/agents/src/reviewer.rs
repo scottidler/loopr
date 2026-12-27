@@ -55,6 +55,7 @@ use crate::reply::{self, Reply, ask_again, cut_off};
 pub mod breaks;
 mod challenge;
 mod citation;
+mod fix;
 mod redact;
 
 use breaks::{Breaks, BreaksError};
@@ -346,6 +347,7 @@ where
     // `ReviewIssue` naming each red command. The LLM never gets the final word
     // over an exit code.
     let verdict = apply_code_gate(verdict, &red_checks);
+    let verdict = fix::keep_tests(&deps.target, bundle, work, verdict).await?;
     let Challenged {
         verdict,
         breaks,
@@ -449,7 +451,8 @@ struct ExecutedChecks {
 /// `CheckRun` per command.
 ///
 /// Empty `check_commands` is a no-op (checks skipped, verdict proceeds
-/// LLM-only). An environment failure (spawn or timeout) on ANY command returns
+/// LLM-only), but not for a Work that repairs what an audit found: its runner has
+/// checks of its own ([`crate::proof::WithProofs`]). An environment failure (spawn or timeout) on ANY command returns
 /// `ReviewerError::CheckEnvironment` immediately — the caller has not yet
 /// called the LLM, so the "no LLM turn on an environment failure" invariant
 /// holds structurally.
@@ -463,7 +466,7 @@ where
     S: BundleUpdateSink + CheckRunSink + ReviewSink + WorkHistory,
     C: ContextBuilder,
 {
-    if deps.config.check_commands.is_empty() {
+    if deps.config.check_commands.is_empty() && work.fixes_audit.is_none() {
         return Ok(ExecutedChecks::default());
     }
 

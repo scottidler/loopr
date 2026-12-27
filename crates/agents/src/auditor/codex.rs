@@ -8,6 +8,7 @@
 
 mod events;
 mod login;
+mod opinion;
 mod program;
 mod proxy;
 
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use context::{AuditJob, ContextBuilder};
+use context::{AssembledContext, AuditJob, ContextBuilder};
 use domain::{Audit, AuditFinding, ReviewerJob, ReviewerOutcome, TokenCount};
 use llm::MessageContent;
 use serde_json::Value;
@@ -25,6 +26,7 @@ use tracing::{debug, info, instrument, warn};
 
 use self::events::Event;
 use self::login::Login;
+pub use self::opinion::ask_codex;
 use self::proxy::Proxy;
 use super::report::{Reported, finding_schema, give_back, prove, read_report, repaired};
 use super::{AuditDesk, AuditedPlan, AuditorEnd, Permit, Stop, changes_of, end, request};
@@ -133,7 +135,7 @@ struct Answer {
     commands: u32,
 }
 
-/// Let Codex look at the whole branch. `audit` is saved, and has its sentences. When
+/// Let Codex look at the whole branch, or at what changed since the round before. `audit` is saved, and has its sentences. When
 /// its outcome is `Failed`, somebody else has to look.
 #[instrument(name = "auditor.run_codex", level = "info", skip_all, fields(audit_id = %audit.id))]
 pub async fn run_codex<C, D>(
@@ -147,38 +149,51 @@ where
     C: ContextBuilder,
     D: AuditDesk,
 {
-    let entry = audit.reviewer(CODEX, ReviewerJob::Branch);
+    let job = audit.job_at_once();
+    begin(audit, job);
+    let codex = Codex {
+        plan,
+        checkouts,
+        deps,
+        job,
+    };
+    let ended = codex.look(target, audit).await;
+    end(audit, deps.desk, CODEX, job, ended).await
+}
+
+fn begin(audit: &mut Audit, job: ReviewerJob) {
+    let entry = audit.reviewer(CODEX, job);
     entry.outcome = None;
     entry.unpriced_tokens.get_or_insert_default();
-    let codex = Codex { plan, checkouts, deps };
-    let ended = codex.look(target, audit).await;
-    end(audit, deps.desk, CODEX, ReviewerJob::Branch, ended).await
 }
 
 struct Codex<'a, C, D> {
     plan: &'a AuditedPlan,
     checkouts: &'a Checkouts,
     deps: &'a CodexDeps<'a, C, D>,
+    job: ReviewerJob,
 }
 
 impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
     async fn look(&self, target: &Path, audit: &mut Audit) -> Result<ReviewerOutcome, Stop> {
-        let changes = changes_of(target, audit, self.deps.config.diff_byte_cap).await?;
+        let changes = changes_of(target, audit, self.job, self.deps.config.diff_byte_cap).await?;
         let builds = self.checkouts.build_commands();
         let time = self.deps.config.timeout;
         let job = AuditJob::BranchAlone { time };
         let assembled = self
             .deps
             .context
-            .build_for_auditor(&request(self.plan, audit, self.checkouts, &changes, &builds, job))
+            .build_for_auditor(&request(
+                self.plan,
+                audit,
+                self.checkouts,
+                &changes,
+                &builds,
+                self.job,
+                job,
+            ))
             .map_err(|e| Stop::Failed(format!("the prompt of codex: {e}")))?;
-        let mut first = assembled.system_prompt;
-        for block in assembled.messages.iter().flat_map(|m| &m.content) {
-            if let MessageContent::Text { text } = block {
-                first.push_str("\n\n");
-                first.push_str(text);
-            }
-        }
+        let first = as_one_question(assembled);
 
         let mut faults = Vec::new();
         let mut next: Option<(Conversation<'_>, String)> = None;
@@ -188,7 +203,7 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
             let begun = Instant::now();
             let (conversation, question) = match next.take() {
                 Some((conversation, question)) => (Ok(conversation), question),
-                None => (self.begin(audit), first.clone()),
+                None => (self.begin(audit, finding_schema(), "findings"), first.clone()),
             };
             let asked = match conversation {
                 Ok(mut conversation) => {
@@ -231,7 +246,8 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
     }
 
     /// Start the jail with everything that Codex needs. A missing piece is final.
-    fn begin(&self, audit: &Audit) -> Result<Conversation<'_>, Fault> {
+    /// The answer is an object with the list `list`, whose entries have the form `entry`.
+    fn begin(&self, audit: &Audit, entry: Value, list: &str) -> Result<Conversation<'_>, Fault> {
         let config = &self.deps.config;
         let search = std::env::var_os("PATH").unwrap_or_default();
         let program = program::find(&config.program, &search).map_err(Fault::Final)?;
@@ -252,7 +268,7 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
         jail.set("CODEX_HOME", CODEX_HOME);
         jail.set("HTTPS_PROXY", "http://127.0.0.1:3128");
         jail.set("NO_PROXY", "127.0.0.1,localhost");
-        let schema = program::report_schema(finding_schema());
+        let schema = program::report_schema(entry, list);
         let secret = SecretFile {
             inside: "/work/codex-home/auth.json",
             content: &login.file,
@@ -266,7 +282,8 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
             login,
             thread: None,
             commands: 0,
-            tokens_before: tokens(audit),
+            job: self.job,
+            tokens_before: tokens(audit, self.job),
             _proxy: proxy,
             _workshop: workshop,
         })
@@ -288,7 +305,7 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
 
     fn parse(&self, answer: &Answer) -> Result<Vec<Reported>, String> {
         let report: Value = serde_json::from_str(&answer.text).map_err(|_| "it is not a JSON object".to_string())?;
-        read_report(&report, self.plan.item_count, ReviewerJob::Branch)
+        read_report(&report, self.plan.items.len(), self.job)
     }
 
     /// Run the proofs, and give back once those that could not tell. The report counts
@@ -326,11 +343,20 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
     }
 }
 
-fn tokens(audit: &Audit) -> TokenCount {
-    let entry = audit
-        .reviewers
-        .iter()
-        .find(|r| r.model == CODEX && r.job == ReviewerJob::Branch);
+/// Codex takes the rules and the message as one text.
+fn as_one_question(assembled: AssembledContext) -> String {
+    let mut question = assembled.system_prompt;
+    for block in assembled.messages.iter().flat_map(|m| &m.content) {
+        if let MessageContent::Text { text } = block {
+            question.push_str("\n\n");
+            question.push_str(text);
+        }
+    }
+    question
+}
+
+fn tokens(audit: &Audit, job: ReviewerJob) -> TokenCount {
+    let entry = audit.reviewers.iter().find(|r| r.model == CODEX && r.job == job);
     entry.and_then(|r| r.unpriced_tokens).unwrap_or_default()
 }
 
@@ -342,6 +368,7 @@ struct Conversation<'a> {
     /// Its name, once Codex has said it.
     thread: Option<String>,
     commands: u32,
+    job: ReviewerJob,
     /// What earlier conversations used. Codex counts per conversation.
     tokens_before: TokenCount,
     _proxy: Proxy,
@@ -390,7 +417,7 @@ impl Conversation<'_> {
                 Event::Failed(why) => failure = Some(why),
                 Event::Used(tokens) => {
                     let before = self.tokens_before;
-                    audit.reviewer(CODEX, ReviewerJob::Branch).unpriced_tokens = Some(TokenCount {
+                    audit.reviewer(CODEX, self.job).unpriced_tokens = Some(TokenCount {
                         input: before.input + tokens.input,
                         cached_input: before.cached_input + tokens.cached_input,
                         output: before.output + tokens.output,
@@ -406,7 +433,7 @@ impl Conversation<'_> {
                 Event::Noise(text) => noise = text,
             }
         };
-        info!(exit, commands = self.commands, seconds = begun.elapsed().as_secs(), tokens = ?tokens(audit), "codex: ended");
+        info!(exit, commands = self.commands, seconds = begun.elapsed().as_secs(), tokens = ?tokens(audit, self.job), "codex: ended");
         let saved = codex.deps.desk.save(audit).await;
         saved.map_err(|why| Fault::Stop(Stop::Refused(why)))?;
         if matches!(exit, 124 | 137) && begun.elapsed() >= limit {
