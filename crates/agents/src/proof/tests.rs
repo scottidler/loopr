@@ -238,6 +238,33 @@ async fn neither_the_target_nor_the_next_run_sees_what_a_proof_changes() {
     assert!(soon(|| target.folders() == 0).await, "the checkouts are still there");
 }
 
+/// The cache is made by hand, so nothing has to be downloaded.
+#[tokio::test]
+async fn a_build_has_the_repositories_that_the_commit_has_locked() {
+    let Some(target) = Target::new() else { return };
+    let lock = "source = \"git+https://example.com/me/used?tag=v1#abc\"\n";
+    std::fs::write(target.path().join("Cargo.lock"), lock).unwrap();
+    let commit = target.commit("feature");
+    let host = TempDir::new().unwrap();
+    for name in ["used", "private"] {
+        let [db, code] = ["db", "checkouts"].map(|part| host.path().join("git").join(part).join(name));
+        std::fs::create_dir_all(&db).unwrap();
+        std::fs::create_dir_all(&code).unwrap();
+        std::fs::write(
+            db.join("FETCH_HEAD"),
+            format!("abc\t\ttag 'v1' of https://example.com/me/{name}\n"),
+        )
+        .unwrap();
+    }
+    let folder = Folder::new(target.path(), &target.audit.id).unwrap();
+    let cargo = Some(host.path().to_path_buf());
+    let packages = Packages::over(folder.path().join("packages"), cargo, None).unwrap();
+    let config = quick(&["ls $CARGO_HOME/git/checkouts > seen"]);
+    let built = build(target.path(), &commit, folder.path().join("new"), &packages, &config).await;
+    let seen = built.unwrap().unwrap().join("seen");
+    assert_eq!(std::fs::read_to_string(seen).unwrap(), "used\n");
+}
+
 /// A target can commit the records of loopr, with the reviews of earlier Works.
 #[tokio::test]
 async fn no_record_of_loopr_is_in_a_checkout_or_its_history() {

@@ -12654,7 +12654,7 @@ The audit of Part 4 had 18 findings. This section has 13, 14, 15 and 18, and the
 
 ### Checked by hand
 
-- The recorded `whitespace` depends on a private repository, and builds in the jail with the lent copy: `the_recorded_code_has_the_symlink_write`. That the build asks for it (`proof.rs:build`) is shown by this ignored test alone, because the caches of the user are found over the environment.
+- The recorded `whitespace` depends on a git repository, and builds in the jail with and without the lent copy, because that one can be downloaded.
 - `uv sync --offline` in the jail, with the real cache of uv, installed a private package from its git repository.
 - With a `bwrap` that always fails, all tests of the jail fail. With the variable they pass, and each one is named.
 
@@ -13244,9 +13244,9 @@ The audit of Part 4 had 18 findings. This section has 13, 14, 15 and 18, and the
     "file": "crates/agents/src/proof.rs",
     "old": "lending.lend_repositories(&from)",
     "new": "{\n        let _ = (&lending, &from);\n        std::io::Result::Ok(())\n    }",
-    "run": "cargo test -p agents --test recorded_proofs the_recorded_code -- --ignored",
+    "run": "cargo test -p agents --lib proof::tests::a_build_has",
     "tests": [
-      "the_recorded_code_has_the_symlink_write"
+      "proof::tests::a_build_has_the_repositories_that_the_commit_has_locked"
     ]
   },
   {

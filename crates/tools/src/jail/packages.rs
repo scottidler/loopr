@@ -65,7 +65,9 @@ impl Packages {
         )
     }
 
-    pub(super) fn over(folder: PathBuf, cargo: Option<PathBuf>, uv: Option<PathBuf>) -> Result<Self> {
+    /// The same over other caches than those of the user: a home folder of cargo, and a
+    /// cache of uv.
+    pub fn over(folder: PathBuf, cargo: Option<PathBuf>, uv: Option<PathBuf>) -> Result<Self> {
         let cache = |name: &str, below: Vec<PathBuf>, inside: String| -> Result<Cache> {
             let (new, work) = (folder.join(name).join("new"), folder.join(name).join("work"));
             std::fs::create_dir_all(&new)?;
