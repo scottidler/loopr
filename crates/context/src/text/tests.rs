@@ -43,9 +43,6 @@ fn a_block_keeps_its_lines_apart_from_the_prompt() {
 /// The key of a block inside a text is only text.
 #[test]
 fn a_text_cannot_pass_for_a_block() {
-    let text = "{\"__block\":\"a\n## b\"}";
-    assert_eq!(
-        rendered("{{text}}", &json!({ "text": text })),
-        "{\"__block\":\"a\\n## b\"}"
-    );
+    let text = r###"{"__block":"a\n## b"}"###;
+    assert_eq!(rendered("{{text}}", &json!({ "text": text })), text);
 }
