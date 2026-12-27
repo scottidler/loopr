@@ -3,8 +3,8 @@
 //! It runs in the jail of a reviewer, with its login in memory and one way out, the
 //! proxy. Its own sandbox is off, because it would block a server on localhost. The
 //! jail goes on while loopr runs the proofs, so that Codex can repair one in the
-//! same conversation. Everything that comes out of the jail goes through
-//! [`Login::hide`] before anybody sees it.
+//! same conversation. Everything that comes out of the jail goes through [`Login`] before
+//! anybody sees it: JSON after it was decoded, and everything else as it is.
 
 mod events;
 mod login;
@@ -130,7 +130,8 @@ struct Unusable {
 
 /// What Codex said last.
 struct Answer {
-    text: String,
+    /// Its text as JSON, without the login. `None` when it is none.
+    said: Option<Value>,
     /// How many commands it ran in the whole conversation.
     commands: u32,
 }
@@ -192,6 +193,11 @@ impl Needed {
 /// started. The error is what is missing, and never has a value of the login.
 pub fn codex_is_ready(config: &CodexConfig) -> Result<(), String> {
     Needed::of(config).map(|_| ())
+}
+
+/// The part of the user's settings that decides which model Codex asks, and how.
+pub fn codex_settings(config: &CodexConfig) -> Result<String, String> {
+    program::settings(&config.home)
 }
 
 struct Codex<'a, C, D> {
@@ -330,8 +336,8 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
     }
 
     fn parse(&self, answer: &Answer) -> Result<Vec<Reported>, String> {
-        let report: Value = serde_json::from_str(&answer.text).map_err(|_| "it is not a JSON object".to_string())?;
-        read_report(&report, self.plan.items.len(), self.job)
+        let report = answer.said.as_ref().ok_or("it is not a JSON object")?;
+        read_report(report, self.plan.items.len(), self.job)
     }
 
     /// Run the proofs, and give back once those that could not tell. The report counts
@@ -429,11 +435,11 @@ impl Conversation<'_> {
                 continue;
             };
             let line = match line {
-                Ok(Some(line)) => self.login.hide(&line),
+                Ok(Some(line)) => line,
                 Ok(None) => return Err(Fault::Once(format!("its sandbox has ended: {noise}"))),
                 Err(e) => return Err(Fault::Once(format!("its output cannot be read: {e}"))),
             };
-            match events::read(&line) {
+            match events::read(&line, &self.login) {
                 Event::Began(thread) => self.thread = Some(thread),
                 Event::Ran { command, exit } => {
                     debug!(%command, ?exit, "codex: ran a command");
@@ -467,7 +473,7 @@ impl Conversation<'_> {
         }
         match failure {
             None if exit == 0 => Ok(Answer {
-                text: last,
+                said: self.login.decode(&last),
                 commands: self.commands,
             }),
             failure => Err(Fault::Once(format!(

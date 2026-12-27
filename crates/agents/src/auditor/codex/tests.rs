@@ -534,6 +534,17 @@ async fn the_login_is_taken_out_of_everything_that_is_recorded() {
     for stand_in in [
         format!("{token}; began; ran; found \"$token\" \"echo $token; exit 10\""),
         format!("{token}; echo \"no $token\"; exit 3"),
+        // Escaped in the report, and once more in the event that has the report.
+        format!(
+            r#"{token}; began; ran
+            escaped=$(printf %s "$token" | sed 's/./&\n/g' | while read -r c; do printf '\\\\u%04x' "'$c"; done)
+            found "$escaped" "echo $escaped; exit 10""#
+        ),
+        format!(
+            r#"{token}
+            escaped=$(printf %s "$token" | sed 's/./&\n/g' | while read -r c; do printf '\\u%04x' "'$c"; done)
+            echo "{{\"type\":\"turn.failed\",\"error\":{{\"message\":\"no $escaped\"}}}}""#
+        ),
     ] {
         let Some(mut stage) = Stage::new(&stand_in).await else {
             return;

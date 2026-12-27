@@ -64,7 +64,7 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
             let why = match asked {
                 Ok((conversation, answer)) => {
                     // Not JSON is a list that is missing.
-                    let answers = serde_json::from_str(&answer.text).unwrap_or(Value::Null);
+                    let answers = answer.said.unwrap_or(Value::Null);
                     let read = record(&answers, self.plan, audit, open, CODEX);
                     self.deps.desk.save(audit).await.map_err(Stop::Refused)?;
                     let Err(why) = read else {
