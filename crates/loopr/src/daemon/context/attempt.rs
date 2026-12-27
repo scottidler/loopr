@@ -3,8 +3,8 @@
 //! It starts from the Plan's branch, under the git lock. When it fails, its open
 //! Bundles are settled first and then the Work is blocked, both under the git
 //! lock, so that no Bundle of it can be merged later. A crash between the two
-//! writes leaves a Work in `InReview` whose Bundle has ended, and
-//! [`repair_work_in_review`](DaemonContext::repair_work_in_review) finishes that.
+//! writes leaves a Work whose Bundle has ended, and
+//! [`repair_ended_attempt`](DaemonContext::repair_ended_attempt) finishes that.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -144,6 +144,14 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         // the same lock.
         let (git, settled, bundle) = self.settle(work, failure).await?;
         let (sink, snapshot) = (&*self.summary_fanout, &self.snapshot);
+        // The daemon was gone before it could write the Work, so an abort or a
+        // failure looks like an attempt that was only cut short.
+        let saved = bundle.as_ref().filter(|_| failure.cause == FailureCause::Interrupted);
+        let saved = saved.and_then(Failure::saved_with);
+        let (failure, next) = match &saved {
+            Some(saved) => (saved, NextStatus::Blocked),
+            None => (failure, next),
+        };
         match settled {
             Settled::All => match next {
                 NextStatus::Blocked => {
@@ -387,8 +395,8 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// Finish what a crash left between the end of a Bundle and the write of its
     /// Work. At the start of the daemon and in the Director's sweep. A second run
     /// finds nothing to do, and one that comes late changes nothing.
-    #[instrument(name = "daemon.repair_work_in_review", level = "debug", skip_all, fields(work_id = %work_id))]
-    pub(crate) async fn repair_work_in_review(self: &Arc<Self>, work_id: &WorkId) {
+    #[instrument(name = "daemon.repair_ended_attempt", level = "debug", skip_all, fields(work_id = %work_id))]
+    pub(crate) async fn repair_ended_attempt(self: &Arc<Self>, work_id: &WorkId) {
         // Read before the records: a task that is gone has written its Work.
         let live = self.live_bundles();
         let read = async {
@@ -399,7 +407,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         let (work, bundles) = match read.await {
             Ok(read) => read,
             Err(e) => {
-                warn!(error = %e, "a Work in review could not be read; the next sweep tries again");
+                warn!(error = %e, "a Work whose attempt may have ended could not be read; the next sweep tries again");
                 return;
             }
         };
@@ -414,8 +422,21 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         let Some(bundle) = newest_bundle(bundles).filter(|b| !live.contains(&b.id)) else {
             return;
         };
-        if work.status != WorkStatus::InReview || !bundle.status.is_terminal() {
+        if !bundle.status.is_terminal() {
             return;
+        }
+        match work.status {
+            WorkStatus::InReview => {}
+            // The Implementer was stopped after it had saved its Bundle. Any other
+            // attempt without an Implementer is left to the Director's sweep.
+            WorkStatus::InProgress if is_current_attempt(&work, &bundle) => {
+                if let Some(saved) = Failure::saved_with(&bundle) {
+                    warn!(bundle_id = %bundle.id, cause = %saved.cause, "repairing a Work whose attempt was ended");
+                    self.fail_attempt(&mut work, saved).await;
+                }
+                return;
+            }
+            _ => return,
         }
         warn!(bundle_id = %bundle.id, bundle_status = %bundle.status, "repairing a Work in review whose Bundle has ended");
         if bundle.status == BundleStatus::Merged {

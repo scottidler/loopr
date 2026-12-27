@@ -532,6 +532,32 @@ async fn the_sweep_of_the_director_repairs_it_too_once() {
     }
 }
 
+/// `loopr work override <id> --status blocked` has ended the Bundle, and the daemon
+/// was killed before it could write the Work. Neither the start nor the Director's
+/// sweep may start the Work again, now or after one more restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_abort_that_a_kill_cut_in_two_is_still_an_abort_after_two_restarts() {
+    let model = Model::default();
+    let mut left = Left::new(WorkStatus::InProgress, 1).with_bundle(BundleStatus::Superseded);
+    left.bundles[0].failure_reason = Some(FailureReason::Other("operator abort".to_string()));
+    left.bundles[0].failure_cause = Some(FailureCause::OperatorAbort);
+    let work_id = left.work.id.clone();
+    left.save().await;
+    let mut dir = left.dir;
+    let mut written = None;
+    for _ in 0..2 {
+        let daemon = Daemon::start(dir, &model, &work_id, sweep_at_once).await;
+        daemon.passes(3).await;
+        let work = daemon.work().await;
+        assert_eq!((work.status, work.attempt_count), (WorkStatus::Blocked, 1));
+        assert_eq!(work.blocked_cause, Some(FailureCause::OperatorAbort));
+        assert!(work.failed_attempts.is_empty(), "{:?}", work.failed_attempts);
+        assert_eq!(*written.get_or_insert(work.updated_at), work.updated_at);
+        dir = daemon.stop().await;
+    }
+    assert!(model.worktrees().is_empty(), "the Work ran again");
+}
+
 // ---------- The open Bundles of an attempt that failed ----------
 
 /// Row 1 of the table: not landed. The target has uncommitted changes, so the

@@ -103,6 +103,20 @@ fn the_cause_of_a_repaired_work_comes_from_the_records() {
     assert_eq!(read(&superseded).cause, FailureCause::environment("make"));
 }
 
+/// Only an end that was saved with the Bundle and says why counts.
+#[test]
+fn a_saved_end_is_more_than_an_attempt_that_was_cut_short() {
+    let mut ended = bundle(BundleStatus::Superseded, Some("stopped"));
+    assert_eq!(Failure::saved_with(&ended), None);
+    ended.failure_cause = Some(FailureCause::Interrupted);
+    assert_eq!(Failure::saved_with(&ended), None);
+    ended.failure_cause = Some(FailureCause::OperatorAbort);
+    let saved = Failure::new(FailureCause::OperatorAbort, "stopped");
+    assert_eq!(Failure::saved_with(&ended), Some(saved));
+    ended.status = BundleStatus::Reviewed;
+    assert_eq!(Failure::saved_with(&ended), None);
+}
+
 #[test]
 fn a_failure_writes_the_cause_the_reason_and_the_entry() {
     let edited = ChangedFiles::Known {

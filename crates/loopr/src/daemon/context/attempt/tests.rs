@@ -98,7 +98,7 @@ async fn a_review_that_cannot_be_read_does_not_become_a_cause() {
 
     let ctx = ctx_for_test(td.path().to_path_buf()).await;
     assert!(ctx.store.reviews().list_by_bundle(&bundle.id).await.is_err());
-    ctx.repair_work_in_review(&work.id).await;
+    ctx.repair_ended_attempt(&work.id).await;
     let after = ctx.store.works().get(&work.id).await.unwrap();
     assert_eq!((after.status, after.failed_attempts.len()), (WorkStatus::InReview, 0));
     let stalled = ctx.store.plans().get(&plan.id).await.unwrap();
@@ -116,7 +116,7 @@ async fn a_review_that_cannot_be_read_does_not_become_a_cause() {
     let file = std::fs::File::options().write(true).open(&rows).unwrap();
     file.set_modified(later).unwrap();
     let ctx = ctx_for_test(td.path().to_path_buf()).await;
-    ctx.repair_work_in_review(&work.id).await;
+    ctx.repair_ended_attempt(&work.id).await;
     let after = ctx.store.works().get(&work.id).await.unwrap();
     assert_eq!(after.blocked_cause, Some(FailureCause::ChangesRequested));
     assert_eq!(after.failed_attempts.len(), 1);
@@ -140,4 +140,64 @@ async fn evidence_is_read_again_before_it_counts_as_unreadable() {
     assert_eq!(read_again(busy_until(3)).await.unwrap(), 3);
     tries.store(0, std::sync::atomic::Ordering::Relaxed);
     assert!(read_again(busy_until(4)).await.is_err());
+}
+
+/// The Bundle was ended with this cause, and the daemon was gone before it could
+/// write the Work. The attempt before was aborted.
+async fn ended_without_its_work(td: &TempDir, cause: FailureCause) -> (Arc<DaemonContext<llm::AnthropicClient>>, Work) {
+    let ctx = ctx_for_test(td.path().to_path_buf()).await;
+    let plan = domain::Plan::new("- a goal".to_string());
+    ctx.store.plans().create(plan.clone()).await.unwrap();
+    let mut work = Work::new(plan.id, "a Work".to_string());
+    (work.status, work.attempt_count) = (WorkStatus::InProgress, 2);
+    ctx.store.works().create(work.clone()).await.unwrap();
+    for (attempt, cause) in [(1, FailureCause::OperatorAbort), (2, cause)] {
+        let mut bundle = Bundle::new(work.id.clone(), format!("loopr/wk-{}-{attempt}", work.id), Vec::new());
+        bundle.status = BundleStatus::Superseded;
+        bundle.failure_reason = Some(FailureReason::Other(format!("the end of {attempt}")));
+        bundle.failure_cause = Some(cause);
+        ctx.store.bundles().create(bundle).await.unwrap();
+    }
+    (ctx, work)
+}
+
+async fn cut_short(ctx: &Arc<DaemonContext<llm::AnthropicClient>>, work: &mut Work) {
+    let failure = Failure::new(FailureCause::Interrupted, "no live Implementer");
+    let ended = ctx.end_attempt(work, &failure, NextStatus::Ready, Role::Reactor);
+    ended.await.unwrap();
+}
+
+/// The start of the daemon repairs it. The sweep only finds an attempt without an
+/// Implementer.
+#[tokio::test]
+async fn the_end_that_was_saved_with_the_bundle_is_the_end_of_the_attempt() {
+    for at_the_start in [true, false] {
+        let td = TempDir::new().unwrap();
+        let (ctx, mut work) = ended_without_its_work(&td, FailureCause::OperatorAbort).await;
+        if at_the_start {
+            ctx.repair_ended_attempt(&work.id).await;
+        } else {
+            cut_short(&ctx, &mut work).await;
+        }
+        let after = ctx.store.works().get(&work.id).await.unwrap();
+        assert_eq!((after.status, after.attempt_count), (WorkStatus::Blocked, 2));
+        assert_eq!(after.blocked_cause, Some(FailureCause::OperatorAbort));
+        assert_eq!(after.blocked_reason.as_deref(), Some("the end of 2"));
+        assert!(after.failed_attempts.is_empty(), "{:?}", after.failed_attempts);
+        assert!(after.no_retry().is_some());
+    }
+}
+
+/// The abort of the attempt before says nothing about this one.
+#[tokio::test]
+async fn an_attempt_that_was_only_cut_short_is_repeated() {
+    let td = TempDir::new().unwrap();
+    let (ctx, mut work) = ended_without_its_work(&td, FailureCause::Interrupted).await;
+    ctx.repair_ended_attempt(&work.id).await;
+    let after = ctx.store.works().get(&work.id).await.unwrap();
+    assert_eq!(after.status, WorkStatus::InProgress);
+    cut_short(&ctx, &mut work).await;
+    let after = ctx.store.works().get(&work.id).await.unwrap();
+    assert_eq!((after.status, after.attempt_count), (WorkStatus::Ready, 3));
+    assert_eq!(after.failed_attempts[0].cause, FailureCause::Interrupted);
 }

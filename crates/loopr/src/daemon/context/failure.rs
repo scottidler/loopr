@@ -69,6 +69,15 @@ impl Failure {
         });
     }
 
+    /// The failure that ended the attempt of `bundle` and was saved with it, before
+    /// its Work could be written. `None` when there is none, or when it says only
+    /// that the attempt was cut short.
+    pub(super) fn saved_with(bundle: &Bundle) -> Option<Self> {
+        let says_why = |cause: &FailureCause| *cause != FailureCause::Interrupted;
+        let is_saved = bundle.status.is_terminal() && bundle.failure_cause.as_ref().is_some_and(says_why);
+        is_saved.then(|| Self::from_records(bundle, &[], &[]))
+    }
+
     /// Why the attempt of an ended Bundle failed, from the records alone. Records
     /// that could not be read are not empty ones: ask again instead.
     pub(super) fn from_records(bundle: &Bundle, reviews: &[Review], runs: &[CheckRun]) -> Self {

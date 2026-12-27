@@ -496,7 +496,7 @@ where
                 return;
             }
             let repairing = Arc::clone(&ctx);
-            tasks.spawn(async move { repairing.repair_work_in_review(&work_id).await });
+            tasks.spawn(async move { repairing.repair_ended_attempt(&work_id).await });
         });
     }
 
@@ -594,7 +594,8 @@ where
                     reason = %reason,
                     "recover_in_progress_work: applying Reactor-role InProgress -> Ready override"
                 );
-                // The Implementer can have saved a Bundle before it went away.
+                // The Implementer can have saved a Bundle before it went away. When
+                // an abort was saved with it, `end_attempt` blocks the Work instead.
                 let failure = Failure::new(
                     FailureCause::Interrupted,
                     format!("the attempt was cut short: {reason}"),
@@ -604,6 +605,9 @@ where
                     .await
                 {
                     warn!(error = %e, work_id = %work_id, "recover_in_progress_work: persist failed");
+                }
+                if work.status == WorkStatus::Blocked {
+                    ctx.wake_director(&work.parent_id).await;
                 }
             });
         });
