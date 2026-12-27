@@ -12,12 +12,12 @@ use tracing::{debug, instrument};
 use super::ask::{self, Match, Name};
 use super::naming;
 use super::paths::{is_code, is_test_file};
-use super::source::Language;
+use super::source::{Language, same_code};
 use crate::changes::git::{git, output};
 
 mod find;
 
-use find::{Found, find};
+use find::{Found, Test, find};
 
 /// A test that the Bundle adds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,8 +66,9 @@ pub async fn new_tests(repo: &Path, base: &str, head: &str) -> io::Result<NewTes
     Ok(compare(repo, base, head).await?.0)
 }
 
-/// The tests that `base` has and `head` has not, one line each. A test that moved is
-/// not gone, and one with another name is. In a language that is not read here, and
+/// The tests that `base` has and `head` has not, one line each. A test that moved as it
+/// was is not gone. One with another name is, and so is one whose name now stands over
+/// another test somewhere else. In a language that is not read here, and
 /// for a computed title, only the file is known.
 #[instrument(level = "debug", skip(repo), fields(repo = %repo.display()), err)]
 pub async fn gone_tests(repo: &Path, base: &str, head: &str) -> io::Result<Vec<String>> {
@@ -78,7 +79,16 @@ pub async fn gone_tests(repo: &Path, base: &str, head: &str) -> io::Result<Vec<S
 struct Gone {
     language: Language,
     name: String,
+    text: String,
     label: String,
+    /// Whether a new test has the same name.
+    has_successor: bool,
+}
+
+impl Gone {
+    fn has_moved_as(&self, language: Language, test: &Test) -> bool {
+        self.language == language && self.name == test.name && same_code(language, &self.text, &test.text)
+    }
 }
 
 async fn compare(repo: &Path, base: &str, head: &str) -> io::Result<(NewTests, Vec<String>)> {
@@ -119,7 +129,9 @@ async fn compare(repo: &Path, base: &str, head: &str) -> io::Result<(NewTests, V
             Gone {
                 language,
                 name: t.name.clone(),
+                text: t.text.clone(),
                 label: NewTest { file, name }.label(),
+                has_successor: false,
             }
         }));
         let mut seen = HashSet::new();
@@ -127,9 +139,13 @@ async fn compare(repo: &Path, base: &str, head: &str) -> io::Result<(NewTests, V
             found.push((language, path.clone(), test.clone()));
         }
     }
+    // Before a new test takes the place of one that is gone, by its name alone.
+    let lost = |g: &&Gone| !found.iter().any(|(language, _, test)| g.has_moved_as(*language, test));
+    let lost: Vec<String> = gone.iter().filter(lost).map(|g| g.label.clone()).collect();
     for (language, file, test) in found {
-        if let Some(at) = gone.iter().position(|g| g.language == language && g.name == test.name) {
-            gone.swap_remove(at);
+        let is_before = |g: &&mut Gone| !g.has_successor && g.language == language && g.name == test.name;
+        if let Some(before) = gone.iter_mut().find(is_before) {
+            before.has_successor = true;
             continue;
         }
         added.tests.push(NewTest {
@@ -138,7 +154,7 @@ async fn compare(repo: &Path, base: &str, head: &str) -> io::Result<(NewTests, V
         });
     }
     let mut labels: Vec<String> = Vec::new();
-    for label in gone.into_iter().map(|g| g.label).chain(unread) {
+    for label in lost.into_iter().chain(unread) {
         if !labels.contains(&label) {
             labels.push(label);
         }

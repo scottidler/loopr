@@ -183,6 +183,47 @@ async fn a_test_that_is_changed_or_has_moved_is_not_gone() {
     assert!(gone(&moved).await.is_empty());
 }
 
+/// Another test with the same short name does not stand in for it.
+#[tokio::test]
+async fn a_deleted_test_is_gone_also_when_an_unrelated_one_has_its_name() {
+    let other = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn old() { run(); }\n}\n";
+    let files = [("src/walk.rs", Some(RUST), None), ("src/run.rs", None, Some(other))];
+    assert_eq!(gone(&files).await, ["src/walk.rs: tests::old"]);
+    // It is no new test for the breaks all the same: a test that moved can have changed.
+    assert!(compare(&files).await.is_empty());
+
+    let in_class = "class TestRun:\n    def test_old(self): run()\n";
+    let files = [
+        ("tests/test_walk.py", Some(PYTHON), None),
+        ("tests/test_run.py", None, Some(in_class)),
+    ];
+    assert_eq!(gone(&files).await, ["tests/test_walk.py: test_old"]);
+    for (path, before, after) in [
+        ("walk_test.go", GO, GO.replace("helper() }", "t.Skip() }")),
+        ("web/walk.test.ts", JAVASCRIPT, JAVASCRIPT.replace("walk(n)", "run(n)")),
+    ] {
+        let elsewhere = format!("other/{path}");
+        let files = [
+            (path, Some(before), None),
+            (elsewhere.as_str(), None, Some(after.as_str())),
+        ];
+        assert_eq!(gone(&files).await.len(), 1, "{path}");
+        let files = [(path, Some(before), None), (elsewhere.as_str(), None, Some(before))];
+        assert!(gone(&files).await.is_empty(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_test_that_moved_with_another_indentation_is_not_gone() {
+    let deep = "def test_old():\n    if walk():\n        run()\n";
+    let deeper = "if True:\n    def test_old():\n        if walk():\n            run()  # now\n\nx = 1\n";
+    let files = [
+        ("tests/test_walk.py", Some(deep), None),
+        ("tests/test_all.py", None, Some(deeper)),
+    ];
+    assert!(gone(&files).await.is_empty());
+}
+
 /// Of a language that is not read, only the file is known.
 #[tokio::test]
 async fn a_test_file_that_cannot_be_read_counts_as_one() {

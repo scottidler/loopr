@@ -5,16 +5,34 @@
 //! function `test_*` outside of Python's test files counts only in a test case
 //! class, and Go's `TestMain` is no test.
 
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use super::super::paths::is_test_file;
 use super::super::source::{Blanked, Language, attribute, group_end, is_test_attribute, is_word_byte, skip_space};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// Equal to another one with the same scope and name, whatever it does.
+#[derive(Debug, Clone)]
 pub(super) struct Test {
     /// Its modules, classes or suites, the outer one first.
     pub(super) scope: Vec<String>,
     pub(super) name: String,
+    /// All of it, as it stands in the file.
+    pub(super) text: String,
+}
+
+impl PartialEq for Test {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.scope, &self.name) == (&other.scope, &other.name)
+    }
+}
+
+impl Eq for Test {}
+
+impl Hash for Test {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (&self.scope, &self.name).hash(state);
+    }
 }
 
 impl Test {
@@ -37,9 +55,9 @@ pub(super) fn find(path: &str, text: &str) -> Found {
     let language = Language::of(path);
     let file = Blanked::new(language, text);
     let tests = match language {
-        Language::Rust => rust(&file.code),
-        Language::Python => python(&file.code, is_test_file(path)),
-        Language::Go if path.ends_with("_test.go") => go(&file.code),
+        Language::Rust => rust(text, &file.code),
+        Language::Python => python(text, &file.code, is_test_file(path)),
+        Language::Go if path.ends_with("_test.go") => go(text, &file.code),
         Language::JavaScript => return javascript(text, &file, is_test_file(path)),
         Language::Go | Language::Other => Vec::new(),
     };
@@ -64,7 +82,14 @@ fn around(scopes: &[(Range<usize>, String)], at: usize) -> Vec<String> {
     around.map(|(_, name)| name.clone()).collect()
 }
 
-fn rust(code: &[u8]) -> Vec<Test> {
+/// `text` from `start` to the end of the first block after `at`.
+fn with_block(text: &str, code: &[u8], start: usize, at: usize) -> String {
+    let open = code[at..].iter().position(|&b| b == b'{').map(|open| at + open);
+    let end = open.map_or(text.len(), |open| group_end(code, open));
+    text.get(start..end).unwrap_or_default().to_string()
+}
+
+fn rust(text: &str, code: &[u8]) -> Vec<Test> {
     let modules: Vec<_> = words(code)
         .filter(|&at| word(code, at) == "mod")
         .filter_map(|at| {
@@ -77,12 +102,12 @@ fn rust(code: &[u8]) -> Vec<Test> {
     let mut at = 0;
     while let Some(found) = code[at..].iter().position(|&b| b == b'#') {
         at += found;
-        let Some((text, inner, end)) = attribute(code, at) else {
+        let Some((found, inner, end)) = attribute(code, at) else {
             at += 1;
             continue;
         };
-        at = end;
-        if inner || !is_test_function_attribute(&text) {
+        let begun = std::mem::replace(&mut at, end);
+        if inner || !is_test_function_attribute(&found) {
             continue;
         }
         // Two test attributes can stand above one function.
@@ -90,7 +115,8 @@ fn rust(code: &[u8]) -> Vec<Test> {
             && tests.last().is_none_or(|(last, _)| *last != start)
         {
             let scope = around(&modules, start);
-            tests.push((start, Test { scope, name }));
+            let text = with_block(text, code, begun, start);
+            tests.push((start, Test { scope, name, text }));
         }
     }
     tests.into_iter().map(|(_, test)| test).collect()
@@ -137,13 +163,13 @@ struct PythonClass {
     bases: Vec<String>,
 }
 
-fn python(code: &[u8], is_test_file: bool) -> Vec<Test> {
+fn python(text: &str, code: &[u8], is_test_file: bool) -> Vec<Test> {
     let lines = python_lines(code);
     let classes: Vec<PythonClass> = lines.iter().filter_map(|&(_, at)| python_class(code, at)).collect();
     let cases = python_test_cases(&classes);
     let mut tests = Vec::new();
     let mut open: Vec<PythonScope> = Vec::new();
-    for (indent, at) in lines {
+    for (number, &(indent, at)) in lines.iter().enumerate() {
         while open.last().is_some_and(|scope| scope.indent >= indent) {
             open.pop();
         }
@@ -157,9 +183,12 @@ fn python(code: &[u8], is_test_file: bool) -> Vec<Test> {
             if let Some(scope) = scope {
                 let in_case = scope.last().is_some_and(|class| cases.contains(&class.name.as_str()));
                 if (in_case && name.starts_with("test")) || (is_test_file && is_python_test_name(name)) {
+                    let next = lines[number + 1..].iter().find(|(other, _)| *other <= indent);
+                    let whole = text.get(at..next.map_or(text.len(), |(_, next)| *next));
                     tests.push(Test {
                         scope: scope.iter().map(|class| class.name.clone()).collect(),
                         name: name.to_string(),
+                        text: whole.unwrap_or_default().to_string(),
                     });
                 }
             }
@@ -247,7 +276,7 @@ fn is_python_test_name(name: &str) -> bool {
     })
 }
 
-fn go(code: &[u8]) -> Vec<Test> {
+fn go(text: &str, code: &[u8]) -> Vec<Test> {
     let mut tests = Vec::new();
     let mut start = 0;
     for line in code.split_inclusive(|&b| b == b'\n') {
@@ -273,6 +302,7 @@ fn go(code: &[u8]) -> Vec<Test> {
             tests.push(Test {
                 scope,
                 name: name.to_string(),
+                text: with_block(text, code, func, at),
             });
         }
     }
@@ -312,7 +342,12 @@ fn javascript(text: &str, file: &Blanked, is_test_file: bool) -> Found {
             suites.push((call.open..group_end(code, call.open), title.unwrap_or_default()));
         } else if let Some(name) = title {
             let scope = around(&suites, at);
-            found.tests.push(Test { scope, name });
+            let whole = text.get(at..group_end(code, call.open)).unwrap_or_default();
+            found.tests.push(Test {
+                scope,
+                name,
+                text: whole.to_string(),
+            });
         } else {
             found.unnamed += usize::from(is_test_file);
         }

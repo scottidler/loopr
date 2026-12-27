@@ -18,7 +18,7 @@ script yourself before you propose: it gets the folder of the built checkout as 
 the sentence of the plan holds and 10 when it is broken.
 - The script shows one input. The sentence of the plan counts for every input, so repair the cause and not the case.
 - Write a test in the repository for each finding. It has to fail without your repair: the review breaks the code to find out.
-- Never remove, rename or weaken a test that was there before. Loopr compares the tests of both commits, and sends the \
+- Never remove, rename or weaken a test that was there before, and do not change one that you move. Loopr compares the tests of both commits, and sends the \
 Work back for each one that is gone.
 - Change nothing else. After the merge, the change is held against every goal and non-goal of the plan.
 ";
