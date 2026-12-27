@@ -126,7 +126,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 
 - `DaemonSpawner::retry_work` runs `daemon/context/retry.rs:order_retry`. It refuses the order when the Work is of another Plan than the Director that gave it, or not `Blocked` on the attempt that the order names.
 - `transition.rs:retry_and_persist_work` writes the guidance, `carry_after` and `Blocked -> Ready` at once. So an attempt that waits for a restart or for the revival of its Plan still has its guidance.
-- Every other `Blocked -> Ready` goes through `transition_and_persist_work` and clears the guidance: `loopr work override` is one. An attempt that a restart cut short goes from `InProgress` to `Ready` and keeps it.
+- Every other `Blocked -> Ready` goes through `transition_and_persist_work` and clears the guidance: `loopr work override` is one. When the order of the Director waits already (`Ready` with guidance), the same command replaces it through `replace_waiting_order`: the guidance goes, the number of the attempt and `carry_after` stay. An attempt that a restart cut short goes from `InProgress` to `Ready` and keeps it.
 - `clean` sets `carry_after` to the number of the attempt that failed. Nothing ever lowers it.
 
 ## What a retry starts from

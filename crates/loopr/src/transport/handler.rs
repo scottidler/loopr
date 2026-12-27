@@ -1061,6 +1061,8 @@ where
 ///   does not sit `Ready` until an unrelated sibling completion triggers
 ///   `promote_unblocked_siblings`. On a Plan that is not active the
 ///   Implementer does not start, and the revival of the Plan starts it.
+/// - `Ready -> Ready` on a Work that waits with the Director's guidance: the
+///   order of the Director is replaced (`replace_waiting_order`).
 ///
 /// What follows any saved override is in `follow_override`, which the Director's
 /// sweep uses too.
@@ -1094,6 +1096,7 @@ where
     };
 
     let mut lost = 0;
+    let mut replaced = false;
     let (work, prior_status, is_abort) = loop {
         let mut work = match ctx.store.works().get_settled(&work_id).await {
             Ok(w) => w,
@@ -1136,6 +1139,10 @@ where
             let failure = Failure::new(domain::FailureCause::OperatorAbort, "operator abort via work.override");
             ctx.end_attempt(&mut work, &failure, NextStatus::Blocked, domain::Role::Director)
                 .await
+        } else if prior_status == target_status && target_status == domain::WorkStatus::Ready {
+            let role = domain::Role::Director;
+            let order = crate::daemon::context::replace_waiting_order(&*ctx.summary_fanout, &mut work, role).await;
+            order.map(|is_replaced| replaced = is_replaced)
         } else {
             crate::daemon::context::transition_and_persist_work(
                 &*ctx.summary_fanout,
@@ -1184,6 +1191,9 @@ where
     );
 
     crate::daemon::context::follow_override(ctx, &work, prior_status).await;
+    if replaced && !ctx.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
+        ctx.spawn_implementer_registered(work.clone()).await;
+    }
 
     // Abort landed the Work at Blocked: wake the Director so recovery runs
     // now instead of waiting out its idle poll.

@@ -161,6 +161,36 @@ where
     write_transition(sink, work, target, role, override_, None, snapshot).await
 }
 
+/// The operator says `Ready` for a Work that waits for its next attempt with the
+/// guidance of the Director. That order is replaced: the guidance goes, the number
+/// of the attempt stays, and so does `carry_after`, because discarded code stays
+/// discarded. Whoever was about to start the Work has an old version of it now, so
+/// the caller starts it. `false` when no guidance waits.
+pub async fn replace_waiting_order<S>(sink: &S, work: &mut Work, role: Role) -> Result<bool, TransitionError>
+where
+    S: store::WorkUpdateSink,
+{
+    if work.status != WorkStatus::Ready || work.guidance.is_none() {
+        return Ok(false);
+    }
+    let expected = work.updated_at;
+    let mut mine = work.clone();
+    mine.guidance = None;
+    match sink
+        .update(mine.clone(), expected, role, domain::TargetKind::Override)
+        .await
+    {
+        Ok(updated_at) => mine.updated_at = updated_at,
+        Err(store::WorkUpdateError::Stale { expected, actual }) => {
+            return Err(TransitionError::Stale { expected, actual });
+        }
+        Err(store::WorkUpdateError::Update(e)) => return Err(TransitionError::Persist(e)),
+    }
+    info!(work_id = %mine.id, attempt = mine.attempt_count, "the operator replaces the waiting order of the Director");
+    *work = mine;
+    Ok(true)
+}
+
 async fn write_transition<S>(
     sink: &S,
     work: &mut Work,

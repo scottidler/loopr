@@ -412,6 +412,34 @@ async fn my_own_retry_clears_the_guidance() {
     daemon.stop().await;
 }
 
+/// The order of the Director is saved and has not started. Mine says the same
+/// status, and takes its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn my_own_retry_clears_the_guidance_of_an_order_that_waits() {
+    let daemon = Daemon::after_a_first_attempt(vec![write("one\n"), Err("first end")], None).await;
+    daemon.override_plan("stalled").await;
+    let plan_id = daemon.work().await.parent_id;
+    let order = guidance(RetryStart::Clean, GUIDANCE);
+    DaemonSpawner(Arc::clone(&daemon.ctx)).retry_work(&plan_id, daemon.work_id.clone(), 1, order);
+    wait_until("the order is saved", async || {
+        daemon.work().await.status == WorkStatus::Ready
+    })
+    .await;
+    let params = json!({ "work_id": daemon.work_id.to_string(), "target_status": "ready" });
+    daemon.ask(MethodName::WorkOverride, params).await;
+
+    daemon.model.implementer.lock().unwrap().push_back(Err("second end"));
+    daemon.override_plan("active").await;
+    let second = daemon.ended(2).await;
+    assert!(
+        !second.prompt.contains("Guidance from the Director"),
+        "{}",
+        second.prompt
+    );
+    assert_discarded(&second);
+    daemon.stop().await;
+}
+
 // ---------- A clean start ----------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
