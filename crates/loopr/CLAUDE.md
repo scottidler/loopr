@@ -172,6 +172,14 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - The Director writes through `SummaryFanout` as well (`DirectorStore`), so its stall reaches `summary.md` and the event bus. The events `plan.stalled` and `plan.terminal` have the whole reason in `stalled_reason`.
 - `loopr show <plan-id>` (`ipc::ShownPlan`, the Plan with its audits) and `summary.md` print both. "Not recorded" is `null` in `show`, and "none" is `[]`.
 
+## What fits into one answer
+
+`size.rs`. An answer is one line of at most `ipc::MAX_LINE_BYTES`.
+
+- `plan create` refuses a Plan whose record cannot fit, before anything is saved. `why_too_big` measures the JSON with every item as background: a long lead-in above a long list is in each of its items. For a doc, the command says so before a daemon starts.
+- `record.get` sends what fits as it is. In a longer record, `fit` cuts the long texts, each with a mark, and then leaves out audits and background items of a Plan, which `ShownPlan.left_out` says. The store keeps all of it.
+- `plan override` and `work override` answer with a summary, so an order that was carried out never fails because of its answer.
+
 ## An attempt owns its Bundle
 
 `daemon/context/attempt.rs`. `Work.attempt_count` is the only number of an attempt: the branch, the Bundle (through its branch name) and the trace use it.

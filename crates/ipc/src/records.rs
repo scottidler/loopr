@@ -170,6 +170,9 @@ pub struct ShownPlan {
     /// The last round first. Empty before the audit.
     pub audits: Vec<ShownAudit>,
     pub plan: Plan,
+    /// What did not fit into the answer. `None` when everything is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<String>,
 }
 
 /// A Bundle with what was last said about it.

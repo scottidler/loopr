@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use domain::{AcceptanceCriteria, FailureCause, PathUse, Plan, PlanId, PlanStatus, Work, WorkStatus};
-use ipc::{DaemonResponse, MethodName, PlanCreateDocResult};
+use domain::{AcceptanceCriteria, BackgroundItem, FailureCause, PathUse, Plan, PlanId, PlanStatus, Work, WorkStatus};
+use ipc::{DaemonResponse, MethodName, PlanCreateDocResult, PlanOverrideResult, RecordResult};
 use llm::{CallContext, LlmClient, LlmError, Message, MessageContent, ToolCall, ToolSchema, Turn, Usage, asks};
 use loopr::config::Config;
 use loopr::daemon::{DAEMON_VERSION, DaemonHandle};
@@ -610,6 +610,50 @@ async fn my_order_for_a_phase_is_refused_until_the_one_before_is_done() {
         assert_eq!((after.status, after.attempt_count), (WorkStatus::Blocked, 0));
     }
     daemon.stop().await;
+}
+
+/// From before loopr measured the record of a new Plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plan_that_is_too_long_for_one_answer_is_shown_stalled_and_revived() {
+    let (mut plan, mut works) = stored(&doc(2), &[WorkStatus::Blocked; 2]);
+    let long = "l".repeat(1_100);
+    let items = (1..=1_000).map(|number| BackgroundItem {
+        number,
+        text: "a".to_string(),
+        headings: Vec::new(),
+        context: vec![long.clone()],
+        reason: "a reference".to_string(),
+        checked_by_no_work: false,
+    });
+    plan.background = Some(items.collect());
+    works[0].brief = Some("b".repeat(ipc::MAX_LINE_BYTES));
+    let target = target();
+    save(&target, &plan, &works).await;
+    let models = Models::new(json!({}));
+    models.paused.store(true, Ordering::Relaxed);
+    let daemon = target.start(&models, quick).await;
+
+    for status in ["stalled", "active"] {
+        let answer = order(&daemon, &plan.id, status).await;
+        assert!(answer.error.is_none(), "{:?}", answer.error);
+        let answer: PlanOverrideResult = serde_json::from_value(answer.result.unwrap()).unwrap();
+        assert_eq!(answer.plan.status.to_string(), status);
+        let shown = ask(&daemon, MethodName::RecordGet, json!({ "id": plan.id.to_string() })).await;
+        assert!(shown.error.is_none(), "{:?}", shown.error);
+        match serde_json::from_value(shown.result.unwrap()).unwrap() {
+            RecordResult::Plan(shown) => assert_eq!(shown.plan.background.unwrap().len(), 1_000),
+            other => panic!("{other:?}"),
+        }
+    }
+    let params = json!({ "work_id": works[0].id.to_string(), "target_status": "ready" });
+    let answer = ask(&daemon, MethodName::WorkOverride, params).await;
+    assert!(answer.error.is_none(), "{:?}", answer.error);
+    let saved = daemon.ctx.store.plans().get(&plan.id).await.unwrap();
+    assert_eq!(
+        saved.background.unwrap()[0].context,
+        [long],
+        "the store keeps all of it"
+    );
 }
 
 // ---------- The command ----------

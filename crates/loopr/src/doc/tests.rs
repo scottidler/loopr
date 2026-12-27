@@ -101,6 +101,16 @@ fn a_doc_that_is_not_there_or_too_long_is_refused() {
     assert!(error.contains("at most 262144 are possible"), "{error}");
 }
 
+/// Before a daemon starts.
+#[test]
+fn a_short_doc_with_a_too_big_record_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let references = format!("\n## References\n\n{}:\n\n{}", "l".repeat(1_100), "- a\n".repeat(1_000));
+    let path = written(&dir, &format!("{}\n{references}", doc("")));
+    let error = read(&path, &repo(&dir, "shop"), None).unwrap_err().to_string();
+    assert!(error.contains("the doc is too big: its record can grow to "), "{error}");
+}
+
 #[test]
 fn the_overview_names_the_steps_and_every_phase() {
     let dir = TempDir::new().unwrap();

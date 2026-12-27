@@ -650,6 +650,7 @@ fn record_result_plan_roundtrip() {
         interruptions: Vec::new(),
     };
     let before = RecordResult::Plan(ShownPlan {
+        left_out: None,
         audits: vec![audit.clone()],
         plan: plan.clone(),
     });

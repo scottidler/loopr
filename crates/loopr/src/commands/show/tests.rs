@@ -59,6 +59,7 @@ fn validate_kind_match_rejects_mismatched_kind() {
 
 fn a_plan() -> RecordResult {
     RecordResult::Plan(ipc::ShownPlan {
+        left_out: None,
         audits: Vec::new(),
         plan: domain::Plan::new("goal".to_string()),
     })

@@ -10,6 +10,7 @@ pub mod guard;
 pub mod logs;
 pub mod output;
 pub mod session;
+mod size;
 pub mod summary;
 pub mod target;
 pub mod transport;

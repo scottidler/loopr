@@ -24,6 +24,7 @@ mod chat;
 mod collision;
 mod dismiss;
 mod late;
+mod long;
 
 /// Build a dummy `AnthropicClient` whose `api_base_url` points at a
 /// non-listening local port so any actual call fails fast. Lets
@@ -1135,25 +1136,23 @@ async fn record_get_nonexistent_id_yields_not_found() {
 #[tokio::test]
 async fn record_get_oversized_result_yields_payload_too_large() {
     let (_td, ctx) = stub_ctx().await;
-    // `RECORD_GET_MAX_RESULT_BYTES` is `ipc::MAX_LINE_BYTES` minus a small
-    // envelope margin; a goal string well past that guarantees the
-    // serialized `RecordResult::Plan` alone exceeds the budget.
-    let huge_goal = "x".repeat(ipc::MAX_LINE_BYTES);
-    let plan = domain::Plan::new(huge_goal);
-    let plan_id = plan.id.clone();
-    ctx.store.plans().create(plan).await.unwrap();
+    // Short texts are not cut, so many of them stay too long.
+    let mut work = domain::Work::new(domain::PlanId::new(), "w".to_string());
+    work.files = vec!["src/a.rs".to_string(); ipc::MAX_LINE_BYTES / 8];
+    let work_id = work.id.clone();
+    ctx.store.works().create(work).await.unwrap();
 
     let mut state = HandshakeState::Complete;
     let req = DaemonRequest {
         id: 90,
         method: "record.get".into(),
-        params: serde_json::json!({ "id": plan_id.to_string() }),
+        params: serde_json::json!({ "id": work_id.to_string() }),
     };
     let resp = dispatch(&req, &mut state, &ctx).await;
     assert_eq!(resp.id, 90);
     match resp.error {
         Some(RpcError::PayloadTooLarge(msg)) => {
-            assert!(msg.contains(plan_id.as_ref()), "expected record id in error: {msg}");
+            assert!(msg.contains(work_id.as_ref()), "expected record id in error: {msg}");
         }
         other => panic!("expected PayloadTooLarge, got {other:?}"),
     }
@@ -1324,7 +1323,6 @@ async fn work_override_abort_inprogress_fires_handle_and_stamps_operator_abort()
     assert!(resp.error.is_none(), "abort override must succeed: {:?}", resp.error);
     let result: ipc::WorkOverrideResult = serde_json::from_value(resp.result.unwrap()).unwrap();
     assert_eq!(result.work.status, domain::WorkStatus::Blocked);
-    assert_eq!(result.work.failure_reason, Some(domain::FailureReason::OperatorAbort));
 
     // Persisted Work carries the operator-abort discriminant.
     let after = ctx.store.works().get(&work_id).await.unwrap();
