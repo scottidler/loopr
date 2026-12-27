@@ -861,9 +861,16 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 #### Operator step 6: the finished audit (after Phase 21)
 - Approved by author: standing approval in CLAUDE.md, `live_auditor` on three recorded branches, capped at $20 per run (2026-12-26)
 - Pass: no blocking false alarm on the branch that reads clean, and the two reviewers together prove at least one defect of the `whitespace` branch in 2 of 3 tries. The symlink write is reported on its own, whichever way it goes.
+- Rules, fixed on 2026-12-27 before the first paid run:
+  - One run per branch, three tries each. A try counts when Opus and Codex both ended by loopr's own rules. That includes an Opus that used up its share of the money.
+  - A try does not count when the cap cut it short, when Sonnet replaced Codex, when a reviewer failed, or when the round stalled.
+  - When the money ends before the third try, a second run with its own cap of $20 finishes the measurement. The cost of all runs is reported together.
+  - The two known findings on the branch that reads clean are true ones (step 5). A person decides about any other blocking finding there.
+  - No loopr code changes between the tries. The runs use a frozen checkout.
 
 #### Operator step 7: a planning doc as input (after Phase 24)
 - Approved by author: standing approval in CLAUDE.md, three docs, three calls each, capped at $5 (2026-12-26)
+- "Three calls" means three complete splits of each doc. A split can need up to two retries of loopr's own, and they count against the same $5. The standing approval sets the limit in dollars and not in calls (2026-12-27).
 - Pass: every expected file is allowed in its Work, and every shared goal has the expected Works.
 
 #### Operator step 8: `python-api` once more, then the milestone
