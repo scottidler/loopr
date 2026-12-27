@@ -57,6 +57,7 @@ mod challenge;
 mod citation;
 mod fix;
 mod redact;
+mod syntax;
 
 use breaks::{Breaks, BreaksError};
 use challenge::Challenged;
@@ -317,14 +318,16 @@ where
     let noop_slice = noop_files.as_deref();
     let assembled = deps.context.build_for_reviewer(bundle, work, &diff, noop_slice)?;
 
-    // Append the executed-check evidence to the user message (fenced via the
-    // context crate's dynamic-fence helper inside `check_evidence`).
-    let base_user = assembled.first_user_text().unwrap_or_default();
-    let user_text = if check_outcomes.is_empty() {
-        base_user.to_string()
-    } else {
-        format!("{base_user}\n\n{check_evidence}")
-    };
+    // Append what the harness found to the user message. Foreign text in it is
+    // fenced via the context crate's dynamic-fence helper.
+    let broken_configs = syntax::broken_configs(&deps.target, bundle).await;
+    let sections = [
+        assembled.first_user_text().unwrap_or_default(),
+        &broken_configs,
+        &check_evidence,
+    ];
+    let sections: Vec<&str> = sections.into_iter().filter(|section| !section.is_empty()).collect();
+    let user_text = sections.join("\n\n");
 
     let citable = Citable {
         criteria: &work.acceptance_criteria.0,

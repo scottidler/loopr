@@ -8,6 +8,7 @@ use tracing::{debug, instrument};
 
 use crate::builtin::path::{PathError, atomic_write, resolve};
 use crate::error::ToolError;
+use crate::syntax::{self, Before};
 use crate::tool::ToolContext;
 
 pub const DESCRIPTION: &str = "Replace a unique occurrence of `old_string` with `new_string` in \
@@ -27,6 +28,9 @@ pub struct Output {
     pub path: PathBuf,
     pub bytes_written: usize,
     pub replacements: usize,
+    /// What is wrong with the syntax of a config file that was fine before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -127,10 +131,12 @@ pub async fn execute(input: Input, ctx: &ToolContext) -> Result<Output, Error> {
         replacements = 1,
         "tool: ok"
     );
+    let note = syntax::note(&resolved, &Before::Text(before.into_bytes()), after_bytes);
     Ok(Output {
         path: resolved,
         bytes_written: after_bytes.len(),
         replacements: 1,
+        note,
     })
 }
 

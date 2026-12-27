@@ -32,10 +32,17 @@ impl ResultText {
     pub fn of_tool(tool: &str, input: &Value, output: &str) -> Self {
         let text = match tool {
             "read" => parse(output).map(|read| of_read(input, read)),
-            "write" => parse(output)
-                .map(|Written { path, bytes_written }| Self::plain(format!("wrote {bytes_written} bytes to {path}"))),
-            "edit" => parse(output).map(|Written { path, bytes_written }| {
-                Self::plain(format!(
+            "write" => parse(output).map(|written: Written| {
+                let Written {
+                    path, bytes_written, ..
+                } = &written;
+                written.with_note(format!("wrote {bytes_written} bytes to {path}"))
+            }),
+            "edit" => parse(output).map(|written: Written| {
+                let Written {
+                    path, bytes_written, ..
+                } = &written;
+                written.with_note(format!(
                     "replaced the text in {path}, which now has {bytes_written} bytes"
                 ))
             }),
@@ -115,6 +122,19 @@ struct Read {
 struct Written {
     path: String,
     bytes_written: usize,
+    note: Option<String>,
+}
+
+impl Written {
+    fn with_note(&self, text: String) -> ResultText {
+        let mut result = ResultText::plain(text);
+        // The tool compares only with the file right before the write.
+        let note = self.note.as_ref();
+        result
+            .notes
+            .extend(note.map(|note| format!("{note}. Until it is repaired, no later result says so again.")));
+        result
+    }
 }
 
 #[derive(Deserialize)]

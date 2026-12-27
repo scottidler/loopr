@@ -108,3 +108,39 @@ async fn rejects_escape_when_sandboxed() {
     .unwrap_err();
     assert!(matches!(err, Error::SandboxViolation(_)));
 }
+
+#[tokio::test]
+async fn a_config_file_that_stops_parsing_is_written_with_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = async |name: &str, content: &str| {
+        let input = Input {
+            path: name.into(),
+            content: content.into(),
+        };
+        let note = execute(input, &ctx(dir.path())).await.unwrap().note;
+        assert_eq!(std::fs::read_to_string(dir.path().join(name)).unwrap(), content);
+        note
+    };
+    assert_eq!(write("a.json", "{}").await, None);
+    let note = write("a.json", "{\"a\": 1,\n\"b\"}").await.unwrap();
+    assert!(note.contains("line 2"), "{note}");
+    assert_eq!(write("a.json", "{\"a\"").await, None, "it did not parse before");
+    assert!(write("new/b.toml", "a = ").await.is_some());
+    assert_eq!(write("a.txt", "{").await, None);
+}
+
+#[tokio::test]
+async fn what_stands_there_is_read_only_for_a_config_file_of_a_normal_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    std::fs::write(path("a.json"), "{}").unwrap();
+    std::fs::write(path("a.rs"), "").unwrap();
+    std::fs::write(path("b.json"), " ".repeat(syntax::MAX_BYTES + 1)).unwrap();
+    std::fs::create_dir(path("c.json")).unwrap();
+    let before = async |name: &str| syntax::before_a_write(&path(name)).await;
+    assert_eq!(before("a.json").await, syntax::Before::Text(b"{}".to_vec()));
+    assert_eq!(before("d.json").await, syntax::Before::Nothing);
+    for name in ["a.rs", "b.json", "c.json"] {
+        assert_eq!(before(name).await, syntax::Before::Unknown, "{name}");
+    }
+}

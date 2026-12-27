@@ -804,6 +804,17 @@ fn user_message_without_a_brief_has_no_brief_heading() {
 
 /// A permission to change a file is no word about the change.
 #[test]
+fn system_prompt_says_that_a_config_file_that_does_not_parse_is_a_defect() {
+    assert_states(
+        &rendered_reviewer_system(),
+        &[
+            "A file under \"Config files that do not parse\" is one too",
+            "Two exceptions: the file is broken on purpose",
+        ],
+    );
+}
+
+#[test]
 fn system_prompt_says_what_an_added_file_means() {
     assert_states(
         &rendered_reviewer_system(),

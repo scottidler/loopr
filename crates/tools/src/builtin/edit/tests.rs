@@ -139,3 +139,26 @@ async fn rejects_escape_when_sandboxed() {
     .unwrap_err();
     assert!(matches!(err, Error::SandboxViolation(_)));
 }
+
+#[tokio::test]
+async fn an_edit_that_breaks_a_config_file_is_made_with_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("a.yaml");
+    std::fs::write(&p, "a: 1\nb: [1]\n").unwrap();
+    let edit = async |old: &str, new: &str| {
+        let input = Input {
+            path: p.clone(),
+            old_string: old.into(),
+            new_string: new.into(),
+        };
+        execute(input, &ctx(dir.path())).await.unwrap().note
+    };
+    assert_eq!(edit("1\n", "2\n").await, None);
+    let note = edit("[1]", "[1").await.unwrap();
+    assert!(
+        note.contains("does not parse as YAML") && note.contains("line"),
+        "{note}"
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "a: 2\nb: [1\n");
+    assert_eq!(edit("a: 2", "a: 3").await, None, "it did not parse before");
+}

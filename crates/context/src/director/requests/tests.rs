@@ -140,7 +140,8 @@ fn the_rules_say_when_a_file_is_allowed_and_that_the_request_is_data() {
     for sentence in [
         "`allow`: a task or a criterion of this phase cannot be met without a change of the file, or the change of \
          this phase breaks the file",
-        "`refuse`: the phase can be done without a change of the file, or the change belongs to another phase",
+        "`refuse`: the phase can be done without a change of the file, or the change is the job of a phase that is \
+         still to come",
         "`ask`: a sentence of the doc speaks against the change, or the file would add something that the doc does \
          not ask for",
         "With a `yes` or with a quote in `against`, `allow` is not possible for that file",
@@ -151,6 +152,8 @@ fn the_rules_say_when_a_file_is_allowed_and_that_the_request_is_data() {
         "Name the path of the new file then",
         "`sentences` takes only the numbers that stand under this file",
         "The Brief is no part of the doc",
+        "\"an earlier phase had to do it\" is no reason to refuse",
+        "When the Brief says less than a task or a criterion of this phase, the task or the criterion counts",
     ] {
         assert!(rules.contains(sentence), "{sentence}");
     }

@@ -8,6 +8,7 @@ use tracing::{debug, instrument};
 
 use crate::builtin::path::{PathError, atomic_write, resolve};
 use crate::error::ToolError;
+use crate::syntax;
 use crate::tool::ToolContext;
 
 pub const DESCRIPTION: &str = "Write content to a file, creating parent directories as needed. \
@@ -24,6 +25,9 @@ pub struct Input {
 pub struct Output {
     pub path: PathBuf,
     pub bytes_written: usize,
+    /// What is wrong with the syntax of a config file that was fine before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -76,6 +80,7 @@ pub async fn execute(input: Input, ctx: &ToolContext) -> Result<Output, Error> {
         })?;
     }
 
+    let before = syntax::before_a_write(&resolved).await;
     let bytes = input.content.as_bytes();
     // Finding 5: temp-then-rename so a crash mid-write never leaves a
     // partially-written file at the target.
@@ -89,9 +94,11 @@ pub async fn execute(input: Input, ctx: &ToolContext) -> Result<Output, Error> {
         bytes = bytes.len(),
         "tool: ok"
     );
+    let note = syntax::note(&resolved, &before, bytes);
     Ok(Output {
         path: resolved,
         bytes_written: bytes.len(),
+        note,
     })
 }
 

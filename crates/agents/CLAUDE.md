@@ -34,6 +34,7 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 
 ## What the Reviewer is shown
 
+- `reviewer/syntax.rs` adds the config files that the Bundle broke: those of its paths that do not parse in the head commit, and are new or did parse in the base (`tools::syntax`). The section "Config files that do not parse" is absent without one, and a git that fails leaves it out with a warning.
 - `run_reviewer` holds the check outcomes as one ordered list (`ExecutedChecks`): `Check N` in the prompt is `outcomes[N - 1]`, and its `CheckRun` id is `run_ids[N - 1]`.
 - `Bundle.dropped_paths` holds the paths that `propose_bundle` and `force_propose` left uncommitted as out of scope, without the harness's `.loopr/taskstore/` (`scope::recorded_dropped_paths`).
 

@@ -1198,3 +1198,29 @@ fn check_evidence_numbers_every_check_and_names_a_missing_verdict() {
     assert!(text.contains(overruled), "{text}");
     assert_eq!(super::render_check_evidence(&[], false), "");
 }
+
+#[tokio::test]
+async fn a_config_file_that_the_bundle_broke_reaches_the_message_sent_to_the_llm() {
+    let (_dir, repo, _) = init_repo_with_commit();
+    std::fs::write(repo.join("app.yaml"), "a: [1\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "config", "--no-gpg-sign"]);
+    let sha = git_capture(&repo, &["rev-parse", "HEAD"]);
+    let work = sample_work();
+    for (path, is_named) in [("app.yaml", true), ("src.rs", false)] {
+        let bundle = triaged_bundle(work.id.clone(), Some(&sha), vec![path.to_string()]);
+        let llm = CapturingLlm {
+            captured: Mutex::new(String::new()),
+            response: accept("ok"),
+        };
+        let deps = make_deps(llm, CollectingSink::default(), repo.clone(), ReviewerConfig::default());
+        run_reviewer(&bundle, &work, &deps).await.unwrap();
+        let sent = deps.llm.captured.lock().unwrap();
+        assert_eq!(sent.contains("## Config files that do not parse"), is_named, "{sent}");
+        assert_eq!(
+            sent.contains("app.yaml: this file does not parse as YAML"),
+            is_named,
+            "{sent}"
+        );
+    }
+}

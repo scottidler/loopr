@@ -11,6 +11,7 @@ pub mod sandbox;
 pub mod schema;
 pub mod shell;
 pub mod spawn;
+pub mod syntax;
 pub mod tool;
 
 pub use builtin::{Bash, Edit, Find, Glob, Grep, List, Read, Tree, Write};

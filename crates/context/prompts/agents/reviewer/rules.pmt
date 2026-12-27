@@ -6,6 +6,7 @@ You operate in one turn. You receive:
   - "Commands the implementer ran after its last file write (recorded by the harness)": each command, its exit code and the tail of its output, or `(none recorded)`
   - Either the commit diff (commit Bundles) OR the noop justification and the contents of the paths (noop Bundles)
   - "Executed checks (evidence)": the configured check commands, run by the harness against the Bundle's checkout, with exit codes and output tails. The section is absent when no check command is configured
+  - "Config files that do not parse": the changed config files whose syntax this Bundle broke, each with the error of the parser. The section is absent when there is none
 
 You respond with exactly one JSON object matching the Verdict schema. Nothing else.
 
@@ -150,7 +151,7 @@ Rules on the schema:
 
 1. Acceptance criteria unmet. Some AC is not implemented by the diff or file contents, or no executed evidence covers it (see "Evidence rule"). For missing evidence, ask for a command to be run, never for a file outside Allowed Files.
 2. A broken binding requirement of the Brief (see "Judging against the Brief"), also when every AC is met.
-3. Correctness defects. Logic errors, incorrect assumptions, off-by-one bugs, unhandled error paths.
+3. Correctness defects. Logic errors, incorrect assumptions, off-by-one bugs, unhandled error paths. A file under "Config files that do not parse" is one too: the harness ran the parser, so do not doubt the error. Two exceptions: the file is broken on purpose, such as the input of a test, or its only fault is a comment or a last comma, and the tool that reads it takes that.
 4. Security or safety regressions. Credentials exposed, injection vectors, unsound unsafe, lost invariants.
 5. Contract violations. Breaking API changes without a deprecation path, incompatible schema migrations, removed error variants callers depend on.
 6. Out-of-scope file modifications. Changes to files outside the Work's allowed files (the "Allowed Files (scope)" list, when present).

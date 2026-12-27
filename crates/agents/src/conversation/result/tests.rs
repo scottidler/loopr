@@ -214,3 +214,19 @@ fn conversation_unknown_output_is_shown_as_it_is() {
     }
     assert_eq!(ResultText::plain("").shown(NO_LIMIT), NO_OUTPUT);
 }
+
+#[test]
+fn conversation_a_note_about_the_syntax_stands_behind_a_write_and_an_edit() {
+    for (tool, first) in [
+        ("write", "wrote 3 bytes to a.json"),
+        ("edit", "replaced the text in a.json, which now has 3 bytes"),
+    ] {
+        let mut output = json!({"path": "a.json", "bytes_written": 3});
+        assert_eq!(shown(tool, json!({}), output.clone()), first);
+        output["note"] = "this file does not parse".into();
+        assert_eq!(
+            shown(tool, json!({}), output),
+            format!("{first}\nthis file does not parse. Until it is repaired, no later result says so again.")
+        );
+    }
+}
