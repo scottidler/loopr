@@ -13,6 +13,7 @@ use llm::{CallContext, LlmClient, Message, StopReason, Usage};
 use worktree::Worktree;
 
 use super::ask;
+use super::create::Creates;
 use super::files::save_requests;
 use super::request::{self, INVALID_INPUT, Request};
 use super::spend::Spend;
@@ -64,7 +65,7 @@ where
     pub(super) files: &'a mut AttemptFiles,
     /// How many files the Work had when the first message was written.
     files_at_start: usize,
-    commit_ctx: CommitContext,
+    pub(super) commit_ctx: CommitContext,
     pub(super) spend: Spend,
     run_log: RunLog,
     lifeguard: Lifeguard,
@@ -218,7 +219,18 @@ where
                 _ => None,
             };
             let is_skipped = skipped.is_some();
-            let result = match refusal.or(skipped) {
+            let mut refusal = refusal.or(skipped);
+            let mut new_file = None;
+            if refusal.is_none()
+                && let Some(phase) = phase
+            {
+                match self.creates(phase, tool, input).await? {
+                    Creates::Nothing => {}
+                    Creates::File(path) => new_file = Some(path),
+                    Creates::Refused(why) => refusal = Some(why),
+                }
+            }
+            let result = match refusal {
                 Some(refusal) => {
                     self.files.refused(&action, &refusal);
                     ResultText::error(refusal)
@@ -229,6 +241,7 @@ where
                     asked_for_files = true;
                     self.request_files(phase, &action, input).await?
                 }
+                None if let Some(path) = new_file => self.create(&action, input, path).await?,
                 None => match self.dispatch(&action).await {
                     Ok(ActionResult::BundleCreated { bundle, .. } | ActionResult::Done(bundle)) => {
                         return Ok(Ran::Ended(Box::new(self.persist(bundle).await?)));
@@ -281,7 +294,7 @@ where
         if self.work.files.len() > files_before {
             // These runs did not watch the new files, so nobody knows whether one of them
             // was changed after a run.
-            self.run_log.files_changed("request_files");
+            self.run_log.files_changed("a new file on the list");
         }
         match self.work.open_question() {
             Some(question) => Err(ImplementerError::ended(FailureCause::AskedForHelp, question)),
@@ -290,7 +303,7 @@ where
     }
 
     fn of_commit(&self, what: &str, dropped: &[String]) -> ResultText {
-        let note = format_dropped_note("this commit", dropped, &self.work.files);
+        let note = format_dropped_note("this commit", dropped, &self.work.files, self.commit_ctx.adds_new_files);
         ResultText::plain(format!("{what}\n{note}").trim_end())
     }
 

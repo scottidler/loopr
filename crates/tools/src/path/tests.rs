@@ -163,3 +163,26 @@ fn a_denied_path_is_known_by_any_of_its_parts() {
         assert_eq!(is_denied_by(path, &denied), is_denied, "{path}");
     }
 }
+
+/// The place where `write` puts the file, whatever the model calls it.
+#[test]
+fn a_path_has_the_name_that_git_gives_it() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::os::unix::fs::symlink("src", root.join("alias")).unwrap();
+    std::os::unix::fs::symlink("..", root.join("out")).unwrap();
+    let absolute = root.join("src/new.rs");
+    for (path, name) in [
+        ("src/new.rs", Some("src/new.rs")),
+        ("./src//new.rs", Some("src/new.rs")),
+        ("src/../b/c/new.rs", Some("b/c/new.rs")),
+        ("alias/new.rs", Some("src/new.rs")),
+        (absolute.to_str().unwrap(), Some("src/new.rs")),
+        ("../new.rs", None),
+        ("out/new.rs", None),
+        ("/etc/new.rs", None),
+    ] {
+        assert_eq!(name_below(&root, path).as_deref(), name, "{path}");
+    }
+}

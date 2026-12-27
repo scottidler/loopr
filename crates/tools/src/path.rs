@@ -4,6 +4,8 @@
 use std::io;
 use std::path::{Component, Path};
 
+use crate::builtin::path::canonicalize_relaxed;
+
 const NO_FILE: &str = "it names no file";
 const NOT_OURS: &str = "it belongs to git or to loopr";
 pub const THROUGH_A_LINK: &str = "a folder in it is a symbolic link (write the path that the link leads to)";
@@ -26,6 +28,15 @@ pub fn on_disk(root: &Path, path: &str) -> io::Result<Found> {
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(Found::Nothing),
         Err(e) => Err(e),
     }
+}
+
+/// The name of `path` below `root` as git has it, when a tool is asked to write there: the
+/// file tools follow links in the folders above it. `None` when it leads out of `root`.
+pub fn name_below(root: &Path, path: &str) -> Option<String> {
+    let written = canonicalize_relaxed(&root.join(path));
+    let root = root.canonicalize().ok()?;
+    let name = written.strip_prefix(root).ok()?;
+    name.to_str().map(str::to_string)
 }
 
 /// Reject a scope entry that cannot be a repo-relative forward-slash path. Returns a

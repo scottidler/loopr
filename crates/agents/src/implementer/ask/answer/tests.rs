@@ -165,9 +165,12 @@ fn a_reply_that_leaves_something_open_or_contradicts_itself_does_not_count() {
         ),
         (
             with("against", json!("never touch this file at all")),
-            "has to be words of the doc",
+            "has to be words of the planning doc",
         ),
-        (with("against", json!("no second")), "has to be words of the doc"),
+        (
+            with("against", json!("no second")),
+            "has to be words of the planning doc",
+        ),
         (with("serves", Value::Null), "an `allow` needs `serves`"),
         (with("serves", json!({"task": 1})), "this phase has no task 1"),
         (with("serves", json!({"task": 2})), "this phase has no task 2"),
@@ -176,6 +179,42 @@ fn a_reply_that_leaves_something_open_or_contradicts_itself_does_not_count() {
         let told = read(&reply).unwrap_err();
         assert!(told.contains(why), "{why}: {told}");
     }
-    let all = read(&reply(&[json!({"path": "src/a.rs"})])).unwrap_err();
-    assert_eq!(all.lines().count(), 3, "everything at once: {all}");
+}
+
+/// Three replies are all that there are, so each one has to be told everything.
+#[test]
+fn all_faults_of_a_file_are_named_at_once() {
+    let faulty = json!({
+        "path": "src/a.rs", "answer": "allow", "text": "", "serves": {"task": 1}, "sentneces": [],
+        "sentences": [{"number": 1, "forbids": "yes", "why": ""}, {"number": 2, "forbids": "no", "why": "x"}],
+        "against": "the Brief says to hang them",
+    });
+    let told = read(&reply(&[faulty, b()])).unwrap_err();
+    for why in [
+        "it cannot be read: unknown field `sentneces`",
+        "`text` is empty",
+        "`why` of sentence [1] is empty",
+        "sentence [2] is not in the list of this file. When it speaks against the change, quote it",
+        "The Brief is no part of the doc. This is not in the doc: \"the Brief says to hang them\"",
+        "sentence [1] forbids the change",
+        "`against` speaks against the change",
+        "this phase has no task 1",
+    ] {
+        let line = |line: &&str| line.starts_with("- `src/a.rs`: ") && line.contains(why);
+        assert_eq!(told.lines().filter(line).count(), 1, "{why}: {told}");
+    }
+    assert_eq!(told.lines().count(), 8, "{told}");
+
+    // Also of what is not there, and beside what is there and wrong.
+    let told = read(&reply(&[json!({"path": "src/a.rs", "text": " "})])).unwrap_err();
+    for why in [
+        "missing field `answer`",
+        "missing field `sentences`",
+        "missing field `against`",
+    ] {
+        assert!(told.contains(why), "{why}: {told}");
+    }
+    assert!(told.contains("`text` is empty"), "{told}");
+    assert!(told.contains("- `lib/b.rs`: there is no answer"), "{told}");
+    assert_eq!(told.lines().count(), 5, "{told}");
 }

@@ -32,6 +32,13 @@ The Work is scoped to these repo-relative paths. Any change to a file outside th
     Allowed by {{allowed_by}} because: {{why}}
 {{/each}}
 {{/if}}
+{{#if new_files}}
+
+### New files that the Implementer created
+{{#each new_files}}
+- {{this}}
+{{/each}}
+{{/if}}
 
 ## Bundle Under Review
 - id:             {{bundle.id}}

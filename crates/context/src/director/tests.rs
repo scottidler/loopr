@@ -266,6 +266,7 @@ fn the_orders_say_who_can_add_a_file() {
     let orders = context.unwrap().system_prompt;
     for sentence in [
         "the section also has the files that its attempts asked for, beside its list, each with the answer",
+        "A new file needs no permission, so the list has it as soon as an attempt has created it",
         "You cannot add a file here. The next attempt can ask, also for a file that was refused",
     ] {
         assert!(orders.contains(sentence), "{sentence}");

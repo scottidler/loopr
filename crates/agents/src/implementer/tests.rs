@@ -589,7 +589,7 @@ fn a_short_path_list_is_not_counted() {
 #[test]
 fn the_note_about_dropped_paths_lists_twenty_and_counts_the_rest() {
     let dropped: Vec<String> = (100..135).map(|i| format!("build-{i}.o")).collect();
-    let note = super::format_dropped_note("this commit", &dropped, &["src/".to_string()]);
+    let note = super::format_dropped_note("this commit", &dropped, &["src/".to_string()], false);
     assert!(
         note.starts_with("note: 35 out-of-scope path(s) were dropped from this commit"),
         "{note}"
@@ -597,5 +597,9 @@ fn the_note_about_dropped_paths_lists_twenty_and_counts_the_rest() {
     assert_eq!(note.matches(".o\"").count(), 20, "{note}");
     assert!(note.contains("\"] and 15 more\n"), "{note}");
     assert!(note.contains(r#"The Work's scope is: ["src/"]"#), "{note}");
-    assert_eq!(super::format_dropped_note("this commit", &[], &[]), "");
+    assert_eq!(super::format_dropped_note("this commit", &[], &[], true), "");
+    assert!(!note.contains("`write`"), "only a phase adds new files: {note}");
+    let of_a_phase = super::format_dropped_note("this commit", &dropped, &["src/".to_string()], true);
+    let how = of_a_phase.strip_prefix(&note).unwrap();
+    assert!(how.contains("remove it, and create it with `write`"), "{how}");
 }

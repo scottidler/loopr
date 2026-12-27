@@ -99,3 +99,26 @@ fn only_an_allow_adds_a_file() {
     let added: Vec<&str> = work.added_files().map(|request| request.path.as_str()).collect();
     assert_eq!(added, ["c.rs"]);
 }
+
+/// Nobody has said yes to it, and it is on the list like every added file.
+#[test]
+fn a_new_file_is_an_allow_of_code() {
+    let new = FileRequest::new_file(2, "new.rs".to_string(), 9);
+    assert!(new.is_new_file());
+    assert_eq!((new.attempt, new.call, new.answered_at), (2, None, 9));
+    for (answer, answered_by) in [
+        (FileAnswer::Refuse, AnsweredBy::Code),
+        (FileAnswer::Allow, AnsweredBy::Director),
+        (FileAnswer::Allow, AnsweredBy::Operator),
+    ] {
+        let other = FileRequest {
+            answered_by,
+            ..answered(1, "a.rs", answer)
+        };
+        assert!(!other.is_new_file(), "{answered_by:?}");
+    }
+    let mut work = asked();
+    work.file_requests.push(new);
+    let added: Vec<&str> = work.added_files().map(|added| added.path.as_str()).collect();
+    assert_eq!(added, ["new.rs"]);
+}

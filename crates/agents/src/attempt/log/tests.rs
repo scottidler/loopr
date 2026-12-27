@@ -216,6 +216,12 @@ fn a_request_for_files_shows_each_answer() {
         &log,
         r#"round 2: request_files "files":[{"path":"b.rs"}] -> allow b.rs: since\nyou ask; ask c.rs: since\nyou ask"#,
     );
+    let mut new = request("new.rs", "allow");
+    new["answered_by"] = json!("code");
+    has(
+        &answered(json!([new])),
+        r#"round 2: request_files "files":[{"path":"b.rs"}] -> new.rs is new and on the list now"#,
+    );
     has(
         &answered(json!([])),
         r#"round 2: request_files "files":[{"path":"b.rs"}] -> nothing new"#,

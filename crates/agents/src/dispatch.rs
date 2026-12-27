@@ -100,6 +100,8 @@ pub struct CommitContext {
     /// `false` (default) appends `--no-gpg-sign`; `true` omits it so git
     /// applies its configured signing.
     pub gpg_sign: bool,
+    /// The Work is a phase of a planning doc, where `write` adds a new file to the scope.
+    pub adds_new_files: bool,
 }
 
 impl CommitContext {
@@ -139,6 +141,7 @@ impl CommitContext {
             role: "implementer".to_string(),
             model: None,
             gpg_sign: false,
+            adds_new_files: false,
         }
     }
 }
@@ -405,7 +408,7 @@ async fn propose_bundle(
         return Ok(ActionResult::Error(format!(
             "no commits to propose: this worktree holds no in-scope change. Make the change first, \
              or call `need_help` with the reason if there is nothing to change\n{}",
-            format_dropped_note("this Bundle", &total_dropped, scope_files)
+            format_dropped_note("this Bundle", &total_dropped, scope_files, commit_ctx.adds_new_files)
         )));
     }
     if !worktree.sha().is_empty() && !has_net_diff(worktree.path(), worktree.sha()).await? {
@@ -413,7 +416,7 @@ async fn propose_bundle(
         return Ok(ActionResult::Error(format!(
             "nothing to propose: your commits make no net change against the base. Make the change first, \
              or call `need_help` with the reason if there is nothing to change\n{}",
-            format_dropped_note("this Bundle", &total_dropped, scope_files)
+            format_dropped_note("this Bundle", &total_dropped, scope_files, commit_ctx.adds_new_files)
         )));
     }
     let loc_changed = compute_loc_changed(worktree.path(), worktree.sha()).await.ok();

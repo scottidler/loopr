@@ -17,7 +17,8 @@ pub enum FileAnswer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AnsweredBy {
-    /// Without a model: the path is one that no answer can allow.
+    /// Without a model. It refuses a path that no answer can allow, and it allows nothing
+    /// but a new file, see [`FileRequest::is_new_file`].
     Code,
     Director,
     Operator,
@@ -43,7 +44,8 @@ pub struct FileRequest {
     /// The attempt that asked, or the last one before the operator's word.
     pub attempt: u32,
     /// The number of the call of the tool on this Work, from 1. Entries of one call share
-    /// it. `None` for a file that the operator added.
+    /// it. `None` for a file that nobody asked for with the tool: the operator added it, or
+    /// the Implementer created it.
     #[serde(default)]
     pub call: Option<u32>,
     pub path: String,
@@ -69,6 +71,34 @@ pub struct FileRequest {
     /// Other words of the doc that speak against the change, as the Director quotes them.
     #[serde(default)]
     pub against: Option<String>,
+}
+
+/// `answer_text` of [`FileRequest::new_file`].
+const NEW_FILE: &str = "a new file, which needs no permission";
+
+impl FileRequest {
+    /// The entry of a file that the Implementer of a phase has created with `write`.
+    pub fn new_file(attempt: u32, path: String, now: i64) -> Self {
+        Self {
+            attempt,
+            call: None,
+            path,
+            reason: None,
+            without_it: None,
+            answer: FileAnswer::Allow,
+            answer_text: NEW_FILE.to_string(),
+            answered_by: AnsweredBy::Code,
+            answered_at: now,
+            serves: None,
+            sentences: Vec::new(),
+            against: None,
+        }
+    }
+
+    /// The Implementer created it, and nobody was asked. Code allows nothing else.
+    pub fn is_new_file(&self) -> bool {
+        self.answer == FileAnswer::Allow && self.answered_by == AnsweredBy::Code
+    }
 }
 
 impl Work {

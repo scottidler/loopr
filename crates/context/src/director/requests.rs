@@ -194,6 +194,13 @@ fn code(path: &str) -> String {
 /// path into the text and `text` the words of a model or of a person, which have to stay
 /// on one line.
 pub fn file_request(request: &FileRequest, name: impl Fn(&str) -> String, text: impl Fn(&str) -> String) -> String {
+    if request.is_new_file() {
+        let path = name(&request.path);
+        return format!(
+            "- attempt {}, {path}: a new file that the Implementer created",
+            request.attempt
+        );
+    }
     let answer = match request.answer {
         FileAnswer::Allow => "allowed",
         FileAnswer::Refuse => "refused",

@@ -11,9 +11,10 @@ use domain::{AnsweredBy, FailureCause, FileAnswer, FileRequest, now_millis, scop
 use llm::{CallContext, LlmClient};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tools::path::{invalid_file, is_denied_by, on_disk};
+use tools::path::is_denied_by;
 use tracing::{info, warn};
 
+use super::create::Unlisted;
 use super::phase::PhaseContext;
 use super::request::INVALID_INPUT;
 use super::rounds::Attempt;
@@ -171,7 +172,6 @@ where
                     && earlier.path == file.path
                     && earlier.reason.as_ref() == Some(&file.reason)
             });
-            let denied = &self.deps.path_deny_patterns;
             if scope_allows(&work.files, &file.path) {
                 known.push((file.path.clone(), "allowed already.".to_string()));
             } else if let Some(earlier) = refused_before {
@@ -180,10 +180,23 @@ where
                     file.path.clone(),
                     format!("refused before in this attempt, for the same reason. {answer}"),
                 ));
-            } else if let Some(why) = invalid_file(&file.path, denied, |path| on_disk(self.worktree.path(), path)) {
-                answered.push(file.clone().answered(attempt, call, FileAnswer::Refuse, why));
             } else {
-                open.push(file.clone());
+                match self.unlisted(phase, &file.path).await? {
+                    Unlisted::New => known.push((
+                        file.path.clone(),
+                        "a new file needs no permission. Create it with `write`, and it is allowed.".to_string(),
+                    )),
+                    Unlisted::LeftBehind => known.push((
+                        file.path.clone(),
+                        "a command has made it, and it is in no commit yet, so it needs no permission. Remove it and \
+                         create it with `write`, and it is allowed."
+                            .to_string(),
+                    )),
+                    Unlisted::Impossible(why) => {
+                        answered.push(file.clone().answered(attempt, call, FileAnswer::Refuse, why));
+                    }
+                    Unlisted::Existing | Unlisted::NeedsTheDirector(_) => open.push(file.clone()),
+                }
             }
         }
         if !open.is_empty() {
@@ -393,7 +406,7 @@ pub(super) fn input_schema() -> Value {
                 "additionalProperties": false,
                 "required": ["path", "reason", "without_it"],
                 "properties": {
-                    "path": text("One file, relative to the root of the repository. No folder. The file can be new."),
+                    "path": text("One file, relative to the root of the repository. No folder."),
                     "reason": text("Which task or criterion needs a change of this file, and which change."),
                     "without_it": text("What fails or stays undone without it."),
                 },
@@ -403,4 +416,4 @@ pub(super) fn input_schema() -> Value {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

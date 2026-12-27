@@ -77,7 +77,7 @@ pub(crate) fn resolve(user_path: &Path, ctx: &ToolContext) -> Result<PathBuf, Pa
     Ok(canonical)
 }
 
-fn canonicalize_relaxed(abs: &Path) -> PathBuf {
+pub(crate) fn canonicalize_relaxed(abs: &Path) -> PathBuf {
     // Walk up until an ancestor resolves, then re-attach the suffix.
     let mut existing = abs.to_path_buf();
     let mut missing: Vec<std::ffi::OsString> = Vec::new();

@@ -109,6 +109,14 @@ fn push_added_files(s: &mut String, children: &[Work]) {
     for work in children {
         for added in work.added_files() {
             let (path, by) = (code(&added.path), context::who(added.answered_by));
+            if added.is_new_file() {
+                let _ = writeln!(
+                    s,
+                    "- {}: {path}, a new file that the Implementer created",
+                    inline(&work.title)
+                );
+                continue;
+            }
             let why = inline(&added.answer_text);
             let _ = writeln!(s, "- {}: {path}, allowed by {by}: {why}", inline(&work.title));
         }

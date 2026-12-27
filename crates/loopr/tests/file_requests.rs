@@ -240,6 +240,13 @@ impl Case {
         let dir = TempDir::new().unwrap();
         init_git_repo(dir.path());
         std::fs::write(dir.path().join(".git/info/exclude"), ".loopr/\n.taskstore/\n").unwrap();
+        // What it asks for is there: a new file needs no request.
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        for file in ["src/b.txt", "src/c.txt", "src/d.txt"] {
+            std::fs::write(dir.path().join(file), "before\n").unwrap();
+        }
+        git(dir.path(), &["add", "-A"]);
+        git(dir.path(), &["commit", "-q", "-m", "the shop"]);
         let mut plan = Plan::new(DOC.to_string());
         plan.doc = Some(decomposer::read_doc(DOC, "acme/shop").unwrap().source("acme/shop"));
         plan.branch = Some("main".to_string());
@@ -809,7 +816,7 @@ async fn an_added_file_is_checked_on_the_branch_of_the_plan() {
     git(&repo, &["commit", "-q", "-m", "a link"]);
     git(&repo, &["checkout", "-q", "main"]);
     // Only the target's own checkout has this one.
-    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::remove_file(repo.join("src/c.txt")).unwrap();
     std::os::unix::fs::symlink("nowhere", repo.join("src/c.txt")).unwrap();
     case.save().await;
     let daemon = case.start(&Models::default(), |_| {}).await;
@@ -850,4 +857,109 @@ async fn an_added_file_is_checked_on_the_branch_of_the_plan() {
         ["src/a.txt", "src/deep/x.txt", "src/c.txt"]
     );
     daemon.stop().await;
+}
+
+// ---------- A new file ----------
+
+/// Only the file that is there is a question. The attempt after a failed one starts with it, and still may change
+/// it, and everybody sees that it is new.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_file_needs_no_request_and_the_next_attempt_has_it() {
+    let case = Case::new();
+    case.save().await;
+    let models = Models::new([
+        Does::Ask(vec![write("src/a.txt"), request(&["src/d.txt"])]),
+        Does::Ask(vec![write("src/new.txt"), bash("echo x > src/left.txt")]),
+        Does::Fail,
+        Does::Ask(vec![bash("cat src/new.txt"), propose()]),
+    ])
+    .answering(&[("src/d.txt", "refuse", "a new file will do")]);
+    models.retries.store(true, Ordering::Relaxed);
+    let release = models.hold();
+    let daemon = case.start(&models, |_| {}).await;
+    models.is_asked(1).await;
+    let mut events = daemon.ctx.events.subscribe();
+    release.notify_one();
+    wait_until("the second attempt was reviewed", async || {
+        let work = case.stored(&daemon).await;
+        (work.status, work.attempt_count) == (WorkStatus::Blocked, 2)
+    })
+    .await;
+    let work = case.stored(&daemon).await;
+    assert_eq!(models.questions.load(Ordering::Relaxed), 1);
+    assert_eq!(work.files, ["src/a.txt", "src/new.txt"]);
+    let [_, entry] = &work.file_requests[..] else {
+        panic!("{:?}", work.file_requests);
+    };
+    assert!(entry.is_new_file() && entry.attempt == 1, "{entry:?}");
+    assert_eq!(work.failed_attempts[0].cause, FailureCause::LlmError);
+    let bundles = case.bundles(&daemon).await;
+    let [bundle] = &bundles[..] else { panic!("{bundles:?}") };
+    assert_eq!(bundle.paths, ["src/a.txt", "src/new.txt"]);
+    let commit = bundle.head_commit.as_deref().unwrap();
+    let shown = git(case.target.dir.path(), &["show", &format!("{commit}:src/new.txt")]);
+    assert_eq!(shown, "new");
+
+    let reviewed = models.reviewed.lock().unwrap().clone();
+    assert!(
+        reviewed.contains("### New files that the Implementer created\n- src/new.txt\n"),
+        "{reviewed}"
+    );
+    let event = loop {
+        let event = events.try_recv().expect("the new file is on the bus");
+        if event.event == "work.file_requests" && event.data["requests"][0]["path"] == "src/new.txt" {
+            break event.data;
+        }
+    };
+    let request = &event["requests"][0];
+    assert_eq!(
+        (&request["path"], &request["is_new_file"]),
+        (&json!("src/new.txt"), &json!(true))
+    );
+    let records = case.target.dir.path().join(".loopr/records");
+    let read = |file: String| std::fs::read_to_string(records.join(file)).unwrap();
+    let of_work = read(format!("works/{}/summary.md", work.id));
+    let line = "- attempt 1, `src/new.txt`: a new file that the Implementer created\n";
+    assert!(of_work.contains(line), "{of_work}");
+    let of_plan = read(format!("plans/{}/summary.md", case.plan.id));
+    let line = "- Phase 1: Build it: `src/new.txt`, a new file that the Implementer created\n";
+    assert!(of_plan.contains(line), "{of_plan}");
+    let shown = ask(&daemon, MethodName::RecordGet, json!({ "id": case.id() }))
+        .await
+        .result
+        .unwrap();
+    assert_eq!(shown["record"]["added_after_sorted_paths"], json!(["src/new.txt"]));
+    let entry = &shown["record"]["work"]["file_requests"][1];
+    assert_eq!(entry["answer_text"], "a new file, which needs no permission");
+    daemon.stop().await;
+}
+
+/// A repair of the final audit and a Work of a goal have the list that they were given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_phase_of_a_planning_doc_can_create_a_file_by_itself() {
+    let goal: fn(&mut Case) = |case| case.plan.doc = None;
+    let repair: fn(&mut Case) = |case| case.work.fixes_audit = Some(AuditId::new());
+    for change in [goal, repair] {
+        let mut case = Case::new();
+        let mut done = case.work.clone();
+        change(&mut case);
+        if case.work.fixes_audit.is_some() {
+            (done.id, done.status) = (WorkId::new(), WorkStatus::Done);
+            let store = Store::open(case.target.dir.path()).await.unwrap();
+            store.works().create(done).await.unwrap();
+            store.close().await.unwrap();
+        }
+        case.save().await;
+        let models = Models::new([Does::Ask(vec![write("src/a.txt"), write("src/new.txt"), propose()])]);
+        let daemon = case.start(&models, |_| {}).await;
+        let work = case.blocked(&daemon).await;
+        assert_eq!(work.files, ["src/a.txt"]);
+        assert!(work.file_requests.is_empty());
+        let bundle = &case.bundles(&daemon).await[0];
+        assert_eq!(
+            (&bundle.paths[..], &bundle.dropped_paths[..]),
+            (&["src/a.txt".to_string()][..], &["src/new.txt".to_string()][..])
+        );
+        daemon.stop().await;
+    }
 }

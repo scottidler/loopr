@@ -127,6 +127,7 @@ impl<S> SummaryFanout<S> {
                 "answered_by": request.answered_by,
                 "answer_text": request.answer_text,
                 "asked_because": request.reason,
+                "is_new_file": request.is_new_file(),
             })
         };
         let new: Vec<serde_json::Value> = work.file_requests.iter().skip(known).map(shown).collect();

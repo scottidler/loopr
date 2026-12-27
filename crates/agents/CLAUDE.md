@@ -65,9 +65,9 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 
 `request_files` (`implementer/ask.rs`), a tool of the Implementer. It is offered only with `Deps.phase`, which the daemon sets for a phase of a planning doc: there one Work runs at a time.
 
-- **Code answers first,** without a call: a path that is allowed already, the same path with the same reason after a refusal in this attempt, a path that nobody may change (`tools::path::invalid_file`), and everything over `max-file-requests`. That limit counts the calls that reached the Director, over all attempts of the Work, and never what code or the operator answered.
+- **Code answers first,** without a call: a path that is allowed already, a new file that needs no permission (see below), the same path with the same reason after a refusal in this attempt, a path that nobody may change (`tools::path::invalid_file`), and everything over `max-file-requests`. That limit counts the calls that reached the Director, over all attempts of the Work, and never what code or the operator answered.
 - **One call of the Director's model** answers the rest of the files together, in the task of the attempt. It goes through `reply::call`, so a shutdown does not end the wait. Its `CallContext` has the role `director`, the id of the Work and a conversation of its own in the trace. `Spend::ask_director` counts it towards the cap of the Work and leaves `Spend.model` alone, because that says who wrote the Bundle.
-- **A reply counts as a whole or not at all** (`implementer/ask/answer.rs`). An `allow` cannot stand beside a `forbids: yes` or a quote in `against`, and it names a task or a criterion that the phase has. Every goal, non-goal and decision that names the file or a folder above it needs an answer. Code finds them (`PhaseContext::sentences_about`), so a miss of the model is stored and shown. A reply that does not count is asked for again, twice at most, and then the attempt ends with `llm-error`. Never repair such a reply, and never store a part of it.
+- **A reply counts as a whole or not at all** (`implementer/ask/answer.rs`). An `allow` cannot stand beside a `forbids: yes` or a quote in `against`, and it names a task or a criterion that the phase has. Every goal, non-goal and decision that names the file or a folder above it needs an answer. Code finds them (`PhaseContext::sentences_about`), so a miss of the model is stored and shown. Everything that is wrong with it is said at once, for every file and every field. A reply that does not count is asked for again, twice at most, and then the attempt ends with `llm-error`. Never repair such a reply, and never store a part of it.
 - **A decision is a normal result.** As an error of the tool, five in a row would end the attempt. Only an input that does not fit is one.
 - Nothing after `request_files` in the same reply runs.
 - No content of a path that the file tools deny reaches the Director, also not in the diff (`Patch::take_of`).
@@ -79,6 +79,17 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 - It is replaced only by what the store has. A write in between is tried again once on the fresh record. After a second one the attempt ends with an error of the store, and nothing is allowed. When the attempt is over in the store, nothing is written.
 - An `allow` empties the `RunLog`: those runs did not watch the new file.
 - An `ask` ends the attempt with `asked-for-help`, and its reason is the question.
+
+## A new file of a phase
+
+`implementer/create.rs`, for a Work with `Deps.phase` alone. A `write` to a path that is not on the list, not in the commit that the attempt started from and not on the disk puts the file on the list. Nobody is asked, and `max-file-requests` does not count it.
+
+- **A new file that `write` was asked for is either on the list or not there.** A `write` whose file no commit would have is refused before it runs, as an error of the tool, so a `propose_bundle` in the same reply does not run either. That holds for a path that another phase may change, or that a goal, a non-goal or a decision names (the result says to use `request_files`), for one that git ignores, for `.loopr/`, and for a file that a command has left there. Never let such a `write` run with a note alone: nobody reads the note when the reply ends with the proposal.
+- **An existing file is no new one,** also after it was deleted. A `write` to it runs and stays out of the commit, as for every other Work.
+- **First the file, then the list.** The entry says that the file was created. When it cannot be saved, the attempt is over, and the file is out of scope like any other.
+- `Attempt::unlisted` sorts a path for `write` and for `request_files`. A request for a free path makes no call: code says to create the file.
+- The entry is `FileRequest::new_file`: an `allow` of code without a call. Code allows nothing else, so `is_new_file` needs no field of its own.
+- The trace has one line for such a `write`, with the result `files_answered`.
 
 ## The conversation with tools
 

@@ -32,7 +32,8 @@ pub(super) fn schemas(work_tools: &[tools::ToolSchema], may_ask_for_files: bool)
         description: format!(
             "Ask the Director for files that you have to change and that are not in Allowed Files, 1 to {} per call. The \
              answer comes as the result, and you go on in this attempt. Nothing after it in the same reply runs. \
-             Reading a file needs no permission.",
+             Reading a file needs no permission, and neither does a new file: create it with `write`, and ask for it \
+             only when `write` says that the Director has to decide.",
             ask::MAX_FILES
         ),
         input_schema: ask::input_schema(),

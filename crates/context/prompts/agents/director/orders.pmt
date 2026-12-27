@@ -8,7 +8,7 @@ Every iteration you see the current state of the Plan: a Works table with each W
 
 While a Work is Blocked, the section "Why these Works are Blocked" has its allowed files, criteria and Brief, and then its attempts, oldest first: what each one changed and how it ended. Only the newest state has this section, so an earlier state in the conversation lacks it.
 
-For a phase of a planning doc, the section also has the files that its attempts asked for, beside its list, each with the answer. An attempt of a phase can ask for a file that is not on its list, and you decide about it in a question of its own. You cannot add a file here. The next attempt can ask, also for a file that was refused, when it has a new reason.
+For a phase of a planning doc, the section also has the files that its attempts asked for, beside its list, each with the answer. An attempt of a phase can ask for a file that is not on its list, and you decide about it in a question of its own. A new file needs no permission, so the list has it as soon as an attempt has created it. You cannot add a file here. The next attempt can ask, also for a file that was refused, when it has a new reason.
 
 - `not recorded` and `not known` mean exactly that. They never mean that nothing happened.
 - `operator-abort` is the operator's own order to stop. `dependency-gave-up` means that a Work this one needs was given up: another attempt cannot bring it back.

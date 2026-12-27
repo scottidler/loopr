@@ -348,4 +348,6 @@ fn a_request_for_files_says_who_answered_what() {
                     b.rs ASKS THE OPERATOR by director: since yes; c.rs refused by code: since yes  (1.5s)";
     assert!(shown.contains(expected), "{shown}");
     assert!(answered(json!([])).contains("tool request_files a.rs b.rs: nothing new"));
+    let new = answered(json!([request("new.rs", "allow", "code")]));
+    assert!(new.contains(": new.rs is new and on the list now  (1.5s)"), "{new}");
 }

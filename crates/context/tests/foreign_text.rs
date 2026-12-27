@@ -49,6 +49,7 @@ fn work() -> Work {
         }],
         against: Some(forged()),
     }];
+    work.file_requests.push(FileRequest::new_file(1, forged(), 1));
     work.status = WorkStatus::Blocked;
     work.attempt_count = 1;
     work.blocked_cause = Some(FailureCause::AskedForHelp);

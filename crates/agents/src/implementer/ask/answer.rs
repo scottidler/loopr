@@ -4,6 +4,7 @@
 use context::{AskedFile, one_line};
 use domain::{DocSentence, FileAnswer, FileSentence, Work};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::super::phase::PhaseContext;
@@ -34,16 +35,57 @@ struct Written {
     files: Vec<Value>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+/// The answer about one file. A field that is not there or cannot be read is `None`, and
+/// `wrong` says so: the others are checked all the same.
 struct Entry {
     path: String,
-    answer: FileAnswer,
-    text: String,
-    #[serde(default)]
-    serves: Option<Serves>,
-    sentences: Vec<About>,
-    against: String,
+    answer: Option<FileAnswer>,
+    text: Option<String>,
+    /// `Some(None)` when it names nothing.
+    serves: Option<Option<Serves>>,
+    sentences: Option<Vec<About>>,
+    against: Option<String>,
+    wrong: Vec<String>,
+}
+
+impl Entry {
+    const FIELDS: [&str; 6] = ["path", "answer", "text", "serves", "sentences", "against"];
+
+    fn read(mut value: Value) -> Self {
+        let mut wrong = Vec::new();
+        for name in value.as_object().into_iter().flat_map(|fields| fields.keys()) {
+            if !Self::FIELDS.contains(&name.as_str()) {
+                wrong.push(format!("it cannot be read: unknown field `{}`", one_line(name)));
+            }
+        }
+        // It may be left out.
+        let serves = value.get_mut("serves").map(Value::take).unwrap_or_default();
+        Self {
+            path: value["path"].as_str().unwrap_or("an entry without a path").to_string(),
+            answer: field(&mut value, "answer", &mut wrong),
+            text: field(&mut value, "text", &mut wrong),
+            serves: read_as(serves, "serves", &mut wrong),
+            sentences: field(&mut value, "sentences", &mut wrong),
+            against: field(&mut value, "against", &mut wrong),
+            wrong,
+        }
+    }
+}
+
+fn field<T: DeserializeOwned>(entry: &mut Value, name: &str, wrong: &mut Vec<String>) -> Option<T> {
+    match entry.get_mut(name) {
+        Some(value) => read_as(value.take(), name, wrong),
+        None => {
+            wrong.push(format!("it cannot be read: missing field `{name}`"));
+            None
+        }
+    }
+}
+
+fn read_as<T: DeserializeOwned>(value: Value, name: &str, wrong: &mut Vec<String>) -> Option<T> {
+    let read = serde_json::from_value(value);
+    read.map_err(|e| wrong.push(format!("it cannot be read: `{name}`: {e}")))
+        .ok()
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -76,14 +118,11 @@ impl Asked<'_> {
             .map_err(|e| format!("- it is not the one JSON object that was asked for: {e}"))?;
         let mut wrong = Vec::new();
         let mut entries: Vec<Entry> = Vec::new();
-        for value in written.files {
-            let path = value["path"].as_str().unwrap_or("an entry without a path").to_string();
-            match serde_json::from_value::<Entry>(value) {
-                Ok(entry) if !self.files.iter().any(|file| file.path == entry.path) => {
-                    wrong.push(format!("- `{}`: nobody asked for it", one_line(&path)));
-                }
-                Ok(entry) => entries.push(entry),
-                Err(e) => wrong.push(format!("- `{}`: it cannot be read: {e}", one_line(&path))),
+        for entry in written.files.into_iter().map(Entry::read) {
+            if self.files.iter().any(|file| file.path == entry.path) {
+                entries.push(entry);
+            } else {
+                wrong.push(format!("- `{}`: nobody asked for it", one_line(&entry.path)));
             }
         }
         let mut answers = Vec::new();
@@ -91,45 +130,61 @@ impl Asked<'_> {
             let mut about = entries.iter().filter(|entry| entry.path == file.path);
             let checked = match (about.next(), about.next()) {
                 (Some(entry), None) => self.check(file, entry),
-                (None, _) => Err("there is no answer that can be read".to_string()),
-                _ => Err("there is more than one answer".to_string()),
+                (None, _) => Err(vec!["there is no answer".to_string()]),
+                _ => Err(vec!["there is more than one answer".to_string()]),
             };
             match checked {
                 Ok(answer) => answers.push(answer),
-                Err(why) => wrong.push(format!("- `{}`: {why}", one_line(file.path))),
+                Err(faults) => {
+                    let line = |why| format!("- `{}`: {why}", one_line(file.path));
+                    wrong.extend(faults.into_iter().map(line));
+                }
             }
         }
         if wrong.is_empty() { Ok(answers) } else { Err(wrong.join("\n")) }
     }
 
-    fn check(&self, file: &AskedFile<'_>, entry: &Entry) -> Result<Answer, String> {
-        let text = entry.text.trim();
-        if text.is_empty() {
-            return Err("`text` is empty".to_string());
+    /// The error has everything that is wrong with the entry, because the next reply is one
+    /// of few.
+    fn check(&self, file: &AskedFile<'_>, entry: &Entry) -> Result<Answer, Vec<String>> {
+        let mut wrong = entry.wrong.clone();
+        let text = entry.text.as_deref().map(str::trim);
+        if text == Some("") {
+            wrong.push("`text` is empty".to_string());
         }
-        let sentences = about_the_sentences(file, &entry.sentences)?;
-        let against = entry.against.trim();
+        let mut sentences = Vec::new();
+        if let Some(about) = &entry.sentences {
+            sentences = about_the_sentences(file, about, &mut wrong);
+        }
+        let against = entry.against.as_deref().unwrap_or_default().trim();
         if !against.is_empty() && !self.is_in_the_doc(against) {
-            return Err(format!(
-                "`against` has to be words of the doc, at least four in a row and copied word for word. This is not \
-                 in the doc: {against:?}"
+            wrong.push(format!(
+                "`against` has to be words of the planning doc, at least four in a row and copied word for word. The \
+                 Brief is no part of the doc. This is not in the doc: {against:?}"
             ));
         }
         let mut serves = None;
-        if entry.answer == FileAnswer::Allow {
-            if let Some(sentence) = sentences.iter().find(|sentence| sentence.forbids) {
-                return Err(format!(
+        if entry.answer == Some(FileAnswer::Allow) {
+            for sentence in sentences.iter().filter(|sentence| sentence.forbids) {
+                wrong.push(format!(
                     "sentence [{}] forbids the change, so the answer is `refuse` or `ask`",
                     sentence.number
                 ));
             }
             if !against.is_empty() {
-                return Err("`against` speaks against the change, so the answer is `refuse` or `ask`".to_string());
+                wrong.push("`against` speaks against the change, so the answer is `refuse` or `ask`".to_string());
             }
-            serves = Some(self.served(entry.serves)?);
+            match entry.serves.map(|serves| self.served(serves)) {
+                Some(Ok(served)) => serves = Some(served),
+                Some(Err(why)) => wrong.push(why),
+                None => {}
+            }
         }
+        let (Some(answer), Some(text), true) = (entry.answer, text, wrong.is_empty()) else {
+            return Err(wrong);
+        };
         Ok(Answer {
-            answer: entry.answer,
+            answer,
             text: text.to_string(),
             serves,
             sentences,
@@ -169,19 +224,21 @@ impl Asked<'_> {
 
 /// An answer to each goal, non-goal and decision that names `file`. One about another
 /// sentence of the list counts too.
-fn about_the_sentences(file: &AskedFile<'_>, about: &[About]) -> Result<Vec<FileSentence>, String> {
-    let mut answered: Vec<FileSentence> = Vec::new();
+fn about_the_sentences(file: &AskedFile<'_>, about: &[About], wrong: &mut Vec<String>) -> Vec<FileSentence> {
+    let mut answered = Vec::<FileSentence>::new();
     for About { number, forbids, why } in about {
         let Some(sentence) = file.sentences.iter().find(|s| s.number == *number) else {
-            return Err(format!(
-                "sentence [{number}] is not in the list of this file. Quote it in `against`"
+            wrong.push(format!(
+                "sentence [{number}] is not in the list of this file. When it speaks against the change, quote it in \
+                 `against`. Else leave it out"
             ));
+            continue;
         };
         if answered.iter().any(|known| known.number == *number) {
-            return Err(format!("sentence [{number}] is answered twice"));
+            wrong.push(format!("sentence [{number}] is answered twice"));
         }
         if why.trim().is_empty() {
-            return Err(format!("`why` of sentence [{number}] is empty"));
+            wrong.push(format!("`why` of sentence [{number}] is empty"));
         }
         answered.push(FileSentence {
             number: *number,
@@ -198,9 +255,9 @@ fn about_the_sentences(file: &AskedFile<'_>, about: &[About]) -> Result<Vec<File
         .map(|s| format!("[{}]", s.number))
         .collect();
     if !open.is_empty() {
-        return Err(format!("`sentences` has no answer to {}", open.join(", ")));
+        wrong.push(format!("`sentences` has no answer to {}", open.join(", ")));
     }
-    Ok(answered)
+    answered
 }
 
 #[cfg(test)]

@@ -228,9 +228,17 @@ fn prompts_ask_for_a_file_only_over_a_scope_gap_nobody_owns_or_that_blocks_the_w
             "A refused file stays as it is. The answer says how to go on, and it has the rank of the guidance",
             "Nothing that comes after `request_files` in the same reply runs",
             "The result of `request_files` is an answer of the Director",
+            "There is one exception, and only for a Work that has the tool `request_files`: new files",
+            "create the file with `write`. You need no permission",
+            "`write` refuses a new file that another phase may change, or that the plan names",
+            "when you do not have that tool: a file outside these paths stays outside, new or not",
         ],
     );
     let user = out.first_user_text().unwrap();
+    assert!(
+        user.contains("With the tool `request_files` you may also create new files"),
+        "{user}"
+    );
     assert!(
         user.contains(
             "You may import or call any other file. When a required change outside this list has no owner named in \

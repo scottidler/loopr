@@ -6,6 +6,7 @@
 //! (`forced.rs`).
 
 mod ask;
+mod create;
 mod files;
 mod forced;
 mod phase;
@@ -63,17 +64,28 @@ fn over_work_budget(cap_usd: Option<f64>, spent_micros: u64) -> Option<String> {
 /// What the model is told when the partition filter dropped paths from a commit
 /// or a Bundle. It names the Work's scope, so that the model can decide whether
 /// to make its edit in scope or to ask for the file. Empty when nothing was
-/// dropped.
-pub(crate) fn format_dropped_note(action_label: &str, dropped: &[String], scope: &[String]) -> String {
+/// dropped. `adds_new_files` is for a phase of a planning doc.
+pub(crate) fn format_dropped_note(
+    action_label: &str,
+    dropped: &[String],
+    scope: &[String],
+    adds_new_files: bool,
+) -> String {
     if dropped.is_empty() {
         return String::new();
     }
+    let new_files = if adds_new_files {
+        "\nA new file among them that has to be in the commit: remove it, and create it with `write`. That adds it to \
+         the scope, and needs no request."
+    } else {
+        ""
+    };
     format!(
         "note: {n} out-of-scope path(s) were dropped from {action_label} \
 because they are not in the Work's `files` scope: {listed}\n\
 The Work's scope is: {scope:?}\n\
 If you need to change those files, ask for them with `request_files`. Without that tool, call `need_help` with the \
-reason.",
+reason.{new_files}",
         n = dropped.len(),
         listed = list_paths(dropped),
     )
@@ -237,6 +249,7 @@ where
         role: "implementer".to_string(),
         model: Some(deps.llm.model().to_string()),
         gpg_sign: deps.config.gpg_sign,
+        adds_new_files: deps.phase.is_some(),
     }
 }
 

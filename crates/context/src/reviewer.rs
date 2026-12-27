@@ -49,8 +49,10 @@ pub(crate) struct ReviewerUserCtx<'a> {
     /// can enforce the "out-of-scope file modifications" criterion against
     /// the actual scope (Phase-5 finding 10). Empty = no restriction.
     pub(crate) allowed_files: &'a [String],
-    /// The ones among them that were added after the decomposition.
+    /// The ones among them that somebody added after the decomposition.
     pub(crate) added_files: Vec<AddedFileCtx<'a>>,
+    /// The ones that the implementer created without asking.
+    pub(crate) new_files: Vec<&'a str>,
     pub(crate) bundle: ReviewerBundleCtx<'a>,
     pub(crate) recorded_runs_section: Block,
     pub(crate) evidence_section: Block,
@@ -91,6 +93,8 @@ pub(crate) fn build_reviewer_user_ctx<'a>(
         bundle.noop_reason.as_deref(),
     );
 
+    let (new_files, added_files) = work.added_files().partition::<Vec<_>, _>(|added| added.is_new_file());
+
     ReviewerUserCtx {
         work_title: work.title.as_str(),
         work_id: work.id.to_string(),
@@ -101,7 +105,8 @@ pub(crate) fn build_reviewer_user_ctx<'a>(
             .map(|c| Block::hanging(&format!("Criterion {}: {}", c.id, c.text)))
             .collect(),
         allowed_files: work.files.as_slice(),
-        added_files: work.added_files().map(added_file).collect(),
+        added_files: added_files.into_iter().map(added_file).collect(),
+        new_files: new_files.into_iter().map(|added| added.path.as_str()).collect(),
         bundle: ReviewerBundleCtx {
             id: bundle.id.to_string(),
             branch_name: bundle.branch_name.as_str(),

@@ -345,6 +345,7 @@ async fn commit_emits_loopr_trailers() {
         role: "implementer".to_string(),
         model: Some("claude-sonnet-4-6".to_string()),
         gpg_sign: false,
+        adds_new_files: false,
     };
     let action = AgentAction::CommitChanges { message: "do a".into() };
     let result = dispatch_action(action, &work, &wt, &tools, &ctx).await.unwrap();

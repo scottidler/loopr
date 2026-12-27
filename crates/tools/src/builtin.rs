@@ -5,7 +5,7 @@ pub mod glob;
 pub mod grep;
 pub mod list;
 mod listing;
-mod path;
+pub(crate) mod path;
 pub mod read;
 pub mod tree;
 pub mod write;

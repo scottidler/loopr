@@ -235,6 +235,10 @@ pub(super) fn tool(data: &Value) -> String {
 fn files_answered(requests: &Value) -> String {
     let requests = requests.as_array().map(Vec::as_slice).unwrap_or_default();
     let answers = requests.iter().map(|request| {
+        // Code allows nothing else, see `FileRequest::is_new_file`.
+        if request["answer"] == "allow" && request["answered_by"] == "code" {
+            return format!("{} is new and on the list now", text_of(&request["path"]));
+        }
         let answer = match request["answer"].as_str() {
             Some("allow") => "allowed",
             Some("refuse") => "refused",

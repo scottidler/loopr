@@ -230,6 +230,9 @@ fn ended(result: &str, output: &Value) -> String {
             let requests = output["requests"].as_array().map(Vec::as_slice).unwrap_or_default();
             let answers = requests.iter().map(|request| {
                 let of = |field: &str| request[field].as_str().unwrap_or("unknown").to_string();
+                if of("answer") == "allow" && of("answered_by") == "code" {
+                    return format!("{} is new and on the list now", of("path"));
+                }
                 format!("{} {}: {}", of("answer"), of("path"), of("answer_text"))
             });
             match answers.collect::<Vec<_>>() {

@@ -17,17 +17,17 @@ use super::*;
 use crate::attempt::AttemptFiles;
 use crate::config::ImplementerConfig;
 use crate::implementer::tests::model::{Model, fatal};
-use crate::implementer::tests::{Tool, bash, fake_worktree, init_repo, propose, real_tools, write};
+use crate::implementer::tests::{Tool, bash, fake_worktree, init_repo, propose, real_tools, run, run_capture, write};
 use crate::implementer::{Deps, run_implementer};
 
 const DOC: &str = "# Shop\n\n## Non-Goals\n- `old/` stays as it is\n\n## Phases\n### Phase 1: Doors\n- Write a.txt\n";
 const DIRECTOR: &str = "claude-opus-4-7";
 
-struct Played {
-    dir: TempDir,
-    model: Model,
-    work: Work,
-    result: Result<Bundle, ImplementerError>,
+pub(in crate::implementer) struct Played {
+    pub dir: TempDir,
+    pub model: Model,
+    pub work: Work,
+    pub result: Result<Bundle, ImplementerError>,
 }
 
 impl Played {
@@ -39,28 +39,99 @@ impl Played {
         text
     }
 
-    fn requests(&self) -> Vec<(&str, FileAnswer, AnsweredBy, Option<u32>)> {
+    pub fn requests(&self) -> Vec<(&str, FileAnswer, AnsweredBy, Option<u32>)> {
         let requests = self.work.file_requests.iter();
         requests
             .map(|r| (r.path.as_str(), r.answer, r.answered_by, r.call))
             .collect()
     }
 
-    fn error(&self) -> (FailureCause, String) {
+    pub fn error(&self) -> (FailureCause, String) {
         let error = self.result.as_ref().unwrap_err();
         (error.cause(), error.to_string())
     }
 
-    fn trace(&self, kind: &str) -> Vec<Value> {
+    pub fn trace(&self, kind: &str) -> Vec<Value> {
         let trace = std::fs::read_to_string(self.dir.path().join("trace.jsonl")).unwrap();
         let lines = trace.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
         lines.filter(|line| line["kind"] == kind).collect()
     }
 }
 
+/// The store of the daemon, in which the operator can stop the attempt right before it saves
+/// its Work.
+struct Watched {
+    store: Store,
+    stops: bool,
+}
+
+impl AttemptStore for Watched {
+    async fn persist(&self, bundle: Bundle) -> Result<domain::BundleId, crate::AttemptStoreError> {
+        AttemptStore::persist(&self.store, bundle).await
+    }
+
+    async fn current_work(&self, id: &domain::WorkId) -> Result<Work, crate::AttemptStoreError> {
+        self.store.current_work(id).await
+    }
+
+    async fn save_work(&self, work: Work, expected: i64) -> Result<i64, store::WorkUpdateError> {
+        if self.stops {
+            let mut now = self.store.works().get(&work.id).await.unwrap();
+            let version = now.updated_at;
+            now.status = WorkStatus::Blocked;
+            now.blocked_cause = Some(FailureCause::OperatorAbort);
+            let (role, kind) = (domain::Role::Reactor, domain::TargetKind::Override);
+            self.store.works().update(now, version, role, kind).await.unwrap();
+        }
+        self.store.save_work(work, expected).await
+    }
+}
+
+/// An attempt at a phase of [`DOC`], which may change `a.txt`.
+pub(in crate::implementer) struct Attempted {
+    pub model: Model,
+    pub config: ImplementerConfig,
+    pub others: Vec<Work>,
+    pub is_a_phase: bool,
+    /// The operator stops it when it saves its Work.
+    pub is_stopped: bool,
+}
+
+impl Attempted {
+    pub fn with(model: Model) -> Self {
+        Self {
+            model,
+            config: ImplementerConfig::default(),
+            others: Vec::new(),
+            is_a_phase: true,
+            is_stopped: false,
+        }
+    }
+}
+
 /// `prepare` changes the worktree and the Work before the attempt.
 async fn play_with(model: Model, config: ImplementerConfig, prepare: impl FnOnce(&Path, &mut Work)) -> Played {
-    let (dir, repo, base) = init_repo();
+    let attempted = Attempted {
+        config,
+        ..Attempted::with(model)
+    };
+    run_attempt(attempted, prepare).await
+}
+
+pub(in crate::implementer) async fn run_attempt(
+    attempted: Attempted,
+    prepare: impl FnOnce(&Path, &mut Work),
+) -> Played {
+    let (dir, repo, _) = init_repo();
+    // A request for a file is about one that is there: a new one needs none.
+    std::fs::create_dir(repo.join("old")).unwrap();
+    for there in ["b.txt", "c.txt", "big.txt", "old/x.txt"] {
+        std::fs::write(repo.join(there), "before\n").unwrap();
+    }
+    std::fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+    run(&repo, &["add", "-A"]);
+    run(&repo, &["commit", "-q", "-m", "there", "--no-gpg-sign"]);
+    let base = run_capture(&repo, &["rev-parse", "HEAD"]);
     let plan = Plan::new(DOC.to_string());
     let mut work = Work::new(plan.id.clone(), "Phase 1: Doors".to_string());
     (work.status, work.attempt_count) = (WorkStatus::InProgress, 1);
@@ -72,23 +143,27 @@ async fn play_with(model: Model, config: ImplementerConfig, prepare: impl FnOnce
     let store = Store::open(dir.path()).await.unwrap();
     store.plans().create(plan).await.unwrap();
     store.works().create(work.clone()).await.unwrap();
+    let watched = Watched {
+        store,
+        stops: attempted.is_stopped,
+    };
     let deps = Deps {
-        llm: model,
+        llm: attempted.model,
         tools: real_tools(),
-        store: &store,
+        store: &watched,
         context: InlineContextBuilder::new(),
-        config,
+        config: attempted.config,
         tool_schemas: tools::all_schemas(),
         state: StateSummary::default(),
         run_id: None,
         path_deny_patterns: vec![".env".to_string()],
-        phase: Some(PhaseContext {
+        phase: attempted.is_a_phase.then(|| PhaseContext {
             director_model: DIRECTOR.to_string(),
             max_request_chars: 4_000,
             doc: DOC.to_string(),
             numbered: decomposer::numbered_plan(DOC),
             sentences: decomposer::doc_sentences(DOC),
-            others: Vec::new(),
+            others: attempted.others,
         }),
     };
     let context = CallContext {
@@ -101,7 +176,7 @@ async fn play_with(model: Model, config: ImplementerConfig, prepare: impl FnOnce
     let running = run_implementer(&mut work, &worktree, &deps, &mut files);
     let result = CallContext::scope(context, running).await;
     let model = deps.llm;
-    let stored = store.works().get(&work.id).await.unwrap();
+    let stored = watched.store.works().get(&work.id).await.unwrap();
     assert_eq!(stored.file_requests, work.file_requests, "both have the same");
     assert_eq!(stored.files, work.files);
     Played {
@@ -116,7 +191,7 @@ async fn play(model: Model) -> Played {
     play_with(model, ImplementerConfig::default(), |_, _| {}).await
 }
 
-fn ask(paths: &[&str]) -> Tool {
+pub(in crate::implementer) fn ask(paths: &[&str]) -> Tool {
     ask_because(paths, "the door needs it")
 }
 
@@ -125,18 +200,18 @@ fn ask_because(paths: &[&str], reason: &str) -> Tool {
     (TOOL, json!({ "files": paths.iter().map(file).collect::<Vec<_>>() }))
 }
 
-fn stop() -> Turn {
+pub(in crate::implementer) fn stop() -> Turn {
     asks([("need_help", json!({ "reason": "stop" }))])
 }
 
-fn entry(path: &str, answer: &str) -> Value {
+pub(in crate::implementer) fn entry(path: &str, answer: &str) -> Value {
     json!({
         "path": path, "answer": answer, "text": format!("my word on {path}"), "serves": {"task": 2},
         "sentences": [], "against": "",
     })
 }
 
-fn say(entries: &[Value]) -> Result<(String, Usage), LlmError> {
+pub(in crate::implementer) fn say(entries: &[Value]) -> Result<(String, Usage), LlmError> {
     let usage = Usage {
         model: Some(DIRECTOR.to_string()),
         ..Usage::default()
@@ -226,6 +301,28 @@ async fn a_file_is_allowed_and_the_attempt_goes_on_with_it() {
         (&json!("files_answered"), &json!("implementer"))
     );
     assert_eq!(line["data"]["output"]["requests"][0]["answer"], "allow");
+}
+
+/// The path is free, so the Director has nothing to say about it.
+#[tokio::test]
+async fn a_request_for_a_new_file_is_told_to_create_it() {
+    let model = Model::of([
+        asks([bash("echo x > left.txt")]),
+        asks([ask(&["new.txt", "left.txt", "out.log"])]),
+        stop(),
+    ]);
+    let played = play(model).await;
+    assert_eq!(played.model.questions().len(), 0);
+    let told = played.answer(2);
+    for part in [
+        "- `new.txt`: a new file needs no permission. Create it with `write`",
+        "- `left.txt`: a command has made it, and it is in no commit yet, so it needs no permission. Remove it",
+        "- `out.log`: refused. git ignores it",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    let refused = ("out.log", FileAnswer::Refuse, AnsweredBy::Code, Some(1));
+    assert_eq!(played.requests(), [refused]);
 }
 
 /// The answer of code, of the store, and the one over the limit.
