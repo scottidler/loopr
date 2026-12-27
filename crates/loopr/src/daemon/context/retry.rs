@@ -16,6 +16,7 @@ use store::{BundleUpdateSink, StoreError};
 use tracing::{debug, info, instrument, warn};
 use worktree::{CarryOutcome, Worktree, WorktreeError, attempt_number, newest_bundle};
 
+use super::attempt::read_again;
 use super::{DaemonContext, Failure, TransitionError, retry_and_persist_work};
 
 mod unfinished;
@@ -129,10 +130,9 @@ fn plan_of_changes(unfinished: &UnfinishedAttempt, changes: &UnfinishedChanges) 
     (source, carry)
 }
 
-/// What the newest Bundle alone means for the next attempt. `reviews` is `None`
-/// when the reviews could not be read.
-fn plan_from_bundle(bundle: &Bundle, reviews: Option<&[Review]>, check_runs: &[CheckRun]) -> RetryPlan {
-    let review = reviews.and_then(|r| r.iter().max_by_key(|r| (r.round, r.created_at)));
+/// What the newest Bundle alone means for the next attempt.
+fn plan_from_bundle(bundle: &Bundle, reviews: &[Review], check_runs: &[CheckRun]) -> RetryPlan {
+    let review = reviews.iter().max_by_key(|r| (r.round, r.created_at));
     let (feedback, start_clean) = if bundle.status == BundleStatus::IntegrationFailed {
         (
             Some(integration_feedback(bundle, check_runs)),
@@ -154,11 +154,10 @@ fn plan_from_bundle(bundle: &Bundle, reviews: Option<&[Review]>, check_runs: &[C
                 };
                 (feedback, start_clean)
             }
-            // A verdict exists but cannot be read, so carrying might revive an
-            // approach the reviewer rejected.
-            None if reviews.is_none() || bundle.status == BundleStatus::Rejected => (
+            // Carrying might revive an approach that the reviewer rejected.
+            None if bundle.status == BundleStatus::Rejected => (
                 verification(bundle),
-                Some("The review of that Bundle could not be read, so this attempt starts clean."),
+                Some("The review of that Bundle is gone, so this attempt starts clean."),
             ),
             None => (Some(NEVER_JUDGED.to_string()), None),
         }
@@ -300,7 +299,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
 
     /// The plan for the next attempt of `work`, or `None` when no attempt of it
     /// has ended yet. `Err` is the reason the Work must go `Blocked`: when the
-    /// Bundles cannot be read, a retry would pass for a first attempt and lose
+    /// Bundles or the review of the newest one cannot be read, a retry would lose
     /// the prior work without a word.
     #[instrument(name = "daemon.retry_plan", level = "debug", skip_all, fields(work_id = %work.id))]
     pub(super) async fn retry_plan(&self, work: &Work) -> Result<Option<RetryPlan>, Failure> {
@@ -314,7 +313,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
             }
         };
         let judged = match newest_bundle(bundles) {
-            Some(bundle) => Some((attempt_number(&bundle.branch_name), self.judge(&bundle).await)),
+            Some(bundle) => Some((attempt_number(&bundle.branch_name), self.judge(&bundle).await?)),
             None => None,
         };
         let plan = plan_retry(judged, work.unfinished_attempt.as_ref(), work.carry_after);
@@ -325,14 +324,21 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     }
 
     /// What the newest Bundle and its evidence mean for the next attempt.
-    async fn judge(&self, bundle: &Bundle) -> RetryPlan {
-        let reviews = self
-            .store
-            .reviews()
-            .list_by_bundle(&bundle.id)
-            .await
-            .inspect_err(|e| warn!(error = %e, bundle_id = %bundle.id, "review lookup failed; prior work not carried"))
-            .ok();
+    async fn judge(&self, bundle: &Bundle) -> Result<RetryPlan, Failure> {
+        let reviews = match read_again(|| async { self.store.reviews().list_by_bundle(&bundle.id).await }).await {
+            Ok(reviews) => reviews,
+            // Its failure decides, and not the review.
+            Err(_) if bundle.status == BundleStatus::IntegrationFailed => Vec::new(),
+            Err(e) => {
+                return Err(Failure::new(
+                    FailureCause::environment(THE_STORE),
+                    format!(
+                        "cannot read the review of Bundle {}, which says whether its code is carried on: {e}",
+                        bundle.id
+                    ),
+                ));
+            }
+        };
         let check_runs = self
             .store
             .check_runs()
@@ -342,14 +348,14 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 warn!(error = %e, bundle_id = %bundle.id, "check-run lookup failed; feedback omits the validation run");
                 Vec::new()
             });
-        let plan = plan_from_bundle(bundle, reviews.as_deref(), &check_runs);
+        let plan = plan_from_bundle(bundle, &reviews, &check_runs);
         info!(
             bundle_id = %bundle.id,
             branch = %bundle.branch_name,
             bundle_status = ?bundle.status,
             "retry: newest Bundle read"
         );
-        plan
+        Ok(plan)
     }
 
     /// Bring the planned work into the fresh worktree. No `PriorWork` when there

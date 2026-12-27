@@ -69,12 +69,12 @@ impl Failure {
         });
     }
 
-    /// Why the attempt of an ended Bundle failed, from the records alone.
-    /// `None` for `reviews` or `runs` means that they could not be read.
-    pub(super) fn from_records(bundle: &Bundle, reviews: Option<&[Review]>, runs: Option<&[CheckRun]>) -> Self {
+    /// Why the attempt of an ended Bundle failed, from the records alone. Records
+    /// that could not be read are not empty ones: ask again instead.
+    pub(super) fn from_records(bundle: &Bundle, reviews: &[Review], runs: &[CheckRun]) -> Self {
         let not_recorded = || format!("the Bundle is {}, and no reason is recorded", bundle.status);
         if bundle.status == BundleStatus::Rejected {
-            let cause = match reviews.and_then(Review::last_of).map(|r| &r.verdict) {
+            let cause = match Review::last_of(reviews).map(|r| &r.verdict) {
                 Some(Verdict::ChangeRequested { .. }) => FailureCause::ChangesRequested,
                 _ => FailureCause::Rejected,
             };
@@ -84,7 +84,7 @@ impl Failure {
             };
             return Self::new(cause, reason);
         }
-        let mut of_the_integrator = runs.into_iter().flatten().filter(|r| r.executor == Role::Integrator);
+        let mut of_the_integrator = runs.iter().filter(|r| r.executor == Role::Integrator);
         let failed_run = of_the_integrator
             .clone()
             .filter(|r| !r.passed())
@@ -103,7 +103,7 @@ impl Failure {
             Some(cause) => cause.clone(),
             None if bundle.status == BundleStatus::IntegrationFailed => FailureCause::IntegrationFailed {
                 kind: failed_run.map(|_| VALIDATION_FAILED.to_string()),
-                validated: runs.map(|_| of_the_integrator.next().is_some()),
+                validated: Some(of_the_integrator.next().is_some()),
             },
             // Superseded before the field existed, and the daemon went away
             // before it could write the Work.

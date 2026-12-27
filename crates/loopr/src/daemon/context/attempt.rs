@@ -7,6 +7,7 @@
 //! [`repair_work_in_review`](DaemonContext::repair_work_in_review) finishes that.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use agents::THE_STORE;
 use domain::{
@@ -25,6 +26,9 @@ use super::{
     transition_and_persist_bundle, transition_and_persist_work,
 };
 use crate::daemon::summary_fanout::SummaryFanout;
+
+/// The waits before evidence is read again.
+const EVIDENCE_WAITS: [Duration; 2] = [Duration::from_millis(50), Duration::from_millis(250)];
 
 /// Where a Work goes when its attempt has failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -417,12 +421,27 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         if bundle.status == BundleStatus::Merged {
             return self.finish_merged_work(&mut work).await;
         }
-        let reviews = self.store.reviews().list_by_bundle(&bundle.id).await;
-        let reviews = reviews.inspect_err(|e| warn!(error = %e, "the reviews could not be read"));
-        let runs = self.store.check_runs().list_by_bundle(&bundle.id).await;
-        let runs = runs.inspect_err(|e| warn!(error = %e, "the check runs could not be read"));
-        let failure = Failure::from_records(&bundle, reviews.ok().as_deref(), runs.ok().as_deref());
-        self.fail_attempt(&mut work, failure).await;
+        let evidence = async {
+            let reviews = read_again(|| async { self.store.reviews().list_by_bundle(&bundle.id).await }).await?;
+            let runs = read_again(|| async { self.store.check_runs().list_by_bundle(&bundle.id).await }).await?;
+            Ok::<_, StoreError>((reviews, runs))
+        };
+        match evidence.await {
+            Ok((reviews, runs)) => {
+                let failure = Failure::from_records(&bundle, &reviews, &runs);
+                self.fail_attempt(&mut work, failure).await;
+            }
+            // The entry of the attempt is written once, and what comes next is
+            // decided by it.
+            Err(e) => {
+                let reason = format!(
+                    "the review or the check runs of Bundle {} of Work {} cannot be read, so it is not known why the \
+                     attempt failed. The Work stays in review, and reviving the Plan reads them again: {e}",
+                    bundle.id, work.id
+                );
+                self.stall_plan(&work.parent_id, reason).await;
+            }
+        }
     }
 
     /// The Bundles that a Reviewer or an integrator works on now.
@@ -459,6 +478,22 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
         // Boxed, because it leads back to the start of an Implementer.
         Box::pin(finish_done_work(Arc::clone(self), work)).await;
     }
+}
+
+/// Read evidence that a decision rests on. A database that is busy for a moment
+/// must not look like one that is broken.
+pub(super) async fn read_again<T, F>(read: impl Fn() -> F) -> Result<T, StoreError>
+where
+    F: Future<Output = Result<T, StoreError>>,
+{
+    for wait in EVIDENCE_WAITS {
+        match read().await {
+            Ok(read) => return Ok(read),
+            Err(e) => warn!(error = %e, "evidence could not be read; again"),
+        }
+        tokio::time::sleep(wait).await;
+    }
+    read().await
 }
 
 fn unreadable(work_id: &WorkId, error: &StoreError) -> Settled {

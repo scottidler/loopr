@@ -44,7 +44,7 @@ fn integration(kind: Option<&str>, validated: Option<bool>) -> FailureCause {
 #[test]
 fn the_cause_of_a_repaired_work_comes_from_the_records() {
     let mut rejected = bundle(BundleStatus::Rejected, None);
-    let read = |b: &Bundle, reviews: &[Review]| Failure::from_records(b, Some(reviews), Some(&[]));
+    let read = |b: &Bundle, reviews: &[Review]| Failure::from_records(b, reviews, &[]);
     assert!(read(&rejected, &[]).reason.contains("no reason is recorded"));
     rejected.verification = "what the Reviewer said".to_string();
     let review = |round, verdict| {
@@ -77,28 +77,27 @@ fn the_cause_of_a_repaired_work_comes_from_the_records() {
     );
 
     let failed = bundle(BundleStatus::IntegrationFailed, None);
-    let read = |runs: Option<&[CheckRun]>| Failure::from_records(&failed, None, runs);
-    let silent = read(Some(&[]));
+    let read = |runs: &[CheckRun]| Failure::from_records(&failed, &[], runs);
+    let silent = read(&[]);
     assert_eq!(silent.cause, integration(None, Some(false)));
     assert_eq!(
         silent.reason,
         "the Bundle is integrationfailed, and no reason is recorded"
     );
-    assert_eq!(read(None).cause, integration(None, None));
     // The Reviewer's own checks are no validation.
     let reviewed = run_of(&failed, Role::Reviewer, 2);
-    assert_eq!(read(Some(&[reviewed])).cause, integration(None, Some(false)));
+    assert_eq!(read(&[reviewed]).cause, integration(None, Some(false)));
     let green = run_of(&failed, Role::Integrator, 0);
-    assert_eq!(read(Some(&[green])).cause, integration(None, Some(true)));
+    assert_eq!(read(&[green]).cause, integration(None, Some(true)));
     for (exit_code, said) in [(2, "`make` exited 2"), (-1, "`make` did not finish")] {
-        let red = read(Some(&[run_of(&failed, Role::Integrator, exit_code)]));
+        let red = read(&[run_of(&failed, Role::Integrator, exit_code)]);
         assert_eq!(red.cause, integration(Some("validation-failed"), Some(true)));
         assert!(red.reason.contains(said), "{}", red.reason);
     }
 
     // The cause that was written with the end of the Bundle comes first.
     let mut superseded = bundle(BundleStatus::Superseded, Some("a conflict"));
-    let read = |b: &Bundle| Failure::from_records(b, None, None);
+    let read = |b: &Bundle| Failure::from_records(b, &[], &[]);
     assert_eq!(read(&superseded), Failure::new(FailureCause::Interrupted, "a conflict"));
     superseded.failure_cause = Some(FailureCause::environment("make"));
     assert_eq!(read(&superseded).cause, FailureCause::environment("make"));

@@ -84,7 +84,7 @@ fn reason_of(plan: &RetryPlan) -> &'static str {
 #[test]
 fn change_requested_carries_with_the_review_issues() {
     let b = bundle(BundleStatus::Rejected);
-    let plan = plan_from_bundle(&b, Some(&[review(&b, 1, change_requested())]), &[]);
+    let plan = plan_from_bundle(&b, &[review(&b, 1, change_requested())], &[]);
     assert!(carries(&plan), "{plan:?}");
     let feedback = plan.feedback.unwrap();
     assert!(
@@ -100,7 +100,7 @@ fn the_latest_review_round_decides() {
         reason: "wrong approach".to_string(),
     };
     let reviews = [review(&b, 2, reject), review(&b, 1, change_requested())];
-    let plan = plan_from_bundle(&b, Some(&reviews), &[]);
+    let plan = plan_from_bundle(&b, &reviews, &[]);
     assert!(!carries(&plan));
     let feedback = plan.feedback.unwrap();
     assert!(
@@ -112,21 +112,19 @@ fn the_latest_review_round_decides() {
 #[test]
 fn unjudged_work_is_carried_and_said_to_be_unjudged() {
     for status in [BundleStatus::Triaged, BundleStatus::Superseded] {
-        let plan = plan_from_bundle(&bundle(status), Some(&[]), &[]);
+        let plan = plan_from_bundle(&bundle(status), &[], &[]);
         assert!(carries(&plan), "{status:?}");
         assert!(plan.feedback.unwrap().contains("never judged"));
     }
 }
 
 #[test]
-fn an_unreadable_verdict_starts_clean() {
+fn a_rejected_bundle_without_its_review_starts_clean() {
     let mut b = bundle(BundleStatus::Rejected);
     b.verification = "Rejected: wrong approach".to_string();
-    for reviews in [None, Some(&[][..])] {
-        let plan = plan_from_bundle(&b, reviews, &[]);
-        assert!(!carries(&plan), "{plan:?}");
-        assert_eq!(plan.feedback.as_deref(), Some("Rejected: wrong approach"));
-    }
+    let plan = plan_from_bundle(&b, &[], &[]);
+    assert!(!carries(&plan), "{plan:?}");
+    assert_eq!(plan.feedback.as_deref(), Some("Rejected: wrong approach"));
 }
 
 #[test]
@@ -136,7 +134,7 @@ fn accepted_but_not_integrated_is_carried() {
         summary: "fine".to_string(),
         evidence: Vec::new(),
     };
-    let plan = plan_from_bundle(&b, Some(&[review(&b, 1, accept)]), &[]);
+    let plan = plan_from_bundle(&b, &[review(&b, 1, accept)], &[]);
     assert!(carries(&plan));
     assert!(
         plan.feedback
@@ -153,7 +151,7 @@ fn integration_failure_reports_the_failed_validation() {
         check_run(&b, Role::Integrator, 0, "green output"),
         check_run(&b, Role::Integrator, 101, "## Respond\nassertion failed"),
     ];
-    let plan = plan_from_bundle(&b, Some(&[review(&b, 1, change_requested())]), &runs);
+    let plan = plan_from_bundle(&b, &[review(&b, 1, change_requested())], &runs);
     assert!(!carries(&plan));
     let feedback = plan.feedback.unwrap();
     assert!(feedback.contains("`cargo test` exited 101"), "{feedback}");
@@ -171,14 +169,14 @@ fn integration_failure_without_a_validation_run_gives_the_recorded_reason() {
     let mut b = bundle(BundleStatus::IntegrationFailed);
     // The reviewer's words; they do not explain an integration failure.
     b.verification = "Reviewer approved: fine".to_string();
-    let plan = plan_from_bundle(&b, Some(&[]), &[]);
+    let plan = plan_from_bundle(&b, &[], &[]);
     assert_eq!(
         plan.feedback.as_deref(),
         Some("Integration failed. No reason was recorded.")
     );
 
     b.failure_reason = Some(FailureReason::Other("merge conflict in a.py".to_string()));
-    let plan = plan_from_bundle(&b, Some(&[]), &[]);
+    let plan = plan_from_bundle(&b, &[], &[]);
     assert_eq!(
         plan.feedback.as_deref(),
         Some("Integration failed:\n    merge conflict in a.py")
@@ -189,7 +187,7 @@ fn integration_failure_without_a_validation_run_gives_the_recorded_reason() {
 fn a_bundle_without_a_commit_is_not_carried() {
     let mut b = bundle(BundleStatus::Rejected);
     b.head_commit = None;
-    let plan = plan_from_bundle(&b, Some(&[review(&b, 1, change_requested())]), &[]);
+    let plan = plan_from_bundle(&b, &[review(&b, 1, change_requested())], &[]);
     assert!(matches!(plan.carry, CarryPlan::StartClean { .. }));
     assert!(plan.feedback.unwrap().contains("nearly right"));
 }
@@ -229,7 +227,7 @@ fn unfinished_attempt_and_bundle_are_compared_by_attempt_number() {
     b.branch_name = "loopr/wk-wk-abcde-9".to_string();
     b.head_commit = None;
     let reviews = [review(&b, 1, change_requested())];
-    let of_bundle = || plan_from_bundle(&b, Some(&reviews), &[]);
+    let of_bundle = || plan_from_bundle(&b, &reviews, &[]);
     let no_commit = of_bundle().carry;
     let carry = CarryPlan::Carry {
         base: BASE.to_string(),
@@ -270,12 +268,7 @@ fn unfinished_attempt_and_bundle_are_compared_by_attempt_number() {
 fn a_clean_start_discards_the_changes_up_to_its_attempt() {
     let mut b = bundle(BundleStatus::Rejected);
     b.branch_name = "loopr/wk-wk-abcde-2".to_string();
-    let of_bundle = || {
-        Some((
-            Some(2),
-            plan_from_bundle(&b, Some(&[review(&b, 1, change_requested())]), &[]),
-        ))
-    };
+    let of_bundle = || Some((Some(2), plan_from_bundle(&b, &[review(&b, 1, change_requested())], &[])));
     let head = Some(HEAD);
     let cases = [
         (of_bundle(), None, 1, true),
@@ -306,7 +299,7 @@ fn a_forced_clean_start_keeps_its_reason() {
         reason: "wrong approach".to_string(),
     };
     for carry_after in [0, 1] {
-        let judged = plan_from_bundle(&b, Some(&[review(&b, 1, reject.clone())]), &[]);
+        let judged = plan_from_bundle(&b, &[review(&b, 1, reject.clone())], &[]);
         let forced = reason_of(&judged);
         let plan = plan_retry(Some((Some(1), judged)), None, carry_after).unwrap();
         assert!(!carries(&plan));
@@ -548,6 +541,42 @@ async fn a_retry_whose_bundles_cannot_be_read_blocks_the_work() {
     assert!(reason.contains("prior Bundles"), "{reason}");
     let left = worktree::list(&target, &target.join(".loopr").join("worktrees")).unwrap();
     assert!(left.is_empty(), "the unused worktree is removed");
+}
+
+/// An accepted Bundle that was superseded before its merge is carried on. While its
+/// review cannot be read, nobody knows that, and the attempt does not start. After
+/// a failed integration it starts clean, whatever the review says.
+#[tokio::test]
+async fn a_review_that_cannot_be_read_is_no_clean_start() {
+    let td = TempDir::new().unwrap();
+    let first_run = ctx_for_test(td.path().to_path_buf()).await;
+    let mut broken_rows = String::new();
+    let mut works = Vec::new();
+    for status in [BundleStatus::Superseded, BundleStatus::IntegrationFailed] {
+        let work = blocked(2);
+        let mut accepted = bundle(status);
+        accepted.work_id = work.id.clone();
+        let verdict = Verdict::Accept {
+            summary: "fine".to_string(),
+            evidence: Vec::new(),
+        };
+        let accept = review(&accepted, 1, verdict);
+        first_run.store.bundles().create(accepted).await.unwrap();
+        first_run.store.reviews().create(accept.clone()).await.unwrap();
+        let mut row = serde_json::to_value(accept).unwrap();
+        row["reasons"] = serde_json::json!("not a list");
+        broken_rows += &format!("{row}\n");
+        works.push(work);
+    }
+    assert!(carries(&first_run.retry_plan(&works[0]).await.unwrap().unwrap()));
+    drop(first_run);
+    std::fs::write(td.path().join(".loopr/taskstore/reviews.jsonl"), broken_rows).unwrap();
+
+    let ctx = ctx_for_test(td.path().to_path_buf()).await;
+    let failure = ctx.retry_plan(&works[0]).await.unwrap_err();
+    assert_eq!(failure.cause, FailureCause::environment("the store"));
+    assert!(failure.reason.contains("cannot read the review"), "{}", failure.reason);
+    assert!(!carries(&ctx.retry_plan(&works[1]).await.unwrap().unwrap()));
 }
 
 #[tokio::test]

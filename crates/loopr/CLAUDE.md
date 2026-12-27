@@ -117,7 +117,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 
   Only a Bundle in `Integrating` needs git: the status is written before the merge begins. The validation is read from the `CheckRun`s and not run again. The newest run of a command counts, also one that did not finish.
 - **Old Bundles.** The Reviewer, `accept_bundle` and the integrator refuse a Bundle that is not from the current attempt (`worktree::is_current_attempt`), and `refuse_bundle` settles it, so that no sweep brings it again. One that landed stalls the Plan once.
-- **Repair.** `repair_work_in_review` finishes a Work in `InReview` whose newest Bundle has ended: `Blocked` with the cause from the records, or done. It runs at the start of the daemon before anything is requeued, and in the Director's sweep. It skips a Bundle that a live task works on. It reads the Work before the Bundles, and every write names that version of the Work, so a repair that comes late changes nothing.
+- **Repair.** `repair_work_in_review` finishes a Work in `InReview` whose newest Bundle has ended: `Blocked` with the cause from the records, or done. A review or a check run that cannot be read (`read_again` tries three times) is no cause: the Work stays, the Plan stalls and says so, and its revival reads again. It runs at the start of the daemon before anything is requeued, and in the Director's sweep. It skips a Bundle that a live task works on. It reads the Work before the Bundles, and every write names that version of the Work, so a repair that comes late changes nothing.
 - **Orders of the operator.** `work override` and `plan override` read with `get_settled`, and are decided again when loopr wrote the record in between. A read from SQLite can be behind the JSONL file, because taskstore writes the file first.
 - **A new Plan** keeps its branch and its base commit (`transport/handler.rs:save_new_plan`). When its random id is taken, by a branch or by a Plan, it gets another one. Only a branch that this request made is deleted again. `plan create` refuses a target that has a `loopr/plan-*` branch checked out, which is where the integrator leaves it.
 
@@ -151,14 +151,14 @@ The newest Bundle (highest attempt number in `branch_name`):
 | latest Review `Accept`, not integrated | yes | accepted, but not integrated |
 | latest Review `Reject` | no | the reject reason |
 | `IntegrationFailed` | no | the failed validation `CheckRun`, else `Bundle.failure_reason` |
-| reviews unreadable, or `Rejected` with no Review row | no | `Bundle.verification` |
+| `Rejected` with no Review row | no | `Bundle.verification` |
 | no `head_commit` | no | whatever the rows above say |
 
 - `Worktree::carry` runs in `spawn_blocking`, right after `Worktree::create`. `NotClean` blocks the Work with the reason; any other error starts clean, and the prompt says so.
 - `retry/unfinished.rs:unfinished_attempt` builds the field from `agents::KeptAttempt`, before the match on the result in `spawn_implementer_for_work`, so the transition to `Blocked` saves it. An attempt that changed nothing, or whose edits could not be committed, leaves the older `changes` in place. One that ended equal to the base has nothing to lose, so its undo counts even when the commit failed. The reason names lost edits and files out of scope. It is capped and indented there, once.
 - Nothing clears the field: a Bundle of a later attempt wins by its number.
 - `record_integration_failure` writes the integration error on an `IntegrationFailed` Bundle before the Work goes `Blocked`, so the retry can read it. A `Superseded` Bundle has its reason from `supersede`.
-- Bundles that cannot be read block the Work: a retry must not pass for a first attempt.
+- Bundles that cannot be read block the Work: a retry must not pass for a first attempt. So does the review of the newest Bundle, because it decides the carry, unless that Bundle failed at integration. The cause is `environment` with "the store".
 - Log lines: `info!("retry: newest Bundle read", bundle_id, branch, bundle_status)`, then `info!("retry: planned", source, carry)`.
 
 ## What follows a Work reaching `Done`
