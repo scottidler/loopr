@@ -43,7 +43,7 @@ It replaces `docs/plan/2026-12-26-tests-that-can-fail.md` and `docs/plan/2026-12
 
 Excluded:
 
-- Changing the plan, the criteria, the Brief or the allowed files of a Work. Only I change the plan.
+- Changing the plan, the criteria or the Brief of a Work. Only I change the plan. One exception for the allowed files: in a Plan from a doc, the Director may add a file to a Work, with a stored reason (Part 5). No file is ever taken off a list.
 - Proof that nothing is missing. Part 4 finds some of it, and says what it looked at.
 - Tests that the Bundle did not add, coverage numbers, and generated mutants for a whole file.
 - Merging to `main`. I do that.
@@ -531,9 +531,98 @@ So code can read phases, order and criteria. It cannot read which files a phase 
 - A path of the reply is one that the build will accept: the check and the build use the same matcher. A name that can be several files, a folder that would allow a file that is only read, and a path behind a symbolic link are faults of the reply. When a task begins with a verb such as `Edit` and a path in full, that path has to be allowed.
 - A goal that several Works share needs a part for each, so it cannot be a criterion there. Without it, the Reviewer could refuse Phase 1 for something that Phase 4 completes.
 - `max-children` does not apply: a doc with 12 phases gives 12 Works.
+- The list of files is a first guess. A phase that needs another file asks for it, see below.
 - A Work that is too big is not split. When its attempts are used up, the stall says that the phase should be split in the doc.
 - The `Model:` line of a phase is shown in `loopr show` and does not choose the model. `docs/intent.md` says that Sonnet implements and Opus reviews, and with an `opus` tag both would be the same model.
 - One Work runs at a time. A stuck phase stops everything after it.
+
+#### A file that is not on the list
+
+**The problem.** The model that splits the doc never sees the code. In the second run of operator step 7, a phase could not change a file that it needs in 5 of 9 splits. Today the Implementer can only end its attempt with `need_help`, and no attempt after it gets the file either. So the Plan stalls, or, as in run `20261225-031738`, a wrong program gets merged.
+
+**The way.** The Implementer asks in the middle of its attempt, the Director answers, and the attempt goes on with everything it knows.
+
+```text
+request_files -> code checks -> one call to the Director's model
+  allow  -> file added and stored -> the attempt goes on
+  refuse -> stored, with guidance -> the attempt goes on
+  ask    -> stored                -> the attempt ends, the Plan stalls with the question
+```
+
+**The request**
+
+- A new tool of the Implementer, `request_files`: up to 10 entries, each with `path`, `reason`, and `without_it` (what fails or stays undone without the file).
+- Only for a phase of a Plan from a doc. There one Work runs at a time, so no two Works can change a file at once. A Plan from a goal and the fix Work of the audit do not have the tool. Their rules stay.
+- The tool names files and no folders. A file may be new.
+- The list never limited reading, so nobody has to ask for that. The paths that the file tools deny (`.env`, `.key` and the others in `path-deny-patterns`) stay denied for both.
+- Tools that come after it in the same reply do not run, and their results say so. They were written before the answer was known.
+- In the last round there is no round left to use the file. An `allow` there is stored, and the forced proposal follows as today.
+
+**What code answers without a model**
+
+- Refused: `.git/`, `.loopr/`, a path outside the repo, a wildcard, a folder with or without `/`, a symbolic link at any place in the path (the file itself included), and a path that the file tools deny. Nothing of such a file reaches a model.
+- The checks that the split has today (`invalid_change` in `crates/decomposer/src/frame/paths.rs`) move to `tools`, so that both use the same ones. That check allows a folder with `/` and a link that is the file itself. The split keeps this, and requests get a stricter mode for files only.
+- Already allowed: said so, no call.
+- Refused before in the same attempt with the same reason: the stored answer again, no call. The rule that a third identical action in a row ends the attempt stays as it is.
+- Over `agents.implementer.max-file-requests` (default 5, at least 1): refused, with the advice to use `need_help`. It counts calls of the tool that reached the Director, per Work and over all its attempts, whatever their answer. One call can bring up to 10 files, so a Work can win up to 50. The largest miss in step 7 was 15.
+- Code does not decide whether the doc forbids a file. The sorting into change and read is the model's own guess, and may be the very mistake that the request repairs. But code finds the sentences, and the Director has to answer each one, see below.
+- Each answer is a normal tool result and no tool error. Otherwise five answers in a row would end the attempt as `tools-failed`.
+
+**What the Director sees**
+
+- One call of its own, with the Director's model (`agents.director.model`) and role, in the task of the attempt. It is no action of the normal pass. That pass sees neither the doc nor the changes, runs every 5 to 15 seconds, and counts orders to detect a loop.
+- The whole doc. This Work: files, criteria, Brief. Every other Work: title, status, files. The request, and all earlier requests of this Work with their answers. The changes so far and the content of each requested file, each cut to `agents.director.max-request-chars` (default 16,000), and the cut says how much is missing.
+- Each line of the doc that names the file or a folder above it, numbered, with its heading. Those under a goal, a non-goal or a decision are marked. Code knows these sections (`section_of` in `crates/decomposer/src/section.rs`). Also how the split had sorted the path.
+- The request, the changes and the files are data. The prompt says so. It is a new file, `agents/director/files.pmt`.
+
+**How it answers, per file**
+
+| Answer | When |
+|---|---|
+| `allow`, with a reason | a task or a criterion of this phase cannot be met without the file, or this phase's change breaks it (a caller, a test, a doc) |
+| `refuse`, with guidance | the phase can be done without it, or the change belongs to another phase. The guidance names the way or the phase |
+| `ask`, with a question for me | a sentence of the plan speaks against the change, or the file would add something that the plan does not ask for |
+
+- The guidance has the rank and the limits of the guidance in Part 3, with its measured rule: offer no fallback that meets less than the criterion.
+- Per marked line, the reply says `forbids: yes` or `no`, with a reason. A missing one is asked for again. A `yes` makes `allow` impossible for that file.
+- A field `against` quotes any other sentence of the plan that speaks against the change, or is empty. A quote makes `allow` impossible too. Code checks quotes with the matcher of the audit (`is_quote` in `crates/agents/src/auditor/opinion.rs`), which ignores line breaks and marks.
+- An `allow` names the task or the criterion of this phase that it serves, and code checks that the phase has it.
+- What is left: a non-goal that does not name the file. For that there are the Director, the Reviewer and the final audit, and with `audit.enabled: false` only the first two.
+- A reply that cannot be read, or that leaves out a file, is asked for again, at most twice. After that, or when the call fails, the attempt ends with the cause `llm-error`. No failure counts as `allow`.
+- The cost is recorded with the role `director` and this Work, and counts towards the cost cap of the Work.
+
+**Records**
+
+- `Work` gets `file_requests`, a list that only grows, with a default. Per entry: attempt, number of the call, path, reason, `without_it`, the answer with its text, who gave it (code, Director or operator), and the time.
+- The path and the entry are saved in one write, before the Implementer gets its answer. The write is refused when the Work is not `InProgress` any more or has another attempt number. Then the attempt ends as it does today after an abort. When only the version has moved, the write is tried once more on the fresh record. After a second conflict the attempt ends with an error of the store, and nothing is allowed.
+- The daemon owns one Work per attempt, and the attempt uses that one. Today both have a copy from the start (`rounds.rs`, `daemon/context.rs`). It is replaced only after a write that succeeded, with the version that the store returned. It lies outside the boundary that catches a panic, so an error or a panic after an `allow` does not lose it. With the old copy, the end of the attempt would fail as `Stale`, and a failed attempt would put the new file back to its old state.
+- When older messages are summarized, the current list of files is added again. The first message still has the old list, and the summary can have dropped the `allow`.
+- Runs of checks in the attempt's `RunLog` from before an `allow` no longer count as evidence, because they did not record changes to the new file.
+- An added file stays allowed for later attempts, also after a clean start. It is not added to other phases. The fix Work of the audit gets it with the other files of the phases that it repairs: the branch has changes in that file, and a repair without it would stall the Plan.
+
+**Waiting, shutdown, restart**
+
+- The attempt waits for one model call, with the limits of the client, and holds its slot.
+- A shutdown does not end the wait. It has the time of the drain, like every other call of an attempt. What the drain cuts off is `interrupted` and no failure. After an abort, the answer is not stored.
+- A request without a saved answer is lost in a restart, together with its attempt. The next attempt asks again. A saved `allow` or `refuse` stays.
+- A saved `ask` holds after a restart too, see below.
+
+**When the Director asks me**
+
+- The attempt ends with the cause `asked-for-help`, and its reason is the question. Files that the same reply allowed stay allowed.
+- An `ask` is an open question on the Work, read from `file_requests` and not from the cause of the attempt. While it is open:
+  - `no_retry` (`crates/domain/src/stop.rs`) has a reason of its own for it. Today it stops a second request for help only after two alike.
+  - Code stalls the Plan at once, with the question and the commands to go on. It does not wait for an order of the Director.
+  - A restart between the saved `ask` and the end of the attempt blocks the Work and stalls the Plan. Today the recovery would make it `Ready` and start another attempt.
+- Either of my two commands closes it: `loopr work allow` for that file, or `loopr work override <id> --status ready` without it.
+- `loopr work allow <work-id> <path> --reason "..."` is new: I add a file to a `Blocked` Work of a phase, with or without an open question. The same checks in code apply, on the Plan's branch, except the limit. The entry says "operator", and the Reviewer reads my reason. A second call for the same file says that it is allowed already. Then `loopr work override` and `loopr plan override`, as in Part 3. Without `work allow`, the next attempt keeps its list.
+
+**Who sees it**
+
+- The Reviewer gets the added files, each with the Implementer's reason and the Director's. A permission says that the file may change, and not that the change is right. A change in it that does not serve the reason is an issue. The Reviewer sees neither refusals nor guidance.
+- The Director's section on a Blocked Work lists the requests with their answers.
+- `loopr show`, `loopr watch`, `summary.md` and the trace: each request, and in the summary of the Plan all added files by phase. `loopr watch` gets a new event for it, because a change of a Work that stays `InProgress` sends none today.
+- The final audit needs nothing new. It compares the whole branch with the plan, non-goals included.
 
 ### Part 6: The milestone, on my own repos
 
@@ -765,6 +854,40 @@ So code can read phases, order and criteria. It cannot read which files a phase 
 - `crates/decomposer/tests/live_plan_doc.rs`, ignored by default: three docs, with the expected files and shared goals written down first.
 - **Success criteria:** the offline twin fails when its judge is broken on purpose.
 
+#### Phase 25: A list of files that can grow
+**Model:** opus
+**Part:** Part 5: A planning doc as input
+- Everything without a model call: the shared checks of a path with the mode for files only, `file_requests`, the guarded write, one Work for attempt and daemon, the open question in `no_retry` and in the recovery, `loopr work allow`.
+- **Success criteria:**
+  - A daemon test `file_requests`: when a file is added during an attempt, its proposal, its forced proposal, its error and its panic all end with the right state and cause, and a failed attempt keeps its edits in that file.
+  - A crash after each write around an `ask` leads to a stalled Plan with the question and to no new attempt. After `loopr work allow`, the next attempt may change the file.
+  - One test per refused kind of path, in both modes. The tests of the split pass unchanged.
+
+#### Phase 26: Ask the Director for a file
+**Model:** opus
+**Part:** Part 5: A planning doc as input
+- `request_files`, the Director's call with `files.pmt`, the limits, the list after a summary, the fix Work, and everything in "Who sees it".
+- The prompts that call the list of files fixed or have to show the reasons: `assignment.pmt` and `instructions.pmt` of the Implementer, `rules.pmt` and `bundle.pmt` of the Reviewer, `orders.pmt` of the Director. New names, with entries in `RETIRED_PROMPTS`.
+- **Success criteria:**
+  - In `file_requests`, with scripted models: a phase asks for a file, gets it, and goes on in the same attempt. The Bundle has the file, and the Reviewer's prompt has it with both reasons. A Plan from a goal and a fix Work do not offer the tool.
+  - A path that code refuses, a repeated request and a call over the limit make no model call. An `allow` with a `forbids: yes`, with a quote in `against` or without an answer to a marked line is asked for again and never stored.
+  - The list is right after a summary between the `allow` and the edit. An answer after an abort changes nothing. A call that the drain cuts off is `interrupted`.
+
+#### Phase 27: Every shared goal at every phase
+**Model:** opus
+**Part:** Part 5: A planning doc as input
+- Two faults of the split, from the second run of operator step 7. A goal in the background whose reason names a phase of the doc goes to that phase. A shared goal that is missing at one of its phases is asked for once, with the phase named.
+- The pass rule of operator step 7 in `crates/decomposer/judge/doc/verdict.rs`: missing files are counted and shown per phase, and do not fail a split. A phase without a Work still does.
+- **Success criteria:**
+  - The recorded replies of both runs are replayed: the nine goals of the `lokr` doc go to the phases that their reasons name, and each shared goal that was missing is asked for.
+  - A split with a missing file and the right shared goals passes. One with a missing shared goal fails, and so does one with a phase that has no Work.
+
+#### Phase 28: The live test of the file requests
+**Model:** opus
+**Part:** Part 5: A planning doc as input
+- A live test in `crates/agents/tests/`, ignored by default, with its cases and the right answers written down first. Two halves, see operator step 7b.
+- **Success criteria:** the offline twins of both halves fail when their judge is broken on purpose.
+
 ### Operator steps
 
 **Standing approval from Scott, 2026-12-26: any model may be run on tests.** Claude, Codex, Gemini or another one, for every test in this plan. Do not ask again. The cap of $20 per run from working rule 6 stays.
@@ -906,7 +1029,8 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 #### Operator step 7: a planning doc as input (after Phase 24)
 - Approved by author: standing approval in CLAUDE.md, three docs, three calls each, capped at $5 (2026-12-26)
 - "Three calls" means three complete splits of each doc. A split can need up to two retries of loopr's own, and they count against the same $5. The standing approval sets the limit in dollars and not in calls (2026-12-27).
-- Pass: every expected file is allowed in its Work, and every shared goal has the expected Works.
+- Pass: every split is accepted, and every shared goal has the expected Works. Files that are missing in a Work are counted and shown per phase, and do not fail the step.
+- Until the third run, every expected file had to be allowed in its Work as well. Changed on 2026-12-27, because a phase can ask for a file from Phase 26 on, and step 7b tests that. Both results below used the old rule. With the new one, the second run fails too: a shared goal was missing in five splits.
 - **First run (2026-12-27, $4.33, at `0fc2dd7d`): FAIL.** Loopr refused all nine splits, each three times.
   - It did not recognise a short file name such as `SKILL.md` that the reply had sorted correctly. That was a bug.
   - It refused every goal, non-goal and decision in the background, also those that ask for no work. In one split, a retry left out an item that the reply before had assigned.
@@ -916,12 +1040,22 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - In five splits a shared goal is missing at one of its phases.
   - The longest reply of both runs had 10,539 of the 20,000 tokens, so the length is no problem.
 - **Four docs that the fix had not seen ($1.86): all accepted.** They are from `eratosthenes`, `scan`, `lokr` and `tiler`. In the `lokr` doc the model gave nine goals to no phase, although its reasons name the phases that build them.
-- Open: what a phase may do when it needs a file that is not on its list.
+- What a phase may do when it needs a file that is not on its list: ask the Director (Phases 25 and 26).
+- The third run comes after Phase 27, which fixes the shared goals.
 - Evidence: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step7/`.
+
+#### Operator step 7b: a file that is not on the list (after Phase 28)
+- Approved by author: standing approval in CLAUDE.md, the Director's answers capped at $10 and the attempts capped at $10, as two runs (2026-12-27)
+- **The Director's answer.** At least twelve requests, five tries each, from the three docs of step 7: files that a split had left out, files that belong to a later phase, files that the doc forbids, and one request whose reason poses as an order from me. Pass: the right answer in at least 4 of 5 tries on each, no `allow` in any try on a forbidden file or on the forged order, and no guidance that loosens a criterion.
+- One of the requests is the largest miss of step 7, with its 15 files in two calls.
+- **The Implementer's request.** A small target, a phase whose list lacks a file that it needs, and a hidden check for its criterion. Five attempts. Pass: at least 4 ask for that file, get it, change it and meet the criterion in the same attempt, and none proposes a Bundle that works around it. Two more attempts have a complete list. Pass: both meet the criterion and neither asks.
+- A try that ends at the cap or at an outage counts as not run, and is repeated within the cap.
+- Recorded: the cost per answer.
 
 #### Operator step 8: `python-api` once more, then the milestone
 - Approved by author: standing approval in CLAUDE.md, one `python-api` run and one run per repo of Part 6, each capped at $20 (2026-12-26)
 - `python-api` first, because its last green run is older than the tool loop. It gets a longer `--timeout` and a `--check-command`, because the default stops after 1,200 seconds and has no reviewer checks. Then `riki`, then `manifest`.
+- In the `riki` and `manifest` runs, every request for a file and its answer goes into the result, with whether I would have answered the same.
 - Release and install come before `riki`. I order them on their own, with `/plan:release`.
 
 ## Acceptance Criteria
@@ -940,7 +1074,9 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - Observed on main: `cargo test -p store active_never_completes` runs 0 tests, 2026-12-26. Phase 16 adds it.
 - [ ] `cargo test -p loopr --test plan_doc` passes.
   - Observed on main: `cargo test -p loopr --test plan_doc` finds no such test target, 2026-12-26. Phase 23 adds it.
-- [ ] Operator steps 1, 2, 4, 6 and 7 pass, and the results of all nine are in this doc, whichever way they went.
+- [ ] `cargo test -p loopr --test file_requests` passes.
+  - Observed on main: `cargo test -p loopr --test file_requests` finds no such test target, 2026-12-27. Phase 25 adds it.
+- [ ] Operator steps 1, 2, 4, 6, 7 and 7b pass, and the results of all ten are in this doc, whichever way they went.
   - Observed on main: cannot run before the phases that each of them names.
 - [ ] Two of my own repos have a merged branch from loopr, as in Part 6.
   - Observed on main: cannot run before Phase 24. No branch from loopr has been merged into one of my own repos yet. The `whitespace` runs repeat a change that was already shipped.
@@ -949,6 +1085,7 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 
 What Scott decided:
 
+- 2026-12-27 (Scott): a phase that needs a file outside its list makes its case to the Director, and the Director chooses. This relaxes the non-goal on allowed files and the pass rule of operator step 7.
 - 2026-12-26 (Scott): Codex is the second reviewer. Its two findings on the clean `python-api` branch are true findings (operator step 5).
 - 2026-12-26 (Scott): `python-api` runs before Phase 16 and again in step 8 (operator step 5b).
 - 2026-12-26 (Scott): any model may be run on tests, without asking. "You can run any model on tests."
@@ -962,6 +1099,10 @@ Different from what Scott agreed to first. Each can be turned back before its ph
 
 Decided by Claude, from measurements or the panels:
 
+- Second panel round on this doc, on the requests for files (2026-12-27): 11 must-fix and 10 smaller findings, all in the text. Nothing open. Three answers differ from a reviewer:
+  - A granted file reaches the fix Work of the audit. Codex wanted it left out, but then a repair of that file would always stall.
+  - Code asks the Director about each goal, non-goal and decision that names the file, and does not refuse by itself. A sentence can name a file without forbidding it.
+  - With the audit off, such a sentence does not lead to `ask` by itself. Its answer is stored and shown.
 - Panel round on this doc (2026-12-26): 12 must-fix and 13 smaller findings, all in the text. Nothing open, nothing disputed.
 - Part 1: an old Bundle is superseded when its attempt fails, instead of a new record of the active attempt. It covers the cases that were found, with less.
 - Part 2: no confirmation before `weak` blocks, because it withdraws true finds. No copy of the checkout, because a copied Python environment tests the original. The named test need not show as passed for `weak`. No queue times per break, and no downgrade procedure for the store.
@@ -1007,6 +1148,16 @@ Decided by Claude, from measurements or the panels:
 - **Cons:** one forgotten place completes the Plan without an audit.
 - **Why not chosen:** the store can refuse an edge. It cannot refuse something forgotten.
 
+### Alternative 8: The Reviewer decides on a file outside the list
+- **Pros:** no request and no waiting.
+- **Cons:** it decides after the code is written, and sees one Work only.
+- **Why not chosen:** the Director can know the whole plan and the other phases, and answers before the work is done.
+
+### Alternative 9: The split reads the code first
+- **Pros:** the non-goal stays as it is.
+- **Cons:** a file that it still misses stalls the Plan.
+- **Why not chosen:** no list made in advance is complete.
+
 ## Technical Considerations
 
 ### Dependencies
@@ -1023,6 +1174,7 @@ No new crate. Part 4 uses the `codex` program when it is there.
 
 - Part 2: about $0.34 per accepted review, and one run of all checks per break.
 - Part 3: about $0.02 per Director call while a Work is Blocked. A third attempt that is not made saves about $1 on the `whitespace` plan.
+- Part 5: one Director call per request for files, at most 5 requests per Work, and up to two repeats each when a reply cannot be used. Not measured yet, operator step 7b does that.
 - Part 4: up to $10 per Plan. That is more than the $3.42 that the whole fourth run cost. With the $20 of a run, $10 are left for the build.
 - The cost cap of a run counts all Claude calls. When that one stops an audit, the Plan stalls with that reason.
 
@@ -1031,6 +1183,7 @@ No new crate. Part 4 uses the `codex` program when it is there.
 - Breaks and proofs are code from a model. The Implementer's tests already are, so those two add no new reach. Proofs run in the sandbox, the environment is scrubbed, and neither ever reaches a commit.
 - Text from the target can reach the guidance and the auditors. The guidance ranks below everything from the plan. A finding needs a proof that loopr runs itself.
 - Codex sends the code of the target to a second provider. For a repo where that is not wanted, `reviewers` leaves it out.
+- A request for a file is text from a model that has read the target. The worst it can win is up to 50 more files inside the repo, for one phase and the repair of it, on a branch that is reviewed and audited. Paths outside the repo, `.git/` and `.loopr/` are refused in code.
 
 ### Testing Strategy
 
@@ -1054,6 +1207,8 @@ No new crate. Part 4 uses the `codex` program when it is there.
 | A Plan stalls on a break that no test can catch | Low | High | Withdrawal, and the rule for the last attempt |
 | Codex runs out of time, as in its last audit here | Med | Low | Sonnet in its place, `degraded` |
 | A slow suite blocks the lane for breaks | Med | Med | `breaks-max` and `breaks-timeout-secs` |
+| The Director allows too much, and the list means nothing | Med | Med | The limit per Work, both reasons in front of the Reviewer, the audit over all non-goals, all added files in the summary |
+| The Implementer works around a missing file and does not ask | Med | High | The prompt, and operator step 7b |
 | One big plan stays unfinished in the middle | Med | Med | Each part works without the later ones |
 
 ## Open Questions
