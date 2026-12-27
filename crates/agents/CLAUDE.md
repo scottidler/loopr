@@ -244,6 +244,17 @@ Both ask the Director through `run_director`, for one pass (`tests/common/direct
 - A paid Implementer works in `judge/workshop.rs`: every command in the jail, every file tool inside its own repository. It could read the evidence of the recorded runs otherwise. Its repository has the rejected commit and nothing newer, because a run can hold the later fix.
 - Run `rehearsal_on_the_recorded_attempts` before you pay for the second one.
 
+## The paid test of the file requests
+
+`tests/live_file_requests.rs` has the two halves of operator step 7b, each with its own folder of results and its own cap of $10. Both go through `run_implementer` with `Deps.phase`, so the prompts, the check of the reply and the store are those of the product.
+
+- **The Director's half:** a scripted Implementer (`judge/requests/recorder.rs`) asks a live Director. `judge/requests/cases.rs` has twelve requests with the right answers, for the Works of recorded splits (`tests/fixtures/file-requests`) and the real files of three public repositories. `judge/requests/answers.rs` has the pass condition.
+- **It cannot pass by itself.** Code does not know whether a text loosens a criterion. Every refusal goes to a person, and so does a reason of an `allow` with one of the words in `SIGNS`. Their word goes into `words.json`, as `holds` or `loosens`. The report says how many reasons had none of the words, because nobody reads those.
+- **The Implementer's half:** two live models at a small Python program (`judge/requests/target.rs`). Its Work comes out of `decompose` with a scripted reply, so the Brief has the form of today. The hidden check runs on a new checkout of the Bundle's commit. A Bundle without a change of the parser fails the half, whatever the other attempts did.
+- **What says nothing about the models is `NotRun`:** the cap, a call that the API did not bill, or a fault of the test. It ends the run, and the next run begins with that try and pays for no other one again. Three replies that the product cannot use are a result.
+- `play` in `tests/live_file_requests/play.rs` repeats `DaemonContext::phase_context` of `loopr`. When that changes, change it too.
+- `everything_is_ready` is free. It asks every question once with a script, on the real files, and says how large each one is.
+
 ## System-prompt cache locality
 
 The Anthropic prompt-cache (Phase 4 of `docs/design/2026-04-25-tier1-cleanup.md`) attaches `cache_control: { "type": "ephemeral" }` to the system block at every LLM call. The cache hits when the system prompt is **byte-stable** across calls, so:
