@@ -784,6 +784,8 @@ fn extract_text_block(response: &Value, max_tokens: u32) -> Result<(String, Usag
     })
 }
 
+/// Several calls of the tool with the same input are one. With different ones, nobody knows
+/// which of them the model means.
 fn extract_tool_call(
     response: &Value,
     expected_tool_name: &str,
@@ -797,6 +799,7 @@ fn extract_tool_call(
 
     let content = content_of(response, &usage)?;
 
+    let mut found: Option<&Value> = None;
     for block in content {
         let kind = block.get("type").and_then(Value::as_str);
         if kind != Some("tool_use") {
@@ -824,21 +827,30 @@ fn extract_tool_call(
                 },
             });
         }
-        return Ok((
-            ToolCall {
-                tool_name: name,
-                input: input.clone(),
-            },
-            usage,
-        ));
+        if found.is_some_and(|first| first != input) {
+            return Err(LlmError::Fatal {
+                reason: FatalReason::SchemaValidation {
+                    message: format!("the reply calls `{expected_tool_name}` more than once, with different input"),
+                    usage: usage.clone(),
+                },
+            });
+        }
+        found = Some(input);
     }
 
-    Err(LlmError::Fatal {
-        reason: FatalReason::SchemaValidation {
-            message: "no tool-use content block".into(),
-            usage: usage.clone(),
-        },
-    })
+    let Some(input) = found else {
+        return Err(LlmError::Fatal {
+            reason: FatalReason::SchemaValidation {
+                message: "no tool-use content block".into(),
+                usage: usage.clone(),
+            },
+        });
+    };
+    let call = ToolCall {
+        tool_name: expected_tool_name.to_string(),
+        input: input.clone(),
+    };
+    Ok((call, usage))
 }
 
 #[cfg(test)]

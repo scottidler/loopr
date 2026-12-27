@@ -37,6 +37,10 @@ The Architect's Round 2 finding motivates this boundary: `ContextBuilder` placed
 - **The trace** gets only the messages that are new since the last request line, and `messages_from`, the position of the first. To put a conversation together: for each line, keep the messages before `messages_from`, drop the rest, add the line's own. `CallContext.conversation` remembers a hash per message, so every attempt needs its own context. After a line that could not be written, the next one holds everything. The marker on the last message is not in these lines.
 - **Default:** a client without `converse` answers `Fatal(NotSupported)`. So do test fakes; `ScriptedLlm` has `queue_turn`.
 
+## One forced tool
+
+`complete_with_tool` answers with one call. A reply that calls the tool twice with different input is `SchemaValidation`: nobody knows which one the model means, and the caller asks again.
+
 ## Time limits
 
 `read_timeout` limits the silence, before the first byte and between two chunks, to `scaled_timeout_secs(max_tokens)`. The whole call may take twice that, because pings reset the first limit. Only `message_stop` makes a streamed reply complete: a connection that closes before it is a retryable error.

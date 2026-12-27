@@ -45,3 +45,20 @@ fn classify_status_typed_reasons() {
         }
     ));
 }
+
+#[test]
+fn two_different_calls_of_the_tool_in_one_reply_are_no_answer() {
+    let call = |name: &str, answer: &str| json!({ "type": "tool_use", "name": name, "input": { "answer": answer } });
+    let read = |calls: &[Value]| {
+        let response = json!({ "content": calls, "usage": { "output_tokens": 7 } });
+        extract_tool_call(&response, "answer", 100)
+    };
+    let (once, _) = read(&[call("other", "yes"), call("answer", "no"), call("answer", "no")]).unwrap();
+    assert_eq!(
+        (once.tool_name.as_str(), &once.input["answer"]),
+        ("answer", &json!("no"))
+    );
+    let twice = read(&[call("answer", "no"), call("answer", "yes")]).unwrap_err();
+    assert!(twice.to_string().contains("more than once"), "{twice}");
+    assert_eq!(twice.billed_usage().unwrap().output_tokens, 7, "it is paid for");
+}
