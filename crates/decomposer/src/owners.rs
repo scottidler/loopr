@@ -23,6 +23,9 @@ const QUOTE_MAX_CHARS: usize = 100;
 /// a paragraph behind a bold label can be a task.
 const METADATA_MAX_WORDS: usize = 3;
 
+/// The part of a Work that has to build the whole item, in the words of the prompt.
+const WHOLE: &str = "all of it";
+
 /// Who owns what, by item number.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Owners {
@@ -57,8 +60,12 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
     let mut without_reason = BTreeSet::new();
 
     for child in &response.children {
+        let (blocks, criteria): (BTreeSet<usize>, BTreeSet<usize>) = entries
+            .read(&child.plan_criteria)
+            .into_iter()
+            .partition(|number| is_block(&items[number - 1]));
         let mut owned = OwnedItems {
-            criteria: entries.read(&child.plan_criteria),
+            criteria,
             ..Default::default()
         };
         for entry in &child.plan_requirements {
@@ -74,6 +81,15 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
                     .map(str::to_string)
                     .reduce(join);
             }
+        }
+        // The reply says who owns a block. Only its list is wrong, and a retry
+        // for that got the same list again.
+        if !blocks.is_empty() {
+            tracing::debug!(child = %child.title, items = %as_ranges(&blocks), "decomposer: blocks moved from plan_criteria to the requirements");
+        }
+        for number in blocks {
+            let part = owned.requirements.entry(number).or_default();
+            part.get_or_insert_with(|| WHOLE.to_string());
         }
         owners.works.push(owned);
     }
@@ -113,12 +129,6 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
             _ => {}
         }
     }
-    let blocks: BTreeSet<usize> = items
-        .iter()
-        .filter(|i| matches!(i.kind, ItemKind::Fence | ItemKind::Table | ItemKind::Quote))
-        .map(|i| i.number)
-        .filter(|n| owners.works.iter().any(|w| w.criteria.contains(n)))
-        .collect();
 
     // The missing numbers come first: the end of a long error is cut off.
     let mut faults: Vec<String> = Vec::new();
@@ -155,11 +165,6 @@ pub(crate) fn assign_items(items: &[PlanItem], response: &DecomposeResponse) -> 
         &mut faults,
         &without_reason,
         "Items in `background` with a blank `reason`",
-    );
-    add(
-        &mut faults,
-        &blocks,
-        "Tables, quotes and fenced blocks in `plan_criteria`, which can only be requirements",
     );
     for (child, owned) in response.children.iter().zip(&owners.works) {
         let without_part: BTreeSet<usize> = owned
@@ -277,6 +282,11 @@ fn faults_of_phases(items: &[PlanItem], response: &DecomposeResponse, owners: &O
         }
     }
     faults
+}
+
+/// Whether `item` has a shape that a criterion, which is one line, would lose.
+fn is_block(item: &PlanItem) -> bool {
+    matches!(item.kind, ItemKind::Fence | ItemKind::Table | ItemKind::Quote)
 }
 
 /// Whether `item` is a diagram or code of the proposed solution. A fence outside

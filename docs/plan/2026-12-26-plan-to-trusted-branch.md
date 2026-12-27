@@ -837,6 +837,12 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - The Plan completes and `bin/e2e` exits 3: the branch is wrong although every review passed. The missed defect is traced. If only the final audit could catch it, it becomes a case for step 6. Otherwise it is fixed before Phase 16.
   - The Plan completes and `bin/e2e` exits 0: Parts 1 to 3 hold on a second plan, and Phase 16 starts. One run is no proof against overfitting, and it is not reported as one.
 - Reported: attempts per Work, weak tests and withdrawn breaks, stops and guidance of the Director, cost per role, and every time a person had to step in.
+- **First run (2026-12-26, $0.19, at `89ae9e41`): the Plan stalled after 140 seconds, before any Work existed.** Rule 2 applies, and the cause is in loopr.
+  - This plan has its acceptance criteria in a table, and its final check in a fenced block. The decomposer listed both as criteria, and `assign_items` refused that three times: "Tables, quotes and fenced blocks in `plan_criteria`, which can only be requirements: 20-21."
+  - In the last two replies that was the only fault. Every item had an owner.
+  - The `whitespace` and `eratosthenes` plans have their criteria as bullets, so neither showed it. This is the overfitting that I asked about, in a check and not in a prompt.
+  - Fixed: such a block becomes a requirement of the Work that lists it. The prompt is unchanged. The second reply of this run, saved in the evidence folder, passes now. The first one is still refused, because it leaves items out.
+  - Evidence: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step5b/`.
 
 #### Operator step 6: the finished audit (after Phase 21)
 - Approved by author: standing approval in CLAUDE.md, `live_auditor` on three recorded branches, capped at $20 per run (2026-12-26)

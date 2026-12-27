@@ -737,6 +737,36 @@ async fn plan_items_can_be_the_only_criteria_of_a_work() {
 }
 
 #[tokio::test]
+async fn plan_items_in_a_table_are_in_the_brief_when_the_reply_calls_them_criteria() {
+    let mut reply = walker_reply();
+    reply["children"][0]["plan_requirements"] = json!([{"items": ["1-2"]}]);
+    reply["children"][0]["plan_criteria"] = json!(["3-4"]);
+    let llm = ScriptedLlm::new();
+    llm.queue_tool(ok(tool_call(reply)));
+    let works = run_plan(PLAN, &llm).await.expect("ok at the first try");
+    let work = &works[0];
+    assert_eq!(
+        (&work.plan_requirements[..], &work.plan_criteria[..]),
+        (&[1, 2, 4][..], &[3][..])
+    );
+    let brief = work.brief.as_deref().expect("brief");
+    assert!(brief.contains("[4]\n  | Setting | Value |"), "{brief}");
+    assert!(work.acceptance_criteria.iter().all(|c| !c.text.contains("| hidden |")));
+}
+
+#[tokio::test]
+async fn plan_items_in_a_table_are_not_enough_as_the_only_criterion() {
+    let mut reply = walker_reply();
+    reply["children"][0]["acceptance_criteria"] = json!([]);
+    reply["children"][0]["plan_requirements"] = json!([{"items": ["1-3"]}]);
+    reply["children"][0]["plan_criteria"] = json!(["4"]);
+    let llm = ScriptedLlm::new();
+    (0..3).for_each(|_| llm.queue_tool(ok(tool_call(reply.clone()))));
+    let error = run_plan(PLAN, &llm).await.expect_err("must be rejected");
+    assert!(matches!(error, DecomposerError::EmptyAcceptanceCriteria(_)), "{error}");
+}
+
+#[tokio::test]
 async fn plan_items_missing_by_the_hundred_are_all_named_in_the_retry() {
     // Every second one of 600 is missing, so no two of them make a range.
     let goal: String = (1..=600).map(|n| format!("- demand number {n}\n")).collect();

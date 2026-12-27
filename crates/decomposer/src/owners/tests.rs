@@ -142,11 +142,38 @@ fn plan_items_in_the_background_without_a_reason_are_rejected() {
 }
 
 #[test]
-fn plan_items_that_are_blocks_are_rejected_as_criteria() {
-    let found = faults(json!([child("A", json!([]), json!(["1-7"]))]), json!([]));
+fn plan_items_that_are_blocks_become_requirements_of_the_work_that_lists_them_as_criteria() {
+    let owners = assign(json!([child("A", json!([]), json!(["1-7"]))]), json!([])).expect("accepted");
+    let work = &owners.works[0];
+    assert_eq!(work.criteria, BTreeSet::from([1, 2, 3, 4]));
+    assert_eq!(work.requirements.keys().copied().collect::<Vec<_>>(), [5, 6, 7]);
+}
+
+#[test]
+fn plan_items_that_are_blocks_belong_whole_to_each_work_that_lists_them_as_criteria() {
+    let owners = assign(
+        json!([
+            child("A", json!([{"items": ["1-4", "7"]}]), json!(["5-6"])),
+            child("B", json!([{"items": ["5"], "part": "the tests"}]), json!(["5-6"])),
+        ]),
+        json!([]),
+    )
+    .expect("accepted");
+    let part = |work: usize, number: usize| owners.works[work].requirements[&number].as_deref();
+    assert_eq!((part(0, 5), part(0, 6)), (Some("all of it"), Some("all of it")));
+    assert_eq!((part(1, 5), part(1, 6)), (Some("the tests"), Some("all of it")));
+    assert_eq!(part(0, 7), None);
+}
+
+#[test]
+fn plan_items_that_are_blocks_and_background_as_well_are_rejected() {
+    let found = faults(
+        json!([child("A", json!([{"items": ["1-4", "6-7"]}]), json!(["5"]))]),
+        json!([{"items": ["5"], "reason": "history"}]),
+    );
     assert_eq!(
         found,
-        ["Tables, quotes and fenced blocks in `plan_criteria`, which can only be requirements: 5-7."]
+        ["Items that a Work owns and that `background` lists as well: 5."]
     );
 }
 

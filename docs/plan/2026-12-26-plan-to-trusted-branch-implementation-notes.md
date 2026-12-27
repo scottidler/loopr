@@ -9697,3 +9697,13 @@ New messages in the conversation, after an order that does not fit:
   }
 ]
 ```
+
+## Fix after the first run of operator step 5b
+
+- `owners.rs:assign_items`: a table, quote or fenced block in `plan_criteria` becomes a requirement of that Work. Before, it was a fault, and the reply was thrown away.
+- Why in code and not in the prompt: the reply says who owns the block, so nothing is left to decide. The prompt forbade it already, and the error of two retries did too.
+- The Work owns the block whole ("all of it"), as with any criterion. A part that the Work names for it among its requirements stays.
+- Turned down: every row of a table as a criterion of its own. It would let the Reviewer cite each row, but a table is one item on purpose, because its rows can depend on each other.
+- A Work whose only criterion is a block still fails with "no acceptance criteria", and gets a retry.
+- Different from `docs/plan/2026-12-25-every-plan-item-gets-an-owner.md`, which lists such a block among the reasons to reject a reply.
+- Three breaks by hand, each caught: a table stays a criterion, a moved block has no part, a moved block is lost. No bite block, because no phase of this plan built the check.
