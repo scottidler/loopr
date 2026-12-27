@@ -191,10 +191,14 @@ pub(super) fn conflicts(sorted: &[SortedPath]) -> Vec<(&str, &str)> {
 }
 
 /// Whether one of the `paths` of the reply is `named`, a folder over it, or a file in it
-/// when it is a folder. `named` can leave out the first folders, and the reply cannot.
+/// when it is a folder. `named` can leave out the first folders. A reply can do that only
+/// for a path that it does not change, and then it says the name as the doc does.
 pub(super) fn is_among<'a>(named: &str, tree: &Tree, mut paths: impl Iterator<Item = &'a SortedPath>) -> bool {
     let places = tree.places(named);
     paths.any(|entry| {
+        if entry.path == named {
+            return true;
+        }
         let mut path = entry.path.clone();
         // What stays as it is needs no permission, so a folder needs no "/" there.
         if entry.purpose != PathUse::Change && (named.ends_with('/') || tree.is_folder(&path)) {

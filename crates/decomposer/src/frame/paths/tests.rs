@@ -98,6 +98,10 @@ fn a_path_is_sorted_only_by_what_allows_it() {
         is_sorted("docs/a.md", "docs", PathUse::Read),
         "reading needs no permission"
     );
+    // Each of them can be two files, and an example is written as the doc has it.
+    for named in ["page.rs", "src/page.rs"] {
+        assert!(is_sorted(named, named, PathUse::Example), "{named}");
+    }
 }
 
 #[test]
