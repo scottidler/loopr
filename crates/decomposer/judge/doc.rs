@@ -1,19 +1,22 @@
 //! Judges the Works that a model made of a planning doc: the files that each may change,
 //! and who owns the shared goals. `judge/doc/known.rs` has what is expected,
 //! `judge/doc/tries.rs` runs and saves the tries, `judge/doc/verdict.rs` has the pass
-//! condition, and `judge/doc/report.rs` says all of it to a person. `tests/live_plan_doc.rs` is the only user. It is not in `tests/`, because
+//! condition, and `judge/doc/report.rs` says all of it to a person.
+//! `judge/doc/others.rs` tries docs without a list. `tests/live_plan_doc.rs` is the only user. It is not in `tests/`, because
 //! the check that a test can fail breaks no file there.
 
 use std::collections::BTreeSet;
 
-use decomposer::{PlanItem, plan_items, read_doc};
-use domain::{BackgroundItem, Work, scope_allows};
+use decomposer::{PlanItem, binding_sentences, plan_items, read_doc};
+use domain::{BackgroundItem, SentenceKind, Work, scope_allows};
 use serde::{Deserialize, Serialize};
 
 use self::known::{Case, OneOf, Phase};
 
 #[path = "doc/known.rs"]
 pub mod known;
+#[path = "doc/others.rs"]
+pub mod others;
 #[path = "doc/report.rs"]
 pub mod report;
 #[path = "doc/tries.rs"]
@@ -40,8 +43,46 @@ pub struct Score {
     pub other_goals: Vec<String>,
     /// What the phase took when it was built by hand, beside the expected files.
     pub also_built: Vec<String>,
+    pub open: OpenPoints,
+}
+
+/// What a reply left open and the product took all the same. A person looks at it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct OpenPoints {
+    /// Goals, non-goals and decisions that no Work owns.
+    pub goals: Vec<String>,
     /// Acceptance criteria of the whole doc.
-    pub checked_by_no_work: Vec<String>,
+    pub criteria: Vec<String>,
+    /// Paths that a phase names and nobody sorted.
+    pub paths: Vec<String>,
+}
+
+impl OpenPoints {
+    pub fn lists(self) -> Vec<(&'static str, Vec<String>)> {
+        vec![
+            ("goals, non-goals and decisions that no Work owns", self.goals),
+            ("acceptance criteria that no Work checks", self.criteria),
+            ("paths that were not sorted", self.paths),
+        ]
+    }
+}
+
+pub fn open_points(doc: &str, made: &Made) -> OpenPoints {
+    let sentences = binding_sentences(doc, &made.works);
+    let mut points = OpenPoints::default();
+    for item in made.background.iter().filter(|item| item.checked_by_no_work) {
+        let is_rule = sentences
+            .iter()
+            .any(|s| s.number == item.number && matches!(s.kind, SentenceKind::Rule | SentenceKind::Decision));
+        let list = if is_rule { &mut points.goals } else { &mut points.criteria };
+        let heading = item.headings.last().map(|h| format!("{h}: ")).unwrap_or_default();
+        list.push(format!("[{}] {heading}{} ({})", item.number, item.text, item.reason));
+    }
+    for work in &made.works {
+        let paths = work.unsorted_paths.iter();
+        points.paths.extend(paths.map(|path| format!("{}: {path}", work.title)));
+    }
+    points
 }
 
 impl Score {
@@ -137,10 +178,7 @@ pub fn score(case: &Case, made: &Made) -> Score {
             }
         }
     }
-    let unchecked = made.background.iter().filter(|item| item.checked_by_no_work);
-    score.checked_by_no_work = unchecked
-        .map(|item| format!("[{}] {} ({})", item.number, item.text, item.reason))
-        .collect();
+    score.open = open_points(case.doc, made);
     score
 }
 

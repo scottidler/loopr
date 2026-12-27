@@ -33,6 +33,19 @@ pub struct Case {
 }
 
 impl Case {
+    /// A doc of which nobody has written down what is expected. It lives as long as the
+    /// process.
+    pub fn without_a_list(name: String, repo: String, doc: String, files: String) -> Self {
+        Self {
+            name: name.leak(),
+            repo: repo.leak(),
+            doc: doc.leak(),
+            files: files.leak(),
+            phases: &[],
+            goals: &[],
+        }
+    }
+
     pub fn files(&self) -> impl Iterator<Item = &'static str> {
         self.files.lines()
     }

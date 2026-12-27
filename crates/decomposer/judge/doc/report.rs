@@ -83,7 +83,9 @@ pub fn report(case: &Case, tried: &Try, longest_reply: u32) -> String {
         list("allowed, and should stay as they are", &score.should_stay);
         list("other goals with the wrong Works", &score.other_goals);
         list("changed when it was built by hand, and not allowed", &score.also_built);
-        list("acceptance criteria that no Work checks", &score.checked_by_no_work);
+        for (name, entries) in score.open.lists() {
+            list(name, &entries);
+        }
         lines.push("--- Works".to_string());
         for work in &made.works {
             lines.push(work.title.clone());
@@ -123,12 +125,15 @@ pub fn summary(cases: &[Case], tries: &[Try], longest_reply: u32) -> (String, Ou
                     let score = score(case, made);
                     format!(
                         "{} files not allowed, {} shared goals wrong, {} files that should stay, {} other goals \
-                         wrong, {} criteria that no Work checks",
+                         wrong, {} goals, non-goals and decisions that no Work owns, {} criteria that no Work \
+                         checks, {} paths not sorted",
                         score.not_allowed.len(),
                         score.shared_goals.len(),
                         score.should_stay.len(),
                         score.other_goals.len(),
-                        score.checked_by_no_work.len()
+                        score.open.goals.len(),
+                        score.open.criteria.len(),
+                        score.open.paths.len()
                     )
                 }
                 Ended::Rejected(_) => "no reply that the product accepts".to_string(),

@@ -23977,3 +23977,323 @@ All nine are accepted at the second call. The answers of earlier replies change 
   }
 ]
 ```
+
+## Phase 24: The live test of a planning doc
+
+### Design decisions
+
+- **Each try names what no Work owns:** the goals, non-goals and decisions with heading and reason, and the paths that were not sorted (`judge/doc.rs:open_points`). The line of a try in the summary has the numbers. None of it changes the verdict, and the expectations are as they were.
+- **Other docs** (`judge/doc/others.rs`, `live_tries_of_other_docs`). The rules of the product were learned from three docs, and this shows whether they hold elsewhere. `LOOPR_PLAN_DOC_OTHERS` has a line per doc: its path, the files of the target as `<folder>@<commit>` or as a list in a file, and the name of the repo. Each doc is split once. The report says accepted or refused, the number of calls, the cost and the open points, and there is no verdict.
+- **The same $5:** the ledger is the one of the three docs. The tries are in the folder `others` of the results, with a state of their own, and count for nothing in operator step 7.
+- The name of such a try has a hash of the doc, the files and the repo. A doc that changes is another one, and is not mixed up with its old try.
+- A doc that `read_doc` refuses is reported before anything is paid for. `everything_is_ready` looks at these docs too.
+
+### Deviations
+
+- `judge/doc/known.rs` has changed, for a `Case` without a list. What is expected of the three docs is word for word the same.
+
+### Tradeoffs
+
+- Files of the target are empty and links are plain files, as for the three docs vs. a checkout: a path behind a symbolic link is not noticed in this test.
+
+### Open questions
+
+- The old results are of another state, so `LOOPR_PLAN_DOC_RESULTS` needs a new folder. That folder has $5 of its own.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a path that is not allowed is not noticed",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "phase.change.iter().filter(|(path, _)| !scope_allows(files, path))",
+    "new": "phase.change.iter().filter(|(path, _)| path.is_empty() && !scope_allows(files, path))",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::an_expected_file_that_may_only_be_read_fails",
+      "offline::the_saved_tries_are_judged_again_without_a_call"
+    ]
+  },
+  {
+    "break": "a phase that can write no test is not noticed",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "filter(|one| !allows_one_of(files, one, known))",
+    "new": "filter(|one| one.files.is_empty() && !allows_one_of(files, one, known))",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_phase_that_can_write_no_test_fails"
+    ]
+  },
+  {
+    "break": "a file that should stay is not reported",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "phase.keep.iter().filter(|(path, _)| scope_allows(files, path))",
+    "new": "phase.keep.iter().filter(|(path, _)| path.is_empty() && scope_allows(files, path))",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_file_that_should_stay_is_reported_and_fails_nothing"
+    ]
+  },
+  {
+    "break": "Phase 1 is also found in Phase 10",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "is_some_and(|rest| rest.starts_with(':'))",
+    "new": "is_some_and(|rest| !rest.is_empty())",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::each_work_is_found_by_its_title",
+      "offline::nine_good_tries_pass_and_need_nine_calls"
+    ]
+  },
+  {
+    "break": "a phase that lacks its shared goal is not noticed",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": ".filter(|p| !owners.contains(p)).collect();",
+    "new": ".filter(|p| p.is_empty() && !owners.contains(p)).collect();",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_shared_goal_without_one_of_its_phases_fails",
+      "offline::a_goal_of_one_phase_at_another_one_is_only_reported"
+    ]
+  },
+  {
+    "break": "a wrong owner is not noticed",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "!goal.owners.contains(p) && !goal.others.contains(p)",
+    "new": "p.is_empty() && !goal.others.contains(p)",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_shared_goal_at_a_phase_that_has_nothing_to_do_with_it_fails"
+    ]
+  },
+  {
+    "break": "the criteria that no Work checks are left out",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "filter(|item| item.checked_by_no_work)",
+    "new": "filter(|item| item.checked_by_no_work && item.number == 0)",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_criterion_that_no_work_checks_is_reported"
+    ]
+  },
+  {
+    "break": "the list names a file that is not in the target",
+    "file": "crates/decomposer/judge/doc/known.rs",
+    "old": "(\"core/src/move_page.rs\", \"the check of a move\")",
+    "new": "(\"core/src/rename.rs\", \"the check of a move\")",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::the_expected_files_fit_the_docs"
+    ]
+  },
+  {
+    "break": "a Plan that would stall is no failure",
+    "file": "crates/decomposer/judge/doc/verdict.rs",
+    "old": "Ended::Rejected(why) => Self::Failed(vec![format!(\"the Plan would stall: {why}\")]),",
+    "new": "Ended::Rejected(why) => Self::Inconclusive(why.clone()),",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_try_whose_replies_are_all_refused_fails"
+    ]
+  },
+  {
+    "break": "a try that the cap cut short passes",
+    "file": "crates/decomposer/judge/doc/verdict.rs",
+    "old": "Ended::Cut(why) | Ended::NoReply(why) => Self::Inconclusive(why.clone()),",
+    "new": "Ended::Cut(_) | Ended::NoReply(_) => Self::Passed,",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::the_cap_holds_over_all_runs_and_a_try_that_it_cuts_short_is_no_result",
+      "offline::a_call_that_breaks_off_is_no_result_and_its_try_is_begun_again"
+    ]
+  },
+  {
+    "break": "the reason of a retry is lost",
+    "file": "crates/decomposer/judge/doc/report.rs",
+    "old": "call.user.rsplit_once(\"## Previous Attempt Failed\")",
+    "new": "call.user.rsplit_once(\"## The Previous Attempt\")",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_retry_is_one_try_with_its_reason"
+    ]
+  },
+  {
+    "break": "a killed try counts as begun once",
+    "file": "crates/decomposer/judge/doc/tries.rs",
+    "old": "let starts = self.starts(case.name, number) + 1;",
+    "new": "let starts = self.starts(case.name, number).max(1);",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_killed_try_keeps_its_calls_and_is_begun_again"
+    ]
+  },
+  {
+    "break": "another prompt goes unnoticed",
+    "file": "crates/decomposer/judge/doc/tries.rs",
+    "old": "if !differences.is_empty() {",
+    "new": "if differences.len() > 99 {",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::tries_of_another_state_are_refused_before_any_call"
+    ]
+  },
+  {
+    "break": "the test may cost more than $5",
+    "file": "crates/agents/judge/paid.rs",
+    "old": "if !(cap > 0.0 && cap <= most) {",
+    "new": "if !(cap > 0.0 && cap <= 2.0 * most) {",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::more_than_five_dollars_are_refused"
+    ]
+  },
+  {
+    "break": "a folder without a slash is taken",
+    "file": "crates/decomposer/src/frame/paths.rs",
+    "old": "if !path.ends_with('/') && tree.folders",
+    "new": "if path.is_empty() && tree.folders",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_folder_allows_what_is_in_it_only_with_a_slash_at_its_end"
+    ]
+  },
+  {
+    "break": "any file in the folder will do",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "entry.starts_with(folder) && entry.ends_with(ending) && !known.contains(entry.as_str())",
+    "new": "entry.starts_with(folder)",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_test_that_can_be_written_is_a_known_one_or_a_new_one_in_its_folder"
+    ]
+  },
+  {
+    "break": "a file can have files in it",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "!above.any(|(at, _)| known.contains(&path[..at]))",
+    "new": "above.next().is_some()",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_test_that_can_be_written_is_a_known_one_or_a_new_one_in_its_folder"
+    ]
+  },
+  {
+    "break": "the label of the dry run is not expected",
+    "file": "crates/decomposer/judge/doc/known.rs",
+    "old": "(\"sb/src/cli/borg/render.rs\", \"the label of the dry run is printed there\"),",
+    "new": "",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::an_unrelated_file_in_the_same_folder_is_not_enough"
+    ]
+  },
+  {
+    "break": "a criterion counts as an owner of a shared goal",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "true => work.plan_requirements.contains(&item.number),",
+    "new": "true => owns(work, item.number),",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_shared_goal_as_a_criterion_fails"
+    ]
+  },
+  {
+    "break": "tries without a state count",
+    "file": "crates/decomposer/judge/doc/tries.rs",
+    "old": "if self.cases.iter().any(was_begun) {",
+    "new": "if self.cases.is_empty() && self.cases.iter().any(was_begun) {",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::tries_without_their_state_are_refused_before_any_call"
+    ]
+  },
+  {
+    "break": "another list goes unnoticed",
+    "file": "crates/decomposer/judge/doc/tries.rs",
+    "old": "of(&self.expected, &other.expected)].concat()",
+    "new": "of(&self.expected, &self.expected)].concat()",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::tries_of_another_state_are_refused_before_any_call"
+    ]
+  },
+  {
+    "break": "the prompts of the user go unnoticed",
+    "file": "crates/decomposer/judge/doc/tries.rs",
+    "old": "            if part.exists() {",
+    "new": "            if part.is_file() {",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::the_prompts_of_the_user_are_a_part_of_the_state"
+    ]
+  },
+  {
+    "break": "a goal that no Work owns counts as a criterion",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "if is_rule { &mut points.goals }",
+    "new": "if is_rule && item.number == 0 { &mut points.goals }",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::a_goal_that_no_work_owns_is_named_and_counted",
+      "offline::another_doc_is_tried_once_from_the_same_money_and_gets_no_verdict"
+    ]
+  },
+  {
+    "break": "an unsorted path is not reported",
+    "file": "crates/decomposer/judge/doc.rs",
+    "old": "let paths = work.unsorted_paths.iter();",
+    "new": "let paths = work.unsorted_paths.iter().take(0);",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::another_doc_is_tried_once_from_the_same_money_and_gets_no_verdict"
+    ]
+  },
+  {
+    "break": "a changed doc has the try of the old one",
+    "file": "crates/decomposer/judge/doc/others.rs",
+    "old": "(&doc, &files, repo).hash",
+    "new": "(&files, repo).hash",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::another_doc_is_tried_once_from_the_same_money_and_gets_no_verdict"
+    ]
+  },
+  {
+    "break": "any commit gives the files of the last one",
+    "file": "crates/decomposer/judge/doc/others.rs",
+    "old": "\"-z\", commit]",
+    "new": "\"-z\", \"HEAD\"]",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::the_files_of_another_doc_can_be_those_of_a_commit"
+    ]
+  },
+  {
+    "break": "another doc that cannot be built is paid for",
+    "file": "crates/decomposer/judge/doc/others.rs",
+    "old": "read_doc(&doc, repo).map_err(|refused| format!(\"{path}: {refused}\"))?;",
+    "new": "let _ = read_doc(&doc, repo);",
+    "run": "cargo test -p decomposer --test live_plan_doc offline::",
+    "tests": [
+      "offline::another_doc_that_cannot_be_tried_is_refused_before_a_call"
+    ]
+  },
+  {
+    "unproven": "live_tries_of_three_planning_docs",
+    "reason": "it is ignored and pays for calls. The offline tests run the same code with a scripted model"
+  },
+  {
+    "unproven": "everything_is_ready",
+    "reason": "it is ignored and looks at this machine: the key, the folder of the results and the money that is left"
+  },
+  {
+    "unproven": "the_results_so_far",
+    "reason": "it is ignored and prints what this machine has saved. `the_saved_tries_are_judged_again_without_a_call` checks how"
+  },
+  {
+    "unproven": "live_tries_of_other_docs",
+    "reason": "it is ignored and pays for calls. The offline tests run the same code with a scripted model"
+  }
+]
+```

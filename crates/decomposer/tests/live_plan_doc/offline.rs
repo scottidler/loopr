@@ -2,6 +2,7 @@
 //! expected files, and the judge has to see each thing that a reply gets wrong.
 
 use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -9,11 +10,13 @@ use decomposer::{ItemKind, PlanItem, plan_items};
 use llm::{LlmClient, LlmConfig, LlmError, Message, RetryableReason, ToolCall, ToolSchema, Usage};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tools::env::scrubbed;
 
 use crate::budget;
 use crate::doc::known::{CASES, Case};
+use crate::doc::others;
 use crate::doc::report::{reasons, report, summary};
-use crate::doc::tries::{Ended, Run, State, Try};
+use crate::doc::tries::{Ended, Run, State, Try, target_of};
 use crate::doc::verdict::{Judged, Outcome, TRIES};
 use crate::doc::{Score, faults_of, item_at, score};
 use crate::paid::Budget;
@@ -181,6 +184,7 @@ fn state() -> State {
 fn begin(results: &Path, cases: &'static [Case], dollars: Option<&str>) -> (Run, Arc<Budget>) {
     let run = Run {
         cases,
+        tries: TRIES,
         results: results.to_path_buf(),
         state: state(),
     };
@@ -411,9 +415,11 @@ async fn a_goal_of_one_phase_at_another_one_is_only_reported() {
 #[tokio::test]
 async fn a_criterion_that_no_work_checks_is_reported() {
     let score = scored(SECOND_BRAIN, |reply| reply).await;
-    assert_eq!(score.checked_by_no_work.len(), 5, "{:#?}", score.checked_by_no_work);
-    assert!(score.checked_by_no_work[0].contains("--test force_updates_in_place` exits 0"));
-    assert!(score.checked_by_no_work[0].ends_with("(it needs several phases)"));
+    let criteria = score.open.criteria;
+    assert_eq!(criteria.len(), 5, "{criteria:#?}");
+    assert!(criteria[0].contains("--test force_updates_in_place` exits 0"));
+    assert!(criteria[0].ends_with("(it needs several phases)"));
+    assert_eq!(score.open.goals, Vec::<String>::new());
 }
 
 /// What a try of `case` made, with the files of the phase `number` as `files`.
@@ -666,6 +672,7 @@ async fn a_killed_try_keeps_its_calls_and_is_begun_again() {
     went.run_until(async {
         let run = Run {
             cases,
+            tries: TRIES,
             results: results.path().to_path_buf(),
             state: state(),
         };
@@ -779,4 +786,164 @@ async fn the_saved_tries_are_judged_again_without_a_call() {
         text.contains("claude try 2: FAILED, 1 files not allowed, 0 shared goals wrong"),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn a_goal_that_no_work_owns_is_named_and_counted() {
+    let vendored = goal(CLAUDE, 32);
+    let number = vendored.clone();
+    let tried = first_try(CLAUDE, move |mut reply| {
+        take(phase(&mut reply, 1), &number);
+        let background = reply["background"].as_array_mut().unwrap();
+        background.push(json!({"items": [number], "reason": "it is done"}));
+        reply
+    })
+    .await;
+    let calls = tried.calls.len();
+    assert_eq!(calls, 2, "the product asks once");
+    let Ended::Made(made) = &tried.ended else {
+        panic!("{tried:?}");
+    };
+    let open = score(&CASES[CLAUDE], made).open;
+    let [only] = &open.goals[..] else {
+        panic!("{open:#?}");
+    };
+    assert!(only.starts_with(&format!("[{vendored}] Goals: ")), "{only}");
+    assert!(only.ends_with(" (it is done)"), "{only}");
+    let text = report(&CASES[CLAUDE], &tried, LONGEST_REPLY);
+    let line = format!("--- goals, non-goals and decisions that no Work owns: 1\n  {only}\n");
+    assert!(text.contains(&line), "{text}");
+    let (text, _) = summary(&CASES[CLAUDE..=CLAUDE], &[tried], LONGEST_REPLY);
+    assert!(
+        text.contains(", 1 goals, non-goals and decisions that no Work owns, "),
+        "{text}"
+    );
+}
+
+const OTHER_DOC: &str = "# A shop\n\n## Goals\n\n- It sells\n- It is there\n\n## Phase 1: Build it\n\n\
+                         - Build what `src/till.rs` and `docs/shop.md` say\n- **Success criteria:** it is built\n";
+
+/// Answers only for `OTHER_DOC`.
+struct OfOther(Arc<AtomicUsize>);
+
+impl LlmClient for OfOther {
+    async fn complete_with_tool(
+        &self,
+        system: &str,
+        _user: &str,
+        tool: ToolSchema,
+        _model: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        assert!(system.contains("\n    src/till.rs\n"), "{system}");
+        let input = json!({
+            "phases": [{
+                "phase": "Phase 1: Build it",
+                "brief": "Build it.",
+                "paths": [{"path": "src/till.rs", "use": "change"}],
+                "plan_requirements": [{"items": ["1"]}],
+            }],
+            "background": [{"items": ["2"], "reason": "it is done"}],
+        });
+        let usage = Usage {
+            input_tokens: USAGE.0,
+            output_tokens: USAGE.1,
+            ..Usage::default()
+        };
+        let call = ToolCall {
+            tool_name: tool.name,
+            input,
+        };
+        Ok((call, usage))
+    }
+
+    async fn complete_free(&self, _: &str, _: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
+        unreachable!("the decomposer makes no such call")
+    }
+
+    fn model(&self) -> &str {
+        MODEL
+    }
+}
+
+#[tokio::test]
+async fn another_doc_is_tried_once_from_the_same_money_and_gets_no_verdict() {
+    let folder = TempDir::new().unwrap();
+    let at = |name: &str| folder.path().join(name);
+    std::fs::write(at("shop.md"), OTHER_DOC).unwrap();
+    std::fs::write(at("files.txt"), "src/till.rs\ndocs/shop.md\n").unwrap();
+    let named = format!(
+        "\n {} {} acme/shop ;\n",
+        at("shop.md").display(),
+        at("files.txt").display()
+    );
+    let cases = || others::cases(&named).unwrap();
+    assert!(cases()[0].name.starts_with("shop-"), "{}", cases()[0].name);
+
+    let (known, budget) = begin(&at("results"), CASES, None);
+    let run = Run {
+        cases: Vec::leak(cases()),
+        tries: 1,
+        results: at("results").join("others"),
+        state: state(),
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    run.go(OfOther(Arc::clone(&calls)), &budget, |_, _| {}).await.unwrap();
+    run.go(OfOther(Arc::clone(&calls)), &budget, |_, _| {}).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "one split, with one retry");
+    assert!((budget.spent_dollars() - 0.12).abs() < 1e-9);
+    assert_eq!(known.saved().unwrap().len(), 0, "it is no try of the three docs");
+    assert!(!known.check_state().unwrap());
+
+    let tries = run.saved().unwrap();
+    let text = others::report(&run.cases[0], &tries[0]);
+    let expected = format!(
+        "=== {}: accepted, 2 calls, $0.1200\n--- goals, non-goals and decisions that no Work owns: 1\n  \
+         [2] Goals: It is there (it is done)\n--- acceptance criteria that no Work checks: 0\n\
+         --- paths that were not sorted: 1\n  Phase 1: Build it: docs/shop.md",
+        run.cases[0].name
+    );
+    assert_eq!(text, expected);
+
+    std::fs::write(at("shop.md"), OTHER_DOC.replace("It sells", "It buys")).unwrap();
+    assert_ne!(cases()[0].name, run.cases[0].name, "a changed doc is another one");
+}
+
+#[test]
+fn the_files_of_another_doc_can_be_those_of_a_commit() {
+    let target = target_of(&CASES[CLAUDE]).unwrap();
+    let git = |args: &[&str]| {
+        let mut git = scrubbed(Command::new("git"));
+        let out = git.arg("-C").arg(target.path()).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    let as_anna = ["-c", "user.name=a", "-c", "user.email=a@b.c"];
+    git(&[&as_anna[..], &["commit", "-q", "--no-verify", "-m", "all"]].concat());
+    let doc = target.path().join("not-committed.md");
+    std::fs::write(&doc, OTHER_DOC).unwrap();
+    let line = |commit: &str| format!("{} {}@{commit} acme/shop", doc.display(), target.path().display());
+    let cases = others::cases(&line("HEAD")).unwrap();
+    let mut files: Vec<&str> = cases[0].files().collect();
+    let mut expected: Vec<&str> = CASES[CLAUDE].files().collect();
+    files.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(files, expected);
+    assert!(others::cases(&line("no-such-commit")).is_err_and(|why| why.contains("no-such-commit")));
+}
+
+#[test]
+fn another_doc_that_cannot_be_tried_is_refused_before_a_call() {
+    let folder = TempDir::new().unwrap();
+    let (doc, files) = (folder.path().join("a.md"), folder.path().join("files.txt"));
+    std::fs::write(&doc, "# Notes\n\n- nothing\n").unwrap();
+    std::fs::write(&files, "a.rs\n").unwrap();
+    let refused = |line: String| others::cases(&line).err().unwrap();
+    let why = refused(format!("{} {} acme/shop", doc.display(), files.display()));
+    assert!(why.contains("The doc has no phase to build."), "{why}");
+    let why = refused(format!("{} {}", doc.display(), files.display()));
+    assert!(
+        why.contains("is not a doc, the files of the target and a repo"),
+        "{why}"
+    );
+    assert!(others::cases(" \n;").unwrap().is_empty());
 }

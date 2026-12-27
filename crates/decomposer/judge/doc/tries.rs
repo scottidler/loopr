@@ -24,7 +24,7 @@ use crate::paid::{Budget, Paid};
 
 use super::Made;
 use super::known::Case;
-use super::verdict::{Judged, TRIES};
+use super::verdict::Judged;
 
 const LEDGER: &str = "ledger.jsonl";
 const STATE: &str = "state.json";
@@ -169,6 +169,8 @@ fn files_below(crate_dir: &Path, part: &str, files: &mut Vec<String>) -> Result<
 
 pub struct Run {
     pub cases: &'static [Case],
+    /// How often each doc is tried.
+    pub tries: u32,
     pub results: PathBuf,
     pub state: State,
 }
@@ -184,7 +186,7 @@ impl Run {
     /// `Ok(false)` when there are none yet.
     pub fn check_state(&self) -> Result<bool, String> {
         let Some(saved) = read::<State>(&self.results.join(STATE))? else {
-            let was_begun = |case: &Case| (1..=TRIES).any(|number| self.folder_of(case.name, number).exists());
+            let was_begun = |case: &Case| (1..=self.tries).any(|number| self.folder_of(case.name, number).exists());
             if self.cases.iter().any(was_begun) {
                 return Err(format!(
                     "{STATE} is missing in {}, so nobody knows what its tries are of. They count for nothing",
@@ -220,7 +222,7 @@ impl Run {
     pub fn saved(&self) -> Result<Vec<Try>, String> {
         let mut tries = Vec::new();
         for case in self.cases {
-            for number in 1..=TRIES {
+            for number in 1..=self.tries {
                 let starts = self.starts(case.name, number);
                 for start in (1..=starts).rev() {
                     let folder = self.folder_of(case.name, number).join(start.to_string());
@@ -246,7 +248,7 @@ impl Run {
     pub fn all_calls(&self) -> Result<Vec<Call>, String> {
         let mut calls = Vec::new();
         for case in self.cases {
-            for number in 1..=TRIES {
+            for number in 1..=self.tries {
                 for start in 1..=self.starts(case.name, number) {
                     let folder = self.folder_of(case.name, number).join(start.to_string());
                     calls.extend(calls_in(&folder)?);
@@ -266,6 +268,7 @@ impl Run {
         mut tell: impl FnMut(&Case, &Try),
     ) -> Result<(), String> {
         if !self.check_state()? {
+            std::fs::create_dir_all(&self.results).map_err(|e| format!("{}: {e}", self.results.display()))?;
             write(&self.results.join(STATE), &self.state)?;
         }
         let paid = Paid {
@@ -275,7 +278,7 @@ impl Run {
             free_call: "",
         };
         let saved = self.saved()?;
-        for number in 1..=TRIES {
+        for number in 1..=self.tries {
             for case in self.cases {
                 let mut known = saved.iter().filter(|t| t.case == case.name && t.number == number);
                 if known.any(|t| !matches!(Judged::of(case, &t.ended), Judged::Inconclusive(_))) {

@@ -21,6 +21,10 @@
 //!
 //! It ends in PASS, or fails with FAIL or INCONCLUSIVE.
 //!
+//! `live_tries_of_other_docs` splits each doc in `LOOPR_PLAN_DOC_OTHERS` once, and says
+//! what became of it, without a verdict (`judge/doc/others.rs`). It is paid from the same
+//! money. Its tries are in the folder `others` of the results and count for nothing else.
+//!
 //! The other ignored tests are free: `everything_is_ready` before a paid run, and
 //! `the_results_so_far` judges the saved tries again. The rest is the offline twin, with a
 //! scripted model.
@@ -31,7 +35,8 @@ use std::path::PathBuf;
 
 use llm::{AnthropicClient, LlmConfig};
 
-use doc::known::CASES;
+use doc::known::{CASES, Case};
+use doc::others;
 use doc::report::{dollars, report, summary};
 use doc::tries::{Run, State, target_of};
 use doc::verdict::{Outcome, TRIES};
@@ -69,9 +74,21 @@ fn recorded(config: &LlmConfig) -> Run {
     };
     Run {
         cases: CASES,
+        tries: TRIES,
         results,
         state: State::now(&config.model, config.max_tokens, &own_prompts()).unwrap(),
     }
+}
+
+/// The docs in `LOOPR_PLAN_DOC_OTHERS`, beside the results of `run`. None without it.
+fn other_docs(run: &Run) -> Result<Run, String> {
+    let named = std::env::var("LOOPR_PLAN_DOC_OTHERS").unwrap_or_default();
+    Ok(Run {
+        cases: Vec::leak(others::cases(&named)?),
+        tries: 1,
+        results: run.results.join("others"),
+        state: run.state.clone(),
+    })
 }
 
 /// Where the product looks for the prompts of the user.
@@ -110,6 +127,36 @@ async fn live_tries_of_three_planning_docs() {
     assert_eq!(outcome, Outcome::Pass);
 }
 
+#[tokio::test]
+#[ignore = "requires ANTHROPIC_API_KEY and pays for one decomposition of each doc that is named; opt-in only"]
+async fn live_tries_of_other_docs() {
+    let api_key = std::env::var("ANTHROPIC_API_KEY").expect("ANTHROPIC_API_KEY must be set for this test");
+    let config = LlmConfig::default();
+    let run = recorded(&config);
+    let budget = budget(named_cap().as_deref(), config.max_tokens).unwrap();
+    let run_of_others = other_docs(&run).expect("nothing was paid for");
+    assert!(!run_of_others.cases.is_empty(), "LOOPR_PLAN_DOC_OTHERS names no doc");
+    let budget = run.budget(budget).unwrap();
+    let client = AnthropicClient::new(config, api_key).expect("client");
+    run_of_others.go(client, &budget, |_, _| {}).await.expect("ERROR");
+    print_others(&run_of_others);
+    println!(
+        "spent: ${:.4} of ${:.2}, in all runs",
+        budget.spent_dollars(),
+        budget.cap_dollars()
+    );
+}
+
+fn print_others(run: &Run) {
+    let tries = run.saved().unwrap();
+    for case in run.cases {
+        match tries.iter().find(|tried| tried.case == case.name) {
+            Some(tried) => println!("\n{}", others::report(case, tried)),
+            None => println!("\n=== {}: not tried", case.name),
+        }
+    }
+}
+
 /// Looks for everything that a paid run needs, and makes no call.
 #[tokio::test]
 #[ignore = "free: looks for what a paid run on this machine needs"]
@@ -122,6 +169,14 @@ async fn everything_is_ready() {
         missing.push("ANTHROPIC_API_KEY is not set".to_string());
     }
     missing.extend(run.check_state().err());
+    match other_docs(&run) {
+        Ok(others) => {
+            missing.extend(others.check_state().err());
+            let name = |case: &Case| format!("{} ({} files)", case.name, case.files().count());
+            println!("other docs: {:?}", others.cases.iter().map(name).collect::<Vec<_>>());
+        }
+        Err(why) => missing.push(why),
+    }
     let million = llm::Usage {
         output_tokens: 1_000_000,
         ..llm::Usage::default()
@@ -162,6 +217,10 @@ fn the_results_so_far() {
     }
     let calls = run.all_calls().unwrap();
     println!("\n{}", summary(CASES, &tries, config.max_tokens).0);
+    let others = other_docs(&run).unwrap();
+    others.check_state().expect("no result of the other docs");
+    print_others(&others);
+    let calls = [calls, others.all_calls().unwrap()].concat();
     println!(
         "spent by the {} calls that ended: ${:.4}",
         calls.len(),
