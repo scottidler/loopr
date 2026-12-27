@@ -6,6 +6,7 @@
 //! The items keep the numbers of [`plan_items`], so what is known about an item
 //! elsewhere holds here too.
 
+mod background;
 mod heading;
 mod refusal;
 mod repo;
@@ -20,6 +21,7 @@ use crate::label::{is_about_the_phase, label_value, value_of};
 use crate::owners::{is_metadata, is_success_criterion, one_line};
 use crate::section::{is_observed, words};
 
+use domain::{SourceDoc, SourcePhase};
 use heading::{Mark, holds_no_phases, mark_of, names_several_phases};
 use step::{Draft, Milestone, is_marked_for_a_person, model_is_a_person, place_of};
 
@@ -28,6 +30,8 @@ pub use refusal::{Refusal, Refused};
 /// A planning doc that can be built phase by phase.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanDoc {
+    /// Its first heading.
+    pub title: String,
     /// All items of the doc. The other lists have their numbers. What is in no
     /// phase and in no operator step is about the whole doc.
     pub items: Vec<PlanItem>,
@@ -68,6 +72,35 @@ pub struct OperatorStep {
 pub enum Place {
     BeforeTheFirstPhase,
     AfterTheLastPhase,
+}
+
+impl PlanDoc {
+    /// What a Plan for the repo `repo` keeps of the doc, beside its text.
+    pub fn source(&self, repo: &str) -> SourceDoc {
+        let phases = self.phases.iter().map(|phase| SourcePhase {
+            heading: phase.heading.clone(),
+            model: phase.model.clone(),
+        });
+        let steps = |place: Place| {
+            let steps = self.operator_steps.iter().filter(|step| step.place == place);
+            steps.map(|step| step.title.clone()).collect()
+        };
+        SourceDoc {
+            title: self.title.clone(),
+            repo: repo.to_string(),
+            phases: phases.collect(),
+            steps_before: steps(Place::BeforeTheFirstPhase),
+            steps_after: steps(Place::AfterTheLastPhase),
+        }
+    }
+}
+
+impl DocPhase {
+    pub(crate) fn holds(&self, number: usize) -> bool {
+        [&self.tasks, &self.criteria, &self.notes]
+            .iter()
+            .any(|list| list.contains(&number))
+    }
 }
 
 /// Read `doc`, a plan for the repo `target` ("org/name", or only the name when
@@ -171,7 +204,9 @@ pub fn read_doc(doc: &str, target: &str) -> Result<PlanDoc, Refused> {
         operator_steps = operator_steps.len(),
         "decomposer: read_doc ok"
     );
+    let first = headings.first().map(|(_, heading)| one_line(&heading.text));
     Ok(PlanDoc {
+        title: first.unwrap_or_default(),
         items,
         phases,
         operator_steps,

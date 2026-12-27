@@ -23,12 +23,21 @@ pub(super) async fn direct<L: LlmClient + Send + Sync + 'static>(
         .write()
         .await
         .insert(plan_id.clone(), Arc::clone(&operator_notify));
+    // A chain of phases can be much longer than what a goal is cut into.
+    let phases = match ctx.store.plans().get(plan_id).await {
+        Ok(plan) => plan.doc.map_or(0, |doc| doc.phases.len()),
+        Err(e) => {
+            warn!(plan_id = %plan_id, error = %e, "the Plan cannot be read; its Director gets the limits of a short one");
+            0
+        }
+    };
+    let usual = ctx.decomposer_config.max_children;
     let deps = DirectorDeps {
         llm: Arc::clone(&ctx.llm),
         store: Arc::clone(&ctx.summary_fanout),
         context: Arc::clone(&ctx.context_builder),
         spawner: DaemonSpawner(Arc::clone(ctx)),
-        config: ctx.director_config.clone(),
+        config: ctx.director_config.clone().for_a_chain(phases, usual),
         target: ctx.target.clone(),
         shutdown: ctx.shutdown(),
         operator_notify,

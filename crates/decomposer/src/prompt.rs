@@ -14,6 +14,7 @@ use serde::Serialize;
 use context::{Block, PromptLoader};
 
 use crate::error::DecomposerError;
+use crate::frame::{Frame, PhaseToFill};
 
 /// Cap on the error text embedded in the retry prompt. Beyond this
 /// the prompt interpolates a truncated slice plus the original byte
@@ -26,6 +27,9 @@ use crate::error::DecomposerError;
 /// 2 KiB of error text is plenty for the model to understand *what*
 /// went wrong; more is noise.
 pub(crate) const RETRY_ERROR_MAX_BYTES: usize = 2048;
+
+/// The same for a planning doc, where one reply can have faults in each of many phases.
+const DOC_RETRY_ERROR_MAX_BYTES: usize = 8192;
 
 #[derive(Serialize)]
 struct DecomposeSystemCtx {
@@ -40,6 +44,18 @@ struct DecomposeUserCtx {
     prev_reply: Option<String>,
 }
 
+#[derive(Serialize)]
+struct DocUserCtx {
+    doc: Block,
+    phases: Vec<PhaseToFill>,
+    /// The numbers of the items to assign, in the notation of the reply. Empty for a
+    /// doc without any.
+    open: String,
+    brief_max_words: usize,
+    prev_error: Option<Block>,
+    prev_reply: Option<String>,
+}
+
 /// What went wrong with the attempt before this one.
 pub(crate) struct FailedAttempt {
     pub error: String,
@@ -49,10 +65,19 @@ pub(crate) struct FailedAttempt {
 
 #[tracing::instrument(level = "debug", skip_all, fields(tree_chars = tree.len()))]
 pub(crate) fn assemble_system(loader: &PromptLoader, tree: &str) -> Result<String, DecomposerError> {
+    render_system(loader, "decompose/work/rules.pmt", tree)
+}
+
+/// The rules for a planning doc.
+pub(crate) fn assemble_doc_system(loader: &PromptLoader, tree: &str) -> Result<String, DecomposerError> {
+    render_system(loader, "decompose/doc/rules.pmt", tree)
+}
+
+fn render_system(loader: &PromptLoader, template: &str, tree: &str) -> Result<String, DecomposerError> {
     let ctx = DecomposeSystemCtx {
         tree: Block::indented(tree),
     };
-    let rendered = loader.render("decompose/work/rules.pmt", &ctx)?;
+    let rendered = loader.render(template, &ctx)?;
     tracing::debug!(
         tree_chars = tree.len(),
         rendered_chars = rendered.len(),
@@ -76,7 +101,7 @@ pub(crate) fn assemble_user(
     let retry = failed.is_some();
     let ctx = DecomposeUserCtx {
         goal: Block::trusted(goal),
-        prev_error: failed.map(|f| Block::indented(&truncate_retry_error(&f.error))),
+        prev_error: failed.map(|f| Block::indented(&truncate_retry_error(&f.error, RETRY_ERROR_MAX_BYTES))),
         prev_reply: failed.and_then(|f| f.reply.as_ref()).map(ToString::to_string),
     };
     let rendered = loader.render("decompose/work/plan.pmt", &ctx)?;
@@ -89,17 +114,39 @@ pub(crate) fn assemble_user(
     Ok(rendered)
 }
 
-/// Cap `err` at `RETRY_ERROR_MAX_BYTES`, preserving UTF-8 char
+/// The user message for a planning doc: its phases, the numbers to assign, and `doc`,
+/// the text with those numbers in it.
+#[tracing::instrument(level = "debug", skip_all, fields(doc_len = doc.len(), retry = failed.is_some()))]
+pub(crate) fn assemble_doc_user(
+    loader: &PromptLoader,
+    doc: &str,
+    frame: &Frame,
+    failed: Option<&FailedAttempt>,
+) -> Result<String, DecomposerError> {
+    let ctx = DocUserCtx {
+        doc: Block::trusted(doc),
+        phases: frame.phases_to_fill(),
+        open: frame.open_numbers(),
+        brief_max_words: frame.brief_max_words(),
+        prev_error: failed.map(|f| Block::indented(&truncate_retry_error(&f.error, DOC_RETRY_ERROR_MAX_BYTES))),
+        prev_reply: failed.and_then(|f| f.reply.as_ref()).map(ToString::to_string),
+    };
+    let rendered = loader.render("decompose/doc/plan.pmt", &ctx)?;
+    tracing::debug!(rendered_chars = rendered.len(), "decomposer: assemble_doc_user ok");
+    Ok(rendered)
+}
+
+/// Cap `err` at `max_bytes`, preserving UTF-8 char
 /// boundaries, appending `… [error truncated from N bytes]` when
 /// truncation actually happens. The exact suffix wording is asserted
 /// on by the Phase 6 truncation test — don't change it without
 /// updating the test.
-fn truncate_retry_error(err: &str) -> String {
-    if err.len() <= RETRY_ERROR_MAX_BYTES {
+fn truncate_retry_error(err: &str, max_bytes: usize) -> String {
+    if err.len() <= max_bytes {
         return err.to_string();
     }
     let original = err.len();
-    let mut cut = RETRY_ERROR_MAX_BYTES;
+    let mut cut = max_bytes;
     while !err.is_char_boundary(cut) && cut > 0 {
         cut -= 1;
     }

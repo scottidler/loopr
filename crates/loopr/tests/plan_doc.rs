@@ -1,0 +1,559 @@
+//! A Plan from a planning doc, in a real daemon: one Work per phase, in the order of the
+//! doc, also after a restart. The model is scripted. The merges are real.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::fmt::Write;
+use std::path::Path;
+use std::process::{Child, Command, Output, Stdio};
+use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use domain::{PathUse, PlanId, PlanStatus, Work, WorkStatus};
+use ipc::{DaemonResponse, MethodName, PlanCreateDocResult};
+use llm::{CallContext, LlmClient, LlmError, Message, MessageContent, ToolCall, ToolSchema, Turn, Usage, asks};
+use loopr::config::Config;
+use loopr::daemon::{DAEMON_VERSION, DaemonHandle};
+use loopr::transport::{ClientTimeouts, IpcClient};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use common::audited::{Daemon, Target, wait_until};
+use common::init_git_repo;
+
+const REPO: &str = "acme/shop";
+
+fn heading(phase: usize) -> String {
+    // The same number twice: the heading is the key.
+    let number = if phase == 3 { 2 } else { phase };
+    format!("Phase {number}: Build part {phase}")
+}
+
+fn file(phase: usize) -> String {
+    format!("part-{phase}.txt")
+}
+
+fn criterion(phase: usize) -> String {
+    format!("`grep -c  built part-{phase}.txt` prints \"1\"")
+}
+
+/// A planning doc with `phases` phases, two goals and a criterion that no phase can meet.
+fn doc(phases: usize) -> String {
+    let mut text = "# Planning Doc: A shop\n\n## Goals\n\n- Every part is there\n- The first part is the oldest\n\n\
+                    ## Implementation Plan\n\n"
+        .to_string();
+    for phase in 1..=phases {
+        let _ = write!(
+            text,
+            "### {}\n**Model:** opus\n- Write `parts/{}`\n- **Success criteria:**\n  - {}\n\n",
+            heading(phase),
+            file(phase),
+            criterion(phase)
+        );
+    }
+    text.push_str("## Acceptance Criteria\n\n- [ ] Two shops use it\n");
+    text
+}
+
+/// Which item of the doc has this text.
+fn item(doc: &str, text: &str) -> usize {
+    let items = decomposer::plan_items(doc);
+    items.iter().find(|item| item.text.contains(text)).unwrap().number
+}
+
+/// A good reply for [`doc`].
+fn filled(doc: &str, phases: usize) -> Value {
+    let (all, first) = (item(doc, "Every part"), item(doc, "the oldest"));
+    let entries = (1..=phases).map(|phase| {
+        let part = format!("part {phase} is there");
+        let mut owned = vec![json!({ "items": [all.to_string()], "part": part })];
+        if phase == 1 {
+            owned.push(json!({ "items": [first.to_string()] }));
+        }
+        json!({
+            "phase": heading(phase),
+            "brief": format!("Write part {phase}."),
+            "paths": [
+                { "path": format!("parts/{}", file(phase)), "use": "change" },
+                { "path": "README.md", "use": "read" },
+            ],
+            "plan_requirements": owned,
+        })
+    });
+    let other = item(doc, "Two shops");
+    json!({
+        "phases": entries.collect::<Vec<_>>(),
+        "background": [{ "items": [other.to_string()], "reason": "it needs a second shop" }],
+    })
+}
+
+/// Fills the phases with `reply`, builds each of them, and accepts and audits everything.
+#[derive(Clone, Default)]
+struct Models {
+    reply: Value,
+    /// The calls for the phases, with what they were shown.
+    filled: Arc<Mutex<Vec<String>>>,
+    /// The first message of each attempt.
+    built: Arc<Mutex<Vec<String>>>,
+    /// The first message of each look of the auditor.
+    audited: Arc<Mutex<Vec<String>>>,
+    /// While it is set, an attempt gets no reply.
+    paused: Arc<AtomicBool>,
+}
+
+impl Models {
+    fn new(reply: Value) -> Self {
+        Self {
+            reply,
+            ..Default::default()
+        }
+    }
+
+    fn fill_calls(&self) -> usize {
+        self.filled.lock().unwrap().len()
+    }
+
+    /// The headings of the phases that were begun, in that order.
+    fn order(&self, phases: usize) -> Vec<usize> {
+        let built = self.built.lock().unwrap();
+        let phase_of = |shown: &String| {
+            (1..=phases)
+                .find(|phase| shown.contains(&format!("# Work: {}\n", heading(*phase))))
+                .unwrap()
+        };
+        built.iter().map(phase_of).collect()
+    }
+}
+
+fn texts(message: &Message) -> String {
+    let texts = message.content.iter().filter_map(|block| match block {
+        MessageContent::Text { text } => Some(text.as_str()),
+        _ => None,
+    });
+    texts.collect::<Vec<_>>().join("\n")
+}
+
+fn direct(state: &str) -> Value {
+    let reviewed = state
+        .lines()
+        .find(|l| l.starts_with("- **") && l.contains(": Reviewed"));
+    match reviewed {
+        Some(line) => {
+            let id = line["- **".len()..].split("**").next().unwrap();
+            json!({ "action": "accept_bundle", "bundle_id": id })
+        }
+        None => json!({ "action": "done", "summary": "waiting" }),
+    }
+}
+
+impl LlmClient for Models {
+    async fn complete_with_tool(
+        &self,
+        _: &str,
+        user: &str,
+        tool: ToolSchema,
+        _: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        assert_eq!(tool.name, "submit_phases");
+        self.filled.lock().unwrap().push(user.to_string());
+        let call = ToolCall {
+            tool_name: tool.name,
+            input: self.reply.clone(),
+        };
+        Ok((call, Usage::default()))
+    }
+
+    async fn complete_free(&self, _: &str, messages: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
+        let message = texts(messages.last().unwrap());
+        let reply = if CallContext::current().role.as_deref() == Some("reviewer") {
+            let criteria = message.lines().filter(|l| l.starts_with("- Criterion ")).count();
+            let evidence = (1..=criteria).map(|n| json!({ "criterion": n, "sources": [{ "run": 1 }] }));
+            json!({ "kind": "accept", "summary": "fine", "evidence": evidence.collect::<Vec<_>>() }).to_string()
+        } else {
+            json!([direct(&message)]).to_string()
+        };
+        Ok((reply, Usage::default()))
+    }
+
+    async fn converse(
+        &self,
+        _: &str,
+        messages: &[Message],
+        _: &[ToolSchema],
+        _: Option<&str>,
+    ) -> Result<(Turn, Usage), LlmError> {
+        let first = texts(&messages[0]);
+        let turn = if CallContext::current().role.as_deref() == Some("auditor") {
+            if messages.len() == 1 {
+                self.audited.lock().unwrap().push(first);
+                asks([("bash", json!({ "version": "new", "command": "ls parts" }))])
+            } else {
+                asks([("report", json!({ "findings": [] }))])
+            }
+        } else {
+            while self.paused.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            self.built.lock().unwrap().push(first);
+            let phase = self.order(12).pop().unwrap();
+            let path = format!("parts/{}", file(phase));
+            asks([
+                ("write", json!({ "path": path, "content": "built\n" })),
+                ("bash", json!({ "command": format!("grep -c built {path}") })),
+                ("propose_bundle", json!({ "claims": ["it is built"] })),
+            ])
+        };
+        Ok((turn, Usage::default()))
+    }
+}
+
+// ---------- The target ----------
+
+fn target() -> Target {
+    let dir = TempDir::new().unwrap();
+    init_git_repo(dir.path());
+    std::fs::write(dir.path().join(".git/info/exclude"), ".loopr/\n.taskstore/\n").unwrap();
+    Target {
+        dir,
+        plan_id: PlanId::new(),
+    }
+}
+
+fn quick(config: &mut Config) {
+    config.agents.director.poll_interval_secs = 0;
+    config.agents.director.idle_interval_secs = 0;
+    config.agents.director.max_iterations = u32::MAX;
+    config.agents.director.needs_operator_grace_iters = u32::MAX;
+    config.audit.enabled = false;
+}
+
+async fn ask(daemon: &Daemon<Models>, method: MethodName, params: Value) -> DaemonResponse {
+    let handle = DaemonHandle::from_context(&daemon.ctx);
+    wait_until("the daemon answers", async || {
+        tokio::net::UnixStream::connect(handle.socket_path()).await.is_ok()
+    })
+    .await;
+    let mut client = IpcClient::connect(handle.socket_path(), ClientTimeouts::default())
+        .await
+        .unwrap();
+    client.handshake(None).await.unwrap();
+    client.request(method, params).await.unwrap().0
+}
+
+async fn create(daemon: &Daemon<Models>, doc: &str) -> PlanId {
+    let answer = ask(daemon, MethodName::PlanCreateDoc, json!({ "doc": doc, "repo": REPO })).await;
+    assert!(answer.error.is_none(), "{:?}", answer.error);
+    let created: PlanCreateDocResult = serde_json::from_value(answer.result.unwrap()).unwrap();
+    assert_eq!(created.plan.goal, "Planning Doc: A shop", "the title, not the doc");
+    created.plan.id
+}
+
+/// The Works of the Plan along the chain of their dependencies, the first one first.
+async fn chain(daemon: &Daemon<Models>, plan: &PlanId) -> Vec<Work> {
+    wait_until("the Plan has Works", async || {
+        !daemon
+            .ctx
+            .store
+            .works()
+            .list_by_parent_id(plan)
+            .await
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    let mut left = daemon.ctx.store.works().list_by_parent_id(plan).await.unwrap();
+    let mut chain: Vec<Work> = Vec::new();
+    while !left.is_empty() {
+        let before: Vec<_> = chain.last().map(|w| w.id.clone()).into_iter().collect();
+        let at = left.iter().position(|w| w.dependencies == before);
+        chain.push(left.remove(at.expect("each Work waits for exactly the one before")));
+    }
+    chain
+}
+
+fn titles(works: &[Work]) -> Vec<String> {
+    works.iter().map(|w| w.title.clone()).collect()
+}
+
+// ---------- The tests ----------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_doc_with_12_phases_gives_12_works_in_order_with_their_own_criteria() {
+    let text = doc(12);
+    let models = Models::new(filled(&text, 12));
+    models.paused.store(true, Ordering::Relaxed);
+    let target = target();
+    let daemon = target.start(&models, quick).await;
+    let plan = create(&daemon, &text).await;
+
+    let works = chain(&daemon, &plan).await;
+    assert_eq!(titles(&works), (1..=12).map(heading).collect::<Vec<_>>());
+    for (work, phase) in works.iter().zip(1..) {
+        let criteria: Vec<&str> = work.acceptance_criteria.iter().map(|c| c.text.as_str()).collect();
+        let own = format!("[{}] {} (", item(&text, &criterion(phase)), criterion(phase));
+        assert!(matches!(criteria[..], [only] if only.starts_with(&own)), "{criteria:?}");
+        assert_eq!(work.files, [format!("parts/{}", file(phase))]);
+        assert_eq!(work.sorted_paths[1].purpose, PathUse::Read);
+    }
+    // One at a time, and all the others wait.
+    let waiting = works.iter().filter(|w| w.status == WorkStatus::Pending).count();
+    assert!(waiting >= 11, "{waiting} wait");
+
+    let stored = daemon.plan(&plan).await;
+    assert_eq!(stored.goal, text);
+    let kept = stored.doc.unwrap();
+    assert_eq!((kept.phases.len(), kept.repo.as_str()), (12, REPO));
+    assert_eq!(kept.phases[0].model.as_deref(), Some("opus"));
+    let unchecked: Vec<_> = stored
+        .background
+        .unwrap()
+        .into_iter()
+        .filter(|b| b.checked_by_no_work)
+        .collect();
+    assert_eq!(unchecked.len(), 1);
+    assert_eq!(unchecked[0].text, "Two shops use it");
+}
+
+/// The limits of the Director are made for at most `max-children` Works, 10 by default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_director_of_12_phases_gets_twice_the_iterations() {
+    for (phases, expected) in [(2, "(30 iterations)"), (12, "(60 iterations)")] {
+        let text = doc(phases);
+        let models = Models::new(filled(&text, phases));
+        models.paused.store(true, Ordering::Relaxed);
+        let target = target();
+        let limited = |config: &mut Config| {
+            quick(config);
+            config.agents.director.max_iterations = 30;
+        };
+        let daemon = target.start(&models, limited).await;
+        let plan = create(&daemon, &text).await;
+        wait_until("the Plan is stalled", async || {
+            daemon.plan(&plan).await.status == PlanStatus::Stalled
+        })
+        .await;
+        let reason = daemon.plan(&plan).await.stalled_reason.unwrap();
+        assert!(reason.contains(expected), "{phases} phases: {reason}");
+    }
+}
+
+/// The first daemon ends before it can ask the model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_a_restart_before_the_works_the_plan_is_still_built_from_the_doc() {
+    let text = doc(3);
+    let models = Models::new(filled(&text, 3));
+    models.paused.store(true, Ordering::Relaxed);
+    let target = target();
+    // The run has spent a dollar already, so nothing starts.
+    let daemon = target
+        .start(&models, |config| {
+            quick(config);
+            config.budgets.per_run_cost_usd = Some(0.5);
+        })
+        .await;
+    let plan = create(&daemon, &text).await;
+    daemon.stop().await;
+    assert_eq!(models.fill_calls(), 0);
+
+    let daemon = target.start(&models, quick).await;
+    let works = chain(&daemon, &plan).await;
+    assert_eq!(titles(&works), (1..=3).map(heading).collect::<Vec<_>>());
+    assert_eq!(models.fill_calls(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_a_restart_in_the_first_phase_the_rest_is_built_and_audited_by_the_same_numbers() {
+    if !tools::detect_bwrap_functional() {
+        eprintln!("skipped: bwrap is not functional on this host");
+        return;
+    }
+    let text = doc(3);
+    let models = Models::new(filled(&text, 3));
+    models.paused.store(true, Ordering::Relaxed);
+    let target = target();
+    let with_audit = |config: &mut Config| {
+        quick(config);
+        config.audit.enabled = true;
+    };
+    let daemon = target.start(&models, with_audit).await;
+    let plan = create(&daemon, &text).await;
+    let before = chain(&daemon, &plan).await;
+    // The first attempt runs when the daemon has to end.
+    DaemonHandle::from_context(&daemon.ctx).shutdown();
+    models.paused.store(false, Ordering::Relaxed);
+    daemon.stop().await;
+    let ended_early = models.order(3);
+    assert!(ended_early.iter().all(|phase| *phase == 1), "{ended_early:?}");
+
+    let daemon = target.start(&models, with_audit).await;
+    wait_until("the Plan is complete", async || {
+        daemon.plan(&plan).await.status == PlanStatus::Complete
+    })
+    .await;
+    let after = chain(&daemon, &plan).await;
+    let ids = |works: &[Work]| works.iter().map(|w| w.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&after), ids(&before), "nothing was read a second time");
+    assert_eq!(models.fill_calls(), 1);
+    let mut order = models.order(3);
+    order.dedup();
+    assert_eq!(order, [1, 2, 3], "in the order of the doc");
+
+    // The Works, the audit and the plan that it shows call an item by the same number.
+    let goal = item(&text, "Every part");
+    let audits = daemon.ctx.store.audits().list_by_plan_id(&plan).await.unwrap();
+    let sentence = audits[0].sentences.iter().find(|s| s.number == goal).unwrap();
+    assert_eq!(sentence.text, "Every part is there");
+    let line = format!("[{goal}] - Every part is there");
+    let audited = models.audited.lock().unwrap().clone();
+    assert!(audited.iter().any(|shown| shown.contains(&line)), "{audited:?}");
+    let built = models.built.lock().unwrap().clone();
+    let last = built.last().unwrap();
+    assert!(last.contains(&format!("[{goal}] Every part is there")), "{last}");
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_daemon_refuses_a_doc_that_it_cannot_build() {
+    let models = Models::new(json!({}));
+    let target = target();
+    let daemon = target.start(&models, quick).await;
+    let params = json!({ "doc": "# Notes\n\n- nothing\n", "repo": REPO });
+    let answer = ask(&daemon, MethodName::PlanCreateDoc, params).await;
+    let error = answer.error.expect("refused");
+    assert!(error.message().contains("The doc has no phase to build."), "{error:?}");
+    assert!(daemon.ctx.store.plans().list().await.unwrap().is_empty());
+    daemon.stop().await;
+}
+
+/// Three such replies stall the Plan, and it says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goal_that_two_works_share_without_parts_stalls_the_plan() {
+    let text = doc(2);
+    let mut reply = filled(&text, 2);
+    reply["phases"][1]["plan_requirements"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("part");
+    let models = Models::new(reply);
+    let target = target();
+    let daemon = target.start(&models, quick).await;
+    let plan = create(&daemon, &text).await;
+    wait_until("the Plan is stalled", async || {
+        daemon.plan(&plan).await.status == PlanStatus::Stalled
+    })
+    .await;
+    let reason = daemon.plan(&plan).await.stalled_reason.unwrap();
+    let fault = format!(
+        "Items with several owners, where {:?} does not say its `part`",
+        heading(2)
+    );
+    assert!(reason.contains(&fault), "{reason}");
+    assert_eq!(models.fill_calls(), 3);
+    daemon.stop().await;
+}
+
+// ---------- The command ----------
+
+/// `loopr -C <target> <args>` with a data dir of its own.
+fn loopr(target: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_loopr"));
+    let own = target.join(".loopr/xdg");
+    command.env("XDG_DATA_HOME", &own).env("XDG_CONFIG_HOME", &own);
+    command.arg("-C").arg(target).args(args).output().unwrap()
+}
+
+#[test]
+fn the_command_refuses_a_doc_without_phases_and_starts_no_daemon() {
+    let target = target();
+    let repo = target.dir.path();
+    std::fs::write(repo.join("notes.md"), "# Notes\n\n- nothing\n").unwrap();
+    let output = loopr(repo, &["plan", "create", "--doc", "notes.md"]);
+    let told = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{told}");
+    assert!(told.contains("The doc has no phase to build."), "{told}");
+    assert!(output.stdout.is_empty());
+    assert!(!repo.join(".loopr").exists(), "nothing was begun");
+}
+
+/// A process that the command takes for the daemon of `target`, because the one of the
+/// test has none. It is not asked anything.
+struct Sentinel(Child);
+
+impl Sentinel {
+    fn new(target: &Path) -> Self {
+        // The process has the name of the link.
+        let link = target.join(".loopr/loopr");
+        std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
+        let mut waits = Command::new(&link);
+        let child = waits.args(["-c", "read -r _"]).stdin(Stdio::piped()).spawn().unwrap();
+        std::fs::write(target.join(".loopr/daemon.version"), DAEMON_VERSION).unwrap();
+        std::fs::write(target.join(".loopr/daemon.pid"), child.id().to_string()).unwrap();
+        Self(child)
+    }
+}
+
+impl Drop for Sentinel {
+    fn drop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_command_lists_the_phases_and_show_says_what_a_work_may_change() {
+    let text = doc(2).replace(
+        "## Acceptance",
+        "### Operator step 1: buy paper (before Phase 1)\n- now\n\n## Acceptance",
+    );
+    let mut models = Models::new(filled(&text, 2));
+    models.paused = Arc::new(AtomicBool::new(true));
+    let target = target();
+    let daemon = target.start(&models, quick).await;
+    ask(&daemon, MethodName::SystemStatus, Value::Null).await;
+    let repo = target.dir.path().to_path_buf();
+    let sentinel = Sentinel::new(&repo);
+    std::fs::write(repo.join("doc.md"), &text).unwrap();
+    let run = async |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+        let repo = repo.clone();
+        let output =
+            tokio::task::spawn_blocking(move || loopr(&repo, &args.iter().map(String::as_str).collect::<Vec<_>>()));
+        let output = output.await.unwrap();
+        let told = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{told}");
+        (serde_json::from_slice::<Value>(&output.stdout).unwrap(), told)
+    };
+
+    let (created, told) = run(&["plan", "create", "--doc", "doc.md", "--repo", REPO]).await;
+    // Afterwards the file has no effect.
+    std::fs::write(repo.join("doc.md"), "# Something else\n").unwrap();
+    let expected = format!(
+        "come before the first phase. loopr does not wait for them:\n- Operator step 1: buy paper (before Phase 1)\n\
+         2 phases of \"Planning Doc: A shop\" will be built, one after the other:\n\
+         - {} (Model: opus, only shown)\n- {} (Model: opus, only shown)\n",
+        heading(1),
+        heading(2)
+    );
+    assert!(told.contains(&expected), "{told}");
+    assert_eq!(created["plan"]["goal"], "Planning Doc: A shop");
+
+    let id = created["plan"]["id"].as_str().unwrap().to_string();
+    let works = chain(&daemon, &PlanId::from_str(&id).unwrap()).await;
+    let (shown, _) = run(&["show", works[0].id.as_ref()]).await;
+    let paths = json!([
+        { "path": "parts/part-1.txt", "use": "change" },
+        { "path": "README.md", "use": "read" },
+    ]);
+    assert_eq!(shown["record"]["sorted_paths"], paths, "{shown}");
+    let (shown, _) = run(&["show", &id]).await;
+    let plan = &shown["record"]["plan"];
+    assert_eq!(plan["doc"]["phases"][1]["heading"], heading(2));
+    let unchecked = plan["background"].as_array().unwrap().iter();
+    let unchecked: Vec<&Value> = unchecked.filter(|b| b["checked_by_no_work"] == true).collect();
+    assert_eq!(unchecked.len(), 1, "{plan}");
+    drop(sentinel);
+}

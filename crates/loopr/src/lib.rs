@@ -4,6 +4,7 @@ pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod daemon;
+mod doc;
 pub mod error;
 pub mod guard;
 pub mod logs;
@@ -56,6 +57,19 @@ pub fn run(cli: Cli) -> Result<(), LooprError> {
             });
         }
     }
+
+    // Before a daemon starts: a doc that cannot be built needs none.
+    let doc = match &command {
+        Command::Plan {
+            cmd: cli::PlanCmd::Create {
+                doc: Some(path), repo, ..
+            },
+        } => {
+            let path = doc::resolve(path, cli.chdir.as_deref(), &cwd);
+            Some(doc::read(&path, &effective, repo.as_deref())?)
+        }
+        _ => None,
+    };
 
     let directive = resolve_log_directive(cli.log_level.as_deref());
     match &command {
@@ -197,6 +211,9 @@ pub fn run(cli: Cli) -> Result<(), LooprError> {
     let _ = &guard;
     let _ = &enter;
 
+    if let Some(doc) = doc {
+        return plan_create_doc_command(&effective, &doc, cli.output);
+    }
     dispatch(&effective, &session_id, &process_id, cli.output, command)
 }
 
@@ -222,7 +239,8 @@ fn dispatch(
     match command {
         Command::Init { force } => commands::init::run(target, force),
         Command::Plan { cmd } => match cmd {
-            cli::PlanCmd::Create { goal } => plan_create_command(target, goal, output_format),
+            // Without a goal it has a doc, and `run` has answered it.
+            cli::PlanCmd::Create { goal, .. } => plan_create_command(target, goal.unwrap_or_default(), output_format),
             cli::PlanCmd::Override { plan_id, to } => plan_override_command(target, plan_id, to, output_format),
         },
         Command::Work { cmd } => match cmd {
@@ -374,6 +392,34 @@ fn plan_create_command(target: &Path, goal: String, output_format: Option<output
     eprintln!(
         "`loopr show {}` lists what no Work of this Plan owns, once it is decomposed, why it stalled, if it did, and \
          what its final audit found",
+        result.plan.id
+    );
+    Ok(())
+}
+
+/// `loopr plan create --doc <path>` body. What will be built stands on stderr before the
+/// Plan starts.
+#[tracing::instrument(
+    name = "client.plan_doc_command",
+    level = "info",
+    skip_all,
+    fields(target = %target.display(), doc_len = doc.params.doc.len(), phases = doc.source.phases.len(), subcommand = "plan"),
+    err,
+)]
+fn plan_create_doc_command(
+    target: &Path,
+    doc: &doc::Doc,
+    output_format: Option<output::Format>,
+) -> Result<(), LooprError> {
+    eprint!("{}", doc::overview(&doc.source));
+    let result: ipc::PlanCreateDocResult = transport::ipc_call(target, ipc::MethodName::PlanCreateDoc, &doc.params)?;
+    let fmt = output::Format::resolve(output_format);
+    let rendered =
+        output::render(&result, fmt).map_err(|e| LooprError::ClientIo(format!("render plan.create_doc: {e}")))?;
+    println!("{rendered}");
+    eprintln!(
+        "`loopr works` lists one Work per phase, once the doc is read. `loopr show <work-id>` says what the Work may \
+         change, and `loopr show {}` what no Work owns and what nobody checks",
         result.plan.id
     );
     Ok(())

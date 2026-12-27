@@ -121,6 +121,10 @@ pub struct Plan {
     /// The commit that `branch` was on when the Plan was created.
     #[serde(default)]
     pub base_commit: Option<String>,
+    /// Set when `goal` is a planning doc. Then each phase is one Work. `None` on a
+    /// Plan from a goal, and on rows from before the field.
+    #[serde(default)]
+    pub doc: Option<crate::SourceDoc>,
 }
 
 impl Plan {
@@ -141,6 +145,7 @@ impl Plan {
             stalled_reason: None,
             branch: None,
             base_commit: None,
+            doc: None,
         }
     }
 

@@ -43,14 +43,23 @@ where
     C: ContextBuilder,
     P: WorkSpawner,
 {
+    let plan = deps.store.get_plan(plan_id).await;
+    let is_a_doc = plan.as_ref().is_ok_and(|plan| plan.doc.is_some());
     let reason = match deps.store.list_works_for_plan(plan_id).await {
-        Ok(works) => format!("{reason}\n\n{}", how_to_go_on(plan_id, &works)),
+        Ok(works) => {
+            let phases = if is_a_doc {
+                used_up_phases(&works, deps.config.max_work_attempts)
+            } else {
+                String::new()
+            };
+            format!("{reason}\n\n{}{phases}", how_to_go_on(plan_id, &works))
+        }
         Err(e) => {
             warn!(plan_id = %plan_id, error = %e, "director: the Works cannot be read for the reason of the stall");
             format!("{reason}\n\nThe Works could not be read, so this text does not say which are Blocked: {e}")
         }
     };
-    match deps.store.get_plan(plan_id).await {
+    match plan {
         Ok(mut plan) => {
             let expected_updated_at = plan.updated_at;
             match plan.stall(format!("the Director stopped: {reason}"), Role::Director) {
@@ -124,6 +133,23 @@ fn how_to_go_on(plan_id: &PlanId, works: &[Work]) -> String {
         );
     }
     out
+}
+
+/// loopr never splits a phase of a planning doc, so its author has to.
+fn used_up_phases(works: &[Work], max_attempts: u32) -> String {
+    let mut used_up = works
+        .iter()
+        .filter(|w| w.status == WorkStatus::Blocked && w.attempt_count >= max_attempts && w.fixes_audit.is_none())
+        .peekable();
+    if used_up.peek().is_none() {
+        return String::new();
+    }
+    let names: Vec<String> = used_up.map(|w| format!("{:?}", one_line(&w.title))).collect();
+    format!(
+        "\n\nAll attempts are used up for {}. When it is too big for one Work, split the phase in the planning doc \
+         and create a new Plan for what is left: loopr does not split a phase, and this Plan keeps the doc as it was.",
+        names.join(", ")
+    )
 }
 
 fn ended(attempt: u32, cause: &str, reason: &str) -> String {

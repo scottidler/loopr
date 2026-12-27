@@ -45,6 +45,9 @@ pub enum LooprError {
     #[error("daemon returned rpc error: {0}")]
     Rpc(#[from] ipc::RpcError),
 
+    #[error("{}: {reason}", path.display())]
+    Doc { path: PathBuf, reason: String },
+
     #[error("unknown id prefix in `{id}`; expected one of: pl-, wk-, bd-, tk-")]
     UnknownIdPrefix { id: String },
 

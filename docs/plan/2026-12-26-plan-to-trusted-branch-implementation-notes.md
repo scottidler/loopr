@@ -13012,3 +13012,560 @@ Both tests also passed with empty caches (`CARGO_HOME` and `UV_CACHE_DIR` set to
   }
 ]
 ```
+
+## Phase 23: One Work per phase
+
+### Design decisions
+
+- **The frame** (`decomposer/src/frame.rs:Frame`). Code makes one child per phase: title, order, dependency on the one before, tasks and criteria. `Frame::merge` puts the reply of the model into it. The result goes through the checks of `owners.rs` and then through the same code that makes the Works of a goal (`decompose.rs:build_works`).
+- **The model sees numbers only in front of the items about the whole doc,** and only those are its job. In this plan these are 297 of 450. An item of a phase that the reply gives to another phase or to `background` is a fault. One that it repeats at its own phase, or that lies in the middle of a range, does no harm.
+- **What is for no Work whatever the model says** (`doc/background.rs`): operator steps with everything under "Operator steps", `Model:` lines and approvals, observations, alternatives, references, "None." under Open Questions, and the lines at the head of the doc. The design text goes to the model.
+- **Criteria of the whole doc** can be background with the reason of the model. `BackgroundItem.checked_by_no_work` marks them, in `loopr show` and as a section of the summary. A goal, a non-goal, a decision and an item of a phase cannot go that way.
+- **Paths.** The prompt lists the paths that each phase names, and the model gives each one a use: `change`, `read` or `example`. One that is left out is a fault. `Work.files` has only the ones to change, and `Work.sorted_paths` all of them. `loopr show <work-id>` prints both.
+- **A table as a criterion** stays in the brief with its shape, and one line among the criteria points to it. So the Reviewer has to cite evidence for it.
+- **The brief begins with the place of the phase:** which phases are merged before it, and which come later and are no job of this Work. The Reviewer reads the brief too, also when it is asked about the goals.
+- **All faults of a reply come back at once,** up to 8 KiB and not 2. With 24 phases, one retry per kind of fault would not be enough.
+- **`plan.create_doc` is a method of its own,** beside `plan.create`. It answers with a summary and not with the whole doc.
+- **`Plan.goal` is the text of the doc,** unchanged, and `Plan.doc` what was read: title, name of the repo, phases with their `Model:` line, operator steps. So the audit, the Works and `loopr show` count the same items without any code of their own, and a file that changes later has no effect.
+- **The command reads the doc before it starts a daemon.** What will be built stands on stderr before the Plan is created. The daemon reads the text again.
+
+### Limits that a doc with 12 to 24 phases meets
+
+| Limit | What I found | Now |
+|---|---|---|
+| `max-children`, 10 | does not fit a doc | it does not count |
+| the reply, 20,000 tokens | 24 phases can reach it | the prompt gives each brief 6,000 words divided by the phases, at most 250 |
+| the error in a retry, 2 KiB | names of 20 phases fill it | 8 KiB for a doc |
+| the file tree, 500 entries | loopr itself has 1,155 files | 2,000 for a doc |
+| the Director, 10,000 passes and 24 hours per run | a chain is as long as all its phases together | multiplied by the number of phases over `max-children`, rounded up |
+| one line of the protocol, 1 MiB | `loopr show` sends the doc and once more its background, and `loopr plans` sent every doc whole | a doc has at most 256 KiB, and lists show its title |
+| the Director's prompt | one line per Work and Bundle, and details only for a Blocked Work | unchanged |
+| the time for one model call | 560 seconds of silence | unchanged |
+| the money of the final audit, $7 in the first round | each goal costs a look of its own | unchanged, see the open questions |
+
+### Deviations
+
+- Four tests of `cli/tests.rs` say `PlanCmd::Create { goal: Some(goal), .. }` where they said `{ goal }`: the variant has two more fields, and with `--doc` there is no goal. Their assertions are the same. All other tests of `loopr plan create "<goal>"` are unchanged.
+- `decompose/work/rules.pmt` keeps its name and is not in `RETIRED_PROMPTS`. It is not in v0.7.24, so no released loopr has copied it, and this phase does not change it. The doc has two new prompts, `decompose/doc/rules.pmt` and `plan.pmt`.
+- A path that begins with `~` is refused for a Work of a goal too (`invalid_scope_path`). It passed for a folder named "~" before.
+- `loopr plan create --doc` prints a `PlanSummary` and not the whole Plan. `plan.id` stands in the same place as for a goal.
+
+### Tradeoffs
+
+- A path that a phase names and the reply does not sort is a fault vs only shown: a file that silently stays forbidden costs a whole attempt, a retry of the call costs cents. Words in backticks that only look like a path are sorted as `example`, and the prompt lists them.
+- A name without a folder, such as `page.rs`, counts as a path only when the target has a file of that name. A new file that the doc names without its folder is not asked for.
+- The words for alternatives and references are the first word of a heading. A heading such as "Rejected" is left to the model.
+- The operator steps before the first phase are told, and the Plan starts all the same, as decided. The text says that loopr does not wait for them.
+
+### Checked by hand
+
+- The frame of two real docs, with a throwaway test: this plan without its operator steps, 24 phases, and `2026-10-02-riki-learnings-fixes.md`, 12 phases, with the files of `riki`. I read what became of the items 199 to 450 of the first and 41 to 190 of the second. For `riki`, 108 of 190 items are left to the model, 11 of them in a "Review Log" that no code can use.
+
+### Open questions
+
+- **The quality of the replies is not known.** No call of this phase was paid. Whether the model finds the files and the owners is what `live_plan_doc` and operator step 7 measure.
+- **The final audit and its $7.** A doc with many goals and decisions can use them up, and then the Plan stalls. This was known before; a doc makes it more likely.
+- **A finished step is not remembered.** When a phase has to be split, the new Plan starts from a doc without the finished phases, and a person takes them out.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a phase waits for none",
+    "file": "crates/decomposer/src/frame.rs",
+    "old": "phases[..at].last()",
+    "new": "phases[..0].last()",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::each_phase_is_one_work_and_waits_for_the_one_before"
+    ]
+  },
+  {
+    "break": "the chain of the 12 Works is broken",
+    "file": "crates/decomposer/src/frame.rs",
+    "old": "phases[..at].last()",
+    "new": "phases[..0].last()",
+    "run": "cargo test -p loopr --test plan_doc",
+    "tests": [
+      "a_doc_with_12_phases_gives_12_works_in_order_with_their_own_criteria"
+    ]
+  },
+  {
+    "break": "a phase gets no criterion of the doc",
+    "file": "crates/decomposer/src/frame.rs",
+    "old": "plan_criteria: [as_entries(&phase.criteria), criteria]",
+    "new": "plan_criteria: [as_entries(&phase.criteria[..0]), criteria]",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::a_phase_keeps_its_tasks_and_criteria_word_for_word",
+      "frame::tests::a_doc_with_24_phases_gives_24_works",
+      "frame::tests::a_table_as_the_only_criterion_still_judges_the_work"
+    ]
+  },
+  {
+    "break": "the owner of an item gets another number",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "let mut entry = format!(\"[{number}]{gap}{}\", item.text);",
+    "new": "let mut entry = format!(\"[{}]{gap}{}\", number + 1, item.text);",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::the_numbers_are_the_same_for_the_works_and_the_audit"
+    ]
+  },
+  {
+    "break": "the same, for the Works and the audit of a daemon",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "let mut entry = format!(\"[{number}]{gap}{}\", item.text);",
+    "new": "let mut entry = format!(\"[{}]{gap}{}\", number + 1, item.text);",
+    "run": "cargo test -p loopr --test plan_doc",
+    "tests": [
+      "after_a_restart_in_the_first_phase_the_rest_is_built_and_audited_by_the_same_numbers"
+    ]
+  },
+  {
+    "break": "a shared goal needs no part",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "part.is_none() && owners",
+    "new": "part.is_none() && **number == 0 && owners",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::a_shared_goal_without_parts_is_refused"
+    ]
+  },
+  {
+    "break": "a shared goal without parts passes the daemon",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "part.is_none() && owners",
+    "new": "part.is_none() && **number == 0 && owners",
+    "run": "cargo test -p loopr --test plan_doc",
+    "tests": [
+      "a_goal_that_two_works_share_without_parts_stalls_the_plan"
+    ]
+  },
+  {
+    "break": "the part is lost",
+    "file": "crates/decomposer/src/frame.rs",
+    "old": "part: owned.part,",
+    "new": "part: owned.part.map(|_| \"something\".to_string()),",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::a_shared_goal_says_which_part_is_whose"
+    ]
+  },
+  {
+    "break": "the brief does not say what was built before",
+    "file": "crates/decomposer/src/frame.rs",
+    "old": "        if at > 0 {",
+    "new": "        if at > 99 {",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::a_brief_says_what_was_built_before_and_what_comes_after"
+    ]
+  },
+  {
+    "break": "a path to read is allowed",
+    "file": "crates/decomposer/src/frame.rs",
+    "old": ".filter(|p| p.purpose == PathUse::Change)",
+    "new": ".filter(|p| p.purpose != PathUse::Example)",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::only_a_path_to_change_is_allowed",
+      "frame::tests::a_path_that_cannot_be_allowed_is_refused"
+    ]
+  },
+  {
+    "break": "an alternative is left to the model",
+    "file": "crates/decomposer/src/doc/background.rs",
+    "old": "&[\"alternative\", \"alternatives\"]",
+    "new": "&[\"alternativ\"]",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::what_is_for_no_work_is_background_with_its_reason"
+    ]
+  },
+  {
+    "break": "the model sees every number",
+    "file": "crates/decomposer/src/frame.rs",
+    "old": ".filter(|item| self.open.contains(&item.number));",
+    "new": ".filter(|item| item.number > 0);",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::the_model_sees_only_the_numbers_that_it_assigns"
+    ]
+  },
+  {
+    "break": "a moved item is dropped without a word",
+    "file": "crates/decomposer/src/frame.rs",
+    "old": "} else if !self.background.contains_key(&number)",
+    "new": "} else if number == 0 && !self.background.contains_key(&number)",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::a_reply_that_moves_an_item_of_a_phase_is_refused"
+    ]
+  },
+  {
+    "break": "an item of the phase itself counts as moved",
+    "file": "crates/decomposer/src/frame.rs",
+    "old": "!phase.is_some_and(|p| p.holds(number))",
+    "new": "!phase.is_some_and(|p| p.notes.contains(&number))",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::an_item_that_stays_where_it_is_does_no_harm"
+    ]
+  },
+  {
+    "break": "an unknown phase is skipped",
+    "file": "crates/decomposer/src/frame.rs",
+    "old": "None => faults.unknown.push(format!(\"{heading:?}\")),",
+    "new": "None => {}",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::a_reply_with_other_phases_than_the_doc_is_refused",
+      "frame::tests::all_faults_are_named_at_once_and_the_retry_repairs_them"
+    ]
+  },
+  {
+    "break": "a goal of a doc can be background",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "Some((Section::Rules | Section::Decisions, _)) => {",
+    "new": "Some((Section::Rules | Section::Decisions, _)) if open.is_none() => {",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::a_goal_a_non_goal_and_a_decision_are_never_background"
+    ]
+  },
+  {
+    "break": "nobody asks for an item without an owner",
+    "file": "crates/decomposer/src/owners.rs",
+    "old": "let missing = numbers_of(&|n| !is_owned(n) && !is_background(n));",
+    "new": "let missing = numbers_of(&|n| open.is_none() && !is_owned(n) && !is_background(n));",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::an_item_that_nobody_owns_is_refused"
+    ]
+  },
+  {
+    "break": "a reply of another shape has no phases",
+    "file": "crates/decomposer/src/frame/reply.rs",
+    "old": "    pub phases: Vec<FilledPhase>,",
+    "new": "    #[serde(default)]\n    pub phases: Vec<FilledPhase>,",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::a_reply_of_another_shape_is_refused"
+    ]
+  },
+  {
+    "break": "a long error is cut",
+    "file": "crates/decomposer/src/prompt.rs",
+    "old": "const DOC_RETRY_ERROR_MAX_BYTES: usize = 8192;",
+    "new": "const DOC_RETRY_ERROR_MAX_BYTES: usize = 1024;",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::a_long_list_of_faults_reaches_the_model_to_its_end"
+    ]
+  },
+  {
+    "break": "a Plan from a doc is cut like a goal",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": "if let Some(source) = &plan.doc {",
+    "new": "if let Some(source) = &plan.doc.clone().filter(|_| false) {",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::tests::a_doc_that_is_no_longer_accepted_costs_no_call",
+      "frame::tests::a_doc_with_24_phases_gives_24_works"
+    ]
+  },
+  {
+    "break": "a name without a folder is no path",
+    "file": "crates/decomposer/src/frame/paths.rs",
+    "old": "names.contains(path)",
+    "new": "names.contains(\"\")",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::paths::tests::a_named_path_is_a_file_or_a_folder_in_backticks"
+    ]
+  },
+  {
+    "break": "the first folders may not be left out",
+    "file": "crates/decomposer/src/frame/paths.rs",
+    "old": "path.contains(&named) || named.contains(&path)",
+    "new": "path.starts_with(&named) || named.contains(&path)",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::paths::tests::a_path_is_sorted_by_itself_its_folder_or_a_file_in_it"
+    ]
+  },
+  {
+    "break": "two uses of a path are fine",
+    "file": "crates/decomposer/src/frame/paths.rs",
+    "old": "known.purpose != entry.purpose",
+    "new": "known.path.is_empty()",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::paths::tests::a_path_with_two_uses_is_unclear_and_one_named_twice_is_not"
+    ]
+  },
+  {
+    "break": "a home folder is inside the repo",
+    "file": "crates/decomposer/src/decompose.rs",
+    "old": " || p.starts_with('~')",
+    "new": "",
+    "run": "cargo test -p decomposer --lib frame::",
+    "tests": [
+      "frame::paths::tests::a_change_outside_the_repo_or_without_a_file_is_refused"
+    ]
+  },
+  {
+    "break": "the tree for a doc is as short as for a goal",
+    "file": "crates/decomposer/src/tree.rs",
+    "old": "const DOC_MAX_ENTRIES: usize = 2000;",
+    "new": "const DOC_MAX_ENTRIES: usize = 500;",
+    "run": "cargo test -p decomposer --lib tree::",
+    "tests": [
+      "tree::tests::the_tree_for_a_doc_shows_four_times_as_many_files"
+    ]
+  },
+  {
+    "break": "the store forgets that the Plan is from a doc",
+    "file": "crates/domain/src/plan.rs",
+    "old": "    #[serde(default)]\n    pub doc:",
+    "new": "    #[serde(skip)]\n    pub doc:",
+    "run": "cargo test -p loopr --test plan_doc",
+    "tests": [
+      "after_a_restart_before_the_works_the_plan_is_still_built_from_the_doc"
+    ]
+  },
+  {
+    "break": "the doc of a Plan is not in its row",
+    "file": "crates/domain/src/plan.rs",
+    "old": "    #[serde(default)]\n    pub doc:",
+    "new": "    #[serde(skip)]\n    pub doc:",
+    "run": "cargo test -p domain --test plan",
+    "tests": [
+      "a_plan_from_before_the_doc_field_loads_and_a_doc_survives_json"
+    ]
+  },
+  {
+    "break": "the use of a path has another name",
+    "file": "crates/domain/src/source.rs",
+    "old": "#[serde(rename = \"use\")]",
+    "new": "#[serde(rename = \"purpose\")]",
+    "run": "cargo test -p domain --test work",
+    "tests": [
+      "a_work_from_before_the_sorted_paths_loads_and_a_path_says_its_use"
+    ]
+  },
+  {
+    "break": "the Director of a long chain gets the usual limits",
+    "file": "crates/loopr/src/daemon/runner/director.rs",
+    "old": ".for_a_chain(phases, usual)",
+    "new": ".for_a_chain(phases.min(1), usual)",
+    "run": "cargo test -p loopr --test plan_doc",
+    "tests": [
+      "the_director_of_12_phases_gets_twice_the_iterations"
+    ]
+  },
+  {
+    "break": "the limits are never multiplied",
+    "file": "crates/agents/src/config.rs",
+    "old": "works.div_ceil(usual.max(1))",
+    "new": "(works / (usual.max(1) * 100))",
+    "run": "cargo test -p agents --lib config::",
+    "tests": [
+      "config::tests::a_long_chain_gets_more_of_the_limits_of_the_director"
+    ]
+  },
+  {
+    "break": "the stall says nothing about a phase that is too big",
+    "file": "crates/agents/src/director/stall.rs",
+    "old": "w.attempt_count >= max_attempts",
+    "new": "w.attempt_count > max_attempts",
+    "run": "cargo test -p agents --lib director::tests::stall::",
+    "tests": [
+      "director::tests::stall::a_phase_without_attempts_left_should_be_split_in_the_doc"
+    ]
+  },
+  {
+    "break": "the daemon does not say why it refuses",
+    "file": "crates/loopr/src/transport/handler/doc.rs",
+    "old": "RpcError::InvalidParams(e.to_string())",
+    "new": "RpcError::InvalidParams(e.0.len().to_string())",
+    "run": "cargo test -p loopr --test plan_doc",
+    "tests": [
+      "the_daemon_refuses_a_doc_that_it_cannot_build"
+    ]
+  },
+  {
+    "break": "the daemon takes a doc of any length",
+    "file": "crates/loopr/src/transport/handler/doc.rs",
+    "old": "ipc::too_long(&params.doc)",
+    "new": "ipc::too_long(&params.repo)",
+    "run": "cargo test -p loopr --lib transport::handler::doc::",
+    "tests": [
+      "transport::handler::doc::tests::a_doc_is_checked_also_when_a_client_did_not"
+    ]
+  },
+  {
+    "break": "the daemon changes the text",
+    "file": "crates/loopr/src/transport/handler/doc.rs",
+    "old": "Plan::new(params.doc)",
+    "new": "Plan::new(params.doc.trim().to_string())",
+    "run": "cargo test -p loopr --lib transport::handler::doc::",
+    "tests": [
+      "transport::handler::doc::tests::the_plan_keeps_the_text_as_it_is_and_what_was_read"
+    ]
+  },
+  {
+    "break": "the command does not say why it refuses",
+    "file": "crates/loopr/src/doc.rs",
+    "old": "let mut reason = refused.to_string();",
+    "new": "let mut reason = refused.0.len().to_string();",
+    "run": "cargo test -p loopr --test plan_doc",
+    "tests": [
+      "the_command_refuses_a_doc_without_phases_and_starts_no_daemon"
+    ]
+  },
+  {
+    "break": "another refusal has no reason either",
+    "file": "crates/loopr/src/doc.rs",
+    "old": "let mut reason = refused.to_string();",
+    "new": "let mut reason = refused.0.len().to_string();",
+    "run": "cargo test -p loopr --lib doc::",
+    "tests": [
+      "doc::tests::another_refusal_says_nothing_about_the_name",
+      "doc::tests::a_phase_for_another_repo_says_where_the_name_is_from_and_how_to_set_it"
+    ]
+  },
+  {
+    "break": "the overview leaves out the model",
+    "file": "crates/loopr/src/doc.rs",
+    "old": "if let Some(model) = &phase.model {",
+    "new": "if let Some(model) = &phase.model.as_ref().filter(|m| m.is_empty()) {",
+    "run": "cargo test -p loopr --test plan_doc",
+    "tests": [
+      "the_command_lists_the_phases_and_show_says_what_a_work_may_change"
+    ]
+  },
+  {
+    "break": "the overview has no model line",
+    "file": "crates/loopr/src/doc.rs",
+    "old": "if let Some(model) = &phase.model {",
+    "new": "if let Some(model) = &phase.model.as_ref().filter(|m| m.is_empty()) {",
+    "run": "cargo test -p loopr --lib doc::",
+    "tests": [
+      "doc::tests::the_overview_names_the_steps_and_every_phase"
+    ]
+  },
+  {
+    "break": "a folder above a local clone is an organization",
+    "file": "crates/loopr/src/doc.rs",
+    "old": "if is_local { 1 } else { 2 }",
+    "new": "if is_local { 2 } else { 2 }",
+    "run": "cargo test -p loopr --lib doc::",
+    "tests": [
+      "doc::tests::the_name_of_a_repo_comes_from_its_address"
+    ]
+  },
+  {
+    "break": "the remote is not asked",
+    "file": "crates/loopr/src/doc.rs",
+    "old": "\"get-url\", \"origin\"",
+    "new": "\"get-url\", \"upstream\"",
+    "run": "cargo test -p loopr --lib doc::",
+    "tests": [
+      "doc::tests::the_remote_counts_before_the_folder"
+    ]
+  },
+  {
+    "break": "a doc of any length is sent",
+    "file": "crates/loopr/src/doc.rs",
+    "old": "ipc::too_long(&text)",
+    "new": "ipc::too_long(\"\")",
+    "run": "cargo test -p loopr --lib doc::",
+    "tests": [
+      "doc::tests::a_doc_that_is_not_there_or_too_long_is_refused"
+    ]
+  },
+  {
+    "break": "-C does not count for the path",
+    "file": "crates/loopr/src/doc.rs",
+    "old": "cwd.join(chdir.unwrap_or(Path::new(\"\")))",
+    "new": "cwd.join(chdir.filter(|c| c.is_absolute()).unwrap_or(Path::new(\"\")))",
+    "run": "cargo test -p loopr --lib doc::",
+    "tests": [
+      "doc::tests::a_path_begins_where_the_command_does"
+    ]
+  },
+  {
+    "break": "a goal and a doc can stand together",
+    "file": "crates/loopr/src/cli.rs",
+    "old": "required_unless_present = \"doc\", conflicts_with = \"doc\"",
+    "new": "required_unless_present = \"doc\"",
+    "run": "cargo test -p loopr --lib cli::",
+    "tests": [
+      "cli::tests::a_plan_has_a_goal_or_a_doc_and_never_both"
+    ]
+  },
+  {
+    "break": "the method has another name on the wire",
+    "file": "crates/ipc/src/method.rs",
+    "old": "\"plan.create_doc\"",
+    "new": "\"plan.create.doc\"",
+    "run": "cargo test -p ipc --lib",
+    "tests": [
+      "tests::a_plan_from_a_doc_has_a_method_of_its_own"
+    ]
+  },
+  {
+    "break": "a summary has the whole doc",
+    "file": "crates/ipc/src/records.rs",
+    "old": "map_or(&p.goal, |doc| &doc.title)",
+    "new": "map_or(&p.goal, |_| &p.goal)",
+    "run": "cargo test -p ipc --lib",
+    "tests": [
+      "tests::a_summary_of_a_plan_from_a_doc_has_its_title"
+    ]
+  },
+  {
+    "break": "the longest doc is too long",
+    "file": "crates/ipc/src/method.rs",
+    "old": "doc.len() > MAX_DOC_BYTES",
+    "new": "doc.len() >= MAX_DOC_BYTES",
+    "run": "cargo test -p ipc --lib",
+    "tests": [
+      "tests::the_longest_doc_fits_twice_into_one_line"
+    ]
+  },
+  {
+    "break": "nobody is told what no Work checks",
+    "file": "crates/loopr/src/summary/plan.rs",
+    "old": "filter(|item| item.checked_by_no_work)",
+    "new": "filter(|item| item.checked_by_no_work && item.number == 0)",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::plan::tests::render_plan_lists_what_no_work_checks"
+    ]
+  },
+  {
+    "break": "the summary leaves out the steps after the last phase",
+    "file": "crates/loopr/src/summary/plan.rs",
+    "old": "for step in &doc.steps_after {",
+    "new": "for step in &doc.steps_after[..0] {",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::plan::tests::render_plan_lists_the_phases_and_steps_of_a_doc"
+    ]
+  },
+  {
+    "break": "the summary leaves out what a Work only reads",
+    "file": "crates/loopr/src/summary/work.rs",
+    "old": "            (PathUse::Read, \"read\"),\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib summary::",
+    "tests": [
+      "summary::work::tests::render_work_says_what_each_path_is_for"
+    ]
+  }
+]
+```

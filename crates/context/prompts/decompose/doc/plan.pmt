@@ -1,0 +1,40 @@
+## Phases to fill
+
+One entry in `phases` for each of these headings. Keep each `brief` below {{brief_max_words}} words, or the reply is cut off.
+
+{{#each phases}}
+- {{heading}}{{#if paths}}
+  - paths: {{paths}}{{/if}}
+{{/each}}
+
+{{#if open}}
+Numbered items for you to assign: {{open}}
+{{else}}
+The doc has no numbered item. Leave out plan_requirements, plan_criteria and background.
+{{/if}}
+
+## Planning doc
+
+{{doc}}
+
+{{#if prev_error}}
+## Previous Attempt Failed
+
+{{#if prev_reply}}
+Your last reply was this call of submit_phases:
+
+```json
+{{prev_reply}}
+```
+
+It was rejected:
+
+{{/if}}
+{{prev_error}}
+
+{{#if prev_reply}}
+Keep what is right in that reply and fix the issues. Then submit all phases again.
+{{else}}
+Please fix the issues and try again.
+{{/if}}
+{{/if}}

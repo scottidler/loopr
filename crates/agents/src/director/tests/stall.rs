@@ -247,3 +247,44 @@ async fn a_stall_says_what_failed_and_how_to_go_on() {
     // The runner saves this one when the Director could not.
     assert!(matches!(outcome, Err(DirectorError::NeedHelp(told)) if told == expected));
 }
+
+/// loopr does not split a phase, so the author has to hear that it can be too big.
+#[tokio::test]
+async fn a_phase_without_attempts_left_should_be_split_in_the_doc() {
+    let stalled = async |attempts: u32, from_a_doc: bool, repairs: bool| {
+        let mut work = make_work(PlanId::new(), "w", WorkStatus::Blocked);
+        work.title = "Phase 3: Everything".to_string();
+        work.attempt_count = attempts;
+        work.fixes_audit = repairs.then(domain::AuditId::new);
+        let mut plan = Plan::new("doc".to_string());
+        plan.doc = from_a_doc.then(|| domain::SourceDoc {
+            title: "A".to_string(),
+            repo: "shop".to_string(),
+            phases: Vec::new(),
+            steps_before: Vec::new(),
+            steps_after: Vec::new(),
+        });
+        let order = json!([{ "action": "need_help", "reason": "stuck" }]).to_string();
+        let store = FakeStore::with_plan(vec![work], vec![], plan);
+        let mut config = fast_config();
+        config.max_work_attempts = 3;
+        let deps = make_deps(
+            FakeLlm::new(vec![order]),
+            store,
+            Arc::default(),
+            config,
+            Shutdown::default(),
+        );
+        let error = run_director(&PlanId::new(), &deps).await.expect_err("it stops");
+        let reason = deps.store.stalled_reason().unwrap();
+        assert!(matches!(error, DirectorError::NeedHelp(told) if reason.ends_with(&told)));
+        reason
+    };
+    let hint = "All attempts are used up for \"Phase 3: Everything\". When it is too big for one Work, split the phase \
+                in the planning doc and create a new Plan";
+    assert!(stalled(3, true, false).await.contains(hint));
+    for (attempts, from_a_doc, repairs) in [(2, true, false), (3, false, false), (3, true, true)] {
+        let reason = stalled(attempts, from_a_doc, repairs).await;
+        assert!(!reason.contains("split"), "{reason}");
+    }
+}

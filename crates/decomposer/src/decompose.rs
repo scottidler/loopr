@@ -19,6 +19,10 @@
 //!    its criteria (`copy`), and the Work keeps their numbers. The items that no Work owns are returned as
 //!    the background, with their reasons.
 //!
+//! For a Plan from a planning doc, the phases are the Works (`frame`). The model fills
+//! them in through `submit_phases`, and its reply goes through the same checks after it
+//! was merged with what the doc says.
+//!
 //! The function is pure with respect to the store: no persistence.
 //! The caller (`loopr`'s `plan.create` handler) is responsible for
 //! `store.works().create_many(works)`.
@@ -30,18 +34,20 @@ use tracing::{info, instrument, warn};
 
 use context::PromptLoader;
 use domain::{AcceptanceCriteria, BackgroundItem, GraphError, Plan, PlanRule, Work, WorkGraph, WorkId};
-use llm::{CallContext, LlmClient, ToolCall};
+use llm::{CallContext, LlmClient, ToolCall, ToolSchema};
 
 use crate::config::DecomposerConfig;
 use crate::copy::{copy_into_brief, copy_into_criteria, headings_below_title, join_lines};
+use crate::doc::read_doc;
 use crate::error::DecomposerError;
+use crate::frame::{Frame, read_doc_reply, submit_phases_schema};
 use crate::items::{PlanItem, number_items, plan_items};
-use crate::owners::{OwnedItems, Owners, assign_items};
-use crate::prompt::{FailedAttempt, assemble_system, assemble_user};
+use crate::owners::{OwnedItems, Owners, assign_items, assign_open_items, phase_of};
+use crate::prompt::{FailedAttempt, assemble_doc_system, assemble_doc_user, assemble_system, assemble_user};
 use crate::resolve::{normalize, resolve_deps};
-use crate::section::{Section, section_of};
-use crate::tool::{DecomposeChild, read_reply, submit_decomposition_schema};
-use crate::tree::collect_workspace_tree;
+use crate::section::{Section, is_observed, section_of};
+use crate::tool::{DecomposeChild, DecomposeResponse, read_reply, submit_decomposition_schema};
+use crate::tree::{collect_workspace_tree, doc_tree, workspace_files};
 
 /// What became of the plan's items.
 #[derive(Debug)]
@@ -86,28 +92,24 @@ pub async fn decompose<L: LlmClient>(
 ) -> Result<Decomposition, DecomposerError> {
     let span = tracing::Span::current();
 
-    let tree = match collect_workspace_tree(target) {
-        Ok(t) => t,
+    let request = match Request::new(plan, target, config) {
+        Ok(request) => request,
         Err(e) => {
-            span.record("outcome", "workspace_scan_failed");
+            let was_refused = matches!(e, DecomposerError::Refused(_));
+            let outcome = if was_refused { "refused" } else { "workspace_scan_failed" };
+            span.record("outcome", outcome);
             return Err(e);
         }
     };
-
-    let items = plan_items(&plan.goal);
-    // With one item there is nothing to assign, so the model is not asked.
-    let items = if items.len() > 1 { items } else { Vec::new() };
-    let goal = number_items(&plan.goal, &items);
-
     let loader = PromptLoader::for_target(target)?;
-    let system = assemble_system(&loader, &tree)?;
-    let mut user = assemble_user(&loader, &goal, None)?;
+    let system = request.system(&loader)?;
+    let mut user = request.user(&loader, None)?;
 
     let mut attempt: u32 = 1;
     loop {
         CallContext::begin_iteration(attempt);
-        let (error, outcome, reply) = match try_llm_once(llm, &system, &user).await {
-            Ok(tool_call) => match parse_and_validate(&tool_call.input, plan, &items, config.max_children) {
+        let (error, outcome, reply) = match try_llm_once(llm, &system, &user, request.schema()).await {
+            Ok(tool_call) => match request.accept(&tool_call.input, plan) {
                 Ok(decomposition) => {
                     let child_count = decomposition.works.len();
                     span.record("outcome", "ok");
@@ -134,7 +136,7 @@ pub async fn decompose<L: LlmClient>(
             error: error.to_string(),
             reply,
         };
-        user = assemble_user(&loader, &goal, Some(&failed))?;
+        user = request.user(&loader, Some(&failed))?;
         attempt += 1;
     }
 }
@@ -142,6 +144,81 @@ pub async fn decompose<L: LlmClient>(
 /// Maximum total `decompose` attempts (initial + two retries). The retry
 /// budget is shared across LLM errors and validation errors.
 const MAX_DECOMPOSE_ATTEMPTS: u32 = 3;
+
+/// What the model is asked, and what its reply has to be.
+enum Request {
+    /// To cut a goal into Works.
+    Goal {
+        tree: String,
+        /// With the numbers of `items`.
+        goal: String,
+        /// Empty when the goal has nothing to assign.
+        items: Vec<PlanItem>,
+        max_children: usize,
+    },
+    /// To fill in the phases of a planning doc. `max_children` is about how the model
+    /// cuts, so it does not count here.
+    Doc {
+        tree: String,
+        /// With the numbers of the items to assign.
+        doc: String,
+        frame: Box<Frame>,
+    },
+}
+
+impl Request {
+    fn new(plan: &Plan, target: &Path, config: &DecomposerConfig) -> Result<Self, DecomposerError> {
+        if let Some(source) = &plan.doc {
+            let doc = read_doc(&plan.goal, &source.repo)?;
+            let files = workspace_files(target)?;
+            let frame = Frame::new(doc, &files);
+            return Ok(Self::Doc {
+                tree: doc_tree(&files),
+                doc: frame.numbered(&plan.goal),
+                frame: Box::new(frame),
+            });
+        }
+        let items = plan_items(&plan.goal);
+        // With one item there is nothing to assign, so the model is not asked.
+        let items = if items.len() > 1 { items } else { Vec::new() };
+        Ok(Self::Goal {
+            tree: collect_workspace_tree(target)?,
+            goal: number_items(&plan.goal, &items),
+            items,
+            max_children: config.max_children,
+        })
+    }
+
+    fn system(&self, loader: &PromptLoader) -> Result<String, DecomposerError> {
+        match self {
+            Self::Goal { tree, .. } => assemble_system(loader, tree),
+            Self::Doc { tree, .. } => assemble_doc_system(loader, tree),
+        }
+    }
+
+    fn user(&self, loader: &PromptLoader, failed: Option<&FailedAttempt>) -> Result<String, DecomposerError> {
+        match self {
+            Self::Goal { goal, .. } => assemble_user(loader, goal, failed),
+            Self::Doc { doc, frame, .. } => assemble_doc_user(loader, doc, frame, failed),
+        }
+    }
+
+    fn schema(&self) -> ToolSchema {
+        match self {
+            Self::Goal { .. } => submit_decomposition_schema(),
+            Self::Doc { .. } => submit_phases_schema(),
+        }
+    }
+
+    fn accept(&self, input: &serde_json::Value, plan: &Plan) -> Result<Decomposition, Box<ValidationFailure>> {
+        match self {
+            Self::Goal {
+                items, max_children, ..
+            } => parse_and_validate(input, plan, items, *max_children),
+            Self::Doc { frame, .. } => fill_phases(input, plan, frame),
+        }
+    }
+}
 
 /// A validation failure: its typed error and the stable outcome label.
 struct ValidationFailure {
@@ -161,12 +238,12 @@ impl ValidationFailure {
 
 /// Reject a child `files` scope entry that cannot be a repo-relative
 /// forward-slash path. Returns a static reason on rejection.
-fn invalid_scope_path(p: &str) -> Option<&'static str> {
+pub(crate) fn invalid_scope_path(p: &str) -> Option<&'static str> {
     if p.contains('\\') {
         return Some("backslash path separator (use forward slashes)");
     }
     let path = std::path::Path::new(p);
-    if path.is_absolute() {
+    if path.is_absolute() || p.starts_with('~') {
         return Some("absolute path (must be repo-relative)");
     }
     if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
@@ -275,6 +352,56 @@ fn parse_and_validate(
         }
     }
 
+    build_works(plan, items, &response, || {
+        if items.is_empty() {
+            return Ok(Owners {
+                works: response.children.iter().map(|_| OwnedItems::default()).collect(),
+                ..Default::default()
+            });
+        }
+        assign_items(items, &response)
+    })
+}
+
+/// Read the reply for a planning doc, and put it into the frame. All faults come back
+/// at once: with many phases, one retry each would not be enough.
+fn fill_phases(input: &serde_json::Value, plan: &Plan, frame: &Frame) -> Result<Decomposition, Box<ValidationFailure>> {
+    let reply = read_doc_reply(input)
+        .map_err(|e| ValidationFailure::boxed(DecomposerError::MalformedChildren(e), "malformed_children"))?;
+    let merged = frame.merge(reply);
+    let mut faults = merged.faults;
+    let owners = match assign_open_items(frame.items(), &merged.response, frame.open()) {
+        Ok(owners) => owners,
+        Err(e) => {
+            faults.push(e.to_string());
+            Owners::default()
+        }
+    };
+    if !faults.is_empty() {
+        let text = format!("the reply does not fill the phases of the doc.\n{}", faults.join("\n"));
+        return Err(ValidationFailure::boxed(DecomposerError::Phases(text), "phases"));
+    }
+    let mut decomposition = build_works(plan, frame.items(), &merged.response, || Ok(owners))?;
+    for (work, sorted) in decomposition.works.iter_mut().zip(merged.sorted) {
+        work.sorted_paths = sorted;
+    }
+    // What code put into the background is no open check.
+    for item in &mut decomposition.background {
+        item.checked_by_no_work &= frame.open().contains(&item.number);
+    }
+    Ok(decomposition)
+}
+
+/// Works from a reply whose children are fine one by one: with their ids, resolved
+/// dependencies, and the items of their owners. `assign` says who owns what.
+fn build_works(
+    plan: &Plan,
+    items: &[PlanItem],
+    response: &DecomposeResponse,
+    assign: impl FnOnce() -> Result<Owners, DecomposerError>,
+) -> Result<Decomposition, Box<ValidationFailure>> {
+    let normalized_titles: Vec<String> = response.children.iter().map(|c| normalize(&c.title)).collect();
+
     // Pre-mint one WorkId per child, keyed by normalized title.
     let mut title_to_id: HashMap<String, WorkId> = HashMap::with_capacity(normalized_titles.len());
     for title in &normalized_titles {
@@ -320,14 +447,7 @@ fn parse_and_validate(
         ));
     }
 
-    let owners = if items.is_empty() {
-        Owners {
-            works: response.children.iter().map(|_| OwnedItems::default()).collect(),
-            ..Default::default()
-        }
-    } else {
-        assign_items(items, &response).map_err(|e| ValidationFailure::boxed(e, "plan_items"))?
-    };
+    let owners = assign().map_err(|e| ValidationFailure::boxed(e, "plan_items"))?;
 
     // Build Works. AC falls back to markdown extraction if the LLM
     // didn't populate `acceptance_criteria`. The empty-AC failing title
@@ -380,12 +500,19 @@ fn parse_and_validate(
                 .collect(),
             context: item.context.clone(),
             reason,
+            checked_by_no_work: is_criterion_of_the_plan(item, items),
         }
     });
     Ok(Decomposition {
         works,
         background: background.collect(),
     })
+}
+
+fn is_criterion_of_the_plan(item: &PlanItem, items: &[PlanItem]) -> bool {
+    matches!(section_of(item, items), Some((Section::AcceptanceCriteria, _)))
+        && phase_of(item, items).is_none()
+        && !is_observed(item)
 }
 
 /// The goals and non-goals that a Work owns, in the order of the plan.
@@ -403,13 +530,16 @@ fn rules(owned: &OwnedItems, items: &[PlanItem]) -> Vec<PlanRule> {
 }
 
 #[instrument(level = "debug", skip_all, fields(system_chars = system.len(), user_chars = user.len()), err)]
-async fn try_llm_once<L: LlmClient>(llm: &L, system: &str, user: &str) -> Result<ToolCall, llm::LlmError> {
+async fn try_llm_once<L: LlmClient>(
+    llm: &L,
+    system: &str,
+    user: &str,
+    tool: ToolSchema,
+) -> Result<ToolCall, llm::LlmError> {
     // Phase 4 widened the trait to return `(ToolCall, Usage)`; the
     // decomposer doesn't consume `Usage` directly (the metering wrapper
     // owns counter accumulation), so discard it at this call site.
-    let (tool_call, _usage) = llm
-        .complete_with_tool(system, user, submit_decomposition_schema(), None)
-        .await?;
+    let (tool_call, _usage) = llm.complete_with_tool(system, user, tool, None).await?;
     tracing::debug!(
         system_chars = system.len(),
         user_chars = user.len(),

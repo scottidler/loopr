@@ -6,6 +6,7 @@ mod copy;
 mod decompose;
 mod doc;
 mod error;
+mod frame;
 mod items;
 mod label;
 mod owners;

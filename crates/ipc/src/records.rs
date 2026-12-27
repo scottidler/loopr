@@ -53,6 +53,8 @@ pub struct RecordGetParams {
 #[serde(deny_unknown_fields)]
 pub struct PlanSummary {
     pub id: PlanId,
+    /// The title of the doc for a Plan from a planning doc: a few whole docs would not
+    /// fit into one answer.
     pub goal: String,
     pub status: PlanStatus,
     pub updated_at: i64,
@@ -62,7 +64,7 @@ impl From<&Plan> for PlanSummary {
     fn from(p: &Plan) -> Self {
         Self {
             id: p.id.clone(),
-            goal: p.goal.clone(),
+            goal: p.doc.as_ref().map_or(&p.goal, |doc| &doc.title).clone(),
             status: p.status,
             updated_at: p.updated_at,
         }

@@ -228,6 +228,7 @@ async fn create_same_id_twice_returns_already_exists() {
         stalled_reason: None,
         branch: None,
         base_commit: None,
+        doc: None,
     };
     store.plans().create(p1).await.expect("first create");
     let err = store.plans().create(p2).await.expect_err("second should reject");
@@ -376,6 +377,7 @@ async fn background_and_stalled_reason_survive_a_reopened_store() {
         headings: vec!["Alternatives".to_string()],
         context: vec!["Never build these:".to_string()],
         reason: "not chosen".to_string(),
+        checked_by_no_work: false,
     }]);
     plan.stall("line 1\nline 2".to_string(), Role::Reactor).expect("stall");
     let mut without = Plan::new("nothing is background".to_string());

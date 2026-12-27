@@ -14,6 +14,9 @@ pub struct DecomposerConfig {
     /// concurrent agents. A decomposition exceeding this bound is a
     /// validation error that triggers a retry-with-error, twice at most, before bailing
     /// (same path as the other post-parse validation errors). Default 10.
+    ///
+    /// It does not count for a planning doc: a doc with 12 phases gives 12 Works, and they
+    /// run one after the other.
     pub max_children: usize,
 }
 

@@ -116,6 +116,16 @@ pub enum DecomposerError {
     #[error("{0}")]
     PlanItems(String),
 
+    /// The planning doc of the Plan cannot be built. It was accepted when the Plan was
+    /// created, so only another version of loopr can say so later.
+    #[error(transparent)]
+    Refused(#[from] crate::doc::Refused),
+
+    /// The reply does not fill the phases of the planning doc. The text names every
+    /// fault, those of the items' owners too.
+    #[error("{0}")]
+    Phases(String),
+
     /// Failure constructing or rendering a `.pmt` template via the
     /// `context::PromptLoader`. Surfaces e.g. a malformed override
     /// `.pmt` file in `<target>/.loopr/prompts/`, or a missing

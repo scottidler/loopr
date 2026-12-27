@@ -28,7 +28,7 @@ fn test_cli_parses_plan() {
     let cli = Cli::parse_from(["loopr", "plan", "create", "add --version flag"]);
     match cli.command.unwrap() {
         Command::Plan {
-            cmd: crate::cli::PlanCmd::Create { goal },
+            cmd: crate::cli::PlanCmd::Create { goal: Some(goal), .. },
         } => assert_eq!(goal, "add --version flag"),
         _ => panic!("expected Plan::Create"),
     }
@@ -183,7 +183,7 @@ fn test_cli_parses_output_yaml_short() {
     assert_eq!(cli.output, Some(Format::Yaml));
     match cli.command.unwrap() {
         Command::Plan {
-            cmd: crate::cli::PlanCmd::Create { goal },
+            cmd: crate::cli::PlanCmd::Create { goal: Some(goal), .. },
         } => assert_eq!(goal, "x"),
         _ => panic!("expected Plan::Create"),
     }
@@ -291,7 +291,7 @@ fn test_cli_parses_chdir_global() {
     assert_eq!(cli.chdir, Some(PathBuf::from("/tmp/target")));
     match cli.command.unwrap() {
         Command::Plan {
-            cmd: crate::cli::PlanCmd::Create { goal },
+            cmd: crate::cli::PlanCmd::Create { goal: Some(goal), .. },
         } => assert_eq!(goal, "x"),
         _ => panic!("expected Plan::Create"),
     }
@@ -327,7 +327,7 @@ fn test_cli_log_level_is_global() {
     assert_eq!(cli.log_level.as_deref(), Some("debug"));
     match cli.command.unwrap() {
         Command::Plan {
-            cmd: crate::cli::PlanCmd::Create { goal },
+            cmd: crate::cli::PlanCmd::Create { goal: Some(goal), .. },
         } => assert_eq!(goal, "goal"),
         _ => panic!("expected Plan::Create"),
     }
@@ -362,5 +362,32 @@ fn test_command_label_covers_every_variant() {
             expected,
             "label for argv {argv:?} should be {expected}"
         );
+    }
+}
+
+#[test]
+fn a_plan_has_a_goal_or_a_doc_and_never_both() {
+    let parse = |args: &[&str]| Cli::try_parse_from(["loopr", "plan", "create"].iter().chain(args));
+    let created = |args: &[&str]| match parse(args).unwrap().command.unwrap() {
+        Command::Plan {
+            cmd: crate::cli::PlanCmd::Create { goal, doc, repo },
+        } => (goal, doc, repo),
+        other => panic!("{other:?}"),
+    };
+    let path = Some(std::path::PathBuf::from("a.md"));
+    assert_eq!(created(&["--doc", "a.md"]), (None, path.clone(), None));
+    assert_eq!(
+        created(&["--doc", "a.md", "--repo", "acme/shop"]),
+        (None, path, Some("acme/shop".to_string()))
+    );
+    // A path without the flag is a goal: loopr does not guess.
+    assert_eq!(created(&["a.md"]), (Some("a.md".to_string()), None, None));
+    for args in [
+        &[][..],
+        &["build it", "--doc", "a.md"],
+        &["build it", "--repo", "acme/shop"],
+        &["--doc", "a.md", "--repo", ""],
+    ] {
+        assert!(parse(args).is_err(), "{args:?}");
     }
 }

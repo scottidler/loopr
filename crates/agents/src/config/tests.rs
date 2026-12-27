@@ -155,3 +155,20 @@ fn a_break_limit_of_zero_is_refused_by_its_key() {
         assert_eq!(config.validate(), Err(ConfigError::ZeroBreakLimit { key }));
     }
 }
+
+/// The limits are made for as many Works as a goal can give.
+#[test]
+fn a_long_chain_gets_more_of_the_limits_of_the_director() {
+    let config = DirectorConfig::default();
+    let limits = |works, usual| {
+        let config = config.clone().for_a_chain(works, usual);
+        (config.max_iterations, config.max_wall_clock_secs)
+    };
+    let one = (config.max_iterations, config.max_wall_clock_secs);
+    for works in [0, 1, 10] {
+        assert_eq!(limits(works, 10), one, "{works}");
+    }
+    assert_eq!(limits(11, 10), (one.0 * 2, one.1 * 2));
+    assert_eq!(limits(24, 10), (one.0 * 3, one.1 * 3));
+    assert_eq!(limits(2, 0), (one.0 * 2, one.1 * 2));
+}

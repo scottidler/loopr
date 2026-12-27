@@ -215,11 +215,26 @@ impl Command {
 
 #[derive(Subcommand, Debug)]
 pub enum PlanCmd {
-    /// Submit a Plan goal to the daemon (the original `loopr plan
-    /// <goal>` body, now nested for symmetry with `override`).
+    /// Start a Plan from a goal, or from a planning doc with `--doc`.
+    ///
+    /// A goal is cut into Works by a model. Each phase of a doc is one Work, in the
+    /// order of the doc. loopr does not guess which of the two a text is.
     Create {
-        /// One-sentence goal to plan for.
-        goal: String,
+        /// What to build.
+        #[arg(required_unless_present = "doc", conflicts_with = "doc")]
+        goal: Option<String>,
+
+        /// A planning doc as `/plan:create` writes it, with success criteria in each
+        /// phase. One that loopr cannot build phase by phase is refused, with every
+        /// reason.
+        #[arg(long, value_name = "PATH")]
+        doc: Option<PathBuf>,
+
+        /// The name of the target repo, as `org/name` or `name`. A phase of the doc for
+        /// another repo is refused. Default: the remote `origin`, else the name of the
+        /// folder.
+        #[arg(long, value_name = "NAME", requires = "doc", conflicts_with = "goal", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        repo: Option<String>,
     },
     /// Operator FSM override on a Plan. The only practical use today
     /// is `--to active` to revive a Stalled Plan; Phase 10 of

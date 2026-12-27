@@ -6,6 +6,7 @@
 //! would cost several times the output tokens. `owners` checks them.
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use llm::ToolSchema;
@@ -66,47 +67,53 @@ pub(crate) struct DecomposeResponse {
     pub background: Vec<BackgroundEntry>,
 }
 
-/// Read the input of the tool call. A model can send `children` as a string
-/// with JSON in it, and that string can go on to the end of the call, with
-/// `background` inside. Such a string is read when it is whole as it stands.
-/// Nothing is repaired.
+/// Read the input of the tool call.
 pub(crate) fn read_reply(input: &Value) -> Result<DecomposeResponse, String> {
-    let Some(text) = input["children"].as_str() else {
+    read_with_list(input, "children")
+}
+
+/// Read `input`, whose field `list` is an array. A model can send that one as a string
+/// with JSON in it, and the string can go on to the end of the call, with `background`
+/// inside. Such a string is read when it is whole as it stands. Nothing is repaired.
+pub(crate) fn read_with_list<T: DeserializeOwned>(input: &Value, list: &str) -> Result<T, String> {
+    let Some(text) = input[list].as_str() else {
         return serde_json::from_value(input.clone()).map_err(|e| e.to_string());
     };
-    let response = read_children_text(input, text)
-        .map_err(|e| format!("`children` has to be an array. It is a string, and its text cannot be read: {e}"))?;
+    let response = read_list_text(input, list, text)
+        .map_err(|e| format!("`{list}` has to be an array. It is a string, and its text cannot be read: {e}"))?;
     tracing::warn!(
         text_chars = text.len(),
-        child_count = response.children.len(),
-        "decomposer: `children` came as a string with JSON in it, and was read"
+        "decomposer: `{list}` came as a string with JSON in it, and was read"
     );
     Ok(response)
 }
 
-fn read_children_text(input: &Value, text: &str) -> serde_json::Result<DecomposeResponse> {
-    match serde_json::from_str(text) {
-        Ok(children) => {
-            let mut rest = input.clone();
-            rest["children"] = json!([]);
-            let rest: DecomposeResponse = serde_json::from_value(rest)?;
-            Ok(DecomposeResponse { children, ..rest })
+fn read_list_text<T: DeserializeOwned>(input: &Value, list: &str, text: &str) -> serde_json::Result<T> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(entries) => {
+            let mut whole = input.clone();
+            whole[list] = entries;
+            serde_json::from_value(whole)
         }
         // With a `background` beside it, a second one inside would be a guess.
         Err(e) if !input["background"].is_null() => Err(e),
         // `[...],"background":[...]}` is the rest of an object. A field that
         // is there twice is an error.
-        Err(_) => serde_json::from_str(&format!("{{\"children\":{text}")),
+        Err(_) => serde_json::from_str(&format!("{{\"{list}\":{text}")),
     }
+}
+
+/// The schema of a list of item numbers.
+pub(crate) fn item_numbers() -> Value {
+    json!({
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Item numbers of the Plan and ranges of them, such as [\"21-24\", \"60\"]"
+    })
 }
 
 /// Build the `submit_decomposition` tool schema.
 pub(crate) fn submit_decomposition_schema() -> ToolSchema {
-    let item_numbers = json!({
-        "type": "array",
-        "items": {"type": "string"},
-        "description": "Item numbers of the Plan and ranges of them, such as [\"21-24\", \"60\"]"
-    });
     ToolSchema {
         name: "submit_decomposition".to_string(),
         description: "Submit the decomposed child Works. Call this exactly once with all children.".to_string(),
@@ -148,7 +155,7 @@ pub(crate) fn submit_decomposition_schema() -> ToolSchema {
                                 "items": {
                                     "type": "object",
                                     "properties": {
-                                        "items": item_numbers,
+                                        "items": item_numbers(),
                                         "part": {
                                             "type": "string",
                                             "description": "One line: which part of these items this Work builds. Required when another Work owns one of them too; \"all of it\" is a valid part."
@@ -172,7 +179,7 @@ pub(crate) fn submit_decomposition_schema() -> ToolSchema {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "items": item_numbers,
+                            "items": item_numbers(),
                             "reason": {
                                 "type": "string",
                                 "description": "One line: why nothing has to be built or checked for these items"

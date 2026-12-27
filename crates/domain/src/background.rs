@@ -16,4 +16,8 @@ pub struct BackgroundItem {
     pub context: Vec<String>,
     /// Why the decomposer gave it to no Work.
     pub reason: String,
+    /// It is an acceptance criterion of the whole plan, so its check is left to a
+    /// person.
+    #[serde(default)]
+    pub checked_by_no_work: bool,
 }

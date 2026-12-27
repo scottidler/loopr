@@ -6,7 +6,7 @@ use std::fmt::Write;
 use std::io;
 use std::path::Path;
 
-use domain::{Audit, BackgroundItem, Plan, PlanStatus, Work};
+use domain::{Audit, BackgroundItem, Plan, PlanStatus, SourceDoc, Work};
 
 use crate::summary::markdown::{block, inline};
 use crate::summary::{atomic_write, audit, records_root};
@@ -48,6 +48,10 @@ pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str
 
     audit::render(&mut s, audits.as_deref().unwrap_or_default());
 
+    if let Some(doc) = &plan.doc {
+        push_doc(&mut s, doc);
+    }
+
     s.push_str("## Goal\n");
     s.push_str(&plan.goal);
     s.push('\n');
@@ -70,6 +74,14 @@ pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str
         s.push('\n');
     }
 
+    let unchecked = plan.background.iter().flatten().filter(|item| item.checked_by_no_work);
+    let mut unchecked = unchecked.peekable();
+    if unchecked.peek().is_some() {
+        s.push_str("## Checked by no Work\nAcceptance criteria that are left to you.\n");
+        unchecked.for_each(|item| push_background_item(&mut s, item));
+        s.push('\n');
+    }
+
     s.push_str("## Background\n");
     match plan.background.as_deref() {
         None => s.push_str("Not recorded.\n"),
@@ -83,6 +95,25 @@ pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str
     }
 
     s
+}
+
+/// What is built, and what a person does before and after it.
+fn push_doc(s: &mut String, doc: &SourceDoc) {
+    let _ = writeln!(s, "## Planning doc\n{}\n", inline(&doc.title));
+    for step in &doc.steps_before {
+        let _ = writeln!(s, "- Before the first phase, by you: {}", inline(step));
+    }
+    for phase in &doc.phases {
+        let model = phase
+            .model
+            .as_deref()
+            .map(|model| format!(" (Model: {}, only shown)", inline(model)));
+        let _ = writeln!(s, "- {}{}", inline(&phase.heading), model.unwrap_or_default());
+    }
+    for step in &doc.steps_after {
+        let _ = writeln!(s, "- After the last phase, by you: {}", inline(step));
+    }
+    s.push('\n');
 }
 
 /// The text is quoted, so that a table or a fence of the plan keeps its shape
@@ -198,12 +229,55 @@ mod tests {
             headings: vec!["Alternatives".to_string(), "Option 2".to_string()],
             context: vec!["Never build\nthese:".to_string(), "a cache".to_string()],
             reason: "not chosen".to_string(),
+            checked_by_no_work: false,
         }]);
         let out = render_plan(&p, &[], Ok(&[]));
         assert!(
             out.ends_with("\n- [7] Alternatives > Option 2\n  Under: Never build these:\n  Under: a cache\n  Reason: not chosen\n\n  > | a |\n  > | - |\n"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn render_plan_lists_what_no_work_checks() {
+        let mut p = sample_plan();
+        let item = |number, checked_by_no_work| BackgroundItem {
+            number,
+            text: format!("text {number}"),
+            headings: vec!["Acceptance Criteria".to_string()],
+            context: Vec::new(),
+            reason: "two repos".to_string(),
+            checked_by_no_work,
+        };
+        p.background = Some(vec![item(1, false)]);
+        assert!(!render_plan(&p, &[], Ok(&[])).contains("Checked by no Work"));
+        p.background = Some(vec![item(1, false), item(2, true)]);
+        let out = render_plan(&p, &[], Ok(&[]));
+        let section = "## Checked by no Work\nAcceptance criteria that are left to you.\n\n\
+                       - [2] Acceptance Criteria\n  Reason: two repos\n\n  > text 2\n\n## Background\n";
+        assert!(out.contains(section), "{out}");
+    }
+
+    #[test]
+    fn render_plan_lists_the_phases_and_steps_of_a_doc() {
+        let mut p = sample_plan();
+        assert!(!render_plan(&p, &[], Ok(&[])).contains("## Planning doc"));
+        let phase = |heading: &str, model: Option<&str>| domain::SourcePhase {
+            heading: heading.to_string(),
+            model: model.map(str::to_string),
+        };
+        p.doc = Some(SourceDoc {
+            title: "A shop".to_string(),
+            repo: "shop".to_string(),
+            phases: vec![phase("Phase 1: Cart", Some("opus")), phase("Phase 2: Till", None)],
+            steps_before: vec!["Buy paper".to_string()],
+            steps_after: vec!["Sell".to_string()],
+        });
+        let out = render_plan(&p, &[], Ok(&[]));
+        let section = "## Planning doc\nA shop\n\n- Before the first phase, by you: Buy paper\n\
+                       - Phase 1: Cart (Model: opus, only shown)\n- Phase 2: Till\n\
+                       - After the last phase, by you: Sell\n\n## Goal\n";
+        assert!(out.contains(section), "{out}");
     }
 
     #[test]

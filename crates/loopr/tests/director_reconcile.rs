@@ -324,6 +324,7 @@ async fn restart_after_a_lost_decomposition(fails: bool, breaks_writes: bool) ->
         headings: Vec::new(),
         context: Vec::new(),
         reason: "from the lost decomposition".to_string(),
+        checked_by_no_work: false,
     }]);
     let store = Store::open(target).await.unwrap();
     store.plans().create(plan.clone()).await.unwrap();
