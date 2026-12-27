@@ -201,7 +201,7 @@ The escalation message itself is at `WARN`/`ERROR` level and embeds
 `max_repeat=...` directly in the message string for cross-level
 visibility.
 
-**How many parse failures piled up in the Director's loop?**
+**How many passes in a row did the Director go without a usable reply?**
 
 ```
 grep '"message":"lifeguard: parse failure recorded"' events.log \
@@ -329,6 +329,16 @@ grep '"message":"the Director orders the next attempt"' events.log \
   | jq '{work_id: .fields.work_id, after_attempt: .fields.attempt,
          start: .fields.start, guidance: .fields.guidance}'
 ```
+
+**Which replies of the Director could not be used, and why?**
+
+```
+grep '"message":"director: the reply cannot be used; asking again"' events.log \
+  | jq '{plan_id: .fields.plan_id, iteration: .fields.iteration, why: .fields.why}'
+```
+
+`why` is the error of the parser, or which orders did not fit the state that
+the Director was shown. Nothing of such a reply is carried out.
 
 **Which Plans were Stalled because another attempt would not help?**
 

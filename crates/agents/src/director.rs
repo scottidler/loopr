@@ -19,8 +19,9 @@
 //! 3. Call `context.build_for_director` to assemble system prompt + state
 //!    user message. `skip.rs` decides whether this pass needs the call; a
 //!    skipped one counts as the answer `done`.
-//! 4. Inner parse-retry sub-loop: re-prompt on parse failure within the
-//!    same iteration; only successful turns enter cross-iteration history,
+//! 4. Inner parse-retry sub-loop: re-prompt within the same iteration when a
+//!    reply cannot be read, or when an order in it does not fit what this pass
+//!    has shown (`seen.rs`); only successful turns enter cross-iteration history,
 //!    avoiding the user/user adjacency that would arise if a failed turn's
 //!    error message survived into the next iteration's `build_for_director`
 //!    call (which always appends a fresh state user message). A reply that
@@ -539,6 +540,7 @@ impl DirectorSession {
         // binding) and counts only THIS iteration's parse-retry turns.
         let mut requeries_used: u32 = 0;
         let mut logs = Logs::default();
+        let mut refused: Vec<String> = Vec::new();
         let actions: Vec<DirectorAction> = loop {
             if skip_call {
                 break CallSkip::answer();
@@ -563,7 +565,7 @@ impl DirectorSession {
                 Reply::Whole(raw) => parse_director_actions(raw).map(|parsed| (parsed, raw)),
                 Reply::CutOff { limit, .. } => Err(DirectorError::Parse(cut_off(*limit))),
             };
-            match parsed {
+            let (why, request) = match parsed {
                 Ok((parsed, raw)) => {
                     // The model took long enough for the operator to stall the
                     // Plan. Its notes stay unread for the next Director.
@@ -572,7 +574,6 @@ impl DirectorSession {
                         stage.output("not_carried_out", &parsed.actions);
                         return Ok(DirectorIterOutcome::PlanInactive);
                     }
-                    self.parse_failures.reset();
                     // The log goes into the messages of this pass alone, so no
                     // later one pays for it.
                     match logs.answer(plan_id, &parsed.actions, deps).await? {
@@ -586,102 +587,107 @@ impl DirectorSession {
                             break Vec::new();
                         }
                     }
-                    self.call_skip.answered(&assembled, &parsed);
-                    // Append the successful turn (state user msg + assistant)
-                    // to cross-iteration history before breaking.
-                    self.history.extend(state_to_keep(
-                        state,
-                        &assembled,
-                        &deps.context,
-                        deps.config.token_budget,
-                    )?);
-                    self.history.push(Message::assistant(raw.as_str()));
-                    // Bound in-memory history (bullet 16): build_for_director
-                    // trims by token budget for the PROMPT, but self.history
-                    // itself grew unbounded across a long-lived Plan. Keep
-                    // only the most recent DIRECTOR_HISTORY_MAX_MESSAGES;
-                    // older turns are re-derived from store ground truth each
-                    // iteration anyway.
-                    if self.history.len() > DIRECTOR_HISTORY_MAX_MESSAGES {
-                        let excess = self.history.len() - DIRECTOR_HISTORY_MAX_MESSAGES;
-                        self.history.drain(0..excess);
+                    let misfits = seen.misfits(&parsed.actions);
+                    if misfits.is_empty() {
+                        self.parse_failures.reset();
+                        self.call_skip.answered(&assembled, &parsed);
+                        // Append the successful turn (state user msg + assistant)
+                        // to cross-iteration history before breaking.
+                        self.history.extend(state_to_keep(
+                            state,
+                            &assembled,
+                            &deps.context,
+                            deps.config.token_budget,
+                        )?);
+                        self.history.push(Message::assistant(raw.as_str()));
+                        // Bound in-memory history (bullet 16): build_for_director
+                        // trims by token budget for the PROMPT, but self.history
+                        // itself grew unbounded across a long-lived Plan. Keep
+                        // only the most recent DIRECTOR_HISTORY_MAX_MESSAGES;
+                        // older turns are re-derived from store ground truth each
+                        // iteration anyway.
+                        if self.history.len() > DIRECTOR_HISTORY_MAX_MESSAGES {
+                            let excess = self.history.len() - DIRECTOR_HISTORY_MAX_MESSAGES;
+                            self.history.drain(0..excess);
+                        }
+                        // Phase 9: render-then-mark. The notes have now
+                        // been observed by the LLM (their bodies were in
+                        // the rendered user prompt), so it is safe to
+                        // stamp `read_at`. Failures here log and continue
+                        // — a re-read on the next iteration is benign
+                        // (the body just re-renders), so we never let
+                        // taskstore hiccups drop the iteration.
+                        if !rendered_note_ids.is_empty()
+                            && let Err(e) = deps.store.mark_notes_read(&rendered_note_ids).await
+                        {
+                            warn!(
+                                plan_id = %plan_id,
+                                iteration,
+                                note_count = rendered_note_ids.len(),
+                                error = %e,
+                                "director: mark_notes_read failed; notes will re-render next iteration"
+                            );
+                        }
+                        if !parsed.dropped.is_empty() {
+                            warn!(
+                                plan_id = %plan_id,
+                                iteration,
+                                dropped_arrays = parsed.dropped.arrays,
+                                dropped_actions = parsed.dropped.actions,
+                                dropped_kinds = ?parsed.dropped.kinds,
+                                "director: later action arrays in reply were not executed"
+                            );
+                        }
+                        break parsed.actions;
                     }
-                    // Phase 9: render-then-mark. The notes have now
-                    // been observed by the LLM (their bodies were in
-                    // the rendered user prompt), so it is safe to
-                    // stamp `read_at`. Failures here log and continue
-                    // — a re-read on the next iteration is benign
-                    // (the body just re-renders), so we never let
-                    // taskstore hiccups drop the iteration.
-                    if !rendered_note_ids.is_empty()
-                        && let Err(e) = deps.store.mark_notes_read(&rendered_note_ids).await
-                    {
-                        warn!(
-                            plan_id = %plan_id,
-                            iteration,
-                            note_count = rendered_note_ids.len(),
-                            error = %e,
-                            "director: mark_notes_read failed; notes will re-render next iteration"
-                        );
-                    }
-                    if !parsed.dropped.is_empty() {
-                        warn!(
-                            plan_id = %plan_id,
-                            iteration,
-                            dropped_arrays = parsed.dropped.arrays,
-                            dropped_actions = parsed.dropped.actions,
-                            dropped_kinds = ?parsed.dropped.kinds,
-                            "director: later action arrays in reply were not executed"
-                        );
-                    }
-                    break parsed.actions;
+                    // None of its orders is carried out. They were given together, on
+                    // a state that the model got wrong, and the next reply has all of
+                    // them again: one that was carried out would be ordered twice.
+                    let why = format!("the orders do not fit the state: {}", misfits.join(" "));
+                    let request = format!(
+                        "ERROR: Nothing of that reply was carried out, because it does not fit the state above:\n- {}\n\
+                         Correct it, and repeat the other orders if they still hold. \
+                         Respond with ONLY a valid JSON array of action objects.",
+                        misfits.join("\n- ")
+                    );
+                    (why, request)
                 }
                 Err(e) => {
-                    warn!(iteration, error = %e, "director parse failure in sub-loop");
                     let request = format!(
                         "ERROR: Could not parse response as a JSON array of action objects. {e}\n\
                          Respond with ONLY a valid JSON array of action objects."
                     );
-                    ask_again(&mut messages, reply, request);
-                    requeries_used += 1;
-                    if requeries_used >= deps.config.max_requeries {
-                        if let Decision::Escalate(reason) = self.parse_failures.record() {
-                            return Err(DirectorError::Lifeguard(reason));
-                        }
-                        // Lifeguard counts the strike but allows the outer
-                        // loop to try again on a fresh iteration.
-                        break Vec::new();
-                    }
+                    (e.to_string(), request)
                 }
+            };
+            warn!(plan_id = %plan_id, iteration, why, "director: the reply cannot be used; asking again");
+            ask_again(&mut messages, reply, request);
+            refused.push(why.clone());
+            requeries_used += 1;
+            if requeries_used >= deps.config.max_requeries {
+                if let Decision::Escalate(reason) = self.parse_failures.record() {
+                    return Err(DirectorError::Lifeguard(format!("{reason}; the last one: {why}")));
+                }
+                // Lifeguard counts the strike but allows the outer
+                // loop to try again on a fresh iteration.
+                break Vec::new();
             }
         };
 
         if !logs.asked().is_empty() {
             stage.output("logs_asked_for", &logs.asked());
         }
+        if !refused.is_empty() {
+            stage.output("refused_replies", &refused);
+        }
         stage.output("actions", &actions);
 
-        // 5. Execute parsed actions.
+        // 5. Execute parsed actions. Each fits what the pass has shown.
         let mut took_action = false;
         for action in &actions {
             match action {
                 DirectorAction::AcceptBundle { bundle_id } => {
-                    // A hallucinated / malformed id is an LLM slip, not a
-                    // daemon fault: skip the action in-iteration (no restart
-                    // burn — the next iteration re-derives state and
-                    // re-prompts). Pre-fix this returned DirectorError::Id
-                    // and burned a precious restart.
-                    let id = match bundle_id.parse::<BundleId>() {
-                        Ok(id) => id,
-                        Err(e) => {
-                            warn!(plan_id = %plan_id, iteration, bundle_id, error = %e, "director: invalid bundle_id; skipping action (no restart)");
-                            continue;
-                        }
-                    };
-                    if !seen.has_bundle(&id) {
-                        warn!(plan_id = %plan_id, iteration, bundle_id = %id, "director: the Plan has no such Bundle; skipping action");
-                        continue;
-                    }
+                    let Ok(id) = bundle_id.parse::<BundleId>();
                     director_accept_bundle(plan_id, &id, &deps.spawner);
                     took_action = true;
                 }
@@ -691,17 +697,7 @@ impl DirectorSession {
                     start,
                     guidance,
                 } => {
-                    let wid = match work_id.parse::<WorkId>() {
-                        Ok(wid) => wid,
-                        Err(e) => {
-                            warn!(plan_id = %plan_id, iteration, work_id, error = %e, "director: invalid work_id; skipping action (no restart)");
-                            continue;
-                        }
-                    };
-                    if !seen.has_failed(&wid, *attempt) {
-                        warn!(plan_id = %plan_id, iteration, work_id = %wid, attempt, "director: this pass showed no such failed attempt of a Work of the Plan; skipping retry");
-                        continue;
-                    }
+                    let Ok(wid) = work_id.parse::<WorkId>();
                     let work = deps.store.get_work(&wid).await?;
                     // Orders are fire-and-forget, so an earlier one can land
                     // after the state this reply was based on. The Work's
@@ -754,17 +750,7 @@ impl DirectorSession {
                 // Answered above.
                 DirectorAction::OpenAttempt { .. } => {}
                 DirectorAction::AssignWork { work_id } => {
-                    let wid = match work_id.parse::<WorkId>() {
-                        Ok(wid) => wid,
-                        Err(e) => {
-                            warn!(plan_id = %plan_id, iteration, work_id, error = %e, "director: invalid work_id; skipping action (no restart)");
-                            continue;
-                        }
-                    };
-                    if !seen.has_work(&wid) {
-                        warn!(plan_id = %plan_id, iteration, work_id = %wid, "director: the Plan has no such Work; skipping action");
-                        continue;
-                    }
+                    let Ok(wid) = work_id.parse::<WorkId>();
                     deps.spawner.assign_work(wid);
                     took_action = true;
                 }

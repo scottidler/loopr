@@ -115,7 +115,8 @@ impl ParseFailures {
     }
 
     /// Called when the self-correction sub-loop exhausts its
-    /// requery budget without producing a parseable response.
+    /// requery budget without a usable reply: one that can be read, and whose
+    /// orders fit what the model was shown.
     /// Returns Escalate once `max` consecutive
     /// iterations have done so.
     #[instrument(
@@ -138,7 +139,7 @@ impl ParseFailures {
         );
         if self.in_a_row >= self.max {
             Decision::Escalate(format!(
-                "LLM produced unparseable output for {} consecutive iterations (max_parse_failures={})",
+                "no usable reply in {} consecutive iterations (max_parse_failures={})",
                 self.in_a_row, self.max
             ))
         } else {
@@ -147,7 +148,7 @@ impl ParseFailures {
     }
 
     /// Reset the parse-failure counter. MUST be called only on a
-    /// successful parse, never unconditionally.
+    /// usable reply, never unconditionally.
     pub fn reset(&mut self) {
         self.in_a_row = 0;
     }
