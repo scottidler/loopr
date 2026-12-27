@@ -40,10 +40,8 @@ pub(crate) fn is_harness_store(path: &str) -> bool {
 ///   path is in scope. Production Works always carry a non-empty scope (the
 ///   decomposer rejects an empty one), so this branch only covers legacy /
 ///   test-constructed Works.
-/// - A `scope_files` entry ending in `/` is a directory prefix: `path` matches
-///   when it lives under that directory.
-/// - Any other entry is an exact repo-relative path: `path` matches on exact
-///   equality.
+/// - Everything else is `domain::scope_allows`, which the decomposer checks a
+///   scope with as well.
 ///
 /// Both sides have a leading `./` stripped and are compared case-sensitively
 /// (Unix convention). The check is against the INTENDED path text, not
@@ -56,22 +54,7 @@ fn is_in_scope(path: &str, scope_files: &[String]) -> bool {
     if scope_files.is_empty() {
         return true;
     }
-    scope_files.iter().any(|entry| {
-        let tag = entry.strip_prefix("./").unwrap_or(entry);
-        match tag.strip_suffix('/') {
-            // Directory prefix: `path` must be strictly under `dir/`.
-            Some(dir) if !dir.is_empty() => {
-                let mut prefix = dir.to_string();
-                prefix.push('/');
-                normalized.starts_with(&prefix)
-            }
-            // A bare `/` (or empty after stripping) is not a usable directory
-            // scope; fail closed rather than match everything.
-            Some(_) => false,
-            // Exact repo-relative path.
-            None => normalized == tag,
-        }
-    })
+    domain::scope_allows(scope_files, normalized)
 }
 
 /// Partition dirty files into in-scope and out-of-scope relative to

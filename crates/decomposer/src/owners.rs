@@ -75,12 +75,13 @@ fn assign(
     let mut entries = EntryReader::new(items.len());
     let mut owners = Owners::default();
     let mut without_reason = BTreeSet::new();
+    let mut as_criteria = BTreeSet::new();
 
     for child in &response.children {
-        let (blocks, criteria): (BTreeSet<usize>, BTreeSet<usize>) = entries
-            .read(&child.plan_criteria)
-            .into_iter()
-            .partition(|number| is_block(&items[number - 1]));
+        let listed = entries.read(&child.plan_criteria);
+        as_criteria.extend(listed.iter().copied());
+        let (blocks, criteria): (BTreeSet<usize>, BTreeSet<usize>) =
+            listed.into_iter().partition(|number| is_block(&items[number - 1]));
         let mut owned = OwnedItems {
             criteria,
             ..Default::default()
@@ -134,6 +135,18 @@ fn assign(
     let missing = numbers_of(&|n| !is_owned(n) && !is_background(n));
     let doubled = numbers_of(&|n| is_owned(n) && is_background(n));
     let (mut wrongly_background, mut dropped_criteria) = (BTreeSet::new(), BTreeSet::new());
+    // A criterion has no `part`, so each owner would answer for all of a shared rule.
+    let mut shared_criteria = BTreeSet::new();
+    for number in items.iter().map(|item| item.number) {
+        let is_rule = || {
+            let section = section_of(&items[number - 1], items);
+            matches!(section, Some((Section::Rules | Section::Decisions, _)))
+        };
+        let is_shared = owners.works.iter().filter(|w| w.owns(number)).count() > 1;
+        if is_shared && as_criteria.contains(&number) && is_rule() {
+            shared_criteria.insert(number);
+        }
+    }
     let is_open = |number: usize| open.is_none_or(|open| open.contains(&number));
     for item in items.iter().filter(|i| is_background(i.number) && is_open(i.number)) {
         match section_of(item, items) {
@@ -175,6 +188,11 @@ fn assign(
         &mut faults,
         &dropped_criteria,
         "Acceptance criteria of the whole Plan in `background`, which belong to the Works whose files can make them fail",
+    );
+    add(
+        &mut faults,
+        &shared_criteria,
+        "Goals, non-goals and decisions with several owners in `plan_criteria`, which belong in `plan_requirements` with a `part` for each",
     );
     add(
         &mut faults,

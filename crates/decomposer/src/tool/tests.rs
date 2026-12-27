@@ -66,3 +66,18 @@ fn reply_with_a_string_that_is_not_whole_is_an_error() {
     let both = json!({"children": REST_OF_THE_CALL, "background": [{"items": ["2"], "reason": "history"}]});
     assert!(read_reply(&both).is_err());
 }
+
+/// The last of the two would win without a word.
+#[test]
+fn reply_with_a_field_twice_is_an_error() {
+    for text in [
+        r#"[{"title":"A","files":["src/a.rs"],"files":["src/"]}]"#,
+        r#"[{"title":"A","plan_criteria":["1"],"plan_criteria":["2"]}]"#,
+        r#"[{"title":"A","plan_requirements":[{"items":["1"],"items":["2"]}]}]"#,
+    ] {
+        for reply in [json!({"children": text}), json!({"children": text, "background": []})] {
+            let error = read_reply(&reply).expect_err(text);
+            assert!(error.contains("duplicate field"), "{error}");
+        }
+    }
+}

@@ -128,11 +128,21 @@ fn expected_reply(case: &Case, user: &str) -> Value {
         let folders = phase.some_in.iter().map(|(folder, _)| format!("{folder}new.test"));
         let mut paths: Vec<String> = phase.change.iter().map(|(path, _)| path.to_string()).collect();
         paths.extend(folders);
-        let is_read = |path: &String| !paths.contains(path);
+        // The doc can leave out the first folders, and a reply cannot.
+        let in_full = |path: &String| -> String {
+            let end = format!("/{path}");
+            let known = case.files().find(|file| *file == path);
+            let known = known.or_else(|| case.files().find(|file| file.ends_with(&end)));
+            known.map_or(path.clone(), str::to_string)
+        };
+        let is_expected = |path: &String| {
+            let end = format!("/{path}");
+            paths.iter().any(|known| known == path || known.ends_with(&end))
+        };
         let read: Vec<Value> = named
             .iter()
-            .filter(|path| is_read(path))
-            .map(|path| json!({"path": path, "use": "read"}))
+            .filter(|path| !is_expected(path))
+            .map(|path| json!({"path": in_full(path), "use": "read"}))
             .collect();
         let mut sorted: Vec<Value> = paths.iter().map(|p| json!({"path": p, "use": "change"})).collect();
         sorted.extend(read);
@@ -317,8 +327,13 @@ async fn a_folder_allows_what_is_in_it_only_with_a_slash_at_its_end() {
     };
     let score = scored(RIKI, with("editor/fixtures/canonical/")).await;
     assert_eq!(score.failures(), Vec::<String>::new());
-    let score = scored(RIKI, with("editor/fixtures/canonical")).await;
-    assert_eq!(score.not_allowed.len(), 15, "{:#?}", score.not_allowed);
+    // The product refuses it before the judge sees it.
+    let tried = first_try(RIKI, with("editor/fixtures/canonical")).await;
+    assert!(
+        matches!(&tried.ended, Ended::Rejected(why) if why.contains("it is a folder")),
+        "{:?}",
+        tried.ended
+    );
 }
 
 #[tokio::test]

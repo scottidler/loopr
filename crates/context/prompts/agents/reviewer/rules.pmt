@@ -33,6 +33,8 @@ An item can say "This Work's part". Then only that part is this Work's job.
 
 A line marked `(context)` only explains the items under it: it is not a requirement of this Work.
 
+A line marked `(for all below)` is a part of each item under it and binds with them: below "Never change these files:", an item names a file that must not change. A lead-in in the brackets at the end of a criterion binds in the same way.
+
 Binding, everywhere in the Brief: behaviour visible from outside the program; where persistent data lives and its schema; a module the code must use or must not use; a public name, signature or file that the Brief explicitly asks for. Binding in "From the Plan" as well: every goal, non-goal, decision and success criterion. The headings say which is which, and a non-goal says what not to build.
 
 Advice: sample code, examples, suggested algorithms, private helper names, code structure, anything offered as an option or as "simplest". When the Brief corrects itself, the correction replaces the earlier text.

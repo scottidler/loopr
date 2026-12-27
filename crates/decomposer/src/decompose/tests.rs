@@ -340,6 +340,19 @@ async fn absolute_files_path_errors_invalid_files() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn files_path_through_a_symbolic_link_errors_invalid_files() {
+    let dir = TempDir::new().expect("tempdir");
+    std::os::unix::fs::symlink("/tmp", dir.path().join("linked")).expect("link");
+    let response = tool_call(json!({
+        "children": [{"title": "A", "content": "a", "acceptance_criteria": ["assert a"], "files": ["linked/a.rs"]}]
+    }));
+    let err = run_decompose(every_time(&response), dir.path()).await;
+    let err = err.expect_err("invalid files");
+    assert!(err.to_string().contains("symbolic link"), "{err}");
+}
+
 #[tokio::test]
 async fn parent_traversal_files_path_errors_invalid_files() {
     let dir = TempDir::new().expect("tempdir");

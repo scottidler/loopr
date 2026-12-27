@@ -9,17 +9,20 @@ mod paths;
 mod reply;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use domain::{PathUse, SortedPath};
 
 use crate::doc::{DocPhase, PlanDoc};
 use crate::items::{ItemKind, PlanItem, number_items};
+use crate::label::is_about_the_phase;
 use crate::owners::{as_ranges, is_block, one_line, read_range};
 use crate::tool::{BackgroundEntry, DecomposeChild, DecomposeResponse, RequirementEntry};
 
-use paths::{invalid_change, is_sorted, named_paths, sort_paths};
+use paths::{Tree, abbreviated, conflicts, invalid_change, is_among, named_paths, paths_to_change, sort_paths};
 use reply::{DocReply, FilledPhase};
 
+pub(crate) use paths::{THROUGH_A_LINK, goes_through_a_link};
 pub(crate) use reply::{read_doc_reply, submit_phases_schema};
 
 /// How long the briefs of all phases together may be, so that the reply stays below
@@ -34,6 +37,10 @@ pub(crate) struct Frame {
     doc: PlanDoc,
     /// Per phase, the paths that its text names.
     named: Vec<Vec<String>>,
+    /// Per phase, those of them that a task says to change.
+    to_change: Vec<Vec<String>>,
+    tree: Tree,
+    target: PathBuf,
     /// Items that no Work gets, with the reason.
     background: BTreeMap<usize, String>,
     /// The items about the whole doc. The model assigns them, and no others.
@@ -59,22 +66,28 @@ pub(crate) struct PhaseToFill {
 }
 
 impl Frame {
-    /// `files` are those of the target.
-    pub fn new(doc: PlanDoc, files: &[String]) -> Self {
+    /// `files` are those of `target`.
+    pub fn new(doc: PlanDoc, files: &[String], target: &Path) -> Self {
+        let tree = Tree::new(files);
         let background = doc.background();
         let is_open = |item: &&PlanItem| {
             !background.contains_key(&item.number) && !doc.phases.iter().any(|phase| phase.holds(item.number))
         };
         let open = doc.items.iter().filter(is_open).map(|item| item.number).collect();
-        let named = doc
-            .phases
-            .iter()
-            .map(|phase| named_paths(texts(phase, &doc.items), files));
+        let phases = doc.phases.iter();
+        let named = phases.clone().map(|phase| named_paths(texts(phase, &doc.items), &tree));
+        let to_change = phases.map(|phase| {
+            let paths = plain_tasks(phase, &doc.items).flat_map(|task| paths_to_change(task, &tree));
+            paths.map(str::to_string).collect()
+        });
         Self {
             named: named.collect(),
+            to_change: to_change.collect(),
             background,
             open,
             doc,
+            tree,
+            target: target.to_path_buf(),
         }
     }
 
@@ -138,7 +151,16 @@ impl Frame {
             if is_filled && entry.brief.trim().is_empty() {
                 faults.without_brief.push(name.clone());
             }
+            let needs_its_place = entry.paths.iter().filter(|p| p.purpose != PathUse::Example);
+            let abbreviated = needs_its_place.filter_map(|p| abbreviated(&p.path, &self.tree));
+            faults.paths.extend(abbreviated.map(|why| format!("{name}: {why}")));
             let (paths, unclear) = sort_paths(entry.paths);
+            let conflicts = conflicts(&paths);
+            faults.paths.extend(conflicts.iter().map(|(read, change)| {
+                format!(
+                    "{name} only reads `{read}`, and `{change}` would allow to change it (name the files that change)"
+                )
+            }));
             faults
                 .paths
                 .extend(unclear.iter().map(|path| format!("{name} sorts {path:?} in two ways")));
@@ -152,11 +174,18 @@ impl Frame {
                     faults.without_files.push(name.clone());
                 }
                 for file in &files {
-                    if let Some(why) = invalid_change(file) {
+                    if let Some(why) = invalid_change(file, &self.tree, &self.target) {
                         faults.paths.push(format!("{name} may not change {file:?}: {why}"));
                     }
                 }
-                let unsorted = self.named[at].iter().filter(|named| !is_sorted(named, &paths));
+                let changed = || paths.iter().filter(|p| p.purpose == PathUse::Change);
+                let is_sorted = |named: &str| is_among(named, &self.tree, paths.iter());
+                let kept = self.to_change[at].iter();
+                let kept = kept.filter(|path| is_sorted(path) && !is_among(path, &self.tree, changed()));
+                faults
+                    .paths
+                    .extend(kept.map(|path| format!("{name} has a task to change `{path}`, and may not change it")));
+                let unsorted = self.named[at].iter().filter(|named| !is_sorted(named));
                 let unsorted: Vec<String> = unsorted.map(|path| format!("`{path}`")).collect();
                 if !unsorted.is_empty() {
                     faults.unsorted.push(format!("{name}: {}", unsorted.join(", ")));
@@ -274,15 +303,30 @@ impl Frame {
     }
 }
 
-/// The tasks and criteria of `phase`. A fence can hold a tree of files or the output
-/// of a command.
+/// The heading of `phase`, its tasks and its criteria with what stands above them. A fence
+/// can hold a tree of files or the output of a command.
 fn texts<'a>(phase: &'a DocPhase, items: &'a [PlanItem]) -> impl Iterator<Item = &'a str> {
     let numbers = phase.tasks.iter().chain(&phase.criteria);
     let items = numbers.map(|number| &items[number - 1]);
-    items
-        .filter(|item| item.kind != ItemKind::Fence)
-        .flat_map(|item| item.context.iter().chain([&item.text]))
-        .map(String::as_str)
+    let items = items.filter(|item| item.kind != ItemKind::Fence).flat_map(|item| {
+        let headings = item.headings.iter().map(|h| &h.text);
+        let below = headings
+            .skip_while(|heading| one_line(heading) != phase.heading)
+            .skip(1);
+        below.chain(&item.context).chain([&item.text])
+    });
+    [&phase.heading].into_iter().chain(items).map(String::as_str)
+}
+
+/// The tasks that stand right below the heading of `phase`. Under a lead-in or a heading
+/// of its own, the same words can say the opposite.
+fn plain_tasks<'a>(phase: &'a DocPhase, items: &'a [PlanItem]) -> impl Iterator<Item = &'a str> {
+    let tasks = phase.tasks.iter().map(|number| &items[number - 1]);
+    let tasks = tasks.filter(|item| {
+        let is_right_below = item.headings.last().is_some_and(|h| one_line(&h.text) == phase.heading);
+        is_right_below && item.context.iter().all(|text| text.lines().all(is_about_the_phase))
+    });
+    tasks.map(|item| item.text.as_str())
 }
 
 fn as_entries(numbers: &[usize]) -> Vec<String> {

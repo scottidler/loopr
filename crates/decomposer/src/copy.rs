@@ -49,10 +49,12 @@ pub(crate) fn copy_into_brief(
         open.truncate(shown);
         for &(parent, text) in &context[shown..] {
             // The rule of both agents calls a `(context)` line no requirement
-            // of this Work, and a criterion is one.
-            let mark = match parent.filter(|p| owners[index].criteria.contains(p)) {
-                Some(number) => format!("(criterion [{number}])"),
-                None => "(context)".to_string(),
+            // of this Work. A criterion is one, and "Never change these files:"
+            // is one together with what stands under it.
+            let mark = match parent {
+                Some(number) if owners[index].criteria.contains(&number) => format!("(criterion [{number}])"),
+                Some(_) => "(context)".to_string(),
+                None => "(for all below)".to_string(),
             };
             push_entry(&mut brief, open.len(), &format!("{mark} {text}"));
             open.push((parent, text));

@@ -624,6 +624,36 @@ fn plan_items_that_are_acceptance_criteria_of_a_phase_count_as_its_success_crite
     );
 }
 
+const SHARED_GOAL: &str = "## Goals\n\n- people can buy\n\n## Work\n\n- the cart\n- the till\n";
+
+fn shared_goal(cart: Value, till: Value) -> Result<Owners, String> {
+    let response = serde_json::from_value(json!({"children": [cart, till]})).expect("reply");
+    assign_items(&plan_items(SHARED_GOAL), &response).map_err(|e| e.to_string())
+}
+
+/// A criterion has no part, so both Works would get the whole goal.
+#[test]
+fn plan_items_that_are_a_shared_goal_need_a_part_in_every_form() {
+    let fault = "Goals, non-goals and decisions with several owners in `plan_criteria`, which belong in \
+                 `plan_requirements` with a `part` for each: 1.";
+    let part = json!({"items": ["1"], "part": "the picking"});
+    for cart in [
+        child("cart", json!([{"items": ["2"]}]), json!(["1"])),
+        child("cart", json!([{"items": ["2"]}, part]), json!(["1"])),
+    ] {
+        let till = child(
+            "till",
+            json!([{"items": ["3"]}, {"items": ["1"], "part": "the paying"}]),
+            json!([]),
+        );
+        let error = shared_goal(cart, till).expect_err("rejected");
+        assert!(error.contains(fault), "{error}");
+    }
+    let alone = child("cart", json!([{"items": ["2"]}]), json!(["1"]));
+    let till = child("till", json!([{"items": ["3"]}]), json!([]));
+    assert!(shared_goal(alone, till).is_ok(), "a sole owner builds all of it");
+}
+
 #[test]
 fn plan_items_that_were_observed_under_a_goal_can_be_background() {
     let items = plan_items("## Goals\n- Preserve A.\n  Observed on main: A fails.\n");

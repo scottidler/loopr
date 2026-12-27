@@ -140,7 +140,7 @@ fn system_prompt_ships_only_once_every_criterion_has_its_run_and_the_brief_is_bu
 
 /// The exact text that both agents' system prompts carry
 /// (`docs/plan/2026-12-25-every-plan-item-gets-an-owner.md`, "What the agents
-/// see"), with one sentence more: what `(context)` marks.
+/// see"), with two paragraphs more: what `(context)` and `(for all below)` mark.
 pub(crate) const BINDING_RULE: &str = r#"This applies when the user message has a Brief section. Without one, the criteria alone specify the Work.
 
 The acceptance criteria and the Brief together specify this Work. Apply both. A criterion that is silent does not cancel the Brief.
@@ -150,6 +150,8 @@ The Brief can end with a section "From the Plan": the user's own words. The text
 An item can say "This Work's part". Then only that part is this Work's job.
 
 A line marked `(context)` only explains the items under it: it is not a requirement of this Work.
+
+A line marked `(for all below)` is a part of each item under it and binds with them: below "Never change these files:", an item names a file that must not change. A lead-in in the brackets at the end of a criterion binds in the same way.
 
 Binding, everywhere in the Brief: behaviour visible from outside the program; where persistent data lives and its schema; a module the code must use or must not use; a public name, signature or file that the Brief explicitly asks for. Binding in "From the Plan" as well: every goal, non-goal, decision and success criterion. The headings say which is which, and a non-goal says what not to build.
 

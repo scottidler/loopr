@@ -6,7 +6,7 @@
 //! would cost several times the output tokens. `owners` checks them.
 
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{Value, json};
 
 use llm::ToolSchema;
@@ -89,11 +89,17 @@ pub(crate) fn read_with_list<T: DeserializeOwned>(input: &Value, list: &str) -> 
 }
 
 fn read_list_text<T: DeserializeOwned>(input: &Value, list: &str, text: &str) -> serde_json::Result<T> {
-    match serde_json::from_str::<Value>(text) {
-        Ok(entries) => {
-            let mut whole = input.clone();
-            whole[list] = entries;
-            serde_json::from_value(whole)
+    // The text goes to the types as it stands: as a `Value`, the last of two equal fields
+    // would win without a word.
+    match serde_json::from_str::<IgnoredAny>(text) {
+        Ok(_) => {
+            let others = input
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(name, _)| *name != list);
+            let others = others.map(|(name, value)| format!(",{}:{value}", Value::from(name.as_str())));
+            serde_json::from_str(&format!("{{\"{list}\":{text}{}}}", others.collect::<String>()))
         }
         // With a `background` beside it, a second one inside would be a guess.
         Err(e) if !input["background"].is_null() => Err(e),

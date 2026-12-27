@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -343,7 +345,7 @@ async fn the_numbers_are_the_same_for_the_works_and_the_audit() {
 
 #[tokio::test]
 async fn the_model_sees_only_the_numbers_that_it_assigns() {
-    let frame = Frame::new(read_doc(DOC, REPO).expect("a good doc"), &[]);
+    let frame = Frame::new(read_doc(DOC, REPO).expect("a good doc"), &[], Path::new("."));
     let text = frame.numbered(DOC);
     let goal = item("People can buy");
     assert!(
@@ -547,6 +549,191 @@ async fn a_reply_of_another_shape_is_refused() {
     assert!(matches!(error, DecomposerError::MalformedChildren(_)), "{error:?}");
 }
 
+// ---------- What the audit of 2026-12-27 found ----------
+
+/// The good reply to `doc`, whose phases are those of `DOC`, changed by `change`. The
+/// target has `files`.
+async fn run_on(doc: &str, files: &[&str], change: impl Fn(&mut Value)) -> Result<Decomposition, String> {
+    let dir = TempDir::new().expect("tempdir");
+    for file in files {
+        let path = dir.path().join(file);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
+        std::fs::write(path, "").expect("the file");
+    }
+    let mut reply = reply();
+    change(&mut reply);
+    let llm = ScriptedLlm::new();
+    (0..3).for_each(|_| llm.queue_tool(submitted(&reply)));
+    let result = decompose(&plan(doc), dir.path(), &llm, &DecomposerConfig::default()).await;
+    result.map_err(|error| error.to_string())
+}
+
+/// Without a part, both Works would have to build the whole goal.
+#[tokio::test]
+async fn a_shared_goal_as_a_criterion_is_refused() {
+    let goal = item("People can buy").to_string();
+    let mut reply = reply();
+    for phase in 0..2 {
+        let phase = &mut reply["phases"][phase];
+        phase["plan_requirements"].as_array_mut().expect("a list").remove(0);
+        phase["plan_criteria"] = json!([goal]);
+    }
+    let text = refused(&reply).await;
+    assert!(
+        text.contains(&format!(
+            "several owners in `plan_criteria`, which belong in `plan_requirements` with a `part` for each: {goal}."
+        )),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_file_that_only_looks_like_the_named_one_is_no_use_for_it() {
+    for wrong in ["src", "cart.rs"] {
+        let result = run_on(DOC, &["src/cart.rs"], |reply| {
+            reply["phases"][0]["paths"][0]["path"] = json!(wrong);
+        });
+        let text = result.await.expect_err(wrong);
+        assert!(
+            text.contains(&format!("does not sort: {CART:?}: `src/cart.rs`.")),
+            "{wrong}: {text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_folder_that_allows_what_is_only_read_is_refused() {
+    let result = run_on(DOC, &[], |reply| {
+        reply["phases"][0]["paths"] = json!([
+            {"path": "src/", "use": "change"},
+            {"path": "docs/", "use": "change"},
+            {"path": "docs/shop.md", "use": "read"},
+        ]);
+    });
+    let text = result.await.expect_err("refused");
+    assert!(
+        text.contains(&format!(
+            "{CART:?} only reads `docs/shop.md`, and `docs/` would allow to change it"
+        )),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_path_that_can_be_two_files_is_refused() {
+    let files = ["core/src/till.rs", "web/src/till.rs"];
+    let text = run_on(DOC, &files, |_| {}).await.expect_err("refused");
+    assert!(
+        text.contains("\"src/till.rs\" can be `core/src/till.rs` or `web/src/till.rs`"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_file_that_a_task_says_to_change_is_not_only_read() {
+    let doc = DOC.replace(
+        "- Keep what was picked in `src/cart.rs`",
+        "- Edit `src/cart.rs`: keep what was picked in `src/cart.rs`",
+    );
+    let read_only = |reply: &mut Value| reply["phases"][0]["paths"][0]["use"] = json!("read");
+    let text = run_on(&doc, &[], read_only).await.expect_err("refused");
+    assert!(
+        text.contains(&format!(
+            "{CART:?} has a task to change `src/cart.rs`, and may not change it"
+        )),
+        "{text}"
+    );
+    // Under a lead-in the same words can forbid it.
+    let doc = DOC.replace(
+        "- Keep what was picked in `src/cart.rs`",
+        "- Never do this:\n  - Edit `src/cart.rs`\n- Keep what was picked",
+    );
+    let result = run_on(&doc, &[], |reply| {
+        read_only(reply);
+        renumber_behind(reply, item("Keep what was picked"));
+    });
+    result.await.expect("only read");
+}
+
+#[tokio::test]
+async fn a_sentence_over_a_list_reaches_the_work_as_binding() {
+    let doc = DOC.replace("- Print it", "- Print it\n- Never change these files:\n  - src/auth.rs");
+    let works = run_on(&doc, &[], |reply| renumber_behind(reply, item("Print it")))
+        .await
+        .expect("accepted")
+        .works;
+    let brief = works[2].brief.as_deref().expect("a brief");
+    let task = item("Print it") + 1;
+    assert!(
+        brief.contains(&format!(
+            "- (for all below) Never change these files:\n  - [{task}] src/auth.rs"
+        )),
+        "{brief}"
+    );
+}
+
+/// One more item stands behind the item `at`.
+fn renumber_behind(reply: &mut Value, at: usize) {
+    let shift = |entry: &mut Value| {
+        let number: usize = entry.as_str().expect("a number").parse().expect("a number");
+        if number > at {
+            *entry = json!((number + 1).to_string());
+        }
+    };
+    let shift_all = |list: &mut Value| list.as_array_mut().into_iter().flatten().for_each(shift);
+    for phase in reply["phases"].as_array_mut().expect("phases") {
+        phase.get_mut("plan_criteria").map(shift_all);
+        for owned in phase["plan_requirements"].as_array_mut().expect("a list") {
+            shift_all(&mut owned["items"]);
+        }
+    }
+    shift_all(&mut reply["background"][0]["items"]);
+}
+
+/// "Phase 2 results" begins no phase, so its criterion is about the whole doc.
+#[tokio::test]
+async fn a_criterion_about_the_doc_is_shown_as_unchecked_whatever_its_heading() {
+    let doc = DOC.replace(
+        "- [ ] Two shops use it",
+        "\n### Phase 2 results\n\n- [ ] Two shops use it",
+    );
+    let background = run_on(&doc, &[], |_| {}).await.expect("accepted").background;
+    let unchecked: Vec<&str> = background
+        .iter()
+        .filter(|b| b.checked_by_no_work)
+        .map(|b| b.text.as_str())
+        .collect();
+    assert_eq!(unchecked, ["Two shops use it"]);
+}
+
+#[tokio::test]
+async fn what_was_observed_under_a_goal_is_background_and_no_rule() {
+    let doc = DOC.replace(
+        "- The till is never wrong",
+        "- The till is never wrong\n  Observed on main: it is",
+    );
+    let made = run_on(&doc, &[], |reply| renumber_behind(reply, item("never wrong")))
+        .await
+        .expect("accepted");
+    let observed = item("never wrong") + 1;
+    let found = made
+        .background
+        .iter()
+        .find(|b| b.number == observed)
+        .expect("in the background");
+    assert!(
+        found.reason.starts_with("it says what was observed"),
+        "{}",
+        found.reason
+    );
+    assert!(
+        !binding_sentences(&doc, &made.works)
+            .iter()
+            .any(|s| s.number == observed)
+    );
+    assert!(!made.works.iter().any(|w| w.rules.iter().any(|r| r.number == observed)));
+}
+
 // ---------- Many phases ----------
 
 /// The faults of a goal fit into 2048 bytes, and those of many phases do not.
@@ -576,7 +763,7 @@ async fn a_doc_with_24_phases_gives_24_works() {
     let end = start + doc[start..].find("\n## ").expect("the section after them");
     let doc = format!("{}{}", &doc[..start], &doc[end..]);
     let read = read_doc(&doc, "scottidler/loopr").expect("it can be built");
-    let frame = Frame::new(read.clone(), &[]);
+    let frame = Frame::new(read.clone(), &[], Path::new("."));
     let open: Vec<String> = frame.open().iter().map(ToString::to_string).collect();
     let phases = read.phases.iter().enumerate().map(|(at, phase)| {
         let named = frame.phases_to_fill()[at].paths.replace('`', "");

@@ -28,7 +28,7 @@
 //! `store.works().create_many(works)`.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tracing::{info, instrument, warn};
 
@@ -40,7 +40,7 @@ use crate::config::DecomposerConfig;
 use crate::copy::{copy_into_brief, copy_into_criteria, headings_below_title, join_lines};
 use crate::doc::read_doc;
 use crate::error::DecomposerError;
-use crate::frame::{Frame, read_doc_reply, submit_phases_schema};
+use crate::frame::{Frame, THROUGH_A_LINK, goes_through_a_link, read_doc_reply, submit_phases_schema};
 use crate::items::{PlanItem, number_items, plan_items};
 use crate::owners::{OwnedItems, Owners, assign_items, assign_open_items, phase_of};
 use crate::prompt::{FailedAttempt, assemble_doc_system, assemble_doc_user, assemble_system, assemble_user};
@@ -155,6 +155,7 @@ enum Request {
         /// Empty when the goal has nothing to assign.
         items: Vec<PlanItem>,
         max_children: usize,
+        target: PathBuf,
     },
     /// To fill in the phases of a planning doc. `max_children` is about how the model
     /// cuts, so it does not count here.
@@ -171,7 +172,7 @@ impl Request {
         if let Some(source) = &plan.doc {
             let doc = read_doc(&plan.goal, &source.repo)?;
             let files = workspace_files(target)?;
-            let frame = Frame::new(doc, &files);
+            let frame = Frame::new(doc, &files, target);
             return Ok(Self::Doc {
                 tree: doc_tree(&files),
                 doc: frame.numbered(&plan.goal),
@@ -186,6 +187,7 @@ impl Request {
             goal: number_items(&plan.goal, &items),
             items,
             max_children: config.max_children,
+            target: target.to_path_buf(),
         })
     }
 
@@ -213,8 +215,11 @@ impl Request {
     fn accept(&self, input: &serde_json::Value, plan: &Plan) -> Result<Decomposition, Box<ValidationFailure>> {
         match self {
             Self::Goal {
-                items, max_children, ..
-            } => parse_and_validate(input, plan, items, *max_children),
+                items,
+                max_children,
+                target,
+                ..
+            } => parse_and_validate(input, plan, items, *max_children, target),
             Self::Doc { frame, .. } => fill_phases(input, plan, frame),
         }
     }
@@ -261,6 +266,7 @@ fn parse_and_validate(
     plan: &Plan,
     items: &[PlanItem],
     max_children: usize,
+    target: &Path,
 ) -> Result<Decomposition, Box<ValidationFailure>> {
     let response = read_reply(input)
         .map_err(|e| ValidationFailure::boxed(DecomposerError::MalformedChildren(e), "malformed_children"))?;
@@ -339,7 +345,8 @@ fn parse_and_validate(
     // re-emit a clean scope.
     for child in &response.children {
         for f in &child.files {
-            if let Some(why) = invalid_scope_path(f) {
+            let through_a_link = || goes_through_a_link(f, target).then_some(THROUGH_A_LINK);
+            if let Some(why) = invalid_scope_path(f).or_else(through_a_link) {
                 return Err(ValidationFailure::boxed(
                     DecomposerError::InvalidFiles {
                         child: child.title.clone(),
@@ -385,9 +392,12 @@ fn fill_phases(input: &serde_json::Value, plan: &Plan, frame: &Frame) -> Result<
     for (work, sorted) in decomposition.works.iter_mut().zip(merged.sorted) {
         work.sorted_paths = sorted;
     }
-    // What code put into the background is no open check.
+    // The doc says which items belong to a phase, whatever their headings look like. What
+    // code put into the background is no open check.
     for item in &mut decomposition.background {
-        item.checked_by_no_work &= frame.open().contains(&item.number);
+        let section = section_of(&frame.items()[item.number - 1], frame.items());
+        item.checked_by_no_work =
+            frame.open().contains(&item.number) && matches!(section, Some((Section::AcceptanceCriteria, _)));
     }
     Ok(decomposition)
 }
@@ -510,8 +520,7 @@ fn build_works(
 }
 
 fn is_criterion_of_the_plan(item: &PlanItem, items: &[PlanItem]) -> bool {
-    matches!(section_of(item, items), Some((Section::AcceptanceCriteria, _)))
-        && phase_of(item, items).is_none()
+    matches!(section_of(item, items), Some((Section::AcceptanceCriteria, _))) && phase_of(item, items).is_none()
 }
 
 /// The goals and non-goals that a Work owns, in the order of the plan.

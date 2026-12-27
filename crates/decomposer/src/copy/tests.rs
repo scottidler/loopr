@@ -87,7 +87,7 @@ Behaviour
 - [3] Never rewrite a skipped file
 
 Design
-- (context) When git fails:
+- (for all below) When git fails:
   - [4] exit 1
     - [5] and name the file
   - [6] write nothing
@@ -120,7 +120,7 @@ Build A.
 ## From the Plan
 
 Design
-- (context) When git fails:
+- (for all below) When git fails:
   - (context) exit 1
     - [5] and name the file";
     assert_eq!(copied[0].0, expected);
@@ -272,7 +272,7 @@ Build A.
 ## From the Plan
 
 Design
-- (context) When git fails:
+- (for all below) When git fails:
   - (criterion [4]) exit 1
     - [5] and name the file";
     assert_eq!(copied[0].0, expected);
@@ -294,4 +294,23 @@ Phase
 - (criterion [3]) run it
   - [4] twice";
     assert!(copied[0].0.ends_with(expected), "{}", copied[0].0);
+}
+
+/// The sentence over a list says what the list is about, and nobody else has it.
+#[test]
+fn plan_items_keep_the_sentence_that_governs_them() {
+    let plan = "## Goals\n\n- Add the export\n- Never change these files:\n  - src/auth.rs\n  - src/login.rs";
+    let copied = copy(
+        plan,
+        json!([child("A", json!([{"items": ["1-2"]}]), json!(["3"]))]),
+        &[],
+    );
+    assert!(
+        copied[0]
+            .0
+            .ends_with("- [1] Add the export\n- (for all below) Never change these files:\n  - [2] src/auth.rs"),
+        "{}",
+        copied[0].0
+    );
+    assert_eq!(copied[0].1[1], "[3] src/login.rs (Goals > Never change these files:)");
 }
