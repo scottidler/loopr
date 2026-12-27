@@ -67,6 +67,7 @@ pub(super) fn tools(job: ReviewerJob) -> Vec<ToolSchema> {
                     "command": text("The command."),
                 },
             }),
+            strict: false,
         },
         ToolSchema {
             name: "report".to_string(),
@@ -76,6 +77,7 @@ pub(super) fn tools(job: ReviewerJob) -> Vec<ToolSchema> {
                 "required": ["findings"],
                 "properties": { "findings": { "type": "array", "maxItems": max_findings, "items": finding } },
             }),
+            strict: false,
         },
     ]
 }

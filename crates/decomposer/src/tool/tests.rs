@@ -1,5 +1,8 @@
 use serde_json::json;
 
+use crate::frame::submit_phases_schema;
+use crate::goals::submit_owners_schema;
+
 use super::{DecomposeResponse, read_reply, submit_decomposition_schema};
 
 #[test]
@@ -16,7 +19,7 @@ fn schema_asks_for_the_owner_of_every_plan_item() {
         assert_eq!(items["type"], "array", "{items}");
         assert_eq!(items["items"]["type"], "string", "{items}");
     }
-    assert_eq!(requirement["required"], json!(["items"]), "a sole owner needs no part");
+    assert_eq!(requirement["required"], json!(["items", "part"]));
     assert_eq!(requirement["properties"]["part"]["type"], "string");
     assert_eq!(background["required"], json!(["items", "reason"]));
 }
@@ -78,6 +81,36 @@ fn reply_with_a_field_twice_is_an_error() {
         for reply in [json!({"children": text}), json!({"children": text, "background": []})] {
             let error = read_reply(&reply).expect_err(text);
             assert!(error.contains("duplicate field"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn each_schema_is_strict_and_one_that_the_api_takes() {
+    for tool in [
+        submit_decomposition_schema(),
+        submit_phases_schema(&["Phase 1"]),
+        submit_owners_schema(&["Phase 1"]),
+    ] {
+        assert!(tool.strict, "{}", tool.name);
+        assert_eq!(llm::strict_faults(std::slice::from_ref(&tool)), Vec::<String>::new());
+        // In the paid check of 2026-12-27, no reply had the optional `background`.
+        let has_optional = |schema: &serde_json::Value| {
+            let count = |list: &serde_json::Value| list.as_array().map(Vec::len).unwrap_or_default();
+            let fields = schema["properties"].as_object();
+            fields.is_some_and(|fields| fields.len() != count(&schema["required"]))
+        };
+        let mut schemas = vec![&tool.input_schema];
+        while let Some(schema) = schemas.pop() {
+            assert!(!has_optional(schema), "{}: {schema}", tool.name);
+            schemas.extend(
+                schema["properties"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, field)| field),
+            );
+            schemas.extend(schema.get("items"));
         }
     }
 }

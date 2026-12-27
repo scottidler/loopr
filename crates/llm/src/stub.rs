@@ -354,6 +354,7 @@ mod tests {
             name: "test_tool".to_string(),
             description: "".to_string(),
             input_schema: json!({}),
+            strict: false,
         };
         let (first, _u) = stub.complete_with_tool("", "", schema.clone(), None).await.unwrap();
         assert_eq!(first.input, json!({"i": 1}));
@@ -448,6 +449,7 @@ mod tests {
             name: "t".to_string(),
             description: "".to_string(),
             input_schema: json!({}),
+            strict: false,
         };
         let tool_err = stub.complete_with_tool("", "", schema, None).await.unwrap_err();
         assert!(matches!(tool_err, LlmError::Fatal { .. }));
@@ -581,6 +583,7 @@ mod tests {
             name: "t".to_string(),
             description: "".to_string(),
             input_schema: json!({}),
+            strict: false,
         };
         let (keyed, _u) = stub
             .complete_with_tool("sys", "decompose plan-a into works", schema.clone(), None)

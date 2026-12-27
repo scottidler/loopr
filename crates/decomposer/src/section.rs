@@ -116,6 +116,22 @@ pub(crate) fn section_of(item: &PlanItem, items: &[PlanItem]) -> Option<(Section
     Some((section, path(above[at..].iter().copied())))
 }
 
+/// Whether `item` says what stays as it is, or what nobody builds. "Goals and Non-Goals" does
+/// not say which of both its items are.
+pub(crate) fn is_non_goal(item: &PlanItem, items: &[PlanItem]) -> bool {
+    let Some((Section::Rules, place)) = section_of(item, items) else {
+        return false;
+    };
+    let words = words(place.split(" > ").next().unwrap_or_default());
+    let is_goal = |word: &str| matches!(word, "goal" | "goals");
+    let mut goals = words
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| GOAL_WORDS.contains(&word.as_str()));
+    let is_negated = |(at, word): (usize, &String)| !is_goal(word) || (at > 0 && words[at - 1] == "non");
+    goals.all(is_negated)
+}
+
 /// "Alternative 2: Buy one", "3. Alternatives Considered".
 pub(crate) fn is_an_alternative(heading: &str) -> bool {
     first_word(heading).is_some_and(|word| matches!(word.as_str(), "alternative" | "alternatives"))

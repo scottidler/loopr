@@ -127,6 +127,7 @@ async fn tool_call_is_traced_like_a_free_call() {
         name: "submit".into(),
         description: "d".into(),
         input_schema: json!({ "type": "object" }),
+        strict: false,
     };
     CallContext::scope(
         rig.context(),

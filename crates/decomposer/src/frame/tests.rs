@@ -15,6 +15,7 @@ use crate::{binding_sentences, numbered_plan, plan_items};
 
 mod asked;
 mod reasons;
+mod repair;
 
 const REPO: &str = "acme/shop";
 const CART: &str = "Phase 1: Add the cart";

@@ -1,6 +1,12 @@
+{{#if faults}}
+## The phases of the doc
+
+You have filled them in already. This call only repairs that reply, see the end.
+{{else}}
 ## Phases to fill
 
 One entry in `phases` for each of these headings. Keep each `brief` below {{brief_max_words}} words, or the reply is cut off.
+{{/if}}
 
 {{#each phases}}
 - {{heading}}{{#if paths}}
@@ -9,14 +15,43 @@ One entry in `phases` for each of these headings. Keep each `brief` below {{brie
 
 {{#if open}}
 Numbered items for you to assign: {{open}}
+{{else if faults}}
+No numbered item is left to assign. `plan_requirements`, `plan_criteria` and `background` are empty.
 {{else}}
-The doc has no numbered item. Leave out plan_requirements, plan_criteria and background.
+The doc has no numbered item. `plan_requirements`, `plan_criteria` and `background` are empty.
 {{/if}}
 
 ## Planning doc
 
 {{doc}}
 
+{{#if faults}}
+## What is left to repair
+
+loopr keeps your last reply. These faults are left in it:
+
+{{faults}}
+
+{{#if kept}}
+This is what it says about them now:
+
+{{kept}}
+
+{{/if}}
+Call submit_phases with the answers to these faults and with nothing else. loopr puts them into the kept reply. It ignores whatever you say about anything that is not named above, so do not repeat it.
+
+- `phases` has one entry for each phase that a fault names or that owns one of the named items, and no other.
+- `brief` is asked for from {{briefs}}, below {{brief_max_words}} words. For every other phase it is `""`: loopr has it already.
+- `paths` are asked for from {{paths}}: only those that a fault is about, each in full and with its use. For a phase without an entry, all of its paths. For every other phase it is `[]`.
+- `acceptance_criteria` is `[]`, except for a phase without an entry.
+- Each numbered item for you to assign goes to every phase that owns it, in `plan_requirements` with a `part` for each when there are several, or in `plan_criteria`. Or it goes to `background` with a reason. The new answer replaces the old one, so name an owner again that stays one.
+
+{{#if prev_error}}
+Your last answer to this brought nothing:
+
+{{prev_error}}
+{{/if}}
+{{else}}
 {{#if prev_error}}
 ## Previous Attempt Failed
 
@@ -36,5 +71,6 @@ It was rejected:
 Keep what is right in that reply and fix the issues. Then submit all phases again.
 {{else}}
 Please fix the issues and try again.
+{{/if}}
 {{/if}}
 {{/if}}

@@ -26,6 +26,7 @@ pub(super) fn schemas(work_tools: &[tools::ToolSchema], may_ask_for_files: bool)
         name: tool.name.to_string(),
         description: tool.description.to_string(),
         input_schema: tool.input_schema.clone(),
+        strict: false,
     });
     let ask = may_ask_for_files.then(|| ToolSchema {
         name: ask::TOOL.to_string(),
@@ -37,6 +38,7 @@ pub(super) fn schemas(work_tools: &[tools::ToolSchema], may_ask_for_files: bool)
             ask::MAX_FILES
         ),
         input_schema: ask::input_schema(),
+        strict: false,
     });
     let text = |what: &str| json!({ "type": "string", "description": what });
     let action_tools = [
@@ -74,6 +76,7 @@ pub(super) fn schemas(work_tools: &[tools::ToolSchema], may_ask_for_files: bool)
                 "required": properties.as_object().map(|fields| fields.keys().collect::<Vec<_>>()),
                 "properties": properties,
             }),
+            strict: false,
         });
     work_tools.chain(ask).chain(action_tools).collect()
 }

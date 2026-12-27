@@ -139,13 +139,18 @@ pub(super) fn paths_to_change<'a>(task: &'a str, tree: &Tree) -> Vec<&'a str> {
     paths
 }
 
+/// `path` as the reply means it: "./a.rs" is the file at the root.
+pub(super) fn bare(path: &str) -> &str {
+    let path = path.trim();
+    path.strip_prefix("./").unwrap_or(path)
+}
+
 /// One entry per path.
 pub(super) fn sort_paths(paths: Vec<SortedPath>) -> (Vec<SortedPath>, BTreeSet<String>) {
     let mut sorted: Vec<SortedPath> = Vec::new();
     let mut unclear = BTreeSet::new();
     for entry in paths {
-        let path = entry.path.trim();
-        let path = path.strip_prefix("./").unwrap_or(path).to_string();
+        let path = bare(&entry.path).to_string();
         match sorted.iter().find(|known| known.path == path) {
             Some(known) if known.purpose != entry.purpose => {
                 unclear.insert(path);
@@ -175,6 +180,19 @@ pub(super) fn abbreviated(path: &str, tree: &Tree) -> Option<String> {
             shown.join(" or ")
         )
     })
+}
+
+/// The path in full for one that does not say which file it is, when `named` has exactly one
+/// of those that it can be. `named` are the paths in the text of the phase.
+pub(super) fn in_full<'a>(path: &str, named: &[String], tree: &'a Tree) -> Option<&'a str> {
+    abbreviated(path, tree)?;
+    let is_named = |place: &&str| {
+        named
+            .iter()
+            .any(|name| name.trim_end_matches('/') == place.trim_end_matches('/'))
+    };
+    let mut places = tree.places(path.trim()).into_iter().filter(is_named);
+    places.next().filter(|_| places.next().is_none())
 }
 
 /// Paths that stay as they are, with the entry that allows to change them.

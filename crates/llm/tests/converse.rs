@@ -107,6 +107,7 @@ fn tools() -> [ToolSchema; 2] {
         name: name.into(),
         description: format!("{name} a file"),
         input_schema: json!({ "type": "object" }),
+        strict: false,
     })
 }
 

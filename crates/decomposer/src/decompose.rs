@@ -4,7 +4,8 @@
 //! 2. Prompt assembly (`prompt::assemble_system` / `assemble_user`).
 //! 3. LLM call via `LlmClient::complete_with_tool` with the
 //!    `submit_decomposition` schema, plus two retries with the last reply
-//!    and its error in the user message.
+//!    and its error in the user message. The schemas are strict, so the API holds
+//!    a reply to their form.
 //! 4. Tool-call input deserialization to `DecomposeResponse`.
 //! 5. Validation: non-empty children, no empty titles, no duplicates
 //!    after normalization, non-blank per-child `content`, non-empty
@@ -28,7 +29,7 @@
 //! The caller (`loopr`'s `plan.create` handler) is responsible for
 //! `store.works().create_many(works)`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use tracing::{info, instrument, warn};
@@ -42,15 +43,16 @@ use llm::{CallContext, LlmClient, ToolCall, ToolSchema};
 use tools::path::{THROUGH_A_LINK, goes_through_a_link, invalid_scope_path};
 
 use crate::config::DecomposerConfig;
-use crate::copy::{copy_into_brief, copy_into_criteria, headings_below_title, join_lines};
+use crate::copy::{copy_into_brief, copy_into_criteria, headings_below_title, join_lines, non_goals_of_the_plan};
 use crate::doc::read_doc;
 use crate::error::DecomposerError;
-use crate::frame::{Answers, Asked, Frame, read_doc_reply, submit_phases_schema};
+use crate::frame::{Asked, DocReply, Frame, Open, read_doc_reply, submit_phases_schema};
 use crate::goals::decide_owners;
 use crate::items::{PlanItem, number_items, plan_items};
-use crate::owners::{OpenItems, OwnedItems, Owners, assign_items, assign_open_items, phase_of};
+use crate::owners::{OpenItems, OwnedItems, Owners, as_ranges, assign_items, assign_open_items, phase_of};
 use crate::prompt::{
-    DOC_RETRY_ERROR_MAX_BYTES, FailedAttempt, assemble_doc_system, assemble_doc_user, assemble_system, assemble_user,
+    DOC_RETRY_ERROR_MAX_BYTES, FailedAttempt, Retry, assemble_doc_system, assemble_doc_user, assemble_system,
+    assemble_user,
 };
 use crate::resolve::{normalize, resolve_deps};
 use crate::section::{Section, section_of};
@@ -83,10 +85,14 @@ pub struct Decomposition {
 /// The caller saves the Works and the background.
 ///
 /// On any failure, returns without side effects. Two retries cover
-/// BOTH a transient LLM error and a post-parse validation error: each of the
-/// first two failures (LLM or validation) re-prompts with its error text and,
-/// when there is one, the rejected reply in the user message, then a third
-/// failure bails. A retry shows only the last reply, never an earlier one.
+/// BOTH a transient LLM error and a post-parse validation error, then a third
+/// failure bails. A reply that cannot be read is none of the three, and is asked
+/// for again as often as [`Unreadable`] allows. An error that no other prompt can
+/// change ends the decomposition at once.
+///
+/// For a goal, a retry shows the model its last reply and the error, and gets a
+/// whole new reply. For a planning doc it asks only for what is missing or wrong,
+/// and `Frame::repair` puts the answer into the reply.
 /// `DecomposerError` surfaces the final failure.
 #[instrument(level = "info", skip_all, fields(
     plan_id = %plan.id,
@@ -116,38 +122,43 @@ pub async fn decompose<L: LlmClient>(
     let mut user = request.user(&loader, None)?;
 
     let mut earlier = Earlier::default();
+    let mut unreadable = Unreadable::default();
     let mut attempt: u32 = 1;
+    let mut calls: u32 = 1;
     let accepted = loop {
-        CallContext::begin_iteration(attempt);
+        CallContext::begin_iteration(calls);
         let (error, outcome, reply) = match try_llm_once(llm, &system, &user, request.schema()).await {
             Ok(tool_call) => match request.accept(&tool_call.input, plan, &mut earlier) {
                 Ok(accepted) => break accepted,
                 Err(failure) => (failure.error, failure.outcome, Some(tool_call.input)),
             },
-            Err(e) => {
-                // The next prompt has this error, and no question any more.
-                earlier.asked = Asked::default();
-                (DecomposerError::LlmFailed(Box::new(e)), "llm_failed", None)
-            }
+            Err(e) => (DecomposerError::LlmFailed(Box::new(e)), "llm_failed", None),
         };
         span.record("outcome", outcome);
-        if attempt >= MAX_DECOMPOSE_ATTEMPTS {
-            warn!(outcome, error = %error, "decompose: failed after the last retry; bailing");
+        let is_unreadable = error.is_unreadable_reply();
+        let goes_on = match is_unreadable {
+            true => unreadable.forgive(),
+            false => attempt < MAX_DECOMPOSE_ATTEMPTS && !error.is_final(),
+        };
+        if !goes_on {
+            warn!(outcome, attempt, calls, error = %error, "decompose: failed for the last time; bailing");
             return Err(error);
         }
-        warn!(outcome, error = %error, "decompose: failed; retrying with the reply and the error in the prompt");
-        let failed = FailedAttempt {
-            error: error.to_string(),
-            reply,
-        };
-        user = request.user(&loader, Some(&failed))?;
-        attempt += 1;
+        warn!(outcome, attempt, calls, error = %error, "decompose: failed; asking again with the error in the prompt");
+        user = request.user(&loader, Some(&earlier.retry(&request, error, reply)))?;
+        attempt += u32::from(!is_unreadable);
+        calls += 1;
     };
     let decomposition = match accepted {
         Accepted::Works(decomposition) => decomposition,
         Accepted::Phases(mut filled, frame) => {
             let owners = &mut filled.owners;
-            let unproven = decide_owners(llm, &loader, frame, &plan.goal, owners, config.final_audit, attempt).await?;
+            let final_audit = config.final_audit;
+            let calls = Calls {
+                before: calls,
+                unreadable,
+            };
+            let unproven = decide_owners(llm, &loader, frame, &plan.goal, owners, final_audit, calls).await?;
             let made = filled.into_works(plan, frame, unproven);
             made.map_err(|failure| {
                 span.record("outcome", failure.outcome);
@@ -168,15 +179,71 @@ pub async fn decompose<L: LlmClient>(
 }
 
 /// Maximum total `decompose` attempts (initial + two retries). The retry
-/// budget is shared across LLM errors and validation errors. The call about the owners of
-/// the goals has as many of its own.
+/// budget is shared across LLM errors and validation errors. Replies that cannot be read
+/// have one of their own, see [`Unreadable`]. The call about the owners of the goals has as
+/// many attempts again.
 pub(crate) const MAX_DECOMPOSE_ATTEMPTS: u32 = 3;
+
+/// How often a reply that cannot be read is asked for again without a price: broken JSON, or
+/// one that was cut off. A decomposition has this many in all, the owners of the goals included.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Unreadable {
+    left: u32,
+}
+
+impl Default for Unreadable {
+    fn default() -> Self {
+        Self { left: 2 }
+    }
+}
+
+impl Unreadable {
+    /// Whether one more is free.
+    pub fn forgive(&mut self) -> bool {
+        let is_free = self.left > 0;
+        self.left = self.left.saturating_sub(1);
+        is_free
+    }
+}
+
+/// What the calls for the phases leave to those for the owners of the goals.
+pub(crate) struct Calls {
+    /// How many there were.
+    pub before: u32,
+    pub unreadable: Unreadable,
+}
 
 /// What the earlier replies for a planning doc have settled.
 #[derive(Default)]
 struct Earlier {
     asked: Asked,
-    answers: Answers,
+    /// The last reply that could be read, with every repair since the first one.
+    draft: Option<Draft>,
+}
+
+struct Draft {
+    reply: DocReply,
+    /// The faults that are left in it, and what they leave open.
+    faults: String,
+    open: Open,
+}
+
+impl Earlier {
+    /// The next question, after `error`.
+    fn retry(&self, request: &Request, error: DecomposerError, reply: Option<serde_json::Value>) -> Retry {
+        let error = error.to_string();
+        match (request, &self.draft) {
+            (Request::Doc { frame, .. }, Some(draft)) => Retry::Repair {
+                kept: frame.kept(&draft.reply, &draft.open),
+                items: as_ranges(&draft.open.items),
+                briefs: frame.named(draft.open.asks_for_briefs()),
+                paths: frame.named(draft.open.asks_for_paths()),
+                error: (error != draft.faults).then_some(error),
+                faults: draft.faults.clone(),
+            },
+            _ => Retry::Again(FailedAttempt { error, reply }),
+        }
+    }
 }
 
 /// A reply that can be used.
@@ -249,17 +316,23 @@ impl Request {
         }
     }
 
-    fn user(&self, loader: &PromptLoader, failed: Option<&FailedAttempt>) -> Result<String, DecomposerError> {
+    fn user(&self, loader: &PromptLoader, retry: Option<&Retry>) -> Result<String, DecomposerError> {
         match self {
-            Self::Goal { goal, .. } => assemble_user(loader, goal, failed),
-            Self::Doc { doc, frame, .. } => assemble_doc_user(loader, doc, frame, failed),
+            Self::Goal { goal, .. } => {
+                let failed = retry.and_then(|retry| match retry {
+                    Retry::Again(failed) => Some(failed),
+                    Retry::Repair { .. } => None,
+                });
+                assemble_user(loader, goal, failed)
+            }
+            Self::Doc { doc, frame, .. } => assemble_doc_user(loader, doc, frame, retry),
         }
     }
 
     fn schema(&self) -> ToolSchema {
         match self {
             Self::Goal { .. } => submit_decomposition_schema(),
-            Self::Doc { .. } => submit_phases_schema(),
+            Self::Doc { frame, .. } => submit_phases_schema(&frame.headings()),
         }
     }
 
@@ -414,20 +487,26 @@ fn parse_and_validate(
     })
 }
 
-/// Read the reply for a planning doc, and put it into the frame. All faults come back
-/// at once: with many phases, one retry each would not be enough.
+/// Read the reply for a planning doc, and put it into the frame. A later reply repairs the
+/// one before, and the checks run on the result. All faults come back at once: with many
+/// phases, one retry each would not be enough.
 fn fill_phases(
     input: &serde_json::Value,
     frame: &Frame,
     earlier: &mut Earlier,
     final_audit: bool,
 ) -> Result<Filled, Box<ValidationFailure>> {
-    let mut reply = read_doc_reply(input)
+    let mut read = read_doc_reply(input)
         .map_err(|e| ValidationFailure::boxed(DecomposerError::MalformedChildren(e), "malformed_children"))?;
-    earlier.answers.complete(&mut reply, frame);
-    frame.follow_reasons(&mut reply);
-    earlier.answers.learn_paths(&reply, frame);
-    let merged = frame.merge(reply, &earlier.asked);
+    let draft = earlier.draft.take();
+    frame.settle_names(&mut read);
+    frame.follow_reasons(&mut read, draft.as_ref().map(|draft| &draft.reply));
+    let reply = match draft {
+        Some(draft) => frame.repair(draft.reply, &read, &draft.open),
+        None => read,
+    };
+    let merged = frame.merge(reply.clone(), &earlier.asked);
+    let mut open = merged.open;
     let mut faults = merged.faults;
     let mut asks = Asked {
         paths: merged.asks_for,
@@ -440,21 +519,26 @@ fn fill_phases(
         open: frame.open(),
         asked: final_audit.then_some(&may_be_background),
     };
-    let (owners, faulty) = match assign_open_items(frame.items(), &merged.response, &of_doc) {
-        Ok(owners) => (owners, BTreeSet::new()),
+    let owners = match assign_open_items(frame.items(), &merged.response, &of_doc) {
+        Ok(owners) => owners,
         Err(refused) => {
             faults.push(refused.why);
             asks.items = refused.asks_about;
-            (refused.owners, refused.faulty)
+            open.items = refused.faulty;
+            Owners::default()
         }
     };
-    earlier.answers.learn_items(&owners, &faulty, frame);
     if !faults.is_empty() {
         let text = format!("the reply does not fill the phases of the doc.\n{}", faults.join("\n"));
         // The end of a longer error is cut off, and so is what it asks there.
         if text.len() <= DOC_RETRY_ERROR_MAX_BYTES {
             earlier.asked.add(asks);
         }
+        earlier.draft = Some(Draft {
+            reply,
+            faults: text.clone(),
+            open,
+        });
         return Err(ValidationFailure::boxed(DecomposerError::Phases(text), "phases"));
     }
     Ok(Filled {
@@ -472,9 +556,12 @@ impl Filled {
         unproven_owners: Option<String>,
     ) -> Result<Decomposition, Box<ValidationFailure>> {
         let mut decomposition = build_works(plan, frame.items(), &self.response, || Ok(self.owners))?;
+        // They hold for the whole plan, so nobody decides which phase has to know them.
+        let non_goals = non_goals_of_the_plan(frame.goals(), frame.items());
         for (work, (sorted, unsorted)) in decomposition.works.iter_mut().zip(self.paths) {
             work.sorted_paths = sorted;
             work.unsorted_paths = unsorted;
+            work.brief.get_or_insert_default().push_str(&non_goals);
         }
         // The doc says which items belong to a phase, whatever their headings look like. What
         // code put into the background is no open check.

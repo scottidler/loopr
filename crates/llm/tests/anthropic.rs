@@ -34,6 +34,7 @@ fn test_tool() -> ToolSchema {
             "properties": { "works": { "type": "array" } },
             "required": ["works"]
         }),
+        strict: false,
     }
 }
 
@@ -514,4 +515,68 @@ async fn complete_free_multi_turn_wire_body() {
     assert_eq!(msgs[1]["content"], "assistant reply");
     assert_eq!(msgs[2]["role"], "user");
     assert_eq!(msgs[2]["content"], "second user turn");
+}
+
+#[tokio::test]
+async fn a_strict_tool_says_so_and_another_one_says_nothing() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(valid_tool_use_body("submit_decomposition", json!({"works": []}))),
+        )
+        .mount(&server)
+        .await;
+    let client = AnthropicClient::new(test_config(server.uri()), "test-key".into()).unwrap();
+    let mut tool = test_tool();
+    client.complete_with_tool("s", "u", tool.clone(), None).await.unwrap();
+    tool.strict = true;
+    tool.input_schema["properties"]["works"]["items"] = json!({
+        "type": "object",
+        "properties": {"about": {"type": "string"}, "zone": {"type": "string"}, "a": {"type": "string"}},
+        "required": ["zone", "about"],
+    });
+    let entry = json!({
+        "type": "object",
+        "properties": {"about": {"type": "string"}, "zone": {"type": "string"}, "a": {"type": "string"}},
+        "required": ["zone", "about"],
+    });
+    tool.input_schema["properties"]["works"]["items"] = entry;
+    client.complete_with_tool("s", "u", tool, None).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let sent = |at: usize| serde_json::from_slice::<Value>(&requests[at].body).unwrap();
+    assert_eq!(sent(0)["tools"][0].get("strict"), None);
+    assert_eq!(sent(1)["tools"][0]["strict"], true);
+    let choice = json!({"type": "tool", "name": "submit_decomposition"});
+    assert_eq!(sent(0)["tool_choice"], choice);
+    assert_eq!(sent(1)["tool_choice"]["disable_parallel_tool_use"], true);
+    // The model writes the fields in this order, and not in that of the alphabet.
+    let text = String::from_utf8(requests[1].body.clone()).unwrap();
+    let place = |name: &str| text.find(&format!("\"{name}\":{{")).unwrap();
+    assert!(place("zone") < place("about") && place("about") < place("a"), "{text}");
+}
+
+#[tokio::test]
+async fn a_schema_that_the_api_refuses_is_named_with_its_tool() {
+    let refused = "tools.0.custom: For 'array' type, property 'maxItems' is not supported";
+    for (text, is_strict, is_named) in [
+        (refused, true, true),
+        (refused, false, false),
+        ("prompt is too long: 1 tokens > 0 maximum", true, false),
+    ] {
+        let server = MockServer::start().await;
+        let body = json!({"type": "error", "error": {"type": "invalid_request_error", "message": text}});
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(body))
+            .mount(&server)
+            .await;
+        let client = AnthropicClient::new(test_config(server.uri()), "test-key".into()).unwrap();
+        let mut tool = test_tool();
+        tool.strict = is_strict;
+        let error = client.complete_with_tool("s", "u", tool, None).await.unwrap_err();
+        assert!(error.is_final());
+        let shown = error.to_string();
+        assert!(shown.contains(text), "{shown}");
+        let names_it = shown.contains("does not take the strict schema of the tool `submit_decomposition`");
+        assert_eq!(names_it, is_named, "{shown}");
+    }
 }

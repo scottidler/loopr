@@ -15,8 +15,8 @@ Use the submit_owners tool, once. `goals` has one entry for each goal and non-go
 - owners: The phases that own it, each with
   - phase: Its heading, copied word for word
   - items: The numbers of its tasks and success criteria that do one of the `needs`, or that could break the non-goal, as numbers and ranges (`["21-24", "60"]`). Only items of this phase count. A phase without one is no owner
-  - part: One line: what of the goal is done when this phase ends. Leave it out when no other phase owns the goal
-- reason: Only when `owners` is empty: why no phase owns it
+  - part: One line: what of the goal is done when this phase ends. Leave it empty when no other phase owns the goal
+- reason: Only when `owners` is empty, and empty otherwise: why no phase owns it
 
 ## Goals
 

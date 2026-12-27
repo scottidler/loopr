@@ -61,6 +61,12 @@ struct DocUserCtx {
     brief_max_words: usize,
     prev_error: Option<Block>,
     prev_reply: Option<String>,
+    /// What is left to repair in the last reply that could be read.
+    faults: Option<Block>,
+    /// What that reply says about it.
+    kept: Option<Block>,
+    briefs: Option<String>,
+    paths: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -90,6 +96,25 @@ pub(crate) struct FailedAttempt {
     pub error: String,
     /// The input of its tool call. `None` when the call itself failed.
     pub reply: Option<serde_json::Value>,
+}
+
+/// What the next call is about.
+pub(crate) enum Retry {
+    /// A whole new reply.
+    Again(FailedAttempt),
+    /// Only what is missing or wrong in the reply about the phases of a doc. `kept` is what
+    /// that one says about it, and `error` why the last call brought nothing.
+    Repair {
+        faults: String,
+        kept: String,
+        /// The numbers of the items to assign again, and no others: the model answers for each
+        /// one that it is shown.
+        items: String,
+        /// The headings of the phases whose brief is asked for, and of those with paths.
+        briefs: String,
+        paths: String,
+        error: Option<String>,
+    },
 }
 
 #[tracing::instrument(level = "debug", skip_all, fields(tree_chars = tree.len()))]
@@ -179,20 +204,44 @@ pub(crate) fn assemble_user(
 
 /// The user message for a planning doc: its phases, the numbers to assign, and `doc`,
 /// the text with those numbers in it.
-#[tracing::instrument(level = "debug", skip_all, fields(doc_len = doc.len(), retry = failed.is_some()))]
+#[tracing::instrument(level = "debug", skip_all, fields(doc_len = doc.len(), retry = retry.is_some()))]
 pub(crate) fn assemble_doc_user(
     loader: &PromptLoader,
     doc: &str,
     frame: &Frame,
-    failed: Option<&FailedAttempt>,
+    retry: Option<&Retry>,
 ) -> Result<String, DecomposerError> {
+    let (error, reply) = match retry {
+        None => (None, None),
+        Some(Retry::Again(failed)) => (Some(&failed.error), failed.reply.as_ref()),
+        Some(Retry::Repair { error, .. }) => (error.as_ref(), None),
+    };
+    let [faults, kept, briefs, paths] = match retry {
+        Some(Retry::Repair {
+            faults,
+            kept,
+            briefs,
+            paths,
+            ..
+        }) => [faults, kept, briefs, paths].map(Some),
+        _ => [None; 4],
+    };
+    let shown = |text: &String| Block::indented(&truncate_retry_error(text, DOC_RETRY_ERROR_MAX_BYTES));
+    let open = match retry {
+        Some(Retry::Repair { items, .. }) => items.clone(),
+        _ => frame.open_numbers(),
+    };
     let ctx = DocUserCtx {
         doc: Block::trusted(doc),
         phases: frame.phases_to_fill(),
-        open: frame.open_numbers(),
+        open,
         brief_max_words: frame.brief_max_words(),
-        prev_error: failed.map(|f| Block::indented(&truncate_retry_error(&f.error, DOC_RETRY_ERROR_MAX_BYTES))),
-        prev_reply: failed.and_then(|f| f.reply.as_ref()).map(ToString::to_string),
+        prev_error: error.map(shown),
+        prev_reply: reply.map(ToString::to_string),
+        faults: faults.map(shown),
+        kept: kept.filter(|kept| !kept.is_empty()).map(|kept| Block::indented(kept)),
+        briefs: briefs.cloned(),
+        paths: paths.cloned(),
     };
     let rendered = loader.render("decompose/doc/plan.pmt", &ctx)?;
     tracing::debug!(rendered_chars = rendered.len(), "decomposer: assemble_doc_user ok");

@@ -395,6 +395,7 @@ mod tests {
             name: "t".to_string(),
             description: "".to_string(),
             input_schema: serde_json::json!({}),
+            strict: false,
         };
         stub.queue_tool(Ok(ToolCall {
             tool_name: "t".to_string(),

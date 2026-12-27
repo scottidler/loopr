@@ -28,6 +28,9 @@
 //! `owners::live_owners_on_saved_replies` tries the call about the owners of the goals
 //! alone, on saved replies, with money and results of its own.
 //!
+//! `slips::live_splits_without_a_refusal` tries each doc twice and only asks whether one is
+//! refused, with money and results of its own.
+//!
 //! The other ignored tests are free: `everything_is_ready` before a paid run, and
 //! `the_results_so_far` judges the saved tries again. The rest is the offline twin, with a
 //! scripted model.
@@ -53,6 +56,8 @@ mod offline;
 mod owners;
 #[path = "live_plan_doc/replay.rs"]
 mod replay;
+#[path = "live_plan_doc/slips.rs"]
+mod slips;
 // What the paid tests of all crates have for their money.
 #[allow(dead_code)]
 #[path = "../../agents/judge/paid.rs"]

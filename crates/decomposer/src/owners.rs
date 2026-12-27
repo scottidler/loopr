@@ -73,9 +73,7 @@ pub(crate) struct Refused {
     pub why: String,
     /// The goals, non-goals and decisions that `why` asks about.
     pub asks_about: BTreeSet<usize>,
-    /// Who owns what, as far as the reply says it.
-    pub owners: Owners,
-    /// The items with a wrong answer. A missing one has none, and is not among them.
+    /// The items without a usable answer.
     pub faulty: BTreeSet<usize>,
 }
 
@@ -243,6 +241,7 @@ fn assign(items: &[PlanItem], response: &DecomposeResponse, of_doc: Option<&Open
         "Items in `background` with a blank `reason`",
     );
     let mut faulty: BTreeSet<usize> = [
+        &missing,
         &wrongly_background,
         &dropped_criteria,
         &shared_criteria,
@@ -306,7 +305,6 @@ fn assign(items: &[PlanItem], response: &DecomposeResponse, of_doc: Option<&Open
     Err(Refused {
         why: message,
         asks_about: wrongly_background,
-        owners,
         faulty,
     })
 }
@@ -389,7 +387,7 @@ pub(crate) fn is_block(item: &PlanItem) -> bool {
 
 /// Whether `item` is a diagram or code of the proposed solution. A fence outside
 /// of it can be the output of a command.
-fn is_drawn_design(item: &PlanItem, items: &[PlanItem]) -> bool {
+pub(crate) fn is_drawn_design(item: &PlanItem, items: &[PlanItem]) -> bool {
     let headings = headings_below_title(item, items);
     item.kind == ItemKind::Fence
         && headings

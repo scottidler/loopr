@@ -167,6 +167,8 @@ fn overloaded() -> LlmError {
 /// Gives the reply about the phases, and then `owners` one after the other.
 struct Model {
     phases: Value,
+    /// How often nobody can read that reply, before it is a good one.
+    slips: Mutex<u32>,
     owners: Mutex<VecDeque<Reply>>,
     /// The prompts about the owners, with the number of the call in the trace.
     prompts: Mutex<Vec<(u32, String, String)>>,
@@ -181,7 +183,10 @@ impl LlmClient for Model {
         _: Option<&str>,
     ) -> Result<(ToolCall, Usage), LlmError> {
         let input = if tool.name == "submit_phases" {
-            self.phases.clone()
+            let mut slips = self.slips.lock().expect("the slips");
+            let is_slip = *slips > 0;
+            *slips = slips.saturating_sub(1);
+            if is_slip { json!({"phases": "[{"}) } else { self.phases.clone() }
         } else {
             assert_eq!(tool.name, "submit_owners");
             let call = CallContext::current()
@@ -215,8 +220,13 @@ struct Split {
 }
 
 async fn split_with(phases: Value, replies: Vec<Reply>, final_audit: bool) -> Split {
+    split_after(0, phases, replies, final_audit).await
+}
+
+async fn split_after(slips: u32, phases: Value, replies: Vec<Reply>, final_audit: bool) -> Split {
     let model = Model {
         phases,
+        slips: Mutex::new(slips),
         owners: Mutex::new(replies.into()),
         prompts: Mutex::default(),
     };
@@ -345,6 +355,7 @@ async fn the_prompt_has_the_goals_and_the_doc_with_numbers_for_them_and_the_item
 async fn a_doc_without_goals_makes_no_such_call() {
     let doc = "# Seeds\n\n## Phase 1: Sow\n\n- Sow\n- **Success criteria:** it grows\n";
     let model = Model {
+        slips: Mutex::default(),
         phases: json!({"phases": [{
             "phase": "Phase 1: Sow", "brief": "Sow.", "paths": [{"path": "a", "use": "change"}],
         }]}),
@@ -512,6 +523,51 @@ async fn after_three_replies_that_cannot_be_used_the_first_owners_stand() {
     let why = split.made.unproven_owners.expect("it is said");
     let goals = format!("{}-{}: the call that decides who owns a goal", at(LOST), at(PAGE));
     assert!(why.starts_with(&goals) && why.contains("the cost cap"), "{why}");
+}
+
+/// Two replies without a price for the whole split. After them, each one counts.
+#[tokio::test]
+async fn replies_that_cannot_be_read_have_the_same_two_as_those_about_the_phases() {
+    let cut_off = || LlmError::Truncated {
+        text: String::new(),
+        limit: 20_000,
+        usage: Usage::default(),
+    };
+    let broken = || Ok(json!({"goals": "[{"}));
+    let replies = vec![
+        broken(),
+        Err(cut_off()),
+        Err(overloaded()),
+        Err(overloaded()),
+        Ok(good()),
+    ];
+    let split = split_after(0, phases(), replies, true).await;
+    assert_eq!(split.owners(LOST), "12");
+    assert_eq!(split.made.unproven_owners, None);
+    assert_eq!(split.numbers, [2, 3, 4, 5, 6]);
+    // One of the two was for the phases, and then both.
+    for (slips, calls) in [(0, 5), (1, 4), (2, 3)] {
+        let replies = (0..calls).map(|_| broken()).collect();
+        let split = split_after(slips, phases(), replies, true).await;
+        assert_eq!(split.numbers.first(), Some(&(slips + 2)));
+        let why = split.made.unproven_owners.expect("the first owners stand");
+        assert!(why.contains("It is a string, and its text cannot be read"), "{why}");
+    }
+}
+
+/// The cost cap is reached, so the next call would be refused too.
+#[tokio::test]
+async fn after_an_error_that_no_prompt_can_change_the_first_owners_stand_at_once() {
+    let reason = FatalReason::ConfigInvalid("the cost cap is reached".to_string());
+    let split = split_with(phases(), vec![Err(LlmError::Fatal { reason })], true).await;
+    assert_eq!(split.owners(LOST), "1");
+    assert!(
+        split
+            .made
+            .unproven_owners
+            .expect("why")
+            .contains("the cost cap is reached")
+    );
 }
 
 /// One goal is wrong three times. The others have their answer all the same.

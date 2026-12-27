@@ -32,6 +32,7 @@ The implementer can change only the paths with the use `change`. A phase that la
 2. Never require what the doc leaves open, and never contradict it. Mark a suggestion as a suggestion.
 3. Never ask for a change to a file that is not under `change`.
 4. Leave the work of later phases to them, and say so where the line is easy to miss.
+5. No double quotation mark in it, nor in any other text of the reply: one that is not escaped ends the text there, and the rest is lost. Use backticks.
 
 ## Criteria
 
@@ -49,7 +50,7 @@ Only the items about the whole doc have a number in front: `[23]`. They are not 
 {{else}}
 - A reply that puts a goal, a non-goal or a decision in `background` is rejected.
 {{/if}}
-- When several phases own a requirement, each one says its `part` in one line. The part is what is done when that phase ends: a reviewer refuses a phase that lacks any of its part, and sees only the headings of the later ones. A reply without the parts is rejected. When one phase owns an item alone, it has to build all of it: leave `part` out. `plan_criteria` has no parts, so a shared goal, non-goal or decision never goes there.
+- When several phases own a requirement, each one says its `part` in one line. The part is what is done when that phase ends: a reviewer refuses a phase that lacks any of its part, and sees only the headings of the later ones. A reply without the parts is rejected. When one phase owns an item alone, it has to build all of it: leave `part` empty. `plan_criteria` has no parts, so a shared goal, non-goal or decision never goes there.
 - A rule that every change has to keep goes to each phase that could break it, also when nobody has to build anything for it, with "keep it" and what that means there as the `part`.
 - An acceptance criterion of the whole doc goes into `plan_criteria` of the first phase after which it can pass, and of a later one only when that one can break it. A criterion that no single phase can meet goes to `background`, and the reason says what it needs. That is true when it needs a person, a release, or several repositories. It is not true when it is only hard. The user is told that no phase checks it.
 - What the design sections say goes to the phases that build it. A fenced block of the proposed solution is never background.

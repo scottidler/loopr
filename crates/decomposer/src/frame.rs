@@ -5,11 +5,11 @@
 //!
 //! [`Frame::merge`] puts both together, and `owners` checks the result.
 
-mod answers;
 mod asked;
 mod named;
 mod paths;
 mod reasons;
+mod repair;
 mod reply;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,12 +24,15 @@ use crate::owners::{as_ranges, is_block, one_line, read_range};
 use crate::section::{Section, section_of};
 use crate::tool::{BackgroundEntry, DecomposeChild, DecomposeResponse, RequirementEntry};
 
-use paths::{Tree, abbreviated, conflicts, invalid_change, is_among, named_paths, paths_to_change, sort_paths};
-use reply::{DocReply, FilledPhase};
+use paths::{
+    Tree, abbreviated, conflicts, in_full, invalid_change, is_among, named_paths, paths_to_change, sort_paths,
+};
+use repair::{OpenPath, Takes};
+use reply::FilledPhase;
 
-pub(crate) use answers::Answers;
 pub(crate) use asked::Asked;
-pub(crate) use reply::{read_doc_reply, submit_phases_schema};
+pub(crate) use repair::Open;
+pub(crate) use reply::{DocReply, read_doc_reply, submit_phases_schema};
 
 /// How long the briefs of all phases together may be, so that the reply stays below
 /// the default of `llm.max-tokens`, 20,000 tokens. The other half is for the rest.
@@ -69,6 +72,8 @@ pub(crate) struct Merged {
     pub faults: Vec<String>,
     /// The unsorted paths that `faults` asks for.
     pub asks_for: BTreeSet<(usize, String)>,
+    /// What a retry may change, apart from the owners of the items.
+    pub open: Open,
 }
 
 /// What the prompt says about a phase.
@@ -151,10 +156,31 @@ impl Frame {
         (BRIEFS_MAX_WORDS / self.doc.phases.len()).clamp(BRIEF_MIN_WORDS, BRIEF_MAX_WORDS)
     }
 
+    pub fn headings(&self) -> Vec<&str> {
+        self.doc.phases.iter().map(|phase| phase.heading.as_str()).collect()
+    }
+
     /// The place of the phase with this heading.
     pub fn place(&self, heading: &str) -> Option<usize> {
         let heading = one_line(heading);
         self.doc.phases.iter().position(|phase| phase.heading == heading)
+    }
+
+    /// Writes a path in full that `reply` leaves short, when the text of the phase says which
+    /// one it is. When the reply has sorted that one too, its use counts.
+    pub fn settle_names(&self, reply: &mut DocReply) {
+        for entry in &mut reply.phases {
+            let Some(at) = self.place(&entry.phase) else { continue };
+            let sorted: BTreeSet<String> = entry.paths.iter().map(|path| path.path.clone()).collect();
+            entry.paths.retain_mut(|path| {
+                let full = in_full(&path.path, &self.named[at], &self.tree);
+                let Some(full) = full.filter(|_| path.purpose != PathUse::Example) else {
+                    return true;
+                };
+                path.path = full.to_string();
+                !sorted.contains(full)
+            });
+        }
     }
 
     /// Put `reply` into the frame. The doc is right wherever both say something:
@@ -163,12 +189,19 @@ impl Frame {
     pub fn merge(&self, reply: DocReply, asked: &Asked) -> Merged {
         let phases = &self.doc.phases;
         let mut faults = Faults::default();
+        let mut open = Open::default();
         let mut filled: Vec<Option<FilledPhase>> = phases.iter().map(|_| None).collect();
         for entry in reply.phases {
             let heading = one_line(&entry.phase);
             match self.place(&heading) {
-                None => faults.unknown.push(format!("{heading:?}")),
-                Some(at) if filled[at].is_some() => faults.doubled.push(format!("{heading:?}")),
+                None => {
+                    open.strangers = true;
+                    faults.unknown.push(format!("{heading:?}"));
+                }
+                Some(at) if filled[at].is_some() => {
+                    open.phases.insert(at);
+                    faults.doubled.push(format!("{heading:?}"));
+                }
                 Some(at) => filled[at] = Some(entry),
             }
         }
@@ -181,26 +214,41 @@ impl Frame {
             let phase = &phases[at];
             let name = format!("{:?}", phase.heading);
             if entry.is_none() {
+                open.phases.insert(at);
                 faults.missing.push(name.clone());
             }
             let is_filled = entry.is_some();
             let entry = entry.unwrap_or_default();
             if is_filled && entry.brief.trim().is_empty() {
+                open.briefs.insert(at);
                 faults.without_brief.push(name.clone());
             }
-            let needs_its_place = entry.paths.iter().filter(|p| p.purpose != PathUse::Example);
-            let abbreviated = needs_its_place.filter_map(|p| abbreviated(&p.path, &self.tree));
-            faults.paths.extend(abbreviated.map(|why| format!("{name}: {why}")));
+            let mut asks = |drops: &[&str], takes: Takes| {
+                open.paths.push(OpenPath {
+                    phase: at,
+                    drops: drops.iter().map(ToString::to_string).collect(),
+                    takes,
+                })
+            };
+            for path in entry.paths.iter().filter(|p| p.purpose != PathUse::Example) {
+                if let Some(why) = abbreviated(&path.path, &self.tree) {
+                    faults.paths.push(format!("{name}: {why}"));
+                    asks(&[&path.path], Takes::Named(vec![path.path.trim().to_string()]));
+                }
+            }
             let (paths, unclear) = sort_paths(entry.paths);
             let conflicts = conflicts(&paths);
-            faults.paths.extend(conflicts.iter().map(|(read, change)| {
-                format!(
+            for (read, change) in conflicts {
+                faults.paths.push(format!(
                     "{name} only reads `{read}`, and `{change}` would allow to change it (name the files that change)"
-                )
-            }));
-            faults
-                .paths
-                .extend(unclear.iter().map(|path| format!("{name} sorts {path:?} in two ways")));
+                ));
+                let (folder, read) = (change.to_string(), read.to_string());
+                asks(&[change], Takes::Below { folder, read });
+            }
+            for path in &unclear {
+                faults.paths.push(format!("{name} sorts {path:?} in two ways"));
+                asks(&[path], Takes::Named(vec![path.clone()]));
+            }
             let files: Vec<String> = paths
                 .iter()
                 .filter(|p| p.purpose == PathUse::Change)
@@ -209,18 +257,23 @@ impl Frame {
             if is_filled {
                 if files.is_empty() {
                     faults.without_files.push(name.clone());
+                    asks(&[], Takes::AnyChange);
                 }
                 for file in &files {
                     if let Some(why) = invalid_change(file, &self.tree, &self.target) {
                         faults.paths.push(format!("{name} may not change {file:?}: {why}"));
+                        asks(&[file], Takes::Any);
                     }
                 }
                 let changed = || paths.iter().filter(|p| p.purpose == PathUse::Change);
                 let kept = self.to_change[at].iter();
                 let kept = kept.filter(|path| !is_among(path, &self.tree, changed()));
-                faults
-                    .paths
-                    .extend(kept.map(|path| format!("{name} has a task to change `{path}`, and may not change it")));
+                for path in kept {
+                    faults
+                        .paths
+                        .push(format!("{name} has a task to change `{path}`, and may not change it"));
+                    asks(&[path], Takes::ChangeOf(path.clone()));
+                }
             }
             let left_out = match is_filled {
                 true => self.left_out(at, &paths),
@@ -229,6 +282,7 @@ impl Frame {
             let new = left_out.iter().map(|path| (at, path.clone()));
             let new: Vec<(usize, String)> = new.filter(|path| !asked.paths.contains(path)).collect();
             if !new.is_empty() {
+                asks(&[], Takes::Named(new.iter().map(|(_, path)| path.clone()).collect()));
                 let new: Vec<String> = new.iter().map(|(_, path)| format!("`{path}`")).collect();
                 faults.unsorted.push(format!("{name}: {}", new.join(", ")));
             }
@@ -275,12 +329,14 @@ impl Frame {
                 reason: entry.reason,
             });
         }
+        open.moved = faults.moved.clone();
         Merged {
             response: DecomposeResponse { children, background },
             sorted,
             unsorted,
             faults: faults.into_texts(),
             asks_for,
+            open,
         }
     }
 

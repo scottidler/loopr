@@ -7,7 +7,7 @@
 //! `docs/plan/2026-11-28-lokr-ease-of-use.md` of the public repository `scottidler/lokr`
 //! at `d26a8e5`. Of the briefs and the other parts, only the labels are left. The docs are public as well.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Mutex;
 
 use decomposer::{DecomposerConfig, Decomposition, decompose, doc_sentences, read_doc};
@@ -150,8 +150,8 @@ async fn replay(case: &Case, recorded: &Recorded, owners: Option<OwnersOf<'_>>) 
     let prompts = llm.prompts.into_inner().unwrap();
     let errors = prompts
         .iter()
-        .filter_map(|user| user.split_once("## Previous Attempt Failed"));
-    let errors = errors.map(|(_, error)| error.rsplit_once("It was rejected:").unwrap().1.to_string());
+        .filter_map(|user| user.split_once("## What is left to repair"));
+    let errors = errors.map(|(_, error)| error.to_string());
     let made = Made {
         works,
         background,
@@ -309,4 +309,110 @@ async fn the_goals_of_the_lokr_doc_reach_the_phases_that_build_them() {
         let proved = made.works.iter().flat_map(|work| &work.rule_items);
         assert_eq!(proved.count(), 10, "G10 has two owners");
     }
+}
+
+/// A split of the fourth run that was refused, with its three replies about the phases.
+#[derive(Deserialize)]
+struct Refused {
+    split: String,
+    doc: String,
+    replies: Vec<Value>,
+}
+
+/// Gives the replies one after the other. The calls about the goals break off.
+struct OneByOne {
+    replies: Mutex<VecDeque<Value>>,
+    prompts: Mutex<Vec<String>>,
+}
+
+impl LlmClient for OneByOne {
+    async fn complete_with_tool(
+        &self,
+        _: &str,
+        user: &str,
+        tool: ToolSchema,
+        _: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        if tool.name == "submit_owners" {
+            let reason = RetryableReason::Overloaded;
+            return Err(LlmError::Retryable { reason });
+        }
+        self.prompts.lock().unwrap().push(user.to_string());
+        let input = self.replies.lock().unwrap().pop_front().expect("one call too many");
+        let tool_name = tool.name;
+        Ok((ToolCall { tool_name, input }, Usage::default()))
+    }
+
+    async fn complete_free(&self, _: &str, _: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
+        unreachable!("the decomposer makes no such call")
+    }
+
+    fn model(&self) -> &str {
+        "recorded"
+    }
+}
+
+/// `tests/fixtures/refused.json` has both. Of the briefs and the parts only a word is
+/// left. Of the reply that nobody could read, it has the phase with the fault. `replies`
+/// are the ones that the model gives, counted from 1.
+async fn refused_split(doc: &str, replies: &[usize]) -> (Decomposition, Vec<String>) {
+    let recorded: Vec<Refused> = serde_json::from_str(include_str!("../fixtures/refused.json")).unwrap();
+    let split = recorded.into_iter().find(|split| split.doc == doc).unwrap();
+    let case = CASES.iter().find(|case| case.name == split.doc).unwrap();
+    let target = target_of(case).unwrap();
+    let mut plan = Plan::new(case.doc.to_string());
+    plan.doc = Some(read_doc(case.doc, case.repo).unwrap().source(case.repo));
+    let llm = OneByOne {
+        replies: Mutex::new(replies.iter().map(|at| split.replies[at - 1].clone()).collect()),
+        prompts: Mutex::default(),
+    };
+    let made = decompose(&plan, target.path(), &llm, &DecomposerConfig::default()).await;
+    let made = made.unwrap_or_else(|e| panic!("{}: {e}", split.split));
+    (made, llm.prompts.into_inner().unwrap())
+}
+
+/// The third reply was refused for "settings.json", which it had sorted in full as well.
+#[tokio::test]
+async fn the_split_of_claude_that_was_refused_is_accepted() {
+    let (made, prompts) = refused_split("claude", &[1, 2, 3]).await;
+    assert_eq!(made.works.len(), 6);
+    assert_eq!(prompts.len(), 3);
+    assert!(
+        prompts[1].contains("its text cannot be read: expected `,` or `}`"),
+        "{}",
+        prompts[1]
+    );
+    assert!(prompts[2].contains("What is left to repair") && prompts[2].contains("`SKILL.md`"));
+    let hook = &made.works[4];
+    assert_eq!(
+        hook.files,
+        ["HOME/.claude/hooks/block-draft-pr.sh", "HOME/.claude/settings.json"]
+    );
+
+    // Its last reply alone has no fault in its paths, and one decision to look at again.
+    let (made, prompts) = refused_split("claude", &[3, 3]).await;
+    let (_, faults) = prompts[1].split_once("What is left to repair").unwrap();
+    assert!(
+        faults.contains("look at once more: 95.") && !faults.contains("settings.json"),
+        "{faults}"
+    );
+    assert_eq!(made.works[4].files, hook.files);
+}
+
+/// It was refused three times for one drawing, whose reason names the phase that builds it.
+#[tokio::test]
+async fn the_split_of_riki_that_was_refused_is_accepted_after_one_repair() {
+    let (made, prompts) = refused_split("riki", &[1, 2]).await;
+    assert_eq!(made.works.len(), 12);
+    assert_eq!(prompts.len(), 2);
+    for fault in [
+        "entry: 21-23, 69.",
+        "look at once more: 152.",
+        "builds what they show: 30.",
+    ] {
+        assert!(prompts[1].contains(fault), "{fault} in {}", prompts[1]);
+    }
+    let owners = made.works.iter().filter(|work| work.plan_requirements.contains(&30));
+    let owners: Vec<&str> = owners.map(|work| work.title.as_str()).collect();
+    assert_eq!(owners, ["Phase 4: Error bodies"]);
 }

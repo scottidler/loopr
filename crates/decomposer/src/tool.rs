@@ -125,12 +125,14 @@ pub(crate) fn submit_decomposition_schema() -> ToolSchema {
         description: "Submit the decomposed child Works. Call this exactly once with all children.".to_string(),
         input_schema: json!({
             "type": "object",
+            "additionalProperties": false,
             "properties": {
                 "children": {
                     "type": "array",
                     "description": "The decomposed child Works",
                     "items": {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {
                             "title": {
                                 "type": "string",
@@ -160,14 +162,15 @@ pub(crate) fn submit_decomposition_schema() -> ToolSchema {
                                 "description": "The items of the Plan that this Work must meet, except those in plan_criteria",
                                 "items": {
                                     "type": "object",
+                                    "additionalProperties": false,
                                     "properties": {
                                         "items": item_numbers(),
                                         "part": {
                                             "type": "string",
-                                            "description": "One line: which part of these items this Work builds. Required when another Work owns one of them too; \"all of it\" is a valid part."
+                                            "description": "One line: which part of these items this Work builds. Empty only when no other Work owns one of them; \"all of it\" is a valid part."
                                         }
                                     },
-                                    "required": ["items"]
+                                    "required": ["items", "part"]
                                 }
                             },
                             "plan_criteria": {
@@ -176,7 +179,7 @@ pub(crate) fn submit_decomposition_schema() -> ToolSchema {
                                 "description": "The items of the Plan that are acceptance criteria of this Work: numbers and ranges, such as [\"21-24\", \"60\"]. Never a table, a quote or a fenced block."
                             }
                         },
-                        "required": ["title", "content", "files"]
+                        "required": ["title", "content", "dependencies", "acceptance_criteria", "files", "plan_requirements", "plan_criteria"]
                     }
                 },
                 "background": {
@@ -184,6 +187,7 @@ pub(crate) fn submit_decomposition_schema() -> ToolSchema {
                     "description": "The items of the Plan that no Work owns, each with the reason",
                     "items": {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {
                             "items": item_numbers(),
                             "reason": {
@@ -195,8 +199,9 @@ pub(crate) fn submit_decomposition_schema() -> ToolSchema {
                     }
                 }
             },
-            "required": ["children"]
+            "required": ["children", "background"]
         }),
+        strict: true,
     }
 }
 

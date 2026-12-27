@@ -163,7 +163,9 @@ struct AnthropicMessage<'a> {
 struct ToolSchemaWire<'a> {
     name: &'a str,
     description: &'a str,
-    input_schema: &'a Value,
+    input_schema: SchemaWire<'a>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    strict: bool,
 }
 
 impl<'a> From<&'a ToolSchema> for ToolSchemaWire<'a> {
@@ -171,8 +173,75 @@ impl<'a> From<&'a ToolSchema> for ToolSchemaWire<'a> {
         Self {
             name: &tool.name,
             description: &tool.description,
-            input_schema: &tool.input_schema,
+            input_schema: SchemaWire {
+                schema: &tool.input_schema,
+                is_ordered: tool.strict,
+            },
+            strict: tool.strict,
         }
+    }
+}
+
+/// The API writes the fields of a strict tool in the order of its schema, and a `Value` sorts
+/// them by name. The model would have to write a text before it says what it is about. So the
+/// fields of an ordered schema go out in the order of its `required`, and the others follow.
+struct SchemaWire<'a> {
+    schema: &'a Value,
+    is_ordered: bool,
+}
+
+impl Serialize for SchemaWire<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let ordered = |schema| SchemaWire {
+            schema,
+            is_ordered: true,
+        };
+        match self.schema {
+            Value::Object(fields) if self.is_ordered => serializer.collect_map(fields.iter().map(|(name, value)| {
+                let value = match name.as_str() {
+                    "properties" => Either::Properties(value, &self.schema["required"]),
+                    _ => Either::Schema(ordered(value)),
+                };
+                (name, value)
+            })),
+            Value::Array(entries) if self.is_ordered => serializer.collect_seq(entries.iter().map(ordered)),
+            other => other.serialize(serializer),
+        }
+    }
+}
+
+enum Either<'a> {
+    Schema(SchemaWire<'a>),
+    /// With the names that are required.
+    Properties(&'a Value, &'a Value),
+}
+
+impl Serialize for Either<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (properties, required) = match self {
+            Self::Schema(schema) => return schema.serialize(serializer),
+            Self::Properties(properties, required) => (properties, required),
+        };
+        let required: Vec<&str> = required
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let mut properties: Vec<_> = properties.as_object().into_iter().flatten().collect();
+        properties.sort_by_key(|(name, _)| {
+            required
+                .iter()
+                .position(|known| known == name)
+                .unwrap_or(required.len())
+        });
+        serializer.collect_map(properties.into_iter().map(|(name, schema)| {
+            let schema = SchemaWire {
+                schema,
+                is_ordered: true,
+            };
+            (name, schema)
+        }))
     }
 }
 
@@ -181,6 +250,9 @@ struct ToolChoiceWire<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     name: &'a str,
+    /// One reply, one call: with a strict tool, the model deals its answer out to several.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    disable_parallel_tool_use: bool,
 }
 
 /// Request-body shape for `complete_free`. No `tools`, no
@@ -419,6 +491,7 @@ impl AnthropicClient {
             tool_choice: ToolChoiceWire {
                 kind: "tool",
                 name: &tool.name,
+                disable_parallel_tool_use: tool.strict,
             },
         };
 
@@ -426,6 +499,23 @@ impl AnthropicClient {
             classify_response(status, bytes, &tool.name, self.config.max_tokens, retry_after)
         })
         .await
+        .map_err(|error| name_a_refused_schema(error, tool))
+    }
+}
+
+/// A 400 about a strict tool names the tool, so that nobody looks for the fault in a prompt.
+fn name_a_refused_schema(error: LlmError, tool: &ToolSchema) -> LlmError {
+    match error {
+        LlmError::Fatal {
+            reason: FatalReason::BadRequest(why),
+        } if tool.strict && ["tools.", "schema", "grammar"].iter().any(|word| why.contains(word)) => LlmError::Fatal {
+            reason: FatalReason::BadRequest(format!(
+                "the API does not take the strict schema of the tool `{}`. This is a fault of loopr and not of the \
+                 plan: {why}",
+                tool.name
+            )),
+        },
+        other => other,
     }
 }
 

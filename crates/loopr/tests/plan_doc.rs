@@ -109,6 +109,9 @@ struct Models {
     undecided: Arc<AtomicBool>,
     /// They get a reply that nobody can read.
     is_mute: bool,
+    /// The first reply about the phases, when it is another one. While `undecided` is set, the
+    /// repair of it gets no reply.
+    slip: Option<Value>,
 }
 
 impl Models {
@@ -200,7 +203,16 @@ impl LlmClient for Models {
         } else {
             assert_eq!(tool.name, "submit_phases");
             self.filled.lock().unwrap().push(user.to_string());
-            self.reply.clone()
+            match &self.slip {
+                Some(slip) if self.fill_calls() == 1 => slip.clone(),
+                Some(_) => {
+                    while self.undecided.load(Ordering::Relaxed) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    self.reply.clone()
+                }
+                None => self.reply.clone(),
+            }
         };
         let call = ToolCall {
             tool_name: tool.name,
@@ -431,7 +443,39 @@ async fn a_shutdown_during_the_call_about_the_goals_loses_no_answer() {
     );
 }
 
-/// Its reply cannot be read, three times. That never costs the Plan.
+/// The daemon has to end while the model repairs its reply. What was right in the first one is
+/// in the Works, and no Work is there before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdown_during_a_repair_loses_neither_reply() {
+    let text = doc(3);
+    let mut slip = filled(&text, 3);
+    slip["phases"][1]["brief"] = json!("");
+    let mut models = Models::new(&text, filled(&text, 3));
+    models.reply["phases"][0]["brief"] = json!("Nobody asked for this one.");
+    models.slip = Some(slip);
+    models.paused.store(true, Ordering::Relaxed);
+    models.undecided.store(true, Ordering::Relaxed);
+    let target = target();
+    let daemon = target.start(&models, quick).await;
+    let plan = create(&daemon, &text).await;
+    wait_until("the repair is asked for", async || models.fill_calls() == 2).await;
+    let works = daemon.ctx.store.works().list_by_parent_id(&plan).await.unwrap();
+    assert!(works.is_empty());
+    DaemonHandle::from_context(&daemon.ctx).shutdown();
+    models.undecided.store(false, Ordering::Relaxed);
+    daemon.stop().await;
+
+    let daemon = target.start(&models, quick).await;
+    let works = chain(&daemon, &plan).await;
+    let briefs: Vec<&str> = works.iter().map(|work| work.brief.as_deref().unwrap()).collect();
+    assert!(
+        briefs[0].contains("Write part 1.") && briefs[1].contains("Write part 2."),
+        "{briefs:#?}"
+    );
+    assert_eq!(models.fill_calls(), 2, "the drain waits for the answer");
+}
+
+/// Its reply can never be read. That never costs the Plan.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn without_an_answer_about_the_goals_the_plan_is_built_and_says_so() {
     let text = doc(2);
@@ -442,7 +486,8 @@ async fn without_an_answer_about_the_goals_the_plan_is_built_and_says_so() {
     let daemon = target.start(&models, quick).await;
     let plan = create(&daemon, &text).await;
     let works = chain(&daemon, &plan).await;
-    assert_eq!(models.owned.lock().unwrap().len(), 3);
+    let calls = models.owned.lock().unwrap().len();
+    assert_eq!(calls, 5, "two of them are none of the three attempts");
     let goal = item(&text, "Every part");
     assert!(
         works

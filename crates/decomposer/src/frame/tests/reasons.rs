@@ -164,14 +164,8 @@ async fn split(replies: Vec<Reply>, config: &DecomposerConfig) -> (Result<Decomp
     let prompts = llm.prompts();
     let errors = prompts
         .iter()
-        .filter_map(|user| user.split_once("## Previous Attempt Failed"));
-    let errors = errors.map(|(_, error)| {
-        error
-            .rsplit_once("It was rejected:")
-            .unwrap_or(("", error))
-            .1
-            .to_string()
-    });
+        .filter_map(|user| user.split_once("## What is left to repair"));
+    let errors = errors.map(|(_, error)| error.to_string());
     (made.map_err(|error| error.to_string()), errors.collect())
 }
 
@@ -336,31 +330,46 @@ async fn a_retry_that_drops_a_moved_goal_keeps_it_at_its_phase() {
 /// An answer about one decision is none about another.
 #[tokio::test]
 async fn each_decision_is_asked_about() {
-    let without = |text: &str| {
-        let mut reply = good();
-        reply["phases"][0]["plan_requirements"] = json!([owns(&["R1-R2"], "R1 is gone"), owns(&["in UTC"], "")]);
-        let phase = if text == "in UTC" { 0 } else { 1 };
-        let list = reply["phases"][phase]["plan_requirements"].as_array_mut();
-        list.expect("a list").pop();
-        if phase == 1 {
-            reply["phases"][1]["plan_requirements"] = json!([owns(&["high tide"], "")]);
-        }
-        reply["background"] = json!([put_off(&[text], "it is done already")]);
-        reply
-    };
-    let (utc, round) = (without("in UTC"), without("is round"));
-    let (made, errors) = split_all(&[&utc, &round, &utc]).await;
-    assert_eq!(errors.len(), 2);
-    assert!(made.background.iter().any(|b| b.number == at("in UTC")));
-    split_all(&[&utc, &utc]).await;
-
-    let mut bad = good();
-    bad["phases"][1]["brief"] = json!("");
-    let replies = [&utc, &bad, &round].map(submitted).into_iter().collect();
-    let (refused, _) = split(replies, &DecomposerConfig::default()).await;
-    let text = refused.expect_err("nobody asked about this one");
+    let mut first = good();
+    first["phases"][0]["plan_requirements"] = json!([owns(&["R1-R2"], "R1 is gone")]);
+    first["phases"][1]["plan_requirements"] = json!([owns(&["high tide"], "")]);
+    first["background"] = json!([put_off(&["in UTC"], "it is done"), put_off(&["is round"], "it is said")]);
+    let mut second = json!({"phases": [], "background": []});
+    second["phases"] = json!([{
+        "phase": "Phase B: Draw the face", "brief": "", "paths": [], "plan_requirements": [owns(&["is round"], "")],
+    }]);
+    let (made, errors) = split_all(&[&first, &second]).await;
+    let both = format!("to look at once more: {}-{}.", at("in UTC"), at("is round"));
+    assert!(errors[0].contains(&both), "{errors:#?}");
+    assert_eq!(owners(&made, "is round"), "B");
+    assert_eq!(owners(&made, "in UTC"), "");
     assert!(
-        text.contains(&format!("to look at once more: {}.", at("is round"))),
+        made.background
+            .iter()
+            .any(|b| b.number == at("in UTC") && b.reason == "it is done")
+    );
+}
+
+/// A drawing of the solution is never background, and the reason says who builds it.
+#[tokio::test]
+async fn a_drawing_goes_to_the_phase_that_its_reason_names() {
+    let doc = DOC.replace("The cart lives in memory.", "```\ncart -> till\n```");
+    let number = item("lives in memory");
+    let drawn = |reason: &'static str| {
+        run_on(&doc, &[], move |reply| {
+            let owned = reply["phases"][0]["plan_requirements"].as_array_mut();
+            owned.expect("a list").remove(2);
+            let entry = json!({"items": [number.to_string()], "reason": reason});
+            reply["background"].as_array_mut().expect("a list").push(entry);
+        })
+    };
+    let made = drawn("history; the design is in item 9, built by Phase 1")
+        .await
+        .expect("accepted");
+    assert!(made.works[0].plan_requirements.contains(&number));
+    let text = drawn("it is history").await.expect_err("refused three times");
+    assert!(
+        text.contains(&format!("Fenced blocks of the proposed solution in `background`, which belong to the Work that builds what they show: {number}.")),
         "{text}"
     );
 }

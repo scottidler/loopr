@@ -169,19 +169,22 @@ fn answer_of(entry: GoalEntry, frame: &Frame) -> Result<Answer, String> {
     Ok(Answer::Owned(owners))
 }
 
-pub(super) fn submit_owners_schema() -> ToolSchema {
+/// `headings` are those of the phases of the doc.
+pub(crate) fn submit_owners_schema(headings: &[&str]) -> ToolSchema {
     ToolSchema {
         name: "submit_owners".to_string(),
         description: "Submit which phases own each goal and non-goal. Call this exactly once with all of them."
             .to_string(),
         input_schema: json!({
             "type": "object",
+            "additionalProperties": false,
             "properties": {
                 "goals": {
                     "type": "array",
                     "description": "One entry for each goal and non-goal of the list, in its order",
                     "items": {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {
                             "goal": {
                                 "type": "string",
@@ -197,30 +200,33 @@ pub(super) fn submit_owners_schema() -> ToolSchema {
                                 "description": "The phases that own it. Empty when none does",
                                 "items": {
                                     "type": "object",
+                                    "additionalProperties": false,
                                     "properties": {
                                         "phase": {
                                             "type": "string",
-                                            "description": "The heading of the phase, copied word for word"
+                                            "enum": headings,
+                                            "description": "The heading of the phase"
                                         },
                                         "items": item_numbers(),
                                         "part": {
                                             "type": "string",
-                                            "description": "One line: what of the goal is done when this phase ends. Required when another phase owns it too"
+                                            "description": "One line: what of the goal is done when this phase ends. Empty only when no other phase owns it"
                                         }
                                     },
-                                    "required": ["phase", "items"]
+                                    "required": ["phase", "items", "part"]
                                 }
                             },
                             "reason": {
                                 "type": "string",
-                                "description": "Only without an owner. One line: why no phase owns it"
+                                "description": "Only without an owner, and empty otherwise. One line: why no phase owns it"
                             }
                         },
-                        "required": ["goal", "needs", "owners"]
+                        "required": ["goal", "needs", "owners", "reason"]
                     }
                 }
             },
             "required": ["goals"]
         }),
+        strict: true,
     }
 }

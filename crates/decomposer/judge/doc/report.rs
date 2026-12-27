@@ -15,6 +15,14 @@ pub fn dollars(micros: u64) -> f64 {
 /// first call about the owners of the goals is no retry.
 pub fn reasons(calls: &[Call]) -> Vec<String> {
     let reason = |call: &Call| {
+        if let Some((_, said)) = call.user.rsplit_once("## What is left to repair") {
+            let (faults, last) = said
+                .split_once("Call submit_phases with the answers to these faults")
+                .unwrap_or((said, ""));
+            let last = last.split_once("Your last answer to this brought nothing:");
+            let last = last.map(|(_, why)| format!("\n    and the call before it: {}", why.trim()));
+            return format!("{}{}", faults.trim(), last.unwrap_or_default());
+        }
         let Some((_, said)) = call.user.rsplit_once("## Previous Attempt Failed") else {
             return "the owners of the goals".to_string();
         };
@@ -42,13 +50,11 @@ fn longest_brief(made: &Made) -> Option<(usize, &str)> {
     briefs.max_by_key(|(words, _)| *words)
 }
 
-/// The words that the model wrote for the longest brief. loopr adds the items of the doc.
+/// The words that the model wrote for the longest brief, in any reply: a retry has only the
+/// phases that it repairs. loopr adds the items of the doc.
 fn longest_written(calls: &[Call]) -> usize {
-    let mut replies = calls.iter().rev().filter_map(|call| call.reply.as_ref().ok());
-    let phases = replies
-        .find_map(|reply| reply["phases"].as_array())
-        .into_iter()
-        .flatten();
+    let replies = calls.iter().filter_map(|call| call.reply.as_ref().ok());
+    let phases = replies.filter_map(|reply| reply["phases"].as_array()).flatten();
     let briefs = phases.filter_map(|phase| phase["brief"].as_str());
     briefs.map(|b| b.split_whitespace().count()).max().unwrap_or(0)
 }

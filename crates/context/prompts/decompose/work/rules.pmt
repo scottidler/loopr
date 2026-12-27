@@ -42,7 +42,7 @@ The items of the Plan have numbers in front: `[23]`. They are not line numbers. 
 - Decide for each goal, non-goal and decision which Work changes the code that it is about. "Never log a token" goes to the Work that changes the logging, not to one that only calls it. Never give them all to one Work because it has room.
 - An acceptance criterion of the whole Plan goes to the Works whose files can make it fail: a reply that puts one in `background` is rejected. Background are only the line below it that says what was observed on main, and a criterion that can be checked only after the merge, release or install, or by an operator.
 - An item that says again what another one says is not background. It goes to the same Work as the other one. A reply is rejected when it puts into `background` an item of a phase that a Work builds, or a fenced block of the proposed solution.
-- When several Works own a requirement, each one says its `part` in one line, or "all of it". When one Work owns it whole, leave `part` out: a Work that is the only owner has to build all of it, whatever its `part` says. `plan_criteria` has no parts, so a shared goal, non-goal or decision never goes there.
+- When several Works own a requirement, each one says its `part` in one line, or "all of it". When one Work owns it whole, leave `part` empty: a Work that is the only owner has to build all of it, whatever its `part` says. `plan_criteria` has no parts, so a shared goal, non-goal or decision never goes there.
 
 ## Parallelism
 

@@ -36,7 +36,7 @@ pub struct Scripted {
     /// Counts over all clones of the counter.
     calls: Arc<AtomicUsize>,
     twist: Twist,
-    /// The last reply about the phases.
+    /// The last reply about the phases, with the entries of its repairs.
     phases: Mutex<Value>,
 }
 
@@ -69,7 +69,14 @@ impl LlmClient for Scripted {
             let title = |case: &&Case| user.contains(case.doc.lines().next().unwrap());
             let case = CASES.iter().find(title).unwrap();
             let input = (self.twist)(number, case, expected_reply(case, user))?;
-            *self.phases.lock().unwrap() = input.clone();
+            let mut said = self.phases.lock().unwrap();
+            match (
+                said["phases"].as_array_mut(),
+                user.contains("## What is left to repair"),
+            ) {
+                (Some(said), true) => said.extend(input["phases"].as_array().unwrap().clone()),
+                _ => *said = input.clone(),
+            }
             input
         };
         let usage = Usage {
@@ -100,8 +107,11 @@ impl LlmClient for Scripted {
 
 /// The phases with the paths that the prompt lists for them.
 pub fn asked_phases(user: &str) -> Vec<(String, Vec<String>)> {
-    let list = user.split("## Phases to fill").nth(1).unwrap();
-    let list = list.split("Numbered items for you to assign:").next().unwrap();
+    let list = user
+        .split_once("## Phases to fill")
+        .or_else(|| user.split_once("## The phases of the doc"));
+    let list = list.unwrap().1;
+    let list = list.split("\n## ").next().unwrap();
     let mut phases: Vec<(String, Vec<String>)> = Vec::new();
     for line in list.lines() {
         if let Some(paths) = line.strip_prefix("  - paths: ") {
@@ -115,7 +125,9 @@ pub fn asked_phases(user: &str) -> Vec<(String, Vec<String>)> {
 }
 
 pub fn asked_items(user: &str) -> Vec<usize> {
-    let list = user.split("Numbered items for you to assign:").nth(1).unwrap();
+    let Some((_, list)) = user.split_once("Numbered items for you to assign:") else {
+        return Vec::new();
+    };
     let ranges = list.lines().next().unwrap().split(',').map(str::trim);
     let ranges = ranges.map(|range| range.split_once('-').unwrap_or((range, range)));
     ranges
@@ -675,7 +687,7 @@ async fn the_cap_holds_over_all_runs_and_a_try_that_it_cuts_short_is_no_result()
     let refuse_first = || {
         model(|call, _, mut reply| {
             if call % 2 == 1 {
-                reply["phases"].as_array_mut().unwrap().pop();
+                phase(&mut reply, 0)["brief"] = json!("");
             }
             Ok(reply)
         })

@@ -11,7 +11,7 @@ use serde::Serialize;
 
 /// A tool definition the caller wants the model to invoke. The shape
 /// matches Anthropic's `tools` array element: `{name, description,
-/// input_schema}`. The schema is `serde_json::Value` rather than a
+/// input_schema, strict}`. The schema is `serde_json::Value` rather than a
 /// typed struct so the decomposer can ship any JSON Schema the
 /// Anthropic API accepts without cluttering `llm` with caller-specific
 /// shape. Validation that the returned input matches this
@@ -23,6 +23,10 @@ pub struct ToolSchema {
     pub name: String,
     pub description: String,
     pub input_schema: serde_json::Value,
+    /// Whether the API holds the reply to the schema, and not only shows it to the model.
+    /// It takes fewer schemas then, see [`crate::strict_faults`]. A reply that was cut off
+    /// or refused can have another form all the same, so the caller goes on checking it.
+    pub strict: bool,
 }
 
 /// The model's tool-use response, extracted from the first `tool_use`

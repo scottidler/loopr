@@ -74,6 +74,7 @@ impl Rig {
             name: "read".into(),
             description: "Read a file".into(),
             input_schema: json!({ "type": "object" }),
+            strict: false,
         };
         let context = CallContext {
             trace: Some(Arc::new(Trace::new(self.dir.path().join(TRACE_FILENAME)))),
@@ -520,6 +521,7 @@ async fn calls_of_the_other_roles_read_a_streamed_reply() {
         name: "read".into(),
         description: "d".into(),
         input_schema: json!({ "type": "object" }),
+        strict: false,
     };
     let good = Rig::streaming(&reply(&[request(0, "t1", &["{\"works\": []}"])], "tool_use")).await;
     let (call, _) = good.client.complete_with_tool("sys", "go", tool(), None).await.unwrap();

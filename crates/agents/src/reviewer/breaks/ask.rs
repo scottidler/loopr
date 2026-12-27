@@ -108,6 +108,7 @@ fn schema(replaces: bool, withdrawn: bool, rules: bool) -> ToolSchema {
         name: "submit_breaks".to_string(),
         description,
         input_schema: json!({ "type": "object", "required": required, "properties": properties }),
+        strict: false,
     }
 }
 

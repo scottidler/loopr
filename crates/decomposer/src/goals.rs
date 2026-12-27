@@ -16,7 +16,7 @@ use context::PromptLoader;
 use llm::{CallContext, LlmClient};
 
 use crate::copy::join_lines;
-use crate::decompose::{MAX_DECOMPOSE_ATTEMPTS, try_llm_once};
+use crate::decompose::{Calls, MAX_DECOMPOSE_ATTEMPTS, try_llm_once};
 use crate::error::DecomposerError;
 use crate::frame::Frame;
 use crate::items::number_items;
@@ -26,10 +26,11 @@ use crate::prompt::{
 };
 use crate::section::section_of;
 
-use reply::{Answer, read_owners_reply, submit_owners_schema};
+pub(crate) use reply::submit_owners_schema;
+use reply::{Answer, read_owners_reply};
 
 /// Put the owners of all goals and non-goals into `owners`. `doc` is the text of the
-/// planning doc, and `calls_before` counts the calls for its phases. Returns which goals
+/// planning doc, and `calls` is what the calls for its phases have left. Returns which goals
 /// kept their owners of before, and why.
 #[instrument(level = "debug", skip_all, fields(goal_count = frame.goals().len(), final_audit), err)]
 pub(crate) async fn decide_owners<L: LlmClient>(
@@ -39,7 +40,7 @@ pub(crate) async fn decide_owners<L: LlmClient>(
     doc: &str,
     owners: &mut Owners,
     final_audit: bool,
-    calls_before: u32,
+    calls: Calls,
 ) -> Result<Option<String>, DecomposerError> {
     let mut asked: BTreeSet<usize> = frame.goals().clone();
     if asked.is_empty() {
@@ -48,20 +49,29 @@ pub(crate) async fn decide_owners<L: LlmClient>(
     let system = assemble_owners_system(loader, &numbered(frame, doc), final_audit)?;
     let mut answers: BTreeMap<usize, Answer> = BTreeMap::new();
     let mut fault: Option<String> = None;
-    for attempt in 1..=MAX_DECOMPOSE_ATTEMPTS {
-        CallContext::begin_iteration(calls_before + attempt);
+    let Calls { before, mut unreadable } = calls;
+    let mut attempt = 0;
+    let mut call = before;
+    while attempt < MAX_DECOMPOSE_ATTEMPTS {
+        call += 1;
+        CallContext::begin_iteration(call);
         let question = question(&answers, &asked);
         let error: Vec<String> = fault.iter().cloned().chain(question).collect();
         let error = (!error.is_empty()).then(|| error.join("\n"));
         let user = assemble_owners_user(loader, &named_goals(frame, &asked), error.as_deref())?;
-        let reply = try_llm_once(llm, &system, &user, submit_owners_schema()).await;
-        let reply = reply.map_err(|e| DecomposerError::LlmFailed(Box::new(e)).to_string());
-        let read = reply.and_then(|call| read_owners_reply(&call.input));
+        let reply = try_llm_once(llm, &system, &user, submit_owners_schema(&frame.headings())).await;
+        let reply = reply.map_err(|e| DecomposerError::LlmFailed(Box::new(e)));
+        let read = reply.and_then(|call| read_owners_reply(&call.input).map_err(DecomposerError::MalformedChildren));
+        attempt += 1;
         let read = match read {
             Ok(reply) => reply.read(frame, &asked),
             Err(why) => {
-                warn!(attempt, error = %why, "decomposer: no usable reply about the owners of the goals");
-                fault = Some(why);
+                warn!(call, error = %why, "decomposer: no usable reply about the owners of the goals");
+                attempt -= u32::from(why.is_unreadable_reply() && unreadable.forgive());
+                fault = Some(why.to_string());
+                if why.is_final() {
+                    break;
+                }
                 continue;
             }
         };
@@ -85,7 +95,7 @@ pub(crate) async fn decide_owners<L: LlmClient>(
         if asked.is_empty() {
             break;
         }
-        warn!(attempt, open = %as_ranges(&asked), faults = ?fault, "decomposer: goals to ask about again");
+        warn!(call, open = %as_ranges(&asked), faults = ?fault, "decomposer: goals to ask about again");
     }
 
     let unproven: BTreeSet<usize> = asked.into_iter().filter(|n| !answers.contains_key(n)).collect();

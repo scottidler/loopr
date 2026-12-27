@@ -162,6 +162,7 @@ fn tool() -> ToolSchema {
             "required": [ANSWERS],
             "properties": { ANSWERS: { "type": "array", "items": answer_schema() } },
         }),
+        strict: false,
     }
 }
 

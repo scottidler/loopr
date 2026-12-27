@@ -155,6 +155,7 @@ async fn span_emits_required_fields_and_no_secrets() {
         name: "submit_decomposition".into(),
         description: "SCHEMA-DESCRIPTION-MARKER-NOT-IN-LOGS".into(),
         input_schema: json!({ "marker": "INPUT-SCHEMA-MARKER-NOT-IN-LOGS" }),
+        strict: false,
     };
     client
         .complete_with_tool("short-system", user_marker, tool, None)
@@ -274,6 +275,7 @@ async fn long_prompt_preview_is_truncated_with_marker() {
                 name: "submit_decomposition".into(),
                 description: "x".into(),
                 input_schema: json!({}),
+                strict: false,
             },
             None,
         )

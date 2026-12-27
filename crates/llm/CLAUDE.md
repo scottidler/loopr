@@ -41,6 +41,19 @@ The Architect's Round 2 finding motivates this boundary: `ContextBuilder` placed
 
 `complete_with_tool` answers with one call. A reply that calls the tool twice with different input is `SchemaValidation`: nobody knows which one the model means, and the caller asks again.
 
+## Strict tools
+
+`ToolSchema.strict` makes the API hold the input of the tool to its schema. It is a choice per tool, and only the tools of `decomposer` have it. It works together with a forced `tool_choice` (measured on 2026-12-27 with claude-sonnet-4-6). The API takes fewer schemas then, and answers any other one with a 400: `strict_faults` (`strict.rs`) knows the rules, so a crate with a strict tool checks its schema in a test. A 400 about such a schema names the tool in its error. A reply that was cut off or refused can still have another form.
+
+What a strict tool changes in the reply (paid runs of 2026-12-27):
+
+- **Every field has to be required.** The model leaves an optional one out: `background` was missing in 14 of 14 replies.
+- **The model writes the fields in the order of the schema,** and a `Value` sorts them by name. So the request puts them in the order of `required`.
+- **One reply, one call.** The model dealt its answer out to several calls, so the request has `disable_parallel_tool_use`.
+- **A quotation mark that is not escaped is no error any more.** It ends the text there, and the reply is valid and lacks the rest. The prompts forbid the mark, and nothing in code can see it.
+
+`LlmError::is_unreadable_reply` and `is_final` say what another call can bring.
+
 ## Time limits
 
 `read_timeout` limits the silence, before the first byte and between two chunks, to `scaled_timeout_secs(max_tokens)`. The whole call may take twice that, because pings reset the first limit. Only `message_stop` makes a streamed reply complete: a connection that closes before it is a retryable error.

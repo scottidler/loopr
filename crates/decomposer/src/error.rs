@@ -133,3 +133,20 @@ pub enum DecomposerError {
     #[error("prompt error: {0}")]
     Prompt(#[from] context::PromptError),
 }
+
+impl DecomposerError {
+    /// The model has written something, and nobody can say what: it is no JSON, it has
+    /// another shape, or it was cut off.
+    pub(crate) fn is_unreadable_reply(&self) -> bool {
+        match self {
+            Self::MalformedChildren(_) => true,
+            Self::LlmFailed(error) => error.is_unreadable_reply(),
+            _ => false,
+        }
+    }
+
+    /// Asking again would fail in the same way.
+    pub(crate) fn is_final(&self) -> bool {
+        matches!(self, Self::LlmFailed(error) if error.is_final())
+    }
+}

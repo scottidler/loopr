@@ -106,6 +106,27 @@ impl LlmError {
             LlmError::Retryable { .. } => None,
         }
     }
+
+    /// There was a reply, and nothing in it that can be read: it was cut off, it calls no
+    /// tool, or its input is no JSON. Another call can bring a better one.
+    pub fn is_unreadable_reply(&self) -> bool {
+        matches!(
+            self,
+            LlmError::Truncated { .. }
+                | LlmError::Fatal {
+                    reason: FatalReason::SchemaValidation { .. }
+                }
+        )
+    }
+
+    /// Another prompt changes nothing: the key, the schema or the configuration is wrong, or
+    /// the cost cap is reached.
+    pub fn is_final(&self) -> bool {
+        match self {
+            LlmError::Fatal { reason } => !matches!(reason, FatalReason::SchemaValidation { .. }),
+            LlmError::Retryable { .. } | LlmError::Truncated { .. } => false,
+        }
+    }
 }
 
 /// Typed causes for `LlmError::Fatal`. Each variant names a class of
