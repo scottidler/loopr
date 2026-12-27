@@ -519,9 +519,18 @@ So code can read phases, order and criteria. It cannot read which files a phase 
 | A goal, a non-goal or a decision that asks for no work: background, with the reason | the model, and only when it says so again after a question |
 | The sentence over a list ("Never change these files:") binds with each item under it, for a plain goal too | code |
 | Allowed files | the model. It sorts every path that the phase names into change, read or example, and `loopr show` prints the result. A named path is no permission |
-| Which Works meet a goal, a non-goal, a decision or an acceptance criterion of the whole doc, and which part of it | the model |
+| Which Works meet a decision or an acceptance criterion of the whole doc | the model |
+| Which Works meet a goal or a non-goal, and which part of it | a second, small call, and code checks its proof (see below) |
 | Brief and sharper criteria | the model |
 
+- **Who owns a goal** (2026-12-27, after the third run of operator step 7). One small call decides it for all goals and non-goals together, after the reply about the phases is accepted.
+  - Why: asked inside the large reply, the model either names one phase or, once other phases are suggested, says yes to nearly all of them. It never has to prove that a phase does something for the goal. And each question made it write all phases again.
+  - The call gets the goals, the non-goals, and the numbered tasks and success criteria of each phase. For each goal it names the phases that own it. For each phase it gives the numbers of the tasks or criteria that do something for the goal, or, for a non-goal, that could break it. And it writes the `part`.
+  - Code checks that each number is an item of that phase. A phase without such an item does not own the goal. Code cannot check whether the item fits the goal: the final audit compares every goal with the branch anyway.
+  - `loopr show` prints the items beside each owner, so that I can see why a phase has a goal.
+  - A goal without any owner is background with the reason that the call gives, and is asked about once, as before. Without the final audit it is refused.
+  - A reply that cannot be used is asked for again, at most twice. After that, the owners of the reply about the phases stand, and `loopr show` says so. So this call never refuses a Plan by itself.
+  - It takes the place of the question of Phase 27 about goals that can lack a phase, and of the rules in the prompt about sharing them.
 - The checks on owners and the two retries stay. They run on the merged result, so a reply that moves an item of a phase is refused.
 - A refusal has to protect the build from a wrong result. What cannot make it wrong is asked for once per split. When it comes back in a later reply, it is recorded, and `loopr show` lists it (2026-12-27):
   - A goal, a non-goal or a decision that no Work owns, with the reason. The final audit compares each of them with the merged branch, whoever owns it. Without the audit (`audit.enabled: false`), it is refused every time.
@@ -888,10 +897,12 @@ request_files -> code checks -> one call to the Director's model
 #### Phase 27: Every shared goal at every phase
 **Model:** opus
 **Part:** Part 5: A planning doc as input
+- The first version, `4a206505`. The third run of step 7 showed that its question makes the model give goals to too many phases. "Who owns a goal" in Part 5 replaces it.
 - Two faults of the split, from the second run of operator step 7. A goal in the background whose reason names a phase of the doc goes to that phase. A shared goal that is missing at one of its phases is asked for once, with the phase named.
 - The pass rule of operator step 7 in `crates/decomposer/judge/doc/verdict.rs`: missing files are counted and shown per phase, and do not fail a split. A phase without a Work still does.
 - **Success criteria:**
   - The recorded replies of both runs are replayed: the nine goals of the `lokr` doc go to the phases that their reasons name, and each shared goal that was missing is asked for.
+  - The small call: an owner without an item of its own phase is dropped, a goal without an owner is asked about once, and after three unusable replies the first owners stand. Tested with wrong replies too.
   - A split with a missing file and the right shared goals passes. One with a missing shared goal fails, and so does one with a phase that has no Work.
 
 #### Phase 28: The live test of the file requests
@@ -1053,7 +1064,12 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - The longest reply of both runs had 10,539 of the 20,000 tokens, so the length is no problem.
 - **Four docs that the fix had not seen ($1.86): all accepted.** They are from `eratosthenes`, `scan`, `lokr` and `tiler`. In the `lokr` doc the model gave nine goals to no phase, although its reasons name the phases that build them.
 - What a phase may do when it needs a file that is not on its list: ask the Director (Phases 25 and 26).
-- The third run comes after Phase 27, which fixes the shared goals.
+- **Third run (2026-12-27, at `b2779b48`): FAIL.** No split was refused, and no shared goal was missing in the failed ones that I read. But in most of them a goal is at phases that have nothing to do with it.
+  - In `claude` and `second-brain`, the first reply gave each goal to one phase. After the new question of Phase 27, the model said yes to nearly every phase that the question named.
+  - In `riki`, the model gave "Fix B1-B6" to up to twelve phases without any question.
+  - The fix is "Who owns a goal" in Part 5.
+- Before the fourth run, the small call is tried on saved replies of the first three runs. At most $5, under the standing approval. The four unseen docs stay out of that and are run once at the end, so that they can show overfitting.
+- **Rules of the fourth run, fixed before it:** the same docs, tries, cap and pass rule as the third. Nobody changes the expected goals in `known.rs` after a result, unless the doc itself shows that an answer was wrong. Then the result says so.
 - Evidence: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step7/`.
 
 #### Operator step 7b: a file that is not on the list (after Phase 28)
