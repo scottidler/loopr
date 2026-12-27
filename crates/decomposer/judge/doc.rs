@@ -34,19 +34,21 @@ pub struct Made {
     pub unproven_owners: Option<String>,
 }
 
-/// Each entry is one line for a person. The first two lists fail a try, the others are
+/// Each entry is one line for a person. The first three lists fail a try, the others are
 /// only reported.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Score {
     pub without_work: Vec<String>,
     pub shared_goals: Vec<String>,
+    /// Non-goals that a Work does not tell its phase. Every phase has to keep all of them.
+    pub untold_non_goals: Vec<String>,
     /// The expected files that a phase may not change. It can ask the Director for them.
     pub not_allowed: Vec<String>,
     /// How many of them each phase lacks, in the order of the doc. No phase with none.
     pub missing_files: Vec<(&'static str, usize)>,
     /// A file that the doc names only to be read or kept.
     pub should_stay: Vec<String>,
-    /// Goals that one phase meets.
+    /// Goals that one phase meets, and who reports on a non-goal.
     pub other_goals: Vec<String>,
     /// What the phase took when it was built by hand, beside the expected files.
     pub also_built: Vec<String>,
@@ -94,7 +96,7 @@ pub fn open_points(doc: &str, made: &Made) -> OpenPoints {
 
 impl Score {
     pub fn failures(&self) -> Vec<String> {
-        [&self.without_work[..], &self.shared_goals].concat()
+        [&self.without_work[..], &self.shared_goals, &self.untold_non_goals].concat()
     }
 }
 
@@ -145,6 +147,7 @@ pub fn score(case: &Case, made: &Made) -> Score {
         }
     }
     let items = plan_items(case.doc);
+    score.untold_non_goals = untold_non_goals(&items, &made.works);
     for goal in case.goals.iter().filter(|goal| !goal.owners.is_empty()) {
         let Some(item) = item_at(&items, goal.line) else {
             score
@@ -168,7 +171,7 @@ pub fn score(case: &Case, made: &Made) -> Score {
         let wrong: Vec<&str> = wrong
             .filter(|p| !goal.owners.contains(p) && !goal.others.contains(p))
             .collect();
-        let list = match goal.is_shared() {
+        let list = match goal.is_shared() && !is_non_goal(item) {
             true => &mut score.shared_goals,
             false => &mut score.other_goals,
         };
@@ -187,6 +190,28 @@ pub fn score(case: &Case, made: &Made) -> Score {
     }
     score.open = open_points(case.doc, made);
     score
+}
+
+/// The docs of the cases have their non-goals under this heading. The product finds them in
+/// its own way, which is what is judged here.
+fn is_non_goal(item: &PlanItem) -> bool {
+    item.headings.last().is_some_and(|heading| heading.text == "Non-Goals")
+}
+
+fn untold_non_goals(items: &[PlanItem], works: &[Work]) -> Vec<String> {
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut untold = Vec::new();
+    for work in works {
+        let brief = words(work.brief.as_deref().unwrap_or_default());
+        let missing = items
+            .iter()
+            .filter(|item| is_non_goal(item) && !brief.contains(&words(&item.text)));
+        untold.extend(missing.map(|item| {
+            let text: String = words(&item.text).chars().take(80).collect();
+            format!("{}: its Work does not say [{}] {text:?}", work.title, item.number)
+        }));
+    }
+    untold
 }
 
 fn score_files(phase: &Phase, files: &[String], known: &BTreeSet<&str>, score: &mut Score) {

@@ -102,6 +102,7 @@ pub fn report(case: &Case, tried: &Try, longest_reply: u32) -> String {
         list("phases without a Work", &score.without_work);
         list("expected files that are not allowed", &score.not_allowed);
         list("shared goals with the wrong Works", &score.shared_goals);
+        list("non-goals that a Work does not say", &score.untold_non_goals);
         list("allowed, and should stay as they are", &score.should_stay);
         list("other goals with the wrong Works", &score.other_goals);
         list("changed when it was built by hand, and not allowed", &score.also_built);

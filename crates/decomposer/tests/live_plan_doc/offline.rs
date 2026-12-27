@@ -487,6 +487,46 @@ async fn a_shared_goal_without_one_of_its_phases_fails() {
     assert!(failures[0].contains("is not at Phase 7 ("), "{failures:?}");
 }
 
+/// Loopr tells every phase, so neither the model nor its owners can lose one.
+#[tokio::test]
+async fn a_work_that_lacks_a_non_goal_fails_and_its_owners_are_only_reported() {
+    let non_goal = goal(SECOND_BRAIN, 47);
+    let scored = scored(SECOND_BRAIN, move |mut reply| {
+        take(phase(&mut reply, 2), &non_goal);
+        reply
+    })
+    .await;
+    assert_eq!(scored.failures(), Vec::<String>::new());
+    assert!(
+        scored.other_goals.iter().any(|line| line.contains("not at Phase 3")),
+        "{scored:?}"
+    );
+
+    for (number, case) in CASES.iter().enumerate() {
+        let tried = first_try(number, |reply| reply).await;
+        let Ended::Made(mut made) = tried.ended else {
+            panic!("{}: {:?}", case.name, tried.ended)
+        };
+        assert_eq!(score(case, &made).untold_non_goals, Vec::<String>::new());
+        let last = made.works.last_mut().unwrap();
+        let brief = last.brief.take().unwrap();
+        last.brief = Some(
+            brief
+                .split("### Non-goals of the whole plan")
+                .next()
+                .unwrap()
+                .to_string(),
+        );
+        let failures = score(case, &made).failures();
+        assert!(!failures.is_empty(), "{}", case.name);
+        let title = &made.works.last().unwrap().title;
+        assert!(
+            failures.iter().all(|line| line.starts_with(title.as_str())),
+            "{failures:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_shared_goal_at_a_phase_that_has_nothing_to_do_with_it_fails() {
     let (bugs, gaps) = (goal(RIKI, 49), goal(RIKI, 50));

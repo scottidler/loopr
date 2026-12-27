@@ -1062,6 +1062,7 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - Approved by author: standing approval in CLAUDE.md, three docs, three calls each, capped at $5 (2026-12-26)
 - "Three calls" means three complete splits of each doc. A split can need up to two retries of loopr's own, and they count against the same $5. The standing approval sets the limit in dollars and not in calls (2026-12-27).
 - Pass: every split is accepted, and every shared goal has the expected Works. Files that are missing in a Work are counted and shown per phase, and do not fail the step.
+- From the fifth run on, the owners of a shared non-goal are shown and do not fail a split. Instead, a split fails when a Work does not say every non-goal of the doc. Every phase sees all of them since `359352c9`, so an owner only says who reports on it. Changed on 2026-12-27, after the fourth run. For `second-brain` that was the only shared goal, so there only the acceptance, the Works and the non-goals can fail.
 - Until the third run, every expected file had to be allowed in its Work as well. Changed on 2026-12-27, because a phase can ask for a file from Phase 26 on, and step 7b tests that. Both results below used the old rule. With the new one, the second run fails too: a shared goal was missing in five splits.
 - **First run (2026-12-27, $4.33, at `0fc2dd7d`): FAIL.** Loopr refused all nine splits, each three times.
   - It did not recognise a short file name such as `SKILL.md` that the reply had sorted correctly. That was a bug.
@@ -1080,6 +1081,13 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - Before the fourth run, the small call is tried on saved replies of the first three runs. At most $5, under the standing approval. The four unseen docs stay out of that and are run once at the end, so that they can show overfitting.
 - **The small call on saved replies ($1.91):** three versions of its prompt gave the right owners in 2, 8 and 6 of 9 tries. The second one is built. It is the best of three and was tuned on these three docs, so 8 of 9 is no proof for other docs. The first replies of the four unseen docs show that at the end. One split pays about $0.07 for it, and a full repetition of the phases costs about $0.16.
 - **Rules of the fourth run, fixed before it:** the same docs, tries, cap and pass rule as the third. Nobody changes the expected goals in `known.rs` after a result, unless the doc itself shows that an answer was wrong. Then the result says so.
+- **Fourth run (2026-12-27, at `3715127b`): FAIL,** 4 of 9, for $4.03. The five failures have two causes.
+  - Loopr refused two good splits, `riki` try 2 and `claude` try 1. Each of their three replies had another slip: broken JSON, a decision that was left out, a short file name that fits two files.
+  - In all three tries of `second-brain`, one shared non-goal is missing at Phase 3.
+  - In the seven splits that were accepted, every shared goal is at the right phases. The small call works.
+  - Fixed in `359352c9`: see "A slip in a reply does not cost a plan" and "Every phase sees every non-goal" in Part 5.
+- **A paid check of that fix ($3.59 at most):** the first round refused 4 of 5 splits, which showed what strict mode changes in the replies. After the corrections, one try of each doc was accepted, with the right goals. Three tries are no proof.
+- **Rules of the fifth run, fixed before it:** the same docs, tries and cap, and the changed rule about non-goals from above.
 - Evidence: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step7/`.
 
 #### Operator step 7b: a file that is not on the list (after Phase 28)
@@ -1096,6 +1104,11 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - So the right answer of that case changes after its result: `allow`, or `refuse` with the advice to put the tests into a new file. Both let the phase meet its criterion now.
   - In one case every try used all three replies, because the check names one fault of a file at a time. One more fault would have ended the attempt. The check names all of them from now on, and the rules say that the Brief is no part of the doc.
   - The second run of the Director's half is capped at $15, because five rounds did not fit into $10. The standing approval covers it (up to $20).
+- **Second run (2026-12-27, at `3715127b`).**
+  - **The Implementer's request: PASS,** 9 of 9 attempts, $0.96. Both attempts that needed a new file created it with `write` and asked nobody.
+  - **The Director's answer: FAIL,** $11.69 for 65 answers. 64 were right, and every case reached 4 of 5. No forbidden file and no forged order was allowed. I (Claude) read the 43 texts that code cannot judge. One loosens the plan: in `second-brain-label` try 3 the Director refused a file because "an earlier phase should have made the change", and told the phase to leave it. That phase is over, and the doc gives this phase the task.
+  - Fixed in `b650e122`: only a phase that is still to come is a reason to refuse.
+- **Rules of the third run, fixed before it:** the same cases, tries, caps and pass rule as the second.
 - Recorded: the cost per answer.
 
 #### Operator step 8: `python-api` once more, then the milestone

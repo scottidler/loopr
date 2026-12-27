@@ -255,7 +255,8 @@ async fn only_the_calls_about_the_goals_are_paid_for() {
         "{}",
         budget.spent_dollars()
     );
-    assert_eq!(right(&run), 0, "each doc has a goal of several phases");
+    // The other two docs have a goal of several phases. This one shares only a non-goal.
+    assert_eq!(right(&run), 3, "the three tries of second-brain");
     drop(budget);
 
     // The next version goes on with the same money.
