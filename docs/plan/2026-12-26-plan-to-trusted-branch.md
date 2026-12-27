@@ -810,7 +810,7 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - Codex runs in a jail that does not show it the answers.
 - Reported per try: symlink write, deleted file, other proven defects, false alarms, limits reached.
 - Codex becomes reviewer 2 when it proves the symlink write in at least 2 of 3 tries, or more different defects than Sonnet over the three branches, and raises no blocking false alarm on the branch that reads clean. Otherwise Sonnet does, and Phase 19 builds no subprocess.
-- **Result (2026-12-26, $12.16 for the Claude half, Codex not priced): A yes, B yes, C is open and needs the author's word.** 27 audits, no false alarm by anybody. Harness, known defects and results: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step5/`.
+- **Result (2026-12-26, $12.16 for the Claude half, Codex not priced): A yes, B yes, C yes: Codex is reviewer 2.** 27 audits, no false alarm by anybody. Harness, known defects and results: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step5/`.
 
   | Tries that proved it, of 3 | Codex | Sonnet | Opus |
   |---|---|---|---|
@@ -824,7 +824,19 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 
   - Limits: two Sonnet tries on `whitespace` used up their 60 rounds. Codex took 4 to 11 minutes per audit, of the 20 allowed.
   - **C:** on the branch that reads clean, Codex proved the same two defects in every try, and each would block. An id above 2^63-1 gives 500 where the plan says "404 if not found". So does an update while another connection deletes the bookmark. Both are proven, and both are rare.
+  - **Decision (Scott, 2026-12-26): both are true findings and no false alarms.** The plan's "404 if not found" covers both cases. So C holds, and Phase 19 builds the Codex subprocess with Sonnet as its replacement.
   - Whether a finding blocks by itself depends on how its script treats code without the feature. For the same defect of `python-api`, the proofs of Opus held on the old code and those of Codex were broken there, so by the plan only the first kind blocks without a confirmation.
+
+#### Operator step 5b: `python-api` on today's code (after step 5, before Phase 16)
+- Approved by author: standing approval in CLAUDE.md, one more `python-api` run, capped at $20 (2026-12-26)
+- Decided by Scott on 2026-12-26: this run comes now, and the one of step 8 stays. The last five full runs all built the `whitespace` plan, so nothing shows yet that Parts 1 to 3 work on another one. The last green `python-api` run is older than the tool loop.
+- Same models and check as that run (`20261225-122243`: $4.14, 564 seconds, target right): Sonnet implements, Opus reviews, `--check-command "uv run pytest -q"`. The timeout is 5,400 seconds and the cap $18. The binary is a release build of this branch in its own folder. The installed one stays as it is.
+- Rules, fixed before the start. The first that matches wins:
+  - Stopped by the cap, the timeout or an outage: inconclusive. Reported with the cost per role, and not started again without a traced cause.
+  - The Plan stalls: the cause is traced. A fault in Parts 1 to 3 is fixed before Phase 16. No fix is shaped to this target.
+  - The Plan completes and `bin/e2e` exits 3: the branch is wrong although every review passed. The missed defect is traced. If only the final audit could catch it, it becomes a case for step 6. Otherwise it is fixed before Phase 16.
+  - The Plan completes and `bin/e2e` exits 0: Parts 1 to 3 hold on a second plan, and Phase 16 starts. One run is no proof against overfitting, and it is not reported as one.
+- Reported: attempts per Work, weak tests and withdrawn breaks, stops and guidance of the Director, cost per role, and every time a person had to step in.
 
 #### Operator step 6: the finished audit (after Phase 21)
 - Approved by author: standing approval in CLAUDE.md, `live_auditor` on three recorded branches, capped at $20 per run (2026-12-26)
@@ -855,7 +867,7 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - Observed on main: `cargo test -p store active_never_completes` runs 0 tests, 2026-12-26. Phase 16 adds it.
 - [ ] `cargo test -p loopr --test plan_doc` passes.
   - Observed on main: `cargo test -p loopr --test plan_doc` finds no such test target, 2026-12-26. Phase 23 adds it.
-- [ ] Operator steps 1, 2, 4, 6 and 7 pass, and the results of all eight are in this doc, whichever way they went.
+- [ ] Operator steps 1, 2, 4, 6 and 7 pass, and the results of all nine are in this doc, whichever way they went.
   - Observed on main: cannot run before the phases that each of them names.
 - [ ] Two of my own repos have a merged branch from loopr, as in Part 6.
   - Observed on main: cannot run before Phase 24. No branch from loopr has been merged into one of my own repos yet. The `whitespace` runs repeat a change that was already shipped.
@@ -864,6 +876,8 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 
 What Scott decided:
 
+- 2026-12-26 (Scott): Codex is the second reviewer. Its two findings on the clean `python-api` branch are true findings (operator step 5).
+- 2026-12-26 (Scott): `python-api` runs before Phase 16 and again in step 8 (operator step 5b).
 - 2026-12-26 (Scott): any model may be run on tests, without asking. "You can run any model on tests."
 - 2026-12-26 (Scott): one plan with everything that was suggested, and the Director changes added to it.
 - 2026-12-26 (Scott): for the Director: show the failures, let it direct, better choices, no whole logs in the prompt, one log on request.
