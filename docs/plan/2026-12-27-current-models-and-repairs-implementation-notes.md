@@ -337,3 +337,8 @@ None.
   }
 ]
 ```
+
+## Decision after Phase 2: a refused call about the owners of the goals
+
+- It does not stall the Plan. The doc's table about refusals said that for the whole Decomposer, and the table above it said that this call never costs a Plan. The phases are already paid for, and the audit is told about a goal without an answer.
+- The doc now has a row of its own for this call, and one for the Director's answer about files. The code did not change.

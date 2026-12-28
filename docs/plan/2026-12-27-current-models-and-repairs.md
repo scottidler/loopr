@@ -169,12 +169,14 @@ audit:
 
 | Role | After a refusal |
 |---|---|
-| Decomposer | the Plan stalls with the reason |
+| Decomposer, Works or phases | the Plan stalls with the reason |
+| Decomposer, owners of the goals | no second call. The first owners stand, and a goal without an answer is left to the audit, as in the table above |
 | Implementer | the attempt ends with `ModelRefused`, as today |
 | Implementer, summary | goes on without a summary, as after every failed one |
 | Reviewer | the review fails with the reason |
 | Auditor | the reviewer counts as one that could not look, and the next one is asked, as today |
 | Director | the Plan stalls with the reason. It does not start again: today it would, up to `max-restarts`, and pay for the same refusal each time |
+| Director, answer about files | the Implementer's attempt ends with an error, as after every failed call of this kind |
 
 - **`complete_free`** refuses `refusal` in the same way. Today a refused reply with some text passes as a whole answer.
 - **`converse`** gets `schema_enforcement_failed` as an error of the kind `SchemaValidation`. `refusal` stays a `Turn`, because both loops handle it.
