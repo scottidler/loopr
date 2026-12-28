@@ -296,3 +296,54 @@ async fn a_bundle_transition_writes_its_last_review_into_the_summary() {
         "{body}"
     );
 }
+
+/// `null` is a Plan without an audit, and this one has some that nobody can read.
+#[tokio::test]
+async fn an_event_says_when_the_audits_cannot_be_read() {
+    let (dir, store) = fresh_store().await;
+    let target = dir.path().to_path_buf();
+    let mut plan = Plan::new("p".to_string());
+    store.plans().create(plan.clone()).await.unwrap();
+    let work = Work::new(plan.id.clone(), "w".to_string());
+    store.works().create(work).await.unwrap();
+    let audit = domain::Audit::new(plan.id.clone(), 1, None, "abc".to_string());
+    store.audits().create(audit).await.unwrap();
+    let (events, mut rx) = tokio::sync::broadcast::channel(8);
+    let fanout = SummaryFanout::with_events(Arc::clone(&store), target.clone(), Arc::clone(&store), events);
+    let break_rows = |collection: &str| {
+        let db = rusqlite::Connection::open(target.join(".loopr/taskstore/taskstore.db")).unwrap();
+        let sql = "UPDATE records SET data_json = '{}' WHERE collection = ?1";
+        assert_eq!(db.execute(sql, [collection]).unwrap(), 1);
+    };
+    let mut version = plan.updated_at;
+    plan.stall("no reply".to_string(), Role::Reactor).unwrap();
+    let mut verdict_of_a_stall = async || {
+        let children = Vec::new();
+        version = PlanUpdateSink::update(
+            &fanout,
+            plan.clone(),
+            children,
+            version,
+            Role::Reactor,
+            TargetKind::Normal,
+        )
+        .await
+        .unwrap();
+        let event = rx.try_recv().expect("plan.stalled event emitted");
+        event.data["final_audit"].as_str().expect("a verdict").to_string()
+    };
+    let readable = verdict_of_a_stall().await;
+    assert!(!readable.contains("cannot be read"), "{readable}");
+    break_rows("audits");
+    let unreadable = verdict_of_a_stall().await;
+    assert!(unreadable.starts_with("it cannot be read: "), "{unreadable}");
+
+    // The Director stalls a Plan in another way, also when its Works cannot be read.
+    break_rows("works");
+    let stored = store.plans().get(&plan.id).await.unwrap();
+    agents::DirectorStore::update_plan(&fanout, plan.clone(), stored.updated_at)
+        .await
+        .unwrap();
+    let event = rx.try_recv().expect("plan.stalled event emitted");
+    assert_eq!(event.data["final_audit"], unreadable);
+}

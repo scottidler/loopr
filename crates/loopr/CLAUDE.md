@@ -143,7 +143,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - **The number of a finding** counts from 1 over all of `Audit.findings`, and the stall reasons and `loopr audit dismiss` use the same. The command is shown only where the daemon would take it: in the last round, for a finding that is stored as open.
 - **What blocks** is `open_findings` and `red_checks` together. A running audit writes `blocking` only at its end, so `shown` judges a copy.
 - **Repaired** is a finding with `repeats` whose proof holds now and was broken before. The earlier round still says `blocking: true`, and is shown with what became of it.
-- **A degraded audit is called that in its verdict,** and the verdict stands in every place that shows the audit, also in `plan.terminal` as `final_audit`.
+- **A degraded audit is called that in its verdict,** and the verdict stands in every place that shows the audit, also in `plan.terminal` as `final_audit`. It says "it cannot be read" when the store cannot give the audits: `null` is only for a Plan without one.
 - Text of a model, a script or the target goes through `text` or `several_lines` there, which also cut it. `output::for_a_terminal` escapes what JSON leaves in it.
 - `runner/audit.rs:save` writes the summary of the Plan anew after each change of an audit. The events are `audit.started`, `audit.ended` and `audit.dismissed`.
 - **The trace:** the stage `audit` has the shown audit as its output. Each configured check on the merged branch writes a `check` line with the role `auditor`, the ones of the integrator too.

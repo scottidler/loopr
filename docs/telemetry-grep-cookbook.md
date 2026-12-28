@@ -435,7 +435,8 @@ The same `summary.md` has the verdict of the last audit under the status, and on
 section per round with what blocks, what is only recorded, and the command that
 overrules a finding. `loopr show <plan-id>` has the same as `audits`, the last round
 first. While it runs, `loopr watch` prints `audit.started`, `audit.ended` and
-`audit.dismissed`, and `plan.terminal` has the verdict as `final_audit`. In the trace,
+`audit.dismissed`, and `plan.terminal` has the verdict as `final_audit`, or that the
+audits cannot be read. In the trace,
 an audit is the stage `audit`, and its calls and checks have the role `auditor`.
 
 **What was the terminal state and attempt count for every Work in this run?**

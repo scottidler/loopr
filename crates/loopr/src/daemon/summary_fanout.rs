@@ -145,28 +145,33 @@ impl<S> SummaryFanout<S> {
         );
     }
 
-    /// Write the summary of a Plan, best-effort. The result is its final audits, the
-    /// first round first, as far as they can be read.
-    async fn write_plan(&self, plan: &Plan, children: &[Work]) -> Vec<Audit> {
-        let audits = self.store.audits().list_by_plan_id(&plan.id).await;
-        let audits = audits.map_err(|e| e.to_string());
+    /// The final audits of a Plan, the first round first, or why they cannot be read.
+    async fn audits_of(&self, plan_id: &PlanId) -> Result<Vec<Audit>, String> {
+        let audits = self.store.audits().list_by_plan_id(plan_id).await;
+        audits.map_err(|e| e.to_string())
+    }
+
+    /// Write the summary of a Plan, best-effort. The result is its final audits.
+    async fn write_plan(&self, plan: &Plan, children: &[Work]) -> Result<Vec<Audit>, String> {
+        let audits = self.audits_of(&plan.id).await;
         let shown = audits.as_deref().map_err(String::as_str);
         if let Err(e) = summary::write_plan(&self.target, plan, children, shown) {
             warn!(plan_id = %plan.id, error = %e, "summary::write_plan failed (non-fatal)");
         }
-        audits.unwrap_or_default()
+        audits
     }
 
     /// Write the summary of a saved Plan, best-effort, and surface a terminal
     /// or Stalled one on the `DaemonEvent` bus.
     async fn publish_plan(&self, plan: &Plan, children: &[Work]) {
         let audits = self.write_plan(plan, children).await;
-        self.emit_plan_event(plan, &audits);
+        self.emit_plan_event(plan, audits);
     }
 
     /// Emit a Plan lifecycle event on a terminal or Stalled transition. With the
-    /// verdict of its last audit, so that nobody takes a degraded one for a full one.
-    fn emit_plan_event(&self, plan: &Plan, audits: &[Audit]) {
+    /// verdict of its last audit, so that nobody takes a degraded one for a full one, or one
+    /// that cannot be read for none.
+    fn emit_plan_event(&self, plan: &Plan, audits: Result<Vec<Audit>, String>) {
         let event = if plan.status == PlanStatus::Stalled {
             "plan.stalled"
         } else if plan.status.is_terminal() {
@@ -174,12 +179,19 @@ impl<S> SummaryFanout<S> {
         } else {
             return;
         };
+        let verdict = match audits {
+            Ok(audits) => summary::audit::shown(&audits, &[])
+                .into_iter()
+                .next()
+                .map(|a| a.verdict),
+            Err(why) => Some(format!("it cannot be read: {why}")),
+        };
         self.emit(
             event,
             serde_json::json!({
                 "plan_id": plan.id.to_string(),
                 "status": format!("{:?}", plan.status),
-                "final_audit": summary::audit::shown(audits, &[]).first().map(|audit| &audit.verdict),
+                "final_audit": verdict,
                 "stalled_reason": plan.stalled_reason,
             }),
         );
@@ -189,7 +201,7 @@ impl<S> SummaryFanout<S> {
     /// best-effort. The result is that audit as a person reads it.
     pub(crate) async fn refresh_audit(&self, plan_id: &PlanId) -> Option<ShownAudit> {
         let (plan, children) = self.plan_with_children(plan_id).await?;
-        let audits = self.write_plan(&plan, &children).await;
+        let audits = self.write_plan(&plan, &children).await.ok()?;
         summary::audit::shown(&audits, &children).into_iter().next()
     }
 
@@ -286,7 +298,8 @@ impl<S> SummaryFanout<S> {
         // PlanId/SpecId/PhaseId, this is the call site that has to
         // dispatch on the variant.
         if let Some((plan, children)) = self.plan_with_children(&work.parent_id).await {
-            self.write_plan(&plan, &children).await;
+            // Without an event, only the summary says when the audits cannot be read.
+            let _ = self.write_plan(&plan, &children).await;
         }
     }
 
@@ -446,7 +459,7 @@ where
             Ok(children) => self.publish_plan(&plan, &children).await,
             Err(e) => {
                 warn!(plan_id = %plan.id, error = %e, "Works not readable; Plan summary not refreshed (non-fatal)");
-                self.emit_plan_event(&plan, &[]);
+                self.emit_plan_event(&plan, self.audits_of(&plan.id).await);
             }
         }
         Ok(())
