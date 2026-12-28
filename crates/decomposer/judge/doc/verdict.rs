@@ -10,6 +10,8 @@ use super::tries::{Ended, Try};
 
 /// How often each doc is tried.
 pub const TRIES: u32 = 3;
+/// "Three tries of each of three docs."
+const DOCS: usize = 3;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Judged {
@@ -44,6 +46,9 @@ pub enum Outcome {
 /// `tries` has at most one entry per doc and number.
 pub fn outcome(cases: &[Case], tries: &[Try]) -> Outcome {
     let (mut failed, mut open) = (Vec::new(), Vec::new());
+    if cases.len() != DOCS {
+        open.push(format!("{} docs, and the step has {DOCS}", cases.len()));
+    }
     for case in cases {
         for number in 1..=TRIES {
             let name = format!("{} try {number}", case.name);

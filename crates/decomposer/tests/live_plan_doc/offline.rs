@@ -17,7 +17,7 @@ use crate::doc::known::{CASES, Case};
 use crate::doc::others;
 use crate::doc::report::{reasons, report, summary};
 use crate::doc::tries::{Ended, Run, State, Try, target_of};
-use crate::doc::verdict::{Judged, Outcome, TRIES};
+use crate::doc::verdict::{Judged, Outcome, TRIES, outcome};
 use crate::doc::{Score, faults_of, item_at, score};
 use crate::paid::Budget;
 
@@ -720,6 +720,47 @@ async fn a_try_whose_replies_are_all_refused_fails() {
     assert_eq!(why, ["claude try 1: 1 failures"]);
 }
 
+const ONE_DOC: &str = "1 docs, and the step has 3";
+
+/// A good try of every doc and number, made of one good reply per doc.
+async fn nine_good_tries() -> Vec<Try> {
+    let mut tries = Vec::new();
+    for case in 0..CASES.len() {
+        let good = first_try(case, |reply| reply).await;
+        for number in 1..=TRIES {
+            tries.push(Try { number, ..good.clone() });
+        }
+    }
+    tries
+}
+
+#[tokio::test]
+async fn eight_of_nine_tries_are_no_pass() {
+    let mut tries = nine_good_tries().await;
+    assert_eq!(outcome(CASES, &tries), Outcome::Pass);
+    // It has no result, or none was ever begun.
+    let last = tries.pop().unwrap();
+    let open = |why: &str| Outcome::Inconclusive(vec![format!("claude try 3: {why}")]);
+    assert_eq!(outcome(CASES, &tries), open("it did not end"));
+    for (ended, why) in [
+        (Ended::Cut("the cap".to_string()), "the cap"),
+        (Ended::NoReply("timed out".to_string()), "timed out"),
+    ] {
+        let mut tries = tries.clone();
+        tries.push(Try { ended, ..last.clone() });
+        assert_eq!(outcome(CASES, &tries), open(why));
+    }
+}
+
+#[tokio::test]
+async fn without_the_three_docs_of_the_step_there_is_no_pass() {
+    let none = Outcome::Inconclusive(vec!["0 docs, and the step has 3".to_string()]);
+    assert_eq!(outcome(&[], &[]), none);
+    let tries = nine_good_tries().await;
+    let two = Outcome::Inconclusive(vec!["2 docs, and the step has 3".to_string()]);
+    assert_eq!(outcome(&CASES[..2], &tries), two);
+}
+
 /// $1.00 is enough for some tries. A new process with the same folder gets no new money.
 #[tokio::test]
 async fn the_cap_holds_over_all_runs_and_a_try_that_it_cuts_short_is_no_result() {
@@ -791,7 +832,12 @@ async fn a_call_that_breaks_off_is_no_result_and_its_try_is_begun_again() {
     assert!(matches!(tries[0].ended, Ended::NoReply(_)), "{:?}", tries[0].ended);
     assert_eq!(Judged::of(&cases[0], &tries[1].ended), Judged::Passed);
     let outcome = summary(cases, &tries, LONGEST_REPLY).1;
-    assert!(matches!(outcome, Outcome::Inconclusive(why) if why.len() == 1));
+    let Outcome::Inconclusive(why) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(why.len(), 2, "{why:?}");
+    assert_eq!(why[0], ONE_DOC);
+    assert!(why[1].starts_with("second-brain try 1: "), "{why:?}");
 
     let model = good_model();
     let calls = Arc::clone(&model.calls);
@@ -799,7 +845,8 @@ async fn a_call_that_breaks_off_is_no_result_and_its_try_is_begun_again() {
     assert_eq!(calls.load(Ordering::SeqCst), 2, "a try with a result is not paid twice");
     let tries = run.saved().unwrap();
     assert_eq!(tries[0].starts, 2);
-    assert_eq!(summary(cases, &tries, LONGEST_REPLY).1, Outcome::Pass);
+    let only_the_docs = Outcome::Inconclusive(vec![ONE_DOC.to_string()]);
+    assert_eq!(summary(cases, &tries, LONGEST_REPLY).1, only_the_docs);
     assert_eq!(
         run.all_calls().unwrap().len(),
         10,
