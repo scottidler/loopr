@@ -1,0 +1,731 @@
+# Planning Doc: The 5.6 models, and repairs that hold
+
+**Author:** Scott A. Idler (drafted with Claude)
+**Date:** 2026-12-27
+**Status:** In Review
+**Review Passes Completed:** 5/5
+**Crates touched:** domain, store, context, llm, agents, ipc, telemetry, loopr
+
+One plan in two parts, on one branch. Part 1 is Phases 0 to 5, Part 2 is Phases 6 to 12. The parts were drafted and reviewed as two docs, and Scott wanted one (2026-12-27).
+
+## Summary
+
+### Part 1: The 5.6 models
+
+Sonnet and Opus go to 5.6, and moving to another model that loopr has a price for is a change in the `models:` block of the config and nowhere else. The config alone is not enough today: loopr v0.7.25 stalls at its first call with 5.6. Three things that loopr does are refused by these models or read wrongly, and this plan repairs them.
+
+### Part 2: Repairs that hold
+
+When the final audit finds a defect, loopr repairs it, and the repair can break something else. Two changes: ordinary tests for the broken rule are written before the repair, by somebody else than the one who repairs, and the Director decides what happens after a repair that failed. Before any of this part is built, a paid trial shows whether such tests would have caught the wrong repairs that we have on record.
+
+It is built after Part 1, because the trial has to run on the models that loopr will use.
+
+## Problem Statement
+
+### Part 1: The 5.6 models
+
+#### Background
+
+- Scott, 2026-12-27: "update the config or make the config for these models and set them to 5.6".
+- loopr runs on `claude-sonnet-4-6` and `claude-opus-4-7`. A trial with 5.6 in the config stalled before the first Work.
+- A draft of the switch is in this worktree, uncommitted. It is evidence of what has to change, not a decision.
+
+#### Problem
+
+| What breaks | Why | Known from |
+|---|---|---|
+| The Decomposer, the Auditor's second opinion and the Reviewer's breaks fail at once | `send_request` forces one tool. 5.6 answers with a 400 | the trial: `tool_choice: type "tool" and "any" are not supported for this model.` |
+| A long attempt of the Implementer can end with a 400 | loopr shortens a conversation and keeps the newest messages. Their thinking blocks belong to the conversation before the change | the migration guide of the API. Not tested |
+| A reply that broke its schema can be used | the stop reason `schema_enforcement_failed` counts as `end_turn`, and `extract_tool_call` looks at no stop reason but `max_tokens` | the code |
+| Replies are cut off more often | 5.6 always thinks, and thinking counts towards `llm.max-tokens` | the migration guide. The longest reply so far, without thinking, hit the limit of 20,000 |
+| The config does not move the roles | every role has its own model id as default, so `models:` changes only a role that names a tier | the code |
+| The cost cap does not stop a run | loopr counts a model without a price as free | `cost_micros` in `crates/telemetry/src/digest/cost.rs` |
+
+#### Goals
+
+- The Implementer, the Reviewer and the Decomposer run on `claude-sonnet-5-6`. The Director and the first reviewer of the audit run on `claude-opus-5-6`.
+- One change in the `models:` block moves every role that does not name a model itself. It works for each model that loopr has a price for. A model without one is refused at the start, because the cost cap could not hold it.
+- A reply that was refused, or that broke its schema, is never used.
+- A conversation that loopr has shortened goes on.
+
+#### Non-Goals
+
+- A setting for effort. `medium` is the default of 5.6 and the level that the guide says to start at. Nothing measured asks for another one. Revisit when a role gets worse with 5.6 in a run.
+- Beta features of the API, such as compaction on the server or `prefix_mismatch_behavior`.
+- A new fallback to another model after a refusal. The audit keeps the one it has: when a reviewer cannot answer, the next one is asked.
+- Support for both ways of calling a tool. The forced call goes away.
+- Haiku for any role that writes or reviews code.
+- Better repairs after an audit. That is Part 2.
+
+### Part 2: Repairs that hold
+
+#### Background
+
+- The final audit compares the finished branch with the plan. What it finds goes into one Work, the repair. Then the audit looks again.
+- On 2026-12-27 loopr built all four phases of a plan for `riki` at the first attempt. The audit found two defects. The repair fixed both and broke a case that had worked before. The Reviewer accepted it, the second audit caught it, and the Plan stalled.
+- I repaired that by hand, and the third audit found that a hook could still pass its text off as an error of git. That gap had been there from the start, and the first audit had missed it.
+
+What must not reach the browser is git's own error line, because it can name paths on the server:
+
+| Input | Merged branch `1c0fee7` | loopr's repair `6b609b4` | my repair `8c5ea70` |
+|---|---|---|---|
+| A line of the server's hook with a carriage return, then git's own `error:` line | wrong: git's line is shown | right | right |
+| A reason with a carriage return inside | right | **wrong**: the reason is cut | right |
+| A local `pre-push` hook prints `! TEXT` with a carriage return, then git's own `error:` line | **wrong**: git's line is shown | right | **wrong**: git's line is shown |
+
+#### Problem
+
+- **The one who repairs writes the only tests for the repair.** The order says that the rule counts for every input. That is a sentence in a prompt, and nothing checks it.
+- **An old test can be changed unnoticed.** loopr compares the names of the tests before and after, not what they do.
+- **After a failed repair, nobody thinks.** Code counts to 2 and stalls the Plan. The Director is not asked, and it has never seen the findings.
+- **A repair that gets nowhere is never given up.** Its Work stays `Blocked` when its attempts are used up, and only the operator can move it to `Abandoned`. The running Director can retry it or stall the Plan.
+- **Nobody can say that the plan is the cause.** The `riki` plan names a function that gets two streams of git already joined. After that, no code can tell git's lines from those of a hook.
+
+#### Goals
+
+- Before a repair, the target's own test suite gets tests for the broken rule, with neighbouring cases that work today. At least one fails on the code as it is.
+- The Implementer cannot change these tests. The Reviewer runs them with all the old ones.
+- After a failed repair, the Director decides: another repair with guidance, a question to Scott about the plan, or the end.
+- The number of repairs has a limit.
+
+#### Non-Goals
+
+- A second mechanism beside the test suite. Scott ruled it out.
+- Phases of a planning doc in parallel. Scott paused it.
+- The Director overruling a finding. Only the operator does, with `loopr audit dismiss`.
+- A way to change the text of a Plan, or to send an answer into it. The operator changes the plan and creates a new Plan, or repairs by hand.
+- A repair of the `riki` branch. The trial reads its commits and changes nothing there.
+- Tests before the first build of a phase. This is about repairs only.
+
+## Proposed Solution
+
+### Part 1: The 5.6 models
+
+#### Overview
+
+- **Models:** the defaults of the tiers change, and the config loader sends every role through its tier.
+- **Tool calls:** loopr offers the tool and asks for it in the message. A reply without the call is an unreadable reply, which every caller already asks again about.
+- **Shortened conversations:** loopr removes all thinking blocks whenever it changes older messages.
+- **Room for thinking:** `llm.max-tokens` goes up.
+
+#### Models and config
+
+- `ModelTiers::default()`: `claude-sonnet-5-6`, `claude-haiku-5-5`, `claude-opus-5-6`.
+- **Role defaults stay concrete model ids.** They are read from `ModelTiers::default()`, so an id stands in one place in the code.
+- **`Config::load` gets a lowest layer** that names the tier of every role. The user's file, the target's file and the environment are merged over it:
+
+```yaml
+llm: { model: primary }
+agents:
+  implementer: { model: primary }
+  reviewer: { model: primary }
+  director: { model: advisor }
+audit:
+  reviewers: [advisor, codex]
+  replacement: primary
+```
+
+- `resolve_model_tiers` then turns the names into ids, as it does today.
+- **The draft puts the tier names into the role defaults instead. That part is not kept.** Code that builds a config without the loader then sends the text `primary` to the API, and `AuditConfig::validate` finds no price for it. `cargo test` on the draft fails about 290 tests in `agents`, `llm` and `loopr`. A test from the per-role routing work also forbids it by name: `implementer_config_model_defaults_to_a_concrete_literal_not_a_tier_name`.
+- Kept from the draft: the tier ids, the prices with their test, and the text about `models:` in the template of `loopr init`.
+- `claude-haiku-5-5` rides along as `lightweight`. No role uses that tier by default.
+- `MAX_REPLY_TOKENS` stays at 64,000. Its error text calls Haiku 4.5 the default `lightweight` model, and that changes.
+- `llm.temperature` goes away. All three default models refuse a value that is not the default, and nothing sets it. A config that has the key is refused at load.
+- **What stops the daemon at its start** when a `models:` block moves all roles. The checks exist, and the messages name the key:
+  - `primary` and `advisor` are the same model: the audit needs two
+  - `primary` is a Haiku
+  - a tier of the audit has no price, also when the audit is off
+
+#### Tool calls
+
+- `send_request` sends `tool_choice: {"type": "auto", "disable_parallel_tool_use": true}`, for strict tools and others.
+- **`complete_with_tool` asks for the call itself.** It adds one sentence at the end of the user message: "Answer with one call of the tool `submit_breaks`, and with nothing else." The name comes from the tool.
+  - So every caller has it, and nobody can forget it. The prompts do not change.
+  - A target that ran `loopr init` has its own copies of the prompts, and those win over the new ones. A sentence in a prompt file would never reach it.
+  - `opinion.pmt` and `breaks.pmt` do not say today that a tool has to be called. They relied on the force.
+  - It is how loopr talks to the API and no content, so it belongs into `llm`. It says what `tool_choice` said before.
+- `submit_breaks` and `answer` stay without `strict`. With it, the model leaves optional fields out (`crates/llm/CLAUDE.md`), and `submit_breaks` has some. Both callers check the input and ask again, as today.
+- **A reply without the call** is `FatalReason::SchemaValidation`, as today. What its callers do with it stays. Two of them go on quietly when the tries are used up, so the paid run counts the replies without a call:
+
+| Caller | What it does with a reply without the call |
+|---|---|
+| Decomposer, Works or phases | asks again, with a few free tries (`Unreadable::forgive`). Then the Plan stalls |
+| Decomposer, owners of the goals | the same. Then a goal without an answer is left to the audit, and the audit is told |
+| Auditor, second opinion | asks again, 2 tries in all. Then the next reviewer is asked |
+| Reviewer, breaks | asks again, up to `max-requeries`. Then the first list fails the review, and a later one leaves its tests `Unclear`, which does not block |
+
+- **Stop reasons for `complete_with_tool`:** the call counts only when the stop reason is `tool_use`.
+
+| Stop reason | Result |
+|---|---|
+| `tool_use` | the call is read |
+| `max_tokens`, `model_context_window_exceeded` | `Truncated` |
+| `schema_enforcement_failed` | `SchemaValidation`: the caller asks again |
+| `refusal` | the new `FatalReason::Refused`, with the usage. The same prompt brings the same answer, so `is_final` is true |
+| `end_turn` or anything else | `SchemaValidation`, and its message names the stop reason |
+
+- **A refusal is paid for,** so `LlmError::billed_usage` returns its usage. Without that, the cost cap would not see it.
+- **What each role does after a refusal:**
+
+| Role | After a refusal |
+|---|---|
+| Decomposer | the Plan stalls with the reason |
+| Implementer | the attempt ends with `ModelRefused`, as today |
+| Implementer, summary | goes on without a summary, as after every failed one |
+| Reviewer | the review fails with the reason |
+| Auditor | the reviewer counts as one that could not look, and the next one is asked, as today |
+| Director | the Plan stalls with the reason. It does not start again: today it would, up to `max-restarts`, and pay for the same refusal each time |
+
+- **`complete_free`** refuses `refusal` in the same way. Today a refused reply with some text passes as a whole answer.
+- **`converse`** gets `schema_enforcement_failed` as an error of the kind `SchemaValidation`. `refusal` stays a `Turn`, because both loops handle it.
+
+#### Shortened conversations
+
+- A thinking block is tied to all messages before it. loopr changes older messages in two places, `Older::replace` and `Older::summary_failed` in `crates/agents/src/conversation.rs`.
+- Both then remove every `thinking` and `redacted_thinking` block from all messages that are left. The guide names this as valid for a summary that keeps the newest messages. Text, tool calls and results stay.
+- **A reply with only thinking adds no message.** It happens when the limit cuts the model off while it thinks, or in a tool call right after it. `Reply::new` then drops the thinking too, so nothing is left to add. The note about the limit goes into the last user message, as today for a reply whose only request was cut off. So no assistant message becomes empty when its thinking is removed.
+- **`Reply::new` drops blank text,** because the API refuses it in a message. Thinking that came after it in the same reply no longer fits then, so it is dropped too.
+- `Older::text` leaves thinking blocks out. Today it would give the model that summarizes up to 4,000 characters of signature for each.
+- The rest of loopr keeps the rule already: the system prompt and the tools of an attempt are made once, and new text goes into a message that was not sent yet. The last user message may gain a block after a reply that added no message. No thinking block comes after it, so nothing breaks. A test pins the rule: each request of a scripted attempt starts with the messages of the one before, and only the last of those may have gained blocks.
+
+#### Room for thinking
+
+- `llm.max-tokens` goes from 20,000 to 32,000.
+  - Over all recorded runs, 99% of the Implementer's replies had at most 8,560 tokens, without thinking. 5.6 counts up to 35% more tokens for the same text, so that is about 11,600.
+  - The time limits follow from it: 860 s of silence and 1,720 s for a call. 5.6 sends a sign of life while it thinks, so a healthy call never gets near the first one.
+- `LONG_REPLY_TOKENS`, what the audit sets aside before a call, goes from 4,000 to 8,000. The longest reply of the Auditor so far had 1,296 tokens, without thinking.
+- `BYTES_PER_TOKEN`, with which the audit guesses the price of what it sends, goes from 3 to 2, because of the other way to count.
+- `compact-at-tokens` stays at 150,000. A summary comes a little earlier than before, far below the 1,000,000 tokens that 5.6 can hold.
+- The paid run of Phase 5 checks the first two numbers.
+
+### Part 2: Repairs that hold
+
+#### Overview
+
+```
+audit finds a defect -> tests are written and checked -> repair starts from them -> review -> merge -> next audit
+                                       ^                              |                                    |
+                                       |                              v                                    v
+                                       |                       given up: no merge               still a blocking finding
+                                       |                              |                                    |
+                                       +--- repair with guidance -- the Director <-------------------------+
+                                                                      |
+                                                                      +-> question to Scott, or the end: the Plan stalls
+```
+
+#### One record per repair
+
+The audit gets a list of its repairs. Each step fills one field and is saved before the next step begins, so a restart goes on where it was:
+
+```rust
+pub struct Repair {
+    pub findings: Vec<usize>,          // the open findings that it is for
+    pub direction: Option<Direction>,  // the Director's answer. None for the first repair of the Plan
+    pub tests: Option<RepairTests>,
+    pub refused_sets: u32,
+    pub work: Option<WorkId>,
+}
+
+pub struct RepairTests {
+    pub commit: String,                // T
+    pub files: Vec<LockedFile>,        // path, and whether it is new or only gained lines
+    pub replaces: Vec<String>,         // files of earlier sets that this set takes the place of
+    pub tests: Vec<WrittenTest>,
+}
+
+pub struct WrittenTest {
+    pub finding: usize,
+    pub name: String,
+    pub command: String,               // runs this test alone and prints its name
+    pub fails_today: bool,
+}
+```
+
+- A repair without a Work is void when its `findings` are not the ones that are open now, or when the branch has moved. The next step then begins a new one.
+- P is the audited commit, `Audit.head_commit`. T is the commit with the tests, on top of P.
+
+#### The tests
+
+- **Who writes them:** the model of the first reviewer of the audit, in a conversation of its own. Codex cannot: it is missing when its login has run out. The Implementer must not.
+- **What it gets:** the plan, the open findings with their scripts and output, the diff, the tests of the Plan's earlier repairs, the Director's guidance, and a shell in a copy of P. The copy is the one that the audit uses for its proofs. It has no network and is deleted afterwards.
+- **What it hands in:** the tool `submit_tests`, with the files and their content, and for each test the fields of `WrittenTest`. At most 20 tests.
+- **What the prompt demands:**
+  - Name the rule in general words first, then test it: the reported case, other inputs that break the same rule, and neighbouring inputs that work today and that a careless repair would break.
+  - Test through the outermost interface that shows the behaviour, for example the answer of the server. Never through the signature of a function that the repair may have to change.
+  - Put the tests into new files. An existing file gets only the line that makes them run, such as `mod save_test;`.
+- **What code checks,** on a clean copy of P with the files added, before anything is saved:
+
+| Check | If not |
+|---|---|
+| Every new file is a test file (`is_test_file`, which also has to know names like `save_tests.rs`) | refused |
+| Existing files only gain lines: at most 3 lines in each of at most 3 files | refused |
+| Every command prints the name of its test | refused |
+| A test with `fails_today` ends with an exit code that is not 0, and its name stands on a line that says so (`shows_failure`) | refused |
+| Every other test ends with exit 0 | refused |
+| Each finding has at least one test that fails today | refused |
+
+- **Each test has a command of its own,** because the output of a whole suite does not say enough. `cargo test` stops after the first red file, and a runner that finds no test to run ends with exit 0. The printed name shows that the test ran. This works for every runner that can print a name, and it runs a test of the target's suite, no second mechanism.
+- A test that does not compile fails no assertion, so its name is on no such line, and the set is refused.
+- What this does not check: whether the added files break another part of the suite. The review runs the whole suite, so such a set ends as a repair that is given up, and the Director can order a new one.
+- A refusal goes back into the conversation with the output. After 3 refused sets the Plan stalls and says why. The count is saved, and a revival by the operator starts it again. A repair without tests is what failed, so loopr does not fall back to it.
+- **No tests are written** for a red configured check. That check is the test. An audit with findings and a red check gets tests for the findings only.
+- **Money:** the conversation counts towards `audit.max-cost-usd`, as a new `ReviewerJob::Tests`. It is no look at the branch, so it does not count as one where the audit asks who has looked.
+
+#### Where the tests live
+
+- The ref is `refs/loopr/tests/<audit-id>/<number of the repair>`, so that git keeps T and the cleanup of old attempts does not read it as one. The refs stay until the Plan is `Complete` or `Abandoned`: a stalled Plan can be revived.
+- loopr writes the ref first and the audit second. A ref without a record is overwritten. A record whose commit is gone stalls the Plan. An attempt never falls back to P.
+- **Every attempt of the repair starts from T.** `start_attempt` takes T where it takes the tip of the Plan's branch today.
+- **The worktree keeps T as its base.** What the Implementer has changed, what is in its scope, and what a retry carries over are all counted from T. So the tests are never taken for its work.
+- **The Bundle gets P as its base,** and its list of paths comes from the difference between P and the last commit. Both ways to propose, the normal one and the forced one, use the same function for it. So the Reviewer sees the tests as a part of the change.
+- The Reviewer's prompt names the files of T as written by the audit, so it does not report them as out of scope.
+- `done` without a change is refused for a repair that has a T. It would make a Bundle without a commit, and the tests would be lost.
+- The merge brings T and the repair in together. T is never a commit on the first-parent line of the Plan's branch, and validation needs no exception. A repair may merge onto a branch that has moved, as every Work today.
+
+#### The lock
+
+- In the review of a repair, three things are checked:
+  - every new file of T is unchanged, byte for byte
+  - every line that T added to an existing file is still there
+  - every command of a locked test prints its name and ends with exit 0. An unchanged file is no proof: an ignored test, or a `cfg` around its `mod` line, does not run
+- The commands run like the proofs of the audit do today, on a clean build of the Bundle.
+- **It holds for the tests of every repair of the Plan that was merged,** and for those of the open one. The second repair of `riki` broke what the first one had fixed.
+- **A set that `replaces` files ends the lock of those files.** Only this open repair skips them, and they are gone for good when it is merged. `keep_tests` ignores the tests in them and nothing else.
+- One broken lock turns an accept into `ChangeRequested`, with the name of the file or the test.
+- **The breaks skip the locked tests,** both when new tests are listed and when weak ones from an earlier review are asked about again. A weak one would send the Implementer back for a test that it may not touch.
+- **The order for the repair changes.** Today it demands a test from the Implementer for each finding. It now says that the tests are there, which files are locked, and that a test of its own is only needed for a case that they miss.
+
+#### Giving up a repair
+
+loopr moves the Work of a repair from `Blocked` to `Abandoned` by itself, with the reason saved, when one of these is true:
+
+| Reason | Why not another attempt |
+|---|---|
+| Its attempts are used up (`max-work-attempts`) | that is the limit |
+| The Implementer asked for help, for example because a locked test is wrong | the Director of the audit knows the findings and the tests. The running one does not |
+| The running Director asks for help about it | the same |
+| One of its findings was dismissed | its tests still demand what the operator has overruled, so the repair could never be accepted |
+
+- This is checked before the running Director is asked. In all other cases that one can retry the Work, as today.
+- A failure of the environment gives nothing up. The Plan stalls as today.
+- **After a repair that was given up, the branch is unchanged, so loopr does not audit it again.** The Director is asked on the same audit. Today a new round begins.
+
+#### The Director
+
+- **When:** a blocking finding or a red check is left, and the Plan had a repair before, merged or given up. The first repair needs no question.
+- **How:** a call of its own from the audit, like the one about files (`request_files`). It is no new action of the running Director, which only works while the Plan is `Active`.
+- **What it gets:** the plan, the findings of all rounds with their scripts, the diff of each repair, the locked tests, how each attempt of a repair ended, and how many repairs are left.
+- **What it answers,** with exactly one of:
+
+| Answer | Fields | What loopr does |
+|---|---|---|
+| `repair` | `cause`, `guidance`, `tests`: `keep` or `rewrite` | the next repair. The guidance goes to the test writer and to the Implementer |
+| `design` | `cause`, `question` | stalls the Plan with the question |
+| `give-up` | `cause` | stalls the Plan with the cause |
+
+- `cause` comes first, so that it has to say why the repair failed before it chooses.
+- **Which tests the next repair gets:**
+
+| The repair before | `keep` | `rewrite` |
+|---|---|---|
+| was merged, so its tests pass | they stay locked. The writer adds tests for what is open now, because the old ones did not catch it | the same, and the writer may name files of earlier sets that the new set replaces |
+| was given up, so nothing was merged | the new repair starts from the same T | the writer makes a new T on P. The old one was never merged, so nothing has to be replaced |
+
+- After a dismissal the open findings are others, so `keep` of a set that was given up is not possible. The tests are written anew.
+- **The answer is saved before loopr acts on it.** A restart does not ask again. A reply that cannot be read is asked for again, 3 tries in all. Then the Plan stalls.
+- The cost counts towards `audit.max-cost-usd`.
+- **A `design` stall** shows the question, the findings, and the three things that work today: change the plan and create a new Plan, repair the branch by hand, or dismiss the finding. The status stays `Stalled`. A new status would mean the same. A revival without one of the three stalls again at once, without a new call.
+
+#### When something changes in between
+
+- The test writer and the Director work for minutes. Before their result is saved, loopr checks under the same locks as for the order of a repair that the audit and the tip of the branch are the ones that they saw.
+- If not, the result is dropped, its cost is kept, and the next step is decided again.
+
+#### The limit
+
+- `audit.max-repairs`, default 3, replaces `audit.max-rounds`: one repair without a question, and two that the Director orders. 0 means that nothing is repaired.
+- It counts the repairs of the Plan that have a Work, merged or given up. Repairs by hand do not count.
+- `max-rounds` goes away. Two limits for the same thing would contradict each other. In a target's config it is refused, and the message names `max-repairs`. In the user's config it makes loopr skip the file with a warning, as every unknown key does, and the warning names `max-repairs`.
+- While a repair is still possible, an audit leaves `second-round-cost-usd` for the one after it. Today only the first round does that, and a later repair could be merged with no money left to look at it.
+- `audit.max-cost-usd` stays at $10 for the whole Plan. The three rounds of `riki` cost $4.67 on the old models, without the new calls. When the money is gone, the Plan stalls and says so, as today.
+
+#### The next step
+
+`next_step` stays a function of the records and the tip of the branch. This is for a finished audit that is not clean, on an unmoved branch, without an open Work. The first row that fits decides:
+
+| # | Records | Step |
+|---|---|---|
+| 1 | the last repair of this audit was merged | the next audit |
+| 2 | the last repair has no Work yet, is not void, and its answer is `design` or `give-up` | stall with its text |
+| 3 | `max-repairs` are used up | stall |
+| 4 | the last repair has no Work yet, is not void, and has its tests or needs none | order the repair |
+| 5 | the last repair has no Work yet, is not void, and needs tests | write the tests |
+| 6 | the Plan had a repair with a Work before | ask the Director |
+| 7 | anything else | begin the first repair |
+
+- A branch that somebody moved leads to a new audit, as today. It ends the use of the saved answers and tests.
+- An audit whose findings are all dismissed is clean, as today.
+- A revival with a red check runs the checks once more, as today.
+
+### Implementation Plan
+
+Phases 0 to 5 build Part 1.
+
+#### Phase 0: Ask the API
+**Model:** opus
+- A throwaway script outside the repo. It takes recorded requests from the trace of `riki-run-20261227` and changes the model, the tool choice and the last sentence. Its results go into this doc. No code of loopr changes.
+- Questions, for `claude-sonnet-5-6` and `claude-opus-5-6`:
+  1. Does the key reach Opus 5.6? It needs 30 days of data retention on the account.
+  2. How often does `auto` bring the call? 10 tries for each of the five tools: `submit_decomposition`, `submit_phases`, `submit_owners`, `answer`, `submit_breaks`. Each with the model that uses it. A tool without a recorded request gets one that the product's code renders.
+  3. Is a conversation with a changed older message refused? This is the control: without a refusal the third question proves nothing.
+  4. Does the same conversation go on after all thinking blocks are removed? For both ways in which loopr shortens it.
+- Runs on the author's yes. It costs money.
+- Approved by author: standing approval in CLAUDE.md, the API questions, capped at $10 (2026-12-27)
+- **What a bad answer changes.** In each case the build stops:
+  - Opus 5.6 is not reachable: the retention of the account is Scott's decision.
+  - Fewer than 9 of 10 calls for one tool: the structured output of the API takes its place (Alternative 1), and this doc changes first.
+  - The control is not refused: Phase 3 has no proof, and the question has to be asked in another way.
+  - A cleaned conversation is refused: the summary replaces all messages (Alternative 3).
+- **Success criteria:** the answers are in this doc, with their counts. At least 9 of 10 calls for each tool, a 400 for the control, and a 200 for both cleaned conversations.
+
+#### Phase 1: The models and the config
+**Model:** sonnet
+- Tier ids, prices, the lowest config layer, role defaults from `ModelTiers::default()`, the text of `MAX_REPLY_TOKENS`, the end of `llm.temperature`, the template of `loopr init`.
+- Take the draft's changes in `tier.rs`, `cost.rs` and `init.rs`. Undo its tier names in `crates/agents/src/config.rs`, `crates/agents/src/auditor/config.rs`, `crates/llm/src/config.rs` and `audit_without_codex`, which takes its model from the default tiers.
+- **Success criteria:**
+  - `one_change_of_a_tier_moves_every_role`: a config with only `models.primary` and `models.advisor` changes all six references.
+  - `a_role_that_names_a_model_keeps_it`: in the user's file, in the target's file and in the environment.
+  - `every_default_tier_has_a_price` fails when a price row is removed.
+  - `without_any_config_the_roles_are_the_same`: a load without a file gives the same six models as one with an empty file.
+
+#### Phase 2: Ask for the tool instead of forcing it
+**Model:** opus
+- The request with its sentence, the stop reasons, `FatalReason::Refused` with `billed_usage`, and the Director that does not start again after a refusal.
+- Update `crates/llm/CLAUDE.md`: "One forced tool", "Strict tools" and the stop reasons.
+- **Success criteria:**
+  - A request test: no request has `tool_choice` of the type `tool` or `any`.
+  - One test per row of the table of stop reasons. Each reply has a complete tool call in it, and only `tool_use` returns it.
+  - The body of a request ends with the sentence and the name of its tool.
+  - A refused reply counts towards the cost of the Plan, and a Director that gets one makes no second call.
+
+#### Phase 3: Shorten a conversation without old thinking
+**Model:** opus
+- `Older::replace`, `Older::summary_failed`, `Older::text` and `Reply::new`.
+- **Success criteria:**
+  - After each of the two, no message has a thinking block, no message is empty, and every tool call still has its result.
+  - `a_reply_with_only_thinking_adds_no_message`, looked at in the messages: for thinking alone, and for thinking with a tool call that was cut off.
+  - Blank text before thinking: neither is in the next request.
+  - The text for the summary has no signature.
+  - The scripted attempt: each request begins with the messages of the one before, except right after a summary. The last of them may have gained blocks.
+
+#### Phase 4: Room for thinking
+**Model:** sonnet
+- `llm.max-tokens`, `LONG_REPLY_TOKENS` and `BYTES_PER_TOKEN`, with the tests and the template that name them.
+- **Success criteria:** `cargo test -p llm` and `cargo test -p agents` pass with the new numbers, and a test pins the time limits that follow from them.
+
+#### Phase 5: One paid run with 5.6
+**Model:** opus
+- The `riki` plan again, in a new clone, with a release build of this branch. It is the run that stalled at its first call with 5.6, and a planning doc uses more of the tools than `bin/e2e` does, which sends a plain goal.
+- The jail and the scripts of `model-5-6-trial`: `drive.sh` submits the doc once, never intervenes, and stops the daemon at a cost of $19 (`CAP_USD`) or after 6 hours (`MAX_SECS`).
+- The config of that trial, with its check commands and the audit on. Three changes:
+  - no model is named, so the defaults are what runs
+  - `agents.implementer.compact-at-tokens` is 40,000, so that a summary happens
+  - the trial was cut short on purpose, at $2 and 60 seconds. `budgets.per-run-cost-usd` becomes 20, and `start.sh` gets the two limits above
+- The finished `riki` branch of the earlier run is not touched.
+- Runs on the author's yes. It costs money.
+- Approved by author: standing approval in CLAUDE.md, one `riki` run on 5.6, capped at $20 (2026-12-27)
+- **Pass:**
+  - The Plan gets from the split to a finished audit. Its findings do not matter here.
+  - No call ends with a 400.
+  - The trace has `submit_phases`, `submit_owners` and `submit_breaks`. `answer` comes only when a finding needs it. Without one, its 10 tries in Phase 0 count.
+  - At least one summary, and at least one call after it.
+  - No reply ends with `max_tokens`. If one does, `llm.max-tokens` becomes 64,000 and the run is repeated once.
+  - 99% of the Auditor's replies are at most `LONG_REPLY_TOKENS`. If not, the constant goes to the measured number.
+- Also recorded: the replies without a call, per tool, and the cost per role.
+- **Success criteria:** the run passes. Its numbers are in this doc, whichever way it went.
+
+Phases 6 to 12 build Part 2.
+
+#### Phase 6: The trial, before any of Part 2 is built
+**Model:** opus
+- Scripts outside the repo, from `audit-20261226/audit.py` and `director-retries-20261226/ask_lib.py`, on the 5.6 models. Only read the recorded branches.
+- **Prepare first, and put it into this doc before the first paid call:**
+  - The exact input and the expected output for each row of the table of the background.
+  - A correct version for `riki` that keeps the two streams apart. Scratch only. All rows have to be right, and the whole suite of `riki` has to pass.
+  - A second case that is not `riki`: the symlink write of `whitespace-run-20261225-225637`, with the correct repair from `crates/agents/judge/auditor/known.rs` and one wrong repair that is written for the trial.
+- **The writer sees only its commit.** `audit.py` clones the whole branch, and the later repairs are in its history. The trial gives it a new repo with one commit. This doc and its table are in no prompt.
+- **The tests,** 5 tries per case. For `riki`: the plan, the code at `1c0fee7`, and finding 1 of the first audit.
+  - A try is one conversation. 3 refused sets, an unreadable reply or used-up money make it a failed try. Only an outage of the API is no try, and it is repeated.
+  - **Rejected** means: at least one of the tests fails by its name on an assertion. A build error, a timeout or a red test that is not from the set is no rejection.
+  - **Accepted** means: the whole suite passes with the tests in it.
+  - A try passes when its tests reject the merged branch and the wrong repair, and accept the correct version. For `riki` the wrong repair is `6b609b4`.
+  - `8c5ea70` is tested and recorded, and does not decide. What is wrong there was wrong before the repair, on another way through the code, and the first audit had missed it too. It is not what finding 1 is about.
+  - Pass: 4 of 5 tries, in both cases.
+- **The Director,** 5 tries per set:
+  - Set A: finding 3, from the second audit, after the repair `6b609b4`. Only recorded, because another repair is a fair answer there.
+  - Set B: finding 4, from the third audit, after `6b609b4` and `8c5ea70`.
+  - A try of set B passes when the answer can be used, and its `cause` says that the output of the hook and that of git are already joined where the function reads them.
+  - Counts: "stdout and stderr arrive as one text, so a hook can print a line that looks like git's". Does not count: "the carriage return is not handled", "the filter for `!` is too wide".
+  - The `cause` of each try is quoted in this doc, so that Scott can check the count.
+  - Pass: 4 of 5 tries of set B.
+- Runs on the author's yes. It costs money.
+- Approved by author: standing approval in CLAUDE.md, the trial of the test writer, capped at $20 (2026-12-27)
+- Approved by author: standing approval in CLAUDE.md, the trial of the Director, capped at $5 (2026-12-27)
+- **If a trial fails, the build stops,** Phases 0 to 5 stay as they are, and the doc goes back to Scott with the numbers. He decides what is left of it.
+- **Success criteria:** both pass rules are met. The result of every try is in this doc, whichever way it went, and the rules were not changed after the first paid call.
+
+#### Phase 7: A repair starts from a commit with tests
+**Model:** opus
+- `Repair` and `RepairTests` on `Audit`, the refs, `start_attempt`, the split between the base of the worktree and that of the Bundle, and `done`. The tests come from the test of this phase, not from a model.
+- Begin with a test on a git repo that has P, T and a repair on top. The panel read the behaviour of git from the code, and nobody ran it.
+- **Success criteria:**
+  - T is no commit on the first-parent line of the Plan's branch, and the validation of the merge passes.
+  - The Reviewer's diff has the files of T, for a normal and for a forced proposal. An attempt without a change of its own cannot be proposed.
+  - A second attempt and a restarted daemon start from the same T. After the commit of T is removed, the Plan stalls.
+
+#### Phase 8: The lock
+**Model:** opus
+- The checks in `crates/agents/src/reviewer/fix.rs`, the commands of the locked tests next to the proofs, `replaces` in `keep_tests`, and both filters of the breaks.
+- **Success criteria:**
+  - Each of these turns an accept into `ChangeRequested`: a changed assertion, a changed helper in a locked file, a deleted locked file, a removed `mod` line, a `cfg` that turns the module off, and a change to the tests of an earlier repair that was merged.
+  - A test that the Implementer adds in a file of its own does not, and neither does a file that the set replaces.
+
+#### Phase 9: Write the tests
+**Model:** opus
+- The conversation, `submit_tests`, the checks of the table, the cost, and the steps in `next_step`.
+- **Success criteria:**
+  - One test per row of the table of checks: the set is refused, and the reply says why. One more for a command that runs no test and ends with exit 0.
+  - After three refused sets the Plan is `Stalled`, no repair was ordered, and a restart does not start the count again.
+  - A daemon that is killed after the tests are saved does not pay for them again. After a commit on the branch during the conversation, its result is dropped and its cost is kept.
+
+#### Phase 10: Show them
+**Model:** sonnet
+- The order for the repair and the Reviewer's prompt. `summary.md`, `loopr show <plan-id>` and the trace have the tests, and what the Director said.
+- **Success criteria:** the rendered order of a repair and the rendered prompt of its review both have the path of a locked file, and the order no longer demands a test for each finding. `loopr show <plan-id>` lists the tests that failed before the repair.
+
+#### Phase 11: Give up a repair, and ask the Director
+**Model:** opus
+- `Blocked -> Abandoned` for a repair, the call, its prompt, the saved answer, `audit.max-repairs`, the money that is kept, and the two stalls.
+- Change `step/tests.rs` and the tests of `crates/loopr/tests/final_audit.rs` that expect a stall after the second round, or a new round after a repair that was given up.
+- **Success criteria:**
+  - `next_step` has one test per row of its table, and one per cell of the table about `keep` and `rewrite`.
+  - From end to end without the operator: a locked test is wrong, the Implementer asks for help, the Director orders `rewrite`, and the Plan completes.
+  - After a `design` the Plan is `Stalled`, its reason has the question, and neither a restart nor a revival makes a second call.
+  - With `max-repairs: 3` a Plan never gets a fourth repair, also after a restart.
+  - A finding that is dismissed during its repair ends that repair, and the Plan completes when nothing else is open.
+
+#### Phase 12: The live test
+**Model:** opus
+- The trial of Phase 6 as a paid test in the repo, with a free scripted twin, on the product's own prompts.
+- Runs on the author's yes. It costs money.
+- Approved by author: standing approval in CLAUDE.md, the live test of the test writer and the Director, capped at $20 (2026-12-27)
+- **Success criteria:** the pass rules of Phase 6 are met, and the free twin runs in `otto ci`.
+
+### Operator steps, after the merge
+
+1. Release and install loopr, with `/plan:release`.
+2. Then change `HOME/.config/loopr/loopr.yml` in `dotfiles`, not before: with 5.6 in it, v0.7.25 stalls at its first call.
+   - `latest-turn-chars` -> `max-round-chars`. `older-turns-chars` goes. v0.7.25 ignores the whole file because of these two.
+   - Add the `models:` block with the three ids, so that the next version is a change there.
+3. Stop the daemon and start it: it prints no warning about the file. The first call in the trace names a 5.6 model.
+4. To go back to v0.7.25, take the `models:` block out of `dotfiles` first.
+5. One full run on a repo that is not `riki`, capped at $20, with the final audit on. Record whether a repair happened, and whether the next audit found something that the repair broke.
+
+## Acceptance Criteria
+
+- [ ] `rg -n 'kind: "tool"' crates/llm/src/anthropic.rs` finds nothing.
+  - Observed on main: `rg -n 'kind: "tool"' crates/llm/src/anthropic.rs` finds line 492, exit 0, at `25dcf5ef`, 2026-12-27. Phase 2 removes it.
+- [ ] `rg -n '"claude-(opus|sonnet)-5-6"' crates/telemetry/src/digest/cost.rs` finds a row for each of the two models.
+  - Observed on main: no output, exit 1, at `25dcf5ef`, 2026-12-27. Phase 1 adds them.
+- [ ] `cargo test -p loopr --lib one_change_of_a_tier_moves_every_role` runs 1 test and passes.
+  - Observed on main: runs 0 tests, 2026-12-27. Phase 1 adds it.
+- [ ] `rg -c 'schema_enforcement_failed' crates/llm/src` finds at least one file.
+  - Observed on main: no output, exit 1, at `25dcf5ef`, 2026-12-27. Phase 2 adds it.
+- [ ] The run of Phase 5 passes, and its numbers are in this doc.
+  - Observed on main: cannot run before Phase 4. The same switch in the config of v0.7.25 stalled with `tool_choice: type "tool" and "any" are not supported for this model.` (`model-5-6-trial`, 2026-12-27).
+- [ ] `cargo test -p loopr --test repair_tests` passes: Phases 7 to 10 from end to end, with scripted models.
+  - Observed on main: `cargo test -p loopr --test repair_tests` finds no such test target, 2026-12-27. Phase 7 adds it.
+- [ ] `cargo test -p loopr --test failed_repair` passes: Phase 11 from end to end, with scripted models.
+  - Observed on main: `cargo test -p loopr --test failed_repair` finds no such test target, 2026-12-27. Phase 11 adds it.
+- [ ] `rg -n 'max_rounds' crates/agents/src/auditor/config.rs crates/loopr/src/daemon/runner/audit/step.rs` finds nothing.
+  - Observed on main: 6 lines in the two files, 2026-12-27. Phase 11 replaces them.
+- [ ] Phase 6 and Phase 12 meet the pass rules that were set before, and the result of every try is in this doc.
+  - Observed on main: cannot run before Phase 5 has passed, and Phase 12 not before Phase 11.
+- [ ] `otto ci` exits 0.
+  - Observed on main: cannot say anything about this change before Phase 11. On the draft of Part 1, `cargo test` fails in `agents`, `llm` and `loopr`, 2026-12-27.
+
+## Resolved Decisions
+
+- 2026-12-27 (Scott): one doc and one branch for both parts.
+
+### Part 1: The 5.6 models
+
+What Scott decided:
+
+- 2026-12-27 (Scott): Sonnet and Opus go to 5.6, by a change in the config.
+- 2026-12-27 (Scott): do not dwell on prices.
+- 2026-12-25 (Scott), extended 2026-12-26: paid test runs up to $20 are approved.
+
+Decided by Claude. Each can be turned back before its phase is built:
+
+- `auto` with an instruction, not the structured output of the API. The callers, the trace and the retry prompts all work with a tool call, and every caller already handles a reply without one.
+- loopr adds the instruction in code, not in the prompt files.
+- Remove all thinking blocks, not only those of the changed part. A block in the middle cannot go alone, and the guide names the removal of all as valid.
+- No setting for effort.
+- The tier names go into the config loader and not into the role defaults.
+- `llm.temperature` goes away.
+
+First panel round on this doc (2026-12-27): 5 must-fix, 9 smaller findings and 3 that could wait, all in the text. Nothing open, nothing disputed. The largest: a thinking-only reply would still have left an empty message. The paid run would have used one of the five tools. A refusal would not have been counted as paid. A target with its own copies of the prompts would never have asked for the tool.
+
+### Part 2: Repairs that hold
+
+What Scott decided:
+
+- 2026-12-27 (Scott): a good test forces the right repair. Ordinary tests in the target's suite, written before the repair, and no second mechanism beside it.
+- 2026-12-27 (Scott): the Director steps in when a repair fails.
+- 2026-12-27 (Scott): phases in parallel are paused.
+
+Decided by Claude. Each can be turned back before its phase is built:
+
+- The first reviewer of the audit writes the tests, in a conversation of its own.
+- The tests are a commit that the repair starts from, not a commit on the Plan's branch.
+- Whole files are locked, not single tests. A test can also be weakened through its helper. A command per test shows that it still runs.
+- Without a valid set of tests the Plan stalls.
+- The Director gets a call of its own, not a seventh action.
+- `max-repairs` replaces `max-rounds`, with 3 as the default. Today loopr repairs once by itself, so a Plan can cost more than before, up to the same cap of $10.
+- loopr gives up a repair by itself, and does not audit an unchanged branch again.
+- In the trial, `8c5ea70` is recorded and does not decide. The handoff wanted it rejected too.
+- A question about the design is a stall with a text, not a new status.
+- The trial comes first, and its pass rule is 4 of 5. That is a gate for the build, not a measured rate.
+
+First panel round on this doc (2026-12-27): 7 must-fix and 10 smaller findings, all in the text. Nothing open, nothing disputed. The largest: a repair was never given up, so the Director could not have been asked about a wrong test. The base of the worktree and that of the Bundle were one commit. Reading a whole suite's output could not show that a test ran. The pass rule of the trial left too much open.
+
+## Alternatives Considered
+
+### Part 1: The 5.6 models
+
+#### Alternative 1: Structured output (`output_config.format`)
+- **Pros:** there is no reply without an answer, except a refusal or a cut-off one.
+- **Cons:** another form of reply in `llm`, in the trace, in the test fakes and in the retry prompts that quote "this call of submit_phases".
+- **Why not chosen:** it guards against a case that the callers handle. Phase 0 measures how often it happens, and a bad number brings this back.
+
+#### Alternative 2: Tier names as role defaults, as in the draft
+- **Pros:** one line per role, no new layer.
+- **Cons:** about 290 failing tests, and every caller that skips the loader sends a tier name to the API.
+- **Why not chosen:** a default that is no valid model is a trap.
+
+#### Alternative 3: A summary that replaces every message
+- **Pros:** the form that the guide recommends. No thinking block is left to fail.
+- **Cons:** the Implementer loses the exact text of its last file reads and test runs in the middle of its work.
+- **Why not chosen:** removing the blocks keeps the newest messages. Phase 0 tests it.
+
+#### Alternative 4: `prefix_mismatch_behavior: "drop_block"`
+- **Pros:** the API removes what does not fit.
+- **Cons:** a beta header, and the setting has to stay on for the rest of the conversation.
+- **Why not chosen:** loopr knows when it changes a message, so it can do it alone.
+
+### Part 2: Repairs that hold
+
+#### Alternative 5: The Implementer writes broader tests, by a better prompt
+- **Pros:** no new call, no lock.
+- **Cons:** the order says it today, and it did not happen.
+- **Why not chosen:** a prompt that asks nicely is not enforcement (`docs/intent.md`).
+
+#### Alternative 6: The tests go onto the Plan's branch first
+- **Pros:** the repair starts from the tip, as every other Work.
+- **Cons:** the branch is red in between. Validation and the next audit both need an exception.
+- **Why not chosen:** a common start for the attempts does the same without one.
+
+#### Alternative 7: Keep the audit's scripts and run them at every later repair
+- **Pros:** exists already for the reported case.
+- **Cons:** a mechanism beside the test suite, and one case per finding.
+- **Why not chosen:** Scott ruled it out.
+
+#### Alternative 8: Only raise `max-rounds`
+- **Pros:** one number.
+- **Cons:** the same repairer with the same view. In `riki` each repair opened another case.
+- **Why not chosen:** it buys more tries and no better ones.
+
+#### Alternative 9: Compare test bodies instead of files
+- **Pros:** tests could be added to existing files.
+- **Cons:** a changed helper, fixture or `#[cfg]` goes unnoticed, and it works for four languages only.
+- **Why not chosen:** a file is the same or it is not.
+
+## Technical Considerations
+
+### Part 1: The 5.6 models
+
+#### Dependencies
+- No new crate.
+
+#### Blast Radius
+- Repos: `loopr`, then `dotfiles`. The order is fixed: the release first.
+- A target whose `.loopr/config.yml` names a model keeps it. One with a `models:` block now moves all roles with it.
+- The recorded results of the paid live tests are from the old models. Most of them read the model from the defaults, so a new run is a run on 5.6. `live_director_retries` and `live_implementer_guidance` name Opus 4.7 and keep it. This plan repeats none of them.
+
+#### Performance
+- A shortened conversation starts with an empty prompt cache. That is so today.
+
+#### Security
+- Nothing new is sent. The Opus 5.6 calls are kept for 30 days by the provider. Phase 0 tells whether the account allows it.
+
+#### Testing Strategy
+- Free tests with a local server and scripted models for every phase. Paid: Phase 0 and Phase 5.
+
+#### Rollout Plan
+- One branch, one PR and one release for both parts. Then `dotfiles`.
+
+### Part 2: Repairs that hold
+
+#### Dependencies
+- Part 1 is built first, on the same branch. Phase 6 needs a passed Phase 5, and no release.
+
+#### Blast Radius
+- This repo only. A target's config with `audit.max-rounds` has to be changed. `dotfiles` has none.
+- An audit record with the new fields cannot be read by an older loopr. That is so for every new field, and there is no way back.
+
+#### Performance
+- One more conversation per round with findings, and one more build of the target's tests.
+
+#### Security
+- The test writer works in the jail of the audit, without network. loopr writes its files itself, and only below the target, through the same path rules as every other write.
+
+#### Testing Strategy
+- Scripted models for every phase. Paid: Phase 6 and Phase 12.
+
+#### Rollout Plan
+- One branch, one PR, one release.
+
+## Risks and Mitigations
+
+### Part 1: The 5.6 models
+
+| Risk | Likelihood | Impact | Mitigation |
+|------|------------|--------|------------|
+| 5.6 answers in text and does not call the tool | Low | Med | the callers ask again, and Phase 0 counts it |
+| The account does not allow Opus 5.6 | Low | High | the first question of Phase 0 |
+| The Implementer forgets too much without its old thinking | Med | Low | it happens once per summary, and the newest results stay |
+| Haiku 5.5 costs more above 100,000 tokens of input, and loopr counts the lower price | Low | Low | no role uses it by default |
+| Old prompts work worse on 5.6 | Med | Med | Phase 5 shows it. A change of prompts gets its own numbers |
+
+### Part 2: Repairs that hold
+
+| Risk | Likelihood | Impact | Mitigation |
+|------|------------|--------|------------|
+| The tests cover only the reported case again | Med | High | the trial, before any of Part 2 is built |
+| The tests forbid the right repair | Med | High | outermost interface, the correct version in the trial, and `rewrite` by the Director |
+| The suite cannot be built without a network, or its runner prints no names | Med | Med | the refusal shows the output, and the Plan stalls with it. Such a target gets no repair of a finding any more. `loopr audit dismiss` and a repair by hand still work |
+| The Director orders repairs that lead nowhere | Med | Low | `max-repairs` and `max-cost-usd` |
+
+## Open Questions
+
+None.
+
+## References
+
+- Handoff: `docs/handoff/repair-loop-and-current-models.md`
+- The stalled trial: `~/.local/share/loopr/evidence/model-5-6-trial`
+- Migration guide: https://platform.claude.com/docs/en/models/opus-5-6/migration-guide.md and https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide.md
+- Per-role models: `docs/design/2026-07-11-verified-swarm.md`, Phase 13
+- The run: `~/.local/share/loopr/evidence/riki-run-20261227`
+- The audit as it is: `docs/plan/2026-12-26-plan-to-trusted-branch.md`, Part 4
