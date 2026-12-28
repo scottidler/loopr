@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tools::path::is_denied_by;
 use tracing::{info, warn};
 
-use super::create::Unlisted;
+use super::create::{Unlisted, why_the_director_decides};
 use super::phase::PhaseContext;
 use super::request::INVALID_INPUT;
 use super::rounds::Attempt;
@@ -172,7 +172,8 @@ where
                     && earlier.path == file.path
                     && earlier.reason.as_ref() == Some(&file.reason)
             });
-            if scope_allows(&work.files, &file.path) {
+            let is_listed = scope_allows(&work.files, &file.path);
+            if is_listed && why_the_director_decides(phase, work, &file.path).is_none() {
                 known.push((file.path.clone(), "allowed already.".to_string()));
             } else if let Some(earlier) = refused_before {
                 let answer = one_line(&earlier.answer_text);
@@ -182,6 +183,9 @@ where
                 ));
             } else {
                 match self.unlisted(phase, &file.path).await? {
+                    Unlisted::Existing if is_listed => {
+                        known.push((file.path.clone(), "allowed already.".to_string()));
+                    }
                     Unlisted::New => known.push((
                         file.path.clone(),
                         "a new file needs no permission. Create it with `write`, and it is allowed.".to_string(),

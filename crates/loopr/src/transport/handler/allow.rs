@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use domain::{
     AnsweredBy, FileAnswer, FileRequest, Role, TargetKind, Work, WorkId, WorkStatus, now_millis, scope_allows,
+    scope_names,
 };
 use integrator::branch_of;
 use ipc::{WorkAllowParams, WorkAllowResult};
@@ -61,7 +62,11 @@ where
                 work.status
             ));
         }
-        if scope_allows(&work.files, &path) {
+        let phases = ctx.store.works().list_by_parent_id(&work.parent_id).await;
+        let phases = phases.map_err(map_store_error)?;
+        // A folder is not enough for a new file that another phase lists by its name.
+        let is_of_another = phases.iter().any(|w| w.id != id && scope_names(&w.files, &path));
+        if scope_names(&work.files, &path) || (scope_allows(&work.files, &path) && !is_of_another) {
             return Ok(told(&work, path, false));
         }
         if let Some(why) = invalid_on_the_branch(ctx, &plan, &path).await? {

@@ -54,7 +54,7 @@ pub use request::{AnsweredBy, FileAnswer, FileRequest, FileSentence};
 pub use review::{AcceptDecision, CriterionResult, CriterionStatus, Review, decide_accept, verdict_kind};
 pub use role::Role;
 pub use rule::{PhaseItem, PlanRule, RuleItems, RuleResult, RuleStatus};
-pub use scope::scope_allows;
+pub use scope::{scope_allows, scope_names};
 pub use source::{DocSentence, PathUse, SortedPath, SourceDoc, SourcePhase};
 pub use stop::NoRetry;
 pub use tick::{Tick, TickError};

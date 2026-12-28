@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use domain::{AnsweredBy, FailureCause, FileAnswer, FileRequest, Work, WorkStatus, scope_allows};
+use domain::{AnsweredBy, FailureCause, FileAnswer, FileRequest, Work, WorkStatus, scope_names};
 use tools::path::{invalid_file, on_disk};
 use tracing::{debug, info, instrument, warn};
 
@@ -83,7 +83,7 @@ fn checked(request: FileRequest, worktree: &Path, denied: &[String]) -> FileRequ
 
 fn add(work: &mut Work, requests: &[FileRequest]) {
     for request in requests {
-        if request.answer == FileAnswer::Allow && !scope_allows(&work.files, &request.path) {
+        if request.answer == FileAnswer::Allow && !scope_names(&work.files, &request.path) {
             work.files.push(request.path.clone());
         }
         work.file_requests.push(request.clone());

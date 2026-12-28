@@ -16,9 +16,22 @@ pub fn scope_allows(files: &[String], path: &str) -> bool {
     })
 }
 
+/// Whether `files` has `path` by its own name, and not only a folder above it.
+pub fn scope_names(files: &[String], path: &str) -> bool {
+    let bare = |path: &str| path.strip_prefix("./").unwrap_or(path).to_string();
+    files.iter().any(|entry| bare(entry) == bare(path))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::scope_allows;
+    use super::{scope_allows, scope_names};
+
+    #[test]
+    fn a_folder_does_not_name_what_is_in_it() {
+        let files = ["src/".to_string(), "./a.rs".to_string()];
+        assert!(scope_names(&files, "a.rs") && scope_names(&files, "./a.rs"));
+        assert!(!scope_names(&files, "src/a.rs"));
+    }
 
     #[test]
     fn a_folder_needs_its_slash_and_a_file_its_whole_path() {

@@ -800,6 +800,31 @@ async fn a_file_is_added_only_to_a_blocked_phase() {
     .await;
 }
 
+/// The folder on the list allows every file but the one that another phase has by its name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_of_another_phase_can_be_added_below_an_allowed_folder() {
+    let mut case = Case::asked(WorkStatus::Blocked);
+    case.plan.stall("it asks".to_string(), Role::Director).unwrap();
+    case.work.file_requests[0].path = "src/new.txt".to_string();
+    case.work.files = vec!["src/".to_string()];
+    let mut other = Work::new(case.plan.id.clone(), "Phase 2: Later".to_string());
+    other.files = ["src/new.txt", "src/later.txt"].map(str::to_string).to_vec();
+    let store = Store::open(case.target.dir.path()).await.unwrap();
+    case.save_in(&store).await;
+    store.works().create(other).await.unwrap();
+    store.close().await.unwrap();
+    let daemon = case.start(&Models::default(), |_| {}).await;
+    let mut added = Vec::new();
+    for path in ["src/new.txt", "src/new.txt", "src/later.txt", "src/b.txt"] {
+        added.push(case.allow(&daemon, path, "go").await.unwrap().added);
+    }
+    assert_eq!(added, [true, false, true, false]);
+    let work = case.stored(&daemon).await;
+    assert_eq!(work.files, ["src/", "src/new.txt", "src/later.txt"]);
+    assert_eq!(work.open_question(), None);
+    daemon.stop().await;
+}
+
 /// The target has another branch checked out than the one of the Plan.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_added_file_is_checked_on_the_branch_of_the_plan() {

@@ -161,6 +161,68 @@ async fn a_new_file_that_the_director_allows_can_be_created() {
     assert_eq!(played.requests(), [by_the_director]);
 }
 
+/// A folder on its own list is no claim to a file that another phase lists by its name.
+#[tokio::test]
+async fn a_new_file_of_another_phase_needs_the_director_also_below_an_allowed_folder() {
+    let mut other = Work::new(PlanId::new(), "Phase 2: Old".to_string());
+    other.files = vec!["old/new.txt".to_string(), "old/b.txt".to_string()];
+    let mut allowed = entry("old/new.txt", "allow");
+    allowed["sentences"] = json!([{ "number": 1, "forbids": "no", "why": "it is beside the others" }]);
+    let model = Model::of([
+        asks([write("old/free.txt"), write("old/new.txt")]),
+        asks([bash("test ! -e old/new.txt"), ask(&["old/new.txt", "old/free.txt"])]),
+        asks([write("old/new.txt"), propose()]),
+    ])
+    .directs(say(&[allowed]));
+    let mut attempted = Attempted::with(model);
+    attempted.others = vec![other];
+    let played = run_attempt(attempted, |_, work| work.files = vec!["old/".to_string()]).await;
+
+    let first = played.model.results(2);
+    assert!(!first[0].1, "a folder is enough for every other file: {first:?}");
+    let (told, is_error) = &first[1];
+    assert!(is_error, "{told}");
+    assert!(told.contains("the phase \"Phase 2: Old\" may change it"), "{told}");
+    let answer = &played.model.results(3)[1].0;
+    assert!(answer.contains("- `old/free.txt`: allowed already."), "{answer}");
+    let bundle = played.result.as_ref().unwrap();
+    assert_eq!(bundle.paths, ["old/free.txt", "old/new.txt"]);
+    let by_the_director = ("old/new.txt", FileAnswer::Allow, AnsweredBy::Director, Some(1));
+    assert_eq!(played.requests(), [by_the_director]);
+    assert_eq!(played.work.files, ["old/", "old/new.txt"], "now by its own name");
+}
+
+/// Both phases have the file on their lists, so the split gave it to both.
+#[tokio::test]
+async fn a_new_file_that_both_phases_list_is_free() {
+    let mut other = Work::new(PlanId::new(), "Phase 2: Old".to_string());
+    other.files = vec!["old/new.txt".to_string()];
+    let model = Model::of([
+        asks([ask(&["old/new.txt"]), write("a.txt")]),
+        asks([write("old/new.txt"), propose()]),
+    ]);
+    let mut attempted = Attempted::with(model);
+    attempted.others = vec![other];
+    let own = |_: &std::path::Path, work: &mut Work| work.files = vec!["old/".to_string(), "old/new.txt".to_string()];
+    let played = run_attempt(attempted, own).await;
+    assert_eq!(played.result.as_ref().unwrap().paths, ["old/new.txt"]);
+    assert!(played.work.file_requests.is_empty(), "nobody was asked");
+}
+
+/// What is there needs no answer: the folder on the list has it.
+#[tokio::test]
+async fn a_file_that_is_there_is_allowed_by_its_folder_whoever_lists_it_too() {
+    let mut other = Work::new(PlanId::new(), "Phase 2: Old".to_string());
+    other.files = vec!["old/x.txt".to_string()];
+    let model = Model::of([asks([ask(&["old/x.txt"])]), asks([write("old/x.txt"), propose()])]);
+    let mut attempted = Attempted::with(model);
+    attempted.others = vec![other];
+    let played = run_attempt(attempted, |_, work| work.files = vec!["old/".to_string()]).await;
+    assert!(played.model.results(2)[0].0.contains("- `old/x.txt`: allowed already."));
+    assert_eq!(played.result.as_ref().unwrap().paths, ["old/x.txt"]);
+    assert!(played.work.file_requests.is_empty());
+}
+
 /// What a command leaves behind is in no commit, and the note about it says how to keep it.
 #[tokio::test]
 async fn a_file_of_a_command_is_kept_only_when_write_creates_it() {

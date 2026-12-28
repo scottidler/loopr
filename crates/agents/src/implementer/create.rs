@@ -1,11 +1,12 @@
 //! A new file of a phase needs no permission: its `write` puts it on the list. Only one
 //! phase of a planning doc runs at a time, so nobody else changes the file meanwhile.
+//! A file that another phase lists by its name is the exception, also below a folder of this one.
 
 use std::process::Output;
 use std::time::Instant;
 
 use context::ContextBuilder;
-use domain::{FileRequest, now_millis};
+use domain::{FileRequest, Work, now_millis, scope_names};
 use llm::LlmClient;
 use serde_json::Value;
 use tokio::process::Command;
@@ -32,7 +33,8 @@ pub(super) enum Unlisted {
     New,
     /// It would be new, but a command has made it already.
     LeftBehind,
-    /// It would be new, and the Director has to say it, for this reason.
+    /// It would be new, and the Director has to say it, for this reason. The list can have a
+    /// folder above it.
     NeedsTheDirector(String),
     /// No commit of this Work can have it.
     Impossible(String),
@@ -79,7 +81,7 @@ where
             Some(1) => {}
             _ => return Ok(cannot_tell(&ignored)),
         }
-        if let Some(why) = why_the_director_decides(phase, path) {
+        if let Some(why) = why_the_director_decides(phase, self.work, path) {
             return Ok(Unlisted::NeedsTheDirector(why));
         }
         Ok(match on_disk(worktree, path)? {
@@ -104,7 +106,8 @@ where
             return Ok(Creates::Nothing);
         };
         let is_listed = out_of_scope_paths(std::slice::from_ref(&path), &self.work.files).is_empty();
-        if is_listed || is_denied_by(&path, &self.deps.path_deny_patterns) {
+        let is_free = is_listed && why_the_director_decides(phase, self.work, &path).is_none();
+        if is_free || is_denied_by(&path, &self.deps.path_deny_patterns) {
             return Ok(Creates::Nothing);
         }
         let why = match self.unlisted(phase, &path).await? {
@@ -185,11 +188,14 @@ fn cannot_tell(git: &Output) -> Unlisted {
     Unlisted::Impossible(format!("git cannot tell whether it is new: {}", error.trim()))
 }
 
-/// Another phase names this very file, so it builds it. A folder on its list is no claim to
-/// everything that will ever be in it.
-fn why_the_director_decides(phase: &PhaseContext, path: &str) -> Option<String> {
-    let builds_it = |other: &&domain::Work| other.files.iter().any(|file| file == path);
+/// Another phase names this very file, and `work` does not, so the other one builds it. A
+/// folder on a list is no claim to everything that will ever be in it, on either side.
+pub(super) fn why_the_director_decides(phase: &PhaseContext, work: &Work, path: &str) -> Option<String> {
+    let builds_it = |other: &&Work| scope_names(&other.files, path);
     let other = phase.others.iter().find(builds_it)?;
+    if scope_names(&work.files, path) {
+        return None;
+    }
     Some(format!("the phase {:?} may change it", other.title))
 }
 

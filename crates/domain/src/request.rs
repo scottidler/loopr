@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::scope::scope_allows;
+use crate::scope::scope_names;
 use crate::work::Work;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,12 +109,13 @@ impl Work {
     }
 
     /// The questions of the current attempt that the operator has not answered. Another
-    /// attempt closes them all, and a file that is allowed by now closes its own.
+    /// attempt closes them all, and a file that is on the list by its name closes its own. A
+    /// folder does not: below one, only a file that another phase lists is ever asked for.
     pub fn open_questions(&self) -> impl Iterator<Item = &FileRequest> {
         self.file_requests.iter().filter(|request| {
             request.answer == FileAnswer::Ask
                 && request.attempt == self.attempt_count
-                && !scope_allows(&self.files, &request.path)
+                && !scope_names(&self.files, &request.path)
         })
     }
 

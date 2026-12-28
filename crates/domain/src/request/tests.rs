@@ -43,6 +43,17 @@ fn a_question_is_open_until_its_file_is_allowed_or_another_attempt_begins() {
     assert_eq!(work.open_question(), None);
 }
 
+/// It was asked although the folder is on the list, so the folder is no answer.
+#[test]
+fn a_folder_on_the_list_does_not_close_a_question() {
+    let mut work = asked();
+    work.file_requests.push(answered(2, "src/new.rs", FileAnswer::Ask));
+    work.files = vec!["a.rs".to_string(), "b.rs".to_string(), "src/".to_string()];
+    assert_eq!(work.open_question().unwrap(), "`src/new.rs`: may it?");
+    work.files.push("src/new.rs".to_string());
+    assert_eq!(work.open_question(), None);
+}
+
 #[test]
 fn an_open_question_is_a_reason_against_another_attempt() {
     let mut work = asked();
