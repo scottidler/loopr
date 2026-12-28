@@ -2,7 +2,7 @@ use serde_json::json;
 
 use domain::Plan;
 
-use crate::audit::{ShownAudit, ShownFinding, ShownProof};
+use crate::audit::{ShownAudit, ShownDirection, ShownFinding, ShownProof};
 use crate::envelope::{DaemonEvent, DaemonRequest, DaemonResponse};
 use crate::error::RpcError;
 use crate::frame::{ParseError, decode_line, decode_request_line, encode_line};
@@ -643,7 +643,27 @@ fn record_result_plan_roundtrip() {
         blocking: vec![finding],
         red_checks: Vec::new(),
         unanswered: Vec::new(),
-        repaired_by: Some("wk-one".parse().unwrap()),
+        repaired_by: vec!["wk-one".parse().unwrap(), "wk-two".parse().unwrap()],
+        directions: vec![
+            ShownDirection {
+                number: 1,
+                decided: "one more repair".to_string(),
+                cause: "why".to_string(),
+                guidance: Some("do this".to_string()),
+                files: vec!["other.sh".to_string()],
+                question: None,
+                work: Some("wk-two".parse().unwrap()),
+            },
+            ShownDirection {
+                number: 2,
+                decided: "no repair".to_string(),
+                cause: "the plan".to_string(),
+                guidance: None,
+                files: Vec::new(),
+                question: Some("May it?".to_string()),
+                work: None,
+            },
+        ],
         repaired: Vec::new(),
         dismissed: Vec::new(),
         only_recorded: Vec::new(),

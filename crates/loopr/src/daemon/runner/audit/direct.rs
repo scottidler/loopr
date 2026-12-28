@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use agents::auditor::{AuditDesk, AuditorConfig, AuditorDeps, NoDirection, Permit, ask_director, changes};
 use context::{AuditChanges, EarlierAudit, GivenUpRepair, LastBundle, RepairHistory};
-use domain::{Audit, Plan, Review, Work, WorkStatus};
-use llm::{CallContext, LlmClient};
+use domain::{Audit, Plan, Review, Work, WorkStatus, repairs};
+use llm::{CallContext, LlmClient, StageRun};
 use tracing::{info, warn};
 use worktree::newest_bundle;
 
 use super::reviewers::{Desk, audited_plan};
-use super::step::{repairs, why_it_stalls};
+use super::step::why_it_stalls;
 use super::{Ended, save, tip_of, unreadable};
 use crate::daemon::DaemonContext;
 use crate::daemon::git;
@@ -22,6 +22,35 @@ use crate::daemon::git;
 /// Ask about `audit`, the last one of `audits`. The next step finds the answer in the
 /// store. `None` when there is a next step.
 pub(super) async fn ask<L: LlmClient + Send + Sync + 'static>(
+    ctx: &Arc<DaemonContext<L>>,
+    plan: &Plan,
+    works: &[Work],
+    audits: &[Audit],
+    seen: &Audit,
+    tip: &str,
+) -> Result<Option<Ended>, String> {
+    let mut stage = StageRun::new(ctx.director_call(&plan.id), "direct-repair");
+    stage.input("audit_id", seen.id.as_ref());
+    stage.start();
+    // Boxed: the future of an audit is near the stack of a worker already.
+    let asked = Box::pin(ask_and_save(ctx, plan, works, audits, seen, tip)).await;
+    match &asked {
+        Ok(None) => {
+            let shown = ctx.summary_fanout.refresh_audit(&plan.id).await;
+            // Without a new answer, something has changed, and there is nothing to show.
+            if let Some(shown) = shown.filter(|shown| shown.directions.len() > seen.directions.len()) {
+                stage.output("audit", &shown);
+            }
+            stage.succeed();
+        }
+        Ok(Some(Ended::GaveUp(why))) | Err(why) => stage.fail(why),
+        // The daemon ends. The line says that the stage was stopped.
+        Ok(Some(_)) => {}
+    }
+    asked
+}
+
+async fn ask_and_save<L: LlmClient + Send + Sync + 'static>(
     ctx: &Arc<DaemonContext<L>>,
     plan: &Plan,
     works: &[Work],

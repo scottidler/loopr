@@ -1269,3 +1269,110 @@ None.
   }
 ]
 ```
+
+## Phase 9: Show it
+
+### Design decisions
+
+- `summary/audit.rs:shown` words each answer (`answered`): `ShownDirection.decided` says what was decided and, for one without a Work, whether it can still lead to one. `loopr show` prints the record as it is, so the words are in the record and not in a renderer.
+- An answer "still counts" only when it is the last one about the last audit and is about what is open now.
+- `repairs` and `Direction::is_about_what_is_open` moved from `step.rs` to `crates/domain/src/direction.rs`, so that the next step and what a person reads use one order and one rule.
+- The trace got two stages: `direct-repair` around the question, and `order-repair` for a repair that an answer has ordered. Both have the shown audit as output, and `events::answers` prints its answers under the line. The stage `audit` ends before the question, so it could not show them.
+- The line of the model call was there already, with tokens and time. It now has the name `direct_repair` and dollars. The tool name in the request tells it from the calls of the running Director, which has the same role.
+- The summary of a Plan with one repair and no answer has the same words as before.
+
+### Deviations
+
+- The events of `loopr watch` do not carry the answers. The plan names the summary, `loopr show` and the trace.
+- In the JSON of `loopr show`, `repaired_by` was a string and is a list now.
+
+### Tradeoffs
+
+- Two new trace stages against the answer on the `audit` stage of a later round: a given-up repair has no later audit, so that line would never come.
+- Dollars only on the line of this call, and not on every call line: a Plan without an answer shows what it showed before.
+
+### Open questions
+
+None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the repairs of one audit stand in the wrong order",
+    "file": "crates/domain/src/direction.rs",
+    "old": "(round(work).map(|audit| audit.round), work.direction)",
+    "new": "(round(work).map(|audit| audit.round), std::cmp::Reverse(work.direction))",
+    "run": "cargo test -p domain --lib direction::",
+    "tests": ["direction::tests::repairs_stand_in_the_order_of_their_rounds_and_answers"]
+  },
+  {
+    "break": "a dismissed finding leaves an answer standing",
+    "file": "crates/domain/src/direction.rs",
+    "old": "findings.eq(self.findings.iter().copied()) && same_checks",
+    "new": "findings.count() < usize::MAX && same_checks",
+    "run": "cargo test -p domain --lib direction::",
+    "tests": ["direction::tests::an_answer_is_about_the_findings_that_were_open_then"]
+  },
+  {
+    "break": "an answer is shown without its Work",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "let work = its_repairs.iter().find(|w| w.direction == Some(at));",
+    "new": "let work = its_repairs.iter().find(|w| w.direction == Some(at + 100));",
+    "run": "cargo test -p loopr --lib summary::audit",
+    "tests": ["summary::audit::tests::an_audit_shows_both_of_its_repairs_and_what_the_director_said"]
+  },
+  {
+    "break": "an answer that no longer counts is shown as one that waits",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "later.is_empty() && at + 1 == audit.directions.len() && direction.is_about_what_is_open(audit);",
+    "new": "at < audit.directions.len();",
+    "run": "cargo test -p loopr --lib summary::audit",
+    "tests": [
+      "summary::audit::tests::an_answer_without_a_work_says_why_there_is_none",
+      "summary::audit::tests::an_answer_that_a_later_one_or_a_later_audit_has_passed_does_not_wait_for_a_work"
+    ]
+  },
+  {
+    "break": "a Plan with one repair reads differently than before",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "\"The Work that repairs what blocks: {}.\"",
+    "new": "\"The repair: {}.\"",
+    "run": "cargo test -p loopr --lib summary::audit",
+    "tests": ["summary::audit::tests::an_audit_without_an_answer_says_nothing_about_the_director"]
+  },
+  {
+    "break": "the call to the Director has no cost on its line",
+    "file": "crates/loopr/src/logs/trace/events.rs",
+    "old": "    if is_direction {\n        numbers.push",
+    "new": "    if false {\n        numbers.push",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": ["logs::trace::tests::the_question_to_the_director_about_a_repair_has_its_cost_on_its_line"]
+  },
+  {
+    "break": "the order of a repair shows no answers in the trace",
+    "file": "crates/loopr/src/logs/trace/events.rs",
+    "old": "Some(\"direct-repair\" | \"order-repair\")",
+    "new": "Some(\"direct-repair\")",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": ["logs::trace::tests::the_stages_that_change_the_answers_of_the_director_show_them"]
+  },
+  {
+    "break": "a repair that the Director ordered writes no trace line",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "if direction.is_some() {\n                trace_order",
+    "new": "if direction.is_none() {\n                trace_order",
+    "run": "cargo test -p loopr --test failed_repair a_merged_repair_that_broke_something",
+    "tests": ["a_merged_repair_that_broke_something_gets_another_one_with_the_words_of_the_director"]
+  },
+  {
+    "break": "the question to the Director ends without its answer in the trace",
+    "file": "crates/loopr/src/daemon/runner/audit/direct.rs",
+    "old": "stage.output(\"audit\", &shown);",
+    "new": "let _ = &shown;",
+    "run": "cargo test -p loopr --test failed_repair a_merged_repair_that_broke_something",
+    "tests": ["a_merged_repair_that_broke_something_gets_another_one_with_the_words_of_the_director"]
+  }
+]
+```

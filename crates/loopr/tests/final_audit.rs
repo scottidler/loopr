@@ -211,7 +211,7 @@ async fn both_rounds_are_shown_with_the_same_numbers_everywhere() {
         before.blocking[0].breaks.as_deref(),
         Some("[3] tool.sh never leaves a file behind")
     );
-    assert_eq!(before.repaired_by.as_ref(), Some(fix));
+    assert_eq!(before.repaired_by, std::slice::from_ref(fix));
     assert_eq!(last.green_checks, ["test -e tool.sh", "grep -q list tool.sh"]);
 
     let summary = case

@@ -3,7 +3,7 @@
 
 use agents::auditor::{AuditConfig, listed};
 use context::indented;
-use domain::{Audit, Direction, DirectionAnswer, RedCheck, Work, WorkStatus};
+use domain::{Audit, Direction, DirectionAnswer, Work, WorkStatus, repairs};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Step {
@@ -92,30 +92,13 @@ fn after_a_finding(audits: &[Audit], last: &Audit, works: &[Work], config: &Audi
     }
 }
 
-/// The Works of the Plan that repair an audit, merged or given up, in the order in which
-/// they were ordered. The store lists them by their last change.
-pub(super) fn repairs<'a>(audits: &[Audit], works: &'a [Work]) -> Vec<&'a Work> {
-    let round = |work: &Work| audits.iter().find(|a| Some(&a.id) == work.fixes_audit.as_ref());
-    let mut repairs: Vec<&Work> = works.iter().filter(|w| w.fixes_audit.is_some()).collect();
-    repairs.sort_by_key(|work| (round(work).map(|audit| audit.round), work.direction));
-    repairs
-}
-
 /// The last answer of the Director about `audit`, with its place, while nothing has come of
 /// it. Not one that is void, because something else is open now.
 fn waiting_answer<'a>(audit: &'a Audit, works: &[Work]) -> Option<(usize, &'a Direction)> {
     let at = audit.directions.len().checked_sub(1)?;
     let is_used = |w: &Work| w.fixes_audit.as_ref() == Some(&audit.id) && w.direction == Some(at);
     let answer = &audit.directions[at];
-    (!works.iter().any(is_used) && is_about_what_is_open(answer, audit)).then_some((at, answer))
-}
-
-fn is_about_what_is_open(answer: &Direction, audit: &Audit) -> bool {
-    let findings = audit.numbered_open_findings().map(|(number, _)| number);
-    let red: Vec<RedCheck> = audit.red_checks().map(RedCheck::from).collect();
-    // The config can have them in another order now.
-    let same_checks = red.len() == answer.red_checks.len() && red.iter().all(|c| answer.red_checks.contains(c));
-    findings.eq(answer.findings.iter().copied()) && same_checks
+    (!works.iter().any(is_used) && answer.is_about_what_is_open(audit)).then_some((at, answer))
 }
 
 /// Why the Plan stalls with this answer. `None` when it orders a repair.

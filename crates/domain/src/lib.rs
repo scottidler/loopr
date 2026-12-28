@@ -45,7 +45,7 @@ pub use bundle::{Bundle, BundleStatus, RecordedRun, RecordedRuns};
 pub use cause::FailureCause;
 pub use check::CheckRun;
 pub use criteria::{AcceptanceCriteria, Criterion};
-pub use direction::{Direction, DirectionAnswer, RedCheck};
+pub use direction::{Direction, DirectionAnswer, RedCheck, repairs};
 pub use failure::FailureReason;
 pub use fsm::{FsmError, FsmErrorKind, TargetKind, Transition};
 pub use graph::{GraphError, WorkGraph};

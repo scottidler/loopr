@@ -16,14 +16,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agents::auditor::AuditConfig;
-use domain::{Audit, AuditOutcome, Plan, PlanId, PlanStatus, Role, Work, WorkId};
+use domain::{Audit, AuditOutcome, Plan, PlanId, PlanStatus, Role, Work, WorkId, repairs};
 use llm::{LlmClient, StageRun};
 use store::StoreError;
 use tracing::{info, instrument};
 
 use self::fix::fix_for;
 pub(super) use self::reviewers::Auditors;
-use self::step::{Step, next_step, repairs};
+use self::step::{Step, next_step};
 use super::{Ended, saved_halfway};
 use crate::daemon::DaemonContext;
 use crate::daemon::context::{
@@ -190,6 +190,9 @@ where
             }
             let id = order_fix(ctx, fix).await?;
             info!(audit_id = %audit.id, work_id = %id, ?direction, "the audit has blocking findings; a new Work repairs them");
+            if direction.is_some() {
+                trace_order(ctx, plan_id, &id).await;
+            }
             Ok(None)
         }
         Step::Complete => {
@@ -387,6 +390,18 @@ async fn repair_of<L: LlmClient + Send + Sync + 'static>(
     let files = files.map_err(|e| format!("the files of the audited commit could not be listed: {e}"))?;
     let last = repairs(audits, works).pop();
     Ok(fix_for(audit, direction, last, &plan.goal, works, &files))
+}
+
+/// The trace line of a repair that an answer of the Director has ordered: the audit as a
+/// person reads it, with the Work under the answer.
+async fn trace_order<L: LlmClient + Send + Sync + 'static>(ctx: &DaemonContext<L>, plan_id: &PlanId, work: &WorkId) {
+    if let Some(shown) = ctx.summary_fanout.refresh_audit(plan_id).await {
+        let mut stage = StageRun::new(ctx.director_call(plan_id), "order-repair");
+        stage.input("work_id", work.as_ref());
+        stage.start();
+        stage.output("audit", &shown);
+        stage.succeed();
+    }
 }
 
 async fn order_fix<L: LlmClient + Send + Sync + 'static>(

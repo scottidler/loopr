@@ -164,7 +164,8 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - **A degraded audit is called that in its verdict,** and the verdict stands in every place that shows the audit, also in `plan.terminal` as `final_audit`. It says "it cannot be read" when the store cannot give the audits: `null` is only for a Plan without one.
 - Text of a model, a script or the target goes through `text` or `several_lines` there, which also cut it. `output::for_a_terminal` escapes what JSON leaves in it.
 - `runner/audit.rs:save` writes the summary of the Plan anew after each change of an audit. The events are `audit.started`, `audit.ended` and `audit.dismissed`.
-- **The trace:** the stage `audit` has the shown audit as its output. Each configured check on the merged branch writes a `check` line with the role `auditor`, the ones of the integrator too.
+- **The Director's answers** are `ShownAudit.directions`, the oldest first, each with the cause, what it decided and the Work that came of it (`Work.fixes_audit` and `Work.direction`). An answer without a Work says so, and whether it still counts. `repaired_by` has all repairs of the audit, in the order of `domain::repairs`.
+- **The trace:** the stage `direct-repair` is the question to the Director, and `order-repair` a repair that an answer has ordered. Both end with the shown audit, and their lines have its answers under them. The model call is a line of its own with the name `direct_repair` and its cost. The stage `audit` has the shown audit as its output. Each configured check on the merged branch writes a `check` line with the role `auditor`, the ones of the integrator too.
 - `UNTESTED` in the summary of a Bundle is about the tests of that Bundle, and says so. It is no finding of the audit.
 - `Work.fixes_audit` is shown on both sides: the Work names the audit, and the audit names the Work.
 

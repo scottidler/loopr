@@ -186,7 +186,10 @@ impl<'a> Timeline<'a> {
                     .started
                     .get(&at)
                     .map(|start| line["ts"].as_u64().unwrap_or(0).saturating_sub(*start));
-                (events::stage(data, took, self.unended.contains(&at)), Vec::new())
+                (
+                    events::stage(data, took, self.unended.contains(&at)),
+                    events::answers(data),
+                )
             }
             "check" => (events::check(data), Vec::new()),
             "break" => events::broken(data),

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use domain::{AuditCheck, AuditFinding, AuditOutcome, CheckKind, PlanId, WorkStatus};
+use domain::{AuditCheck, AuditFinding, AuditOutcome, CheckKind, PlanId, RedCheck, WorkStatus};
 
 use super::*;
 

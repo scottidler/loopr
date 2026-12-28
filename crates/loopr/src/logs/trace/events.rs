@@ -1,6 +1,11 @@
 //! The words for each kind of trace line.
 
 use serde_json::Value;
+use telemetry::digest::cost::{cost_micros, format_dollars, rate_for};
+
+/// The tool of the one question to the Director about a failed repair. Its line has a name
+/// of its own, and its cost.
+const DIRECTION_TOOL: &str = "direct_repair";
 
 /// Longest text from a reply, a command or an error that goes on one line.
 const ONE_LINE_CHARS: usize = 160;
@@ -41,8 +46,13 @@ pub(super) fn call(request: Option<&Value>, reply: Option<&Value>) -> String {
         .and_then(|r| r["body"]["model"].as_str())
         .or_else(|| reply.and_then(|r| r["body"]["model"].as_str()))
         .unwrap_or("unknown model");
+    let is_direction = request.is_some_and(|r| r["body"]["tools"][0]["name"] == DIRECTION_TOOL);
+    let name = match is_direction {
+        true => format!("{model} {DIRECTION_TOOL}"),
+        false => model.to_string(),
+    };
     let Some(reply) = reply else {
-        return format!("call {model}: NO REPLY");
+        return format!("call {name}: NO REPLY");
     };
     let error = text_of(&reply["error"]);
     let stop_reason = reply["stop_reason"].as_str();
@@ -78,7 +88,52 @@ pub(super) fn call(request: Option<&Value>, reply: Option<&Value>) -> String {
     if let Some(ms) = reply["latency_ms"].as_u64() {
         numbers.push(seconds(ms));
     }
-    format!("call {model}: {what}  ({})", numbers.join(", "))
+    if is_direction {
+        numbers.push(cost(reply["body"]["model"].as_str().unwrap_or(model), usage));
+    }
+    format!("call {name}: {what}  ({})", numbers.join(", "))
+}
+
+/// What the tokens of one reply cost.
+fn cost(model: &str, usage: &Value) -> String {
+    if rate_for(model).is_none() {
+        return "no price known".to_string();
+    }
+    let tokens = |key: &str| usage[key].as_u64().unwrap_or(0);
+    format_dollars(cost_micros(
+        model,
+        tokens("input_tokens"),
+        tokens("output_tokens"),
+        tokens("cache_creation_input_tokens"),
+        tokens("cache_read_input_tokens"),
+    ))
+}
+
+/// The answers of the Director under the end of the two stages that change them. The data
+/// is the audit as `loopr show` has it.
+pub(super) fn answers(data: &Value) -> Vec<String> {
+    let changes_them = matches!(data["stage"].as_str(), Some("direct-repair" | "order-repair"));
+    if data["event"] != "output" || !changes_them {
+        return Vec::new();
+    }
+    let answers = data["output"]["audit"]["directions"].as_array();
+    let mut lines = Vec::new();
+    for answer in answers.map(Vec::as_slice).unwrap_or_default() {
+        let work = answer["work"]
+            .as_str()
+            .map_or_else(String::new, |work| format!(", by the Work {}", one_line(work)));
+        lines.push(format!(
+            "answer {}: {}{work}",
+            answer["number"],
+            text_of(&answer["decided"])
+        ));
+        for (key, label) in [("cause", "cause"), ("guidance", "guidance"), ("question", "question")] {
+            if !answer[key].is_null() {
+                lines.push(format!("  {label}: {}", text_of(&answer[key])));
+            }
+        }
+    }
+    lines
 }
 
 /// One `stage` line. `took` is known for an output line with an input line.

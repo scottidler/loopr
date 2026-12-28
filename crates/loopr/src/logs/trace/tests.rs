@@ -351,3 +351,84 @@ fn a_request_for_files_says_who_answered_what() {
     let new = answered(json!([request("new.rs", "allow", "code")]));
     assert!(new.contains(": new.rs is new and on the list now  (1.5s)"), "{new}");
 }
+
+/// The one question to the Director about a failed repair has a name and a price of its
+/// own. A call of the running Director has neither.
+#[test]
+fn the_question_to_the_director_about_a_repair_has_its_cost_on_its_line() {
+    let call = |second, number, tool: &str, model: &str| {
+        let body = json!({ "model": model, "tools": [{ "name": tool }] });
+        let usage = json!({ "input_tokens": 100_000, "output_tokens": 10_000,
+                            "cache_creation_input_tokens": 20_000, "cache_read_input_tokens": 1_000_000 });
+        [
+            line(
+                second,
+                "call",
+                None,
+                0,
+                json!({ "event": "request", "call": number, "body": body }),
+            ),
+            line(
+                second,
+                "call",
+                None,
+                0,
+                json!({ "event": "reply", "call": number, "status": 200, "latency_ms": 1500,
+                        "stop_reason": "tool_use", "outcome": "ok", "error": null,
+                        "body": { "model": model, "usage": usage } }),
+            ),
+        ]
+    };
+    let lines = [
+        call(1, 1, "direct_repair", "claude-opus-4-7"),
+        call(2, 2, "direct", "claude-opus-4-7"),
+        call(3, 3, "direct_repair", "nobody"),
+    ]
+    .concat();
+    let shown = render(&entries(&lines), false, utc());
+    let lines: Vec<&str> = shown.lines().collect();
+    let price = telemetry::digest::cost::format_dollars(telemetry::digest::cost::cost_micros(
+        "claude-opus-4-7",
+        100_000,
+        10_000,
+        20_000,
+        1_000_000,
+    ));
+    assert!(
+        lines[0].ends_with(&format!(
+            "call claude-opus-4-7 direct_repair: ok, tool_use  (in 100000 +1020000 cached out 10000 tokens, 1.5s, {price})"
+        )),
+        "{shown}"
+    );
+    assert!(
+        lines[1].contains("call claude-opus-4-7: ok") && !lines[1].contains('$'),
+        "{shown}"
+    );
+    assert!(lines[2].ends_with("1.5s, no price known)"), "{shown}");
+}
+
+#[test]
+fn the_stages_that_change_the_answers_of_the_director_show_them() {
+    let audit = json!({ "verdict": "BLOCKED by 1 finding", "directions": [
+        { "number": 1, "decided": "one more repair", "cause": "it writes\nwhere it stands",
+          "guidance": "Keep the list.", "work": "wk-second" },
+        { "number": 2, "decided": "no repair", "cause": "the plan", "question": "May it?" },
+    ] });
+    let ended = |stage: &str| {
+        let data = json!({ "event": "output", "stage": stage, "outcome": "ok", "error": null,
+                           "output": { "audit": audit } });
+        render(&entries(&[line(1, "stage", None, 0, data)]), false, utc())
+    };
+    let under = "          answer 1: one more repair, by the Work wk-second\n          \
+                 \x20 cause: it writes where it stands\n          \x20 guidance: Keep the list.\n          \
+                 answer 2: no repair\n          \x20 cause: the plan\n          \x20 question: May it?\n";
+    for stage in ["direct-repair", "order-repair"] {
+        let shown = ended(stage);
+        assert!(shown.ends_with(under), "{shown}");
+        assert!(
+            shown.contains(&format!("stage {stage} ok: BLOCKED by 1 finding")),
+            "{shown}"
+        );
+    }
+    assert!(!ended("audit").contains("answer 1"));
+}

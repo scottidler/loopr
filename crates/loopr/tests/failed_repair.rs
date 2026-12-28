@@ -99,7 +99,36 @@ async fn a_merged_repair_that_broke_something_gets_another_one_with_the_words_of
     ] {
         assert!(told.contains(words), "{words}: {told}");
     }
+
+    // The same answer in all that a person reads: the last round comes first.
+    let shown = case.show(&daemon).await;
+    let asked = &shown.audits[1].directions[0];
+    assert_eq!(
+        (asked.cause.as_str(), asked.guidance.as_deref()),
+        (CAUSE, Some(GUIDANCE))
+    );
+    assert_eq!(asked.work.as_ref(), Some(&second.id));
+    let summary = case.summary("plans", case.plan_id().as_ref(), GUIDANCE).await;
+    assert!(summary.contains(CAUSE), "{summary}");
+    let trace = timeline(&case);
+    let ordered = format!("answer 1: one more repair, by the Work {}", second.id);
+    for words in [
+        "stage direct-repair ok",
+        "answer 1: one more repair. No Work has been ordered from it yet",
+        "stage order-repair ok",
+        &ordered,
+        &format!("cause: {CAUSE}"),
+        &format!("guidance: {GUIDANCE}"),
+    ] {
+        assert!(trace.contains(words), "{words}: {trace}");
+    }
     daemon.stop().await;
+}
+
+/// `loopr logs trace` of the daemons of this target.
+fn timeline(case: &Case) -> String {
+    let entries = telemetry::read_trace(&common::test_trace_path(case.repo())).unwrap();
+    loopr::logs::render(&entries, false, chrono::Offset::fix(&chrono::Utc))
 }
 
 /// The branch has not changed, so nobody audits it again before the next repair.
@@ -142,6 +171,16 @@ async fn a_repair_that_is_given_up_gets_another_one_without_an_audit_in_between(
         assert!(told.contains("# The repairs that were given up"), "{told}");
         let how_it_ended = if by_the_director { "+# better" } else { "the order says nothing" };
         assert!(told.contains(how_it_ended), "{told}");
+
+        let shown = case.show(&daemon).await;
+        let audit = &shown.audits[1];
+        assert_eq!(audit.repaired_by, [first.id.clone(), second.id.clone()]);
+        assert_eq!(audit.directions[0].work.as_ref(), Some(&second.id));
+        let both = format!(
+            "[{0}](../../works/{0}/summary.md), [{1}](../../works/{1}/summary.md).",
+            first.id, second.id
+        );
+        case.summary("plans", case.plan_id().as_ref(), &both).await;
         daemon.stop().await;
     }
 }
@@ -164,6 +203,20 @@ async fn a_question_about_the_plan_waits_for_the_operator_and_is_asked_once() {
     ] {
         assert!(ended.reason.contains(words), "{words}: {}", ended.reason);
     }
+    let shown = case.show(&daemon).await;
+    let asked = &shown.audits[0].directions[0];
+    assert_eq!(
+        (asked.cause.as_str(), asked.question.as_deref()),
+        (CAUSE, Some(QUESTION))
+    );
+    let summary = case
+        .summary("plans", case.plan_id().as_ref(), "The question of the Director")
+        .await;
+    assert!(
+        summary.contains(&format!("to you:\n\n```\n{QUESTION}\n```")),
+        "{summary}"
+    );
+    assert!(timeline(&case).contains(&format!("question: {QUESTION}")));
 
     daemon.stop().await;
     let daemon = case.start(&models).await;
