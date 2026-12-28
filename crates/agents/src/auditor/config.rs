@@ -6,7 +6,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use telemetry::digest::cost::rate_for;
 
-use super::codex::{CODEX, CodexConfig, default_home};
+use super::codex::{CODEX, CodexConfig, codex_is_ready, default_home};
+
+/// How long after its start the final audit of a Plan is expected to begin at the latest.
+const LONGEST_PLAN: Duration = Duration::from_secs(24 * 60 * 60);
 use crate::config::ConfigError;
 use crate::proof::ProofConfig;
 
@@ -197,6 +200,18 @@ impl AuditConfig {
 
     pub fn has_codex(&self) -> bool {
         self.reviewers.iter().any(|reviewer| reviewer == CODEX)
+    }
+
+    /// Why the audit of a Plan that begins now could lose Codex, which cannot renew its
+    /// login in its jail. A person can still do something about it.
+    pub fn codex_fault_ahead(&self) -> Option<String> {
+        if !self.enabled || !self.has_codex() {
+            return None;
+        }
+        let why = codex_is_ready(&self.codex_config(), LONGEST_PLAN).err()?;
+        Some(format!(
+            "the final audit of this Plan can lose its reviewer codex: {why}"
+        ))
     }
 
     pub fn codex_config(&self) -> CodexConfig {

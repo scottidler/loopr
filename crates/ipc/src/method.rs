@@ -465,6 +465,9 @@ pub struct StatusResult {
 #[serde(deny_unknown_fields)]
 pub struct PlanCreateResult {
     pub plan: Plan,
+    /// What a person should know before the Plan costs much.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Success payload for `plan.create_doc`. The doc itself is not sent back.
@@ -472,6 +475,9 @@ pub struct PlanCreateResult {
 #[serde(deny_unknown_fields)]
 pub struct PlanCreateDocResult {
     pub plan: PlanSummary,
+    /// As in [`PlanCreateResult`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// `budget.reset` response. `was_tripped` tells the operator whether the

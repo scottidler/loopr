@@ -251,18 +251,24 @@ async fn what_is_missing_is_known_without_a_start() {
     let Some(stage) = Stage::new("touch @HOST@/started").await else {
         return;
     };
-    assert_eq!(codex_is_ready(&stage.config), Ok(()));
+    assert_eq!(codex_is_ready(&stage.config, Duration::ZERO), Ok(()));
     let long = CodexConfig {
         timeout: Duration::from_secs(9999),
         ..stage.config.clone()
     };
-    let why = codex_is_ready(&long).unwrap_err();
+    let why = codex_is_ready(&long, Duration::ZERO).unwrap_err();
+    assert!(why.contains("more minutes"), "{why}");
+    let why = codex_is_ready(&stage.config, Duration::from_secs(9999)).unwrap_err();
     assert!(why.contains("more minutes"), "{why}");
     let gone = CodexConfig {
         program: stage.home.path().join("nothing"),
         ..stage.config.clone()
     };
-    assert!(codex_is_ready(&gone).unwrap_err().contains("not installed"));
+    assert!(
+        codex_is_ready(&gone, Duration::ZERO)
+            .unwrap_err()
+            .contains("not installed")
+    );
     assert!(!stage.home.path().join("started").exists());
 }
 

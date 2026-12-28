@@ -136,7 +136,7 @@ async fn live_audit_of_a_recorded_branch() {
     let branch = branch(&name).expect("LOOPR_AUDIT_BRANCH is whitespace, api-a or api-b");
     let run = recorded(branch, results(), tries(), AuditConfig::default());
     // Otherwise its replacement would do its part, and nobody would have asked for that.
-    codex_is_ready(&run.config.codex_config()).expect("nothing was paid for: Codex is not ready");
+    codex_is_ready(&run.config.codex_config(), Duration::ZERO).expect("nothing was paid for: Codex is not ready");
     let config = LlmConfig::default();
     let cap = std::env::var("LOOPR_TEST_COST_CAP_USD").ok();
     let budget = budget_with(cap.as_deref(), config.max_tokens).unwrap();
@@ -154,7 +154,7 @@ async fn live_audit_of_a_recorded_branch() {
 async fn everything_is_ready() {
     let mut missing = Vec::new();
     let config = AuditConfig::default();
-    if let Err(why) = codex_is_ready(&config.codex_config()) {
+    if let Err(why) = codex_is_ready(&config.codex_config(), Duration::ZERO) {
         missing.push(format!("Codex: {why}"));
     }
     match std::env::var("ANTHROPIC_API_KEY") {

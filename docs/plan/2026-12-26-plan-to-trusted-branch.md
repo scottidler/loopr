@@ -1091,6 +1091,7 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - **Fifth run (2026-12-27, at `71014755`): PASS,** 9 of 9, for $2.90. No split was refused, every phase has a Work and every non-goal, and every shared goal is at the right phases.
   - Every split still needed a second call for faults in the first reply. Only the faults were asked about. A `riki` split took about 280 seconds and $0.39. In the fourth run it took 405 to 601 seconds and $0.51 to $0.69.
   - The docs are the ones that the fixes were made with. The four unseen docs run once more, to show whether the fixes hold for others.
+  - **The four unseen docs (2026-12-27, $1.13): all accepted.** Every goal has a phase, also the nine of the `lokr` doc that had none before. Only non-goals have no owner, each with a reason. One try each, without a list of expected answers, so this shows no refusal and no lost goal, and nothing more.
 - Evidence: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step7/`.
 
 #### Operator step 7b: a file that is not on the list (after Phase 28)
@@ -1128,6 +1129,10 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - The Plan stalls: the cause is traced. A fault in loopr is fixed. No fix is shaped to this target.
   - The Plan completes and `bin/e2e` exits 3: the branch is wrong although the reviews and the audit passed. The missed defect is traced.
   - The Plan completes and `bin/e2e` exits 0: pass. A degraded audit is reported as one. One run is no proof against overfitting.
+- **Result (2026-12-27, $1.81, at `b1bd1269`): PASS.** The Plan completed and `bin/e2e` exited 0 after 697 seconds. Three Works, one attempt each, all accepted at the first review, and 10 of 10 tests. The audit took $0.93 and 5.5 minutes and found nothing.
+  - **The audit is degraded.** The login of Codex had run out, because nobody had used Codex for ten days, and its jail cannot renew it. Sonnet took its place. A call of `codex exec` outside of loopr renewed it.
+  - Loopr noticed that only when the audit began. Now `loopr plan create` warns when the login does not last for a day and an audit.
+  - The `docker compose` check of the target was not run, and nobody had to step in.
 - In the `riki` and `manifest` runs, every request for a file and its answer goes into the result, with whether I would have answered the same.
 - Release and install come before `riki`. I order them on their own, with `/plan:release`.
 

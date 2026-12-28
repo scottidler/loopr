@@ -468,9 +468,13 @@ fn method_try_from_plan_create_deny_unknown_fields() {
 #[test]
 fn plan_create_result_roundtrip() {
     let plan = Plan::new("round-trip me".into());
-    let before = PlanCreateResult { plan: plan.clone() };
+    let before = PlanCreateResult {
+        plan: plan.clone(),
+        warnings: vec!["no login".to_string()],
+    };
     let bytes = serde_json::to_vec(&before).unwrap();
     let after: PlanCreateResult = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(after.warnings, before.warnings);
     assert_eq!(after.plan.id, before.plan.id);
     assert_eq!(after.plan.goal, before.plan.goal);
     assert_eq!(after.plan.status, before.plan.status);

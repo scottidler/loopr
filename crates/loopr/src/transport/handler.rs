@@ -89,14 +89,24 @@ where
         Method::Status => handle_status(req.id, ctx).await,
         Method::PlanCreate(params) => {
             let created = create_plan(req.id, domain::Plan::new(params.goal), ctx).await;
-            answer(req.id, "plan.create", created.map(|plan| PlanCreateResult { plan }))
+            answer(
+                req.id,
+                "plan.create",
+                created.map(|plan| PlanCreateResult {
+                    plan,
+                    warnings: warnings(ctx),
+                }),
+            )
         }
         Method::PlanCreateDoc(params) => {
             let created = match doc::plan_from(params) {
                 Ok(plan) => create_plan(req.id, plan, ctx).await,
                 Err(e) => Err(e),
             };
-            let result = created.map(|plan| PlanCreateDocResult { plan: (&plan).into() });
+            let result = created.map(|plan| PlanCreateDocResult {
+                plan: (&plan).into(),
+                warnings: warnings(ctx),
+            });
             answer(req.id, "plan.create_doc", result)
         }
         Method::RecordList(params) => handle_record_list(req.id, params, ctx).await,
@@ -125,6 +135,18 @@ where
             )
         }
     }
+}
+
+/// Found out at the start, because the audit comes at the end of a Plan.
+fn warnings<L>(ctx: &DaemonContext<L>) -> Vec<String>
+where
+    L: LlmClient + Send + Sync + 'static,
+{
+    let found: Vec<String> = ctx.audit_config.codex_fault_ahead().into_iter().collect();
+    found
+        .iter()
+        .for_each(|warning| warn!(%warning, "a Plan starts with a warning"));
+    found
 }
 
 fn handle_handshake(id: u64, params: HandshakeParams, state: &mut HandshakeState) -> DaemonResponse {

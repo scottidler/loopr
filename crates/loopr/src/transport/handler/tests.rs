@@ -337,6 +337,38 @@ async fn plan_create_persists_and_returns_plan() {
     assert_eq!(listed[0].goal, "first goal");
 }
 
+/// The audit comes at the end, and by then nobody can renew the login of Codex any more.
+#[tokio::test]
+async fn a_plan_whose_audit_can_lose_codex_starts_with_a_warning() {
+    for (enabled, reviewers, warned) in [
+        (true, vec!["codex"], true),
+        (false, vec!["codex"], false),
+        (true, vec!["advisor"], false),
+    ] {
+        let (_td, mut ctx) = stub_ctx().await;
+        let empty = TempDir::new().unwrap();
+        let audit = &mut Arc::get_mut(&mut ctx).unwrap().audit_config;
+        audit.enabled = enabled;
+        audit.reviewers = reviewers.iter().map(|name| name.to_string()).collect();
+        audit.codex_program = "/bin/true".into();
+        audit.codex_home = Some(empty.path().to_path_buf());
+        let req = DaemonRequest {
+            id: 10,
+            method: "plan.create".into(),
+            params: serde_json::json!({"goal": "first goal"}),
+        };
+        let resp = dispatch(&req, &mut HandshakeState::Complete, &ctx).await;
+        let result: PlanCreateResult = serde_json::from_value(resp.result.unwrap()).unwrap();
+        assert_eq!(result.plan.goal, "first goal", "it starts all the same");
+        let says_so = |warning: &String| warning.contains("can lose its reviewer codex");
+        assert_eq!(
+            result.warnings.iter().filter(|w| says_so(w)).count(),
+            usize::from(warned)
+        );
+        assert_eq!(result.warnings.len(), usize::from(warned), "{:?}", result.warnings);
+    }
+}
+
 /// With the dummy `AnthropicClient` (pointing at a non-listening
 /// port) the decomposer's LLM call fails; the handler must still
 /// return Plan success AND leave the works collection empty — not

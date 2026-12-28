@@ -393,6 +393,7 @@ fn plan_create_command(target: &Path, goal: String, output_format: Option<output
     let rendered =
         output::render(&result, fmt).map_err(|e| LooprError::ClientIo(format!("render plan.create: {e}")))?;
     println!("{rendered}");
+    print_warnings(&result.warnings);
     // The daemon answers before it decomposes, so the result is not known here.
     eprintln!(
         "`loopr show {}` lists what no Work of this Plan owns, once it is decomposed, why it stalled, if it did, and \
@@ -400,6 +401,10 @@ fn plan_create_command(target: &Path, goal: String, output_format: Option<output
         result.plan.id
     );
     Ok(())
+}
+
+fn print_warnings(warnings: &[String]) {
+    warnings.iter().for_each(|warning| eprintln!("WARNING: {warning}"));
 }
 
 /// `loopr plan create --doc <path>` body. What will be built stands on stderr before the
@@ -422,6 +427,7 @@ fn plan_create_doc_command(
     let rendered =
         output::render(&result, fmt).map_err(|e| LooprError::ClientIo(format!("render plan.create_doc: {e}")))?;
     println!("{rendered}");
+    print_warnings(&result.warnings);
     eprintln!(
         "`loopr works` lists one Work per phase, once the doc is read. `loopr show <work-id>` says what the Work may \
          change, and `loopr show {}` what no Work owns and what nobody checks",

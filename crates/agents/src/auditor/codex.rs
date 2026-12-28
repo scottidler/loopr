@@ -176,11 +176,11 @@ struct Needed {
 }
 
 impl Needed {
-    /// The error is what is missing.
-    fn of(config: &CodexConfig) -> Result<Self, String> {
+    /// For an audit that begins within `wait`. The error is what is missing.
+    fn of(config: &CodexConfig, wait: Duration) -> Result<Self, String> {
         let search = std::env::var_os("PATH").unwrap_or_default();
         // The second try can go on in the jail of the first one, with its login.
-        let needed = config.timeout * TRIES + LOGIN_MARGIN;
+        let needed = wait + config.timeout * TRIES + LOGIN_MARGIN;
         Ok(Self {
             program: program::find(&config.program, &search)?,
             settings: program::settings(&config.home)?,
@@ -189,10 +189,11 @@ impl Needed {
     }
 }
 
-/// Whether Codex is installed and has a login that lasts for an audit. Nothing is
-/// started. The error is what is missing, and never has a value of the login.
-pub fn codex_is_ready(config: &CodexConfig) -> Result<(), String> {
-    Needed::of(config).map(|_| ())
+/// Whether Codex is installed and has a login that lasts for an audit which begins within
+/// `wait`. Nothing is started. The error is what is missing, and never has a value of the
+/// login.
+pub fn codex_is_ready(config: &CodexConfig, wait: Duration) -> Result<(), String> {
+    Needed::of(config, wait).map(|_| ())
 }
 
 /// The part of the user's settings that decides which model Codex asks, and how.
@@ -286,7 +287,7 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
             program,
             settings,
             login,
-        } = Needed::of(config).map_err(Fault::Final)?;
+        } = Needed::of(config, Duration::ZERO).map_err(Fault::Final)?;
         let login = Arc::new(login);
 
         let failed = |e: std::io::Error| Fault::Once(format!("its sandbox could not be started: {e}"));
