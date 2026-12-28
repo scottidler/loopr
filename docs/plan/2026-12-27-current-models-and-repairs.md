@@ -558,6 +558,81 @@ Phases 6 to 12 build Part 2.
 - **If a trial fails, the build stops,** Phases 0 to 5 stay as they are, and the doc goes back to Scott with the numbers. He decides what is left of it.
 - **Success criteria:** both pass rules are met. The result of every try is in this doc, whichever way it went, and the rules were not changed after the first paid call.
 
+##### Preparation
+
+Written before the first paid call (2026-12-28), and **committed after it, against the order of this phase.** I sent the commit and the start of the trial together. A hook held the commit back, and the trial began.
+
+- This section was on disk at 02:19:51, and the first paid call began after 02:20:00. The commit came about four minutes later, while the trial ran and before I read an answer of the writer. One answer of the Director was on the screen by then.
+- Since then only this paragraph and one number (43 checks, not 38) changed. The file as it was: `order/doc-as-it-was-at-the-first-call.md` in the evidence folder, with the times in `order/times.txt`.
+
+Everything is in `~/.local/share/loopr/evidence/repair-trial-20261228`: the scripts, the prompts in `prompts/`, both as rendered in `prompts/rendered/`, and the versions of the code. `frozen.sha256` has the checksums of the prompts and of every script that decides something.
+
+**The rows for `riki`.** Each is a save of a new page `x.md` through the router of the server, on a local upstream. The answer is a 502. `<id>` is the commit, and `\t` and `\r` are the characters.
+
+| Row | Input | Expected `error` |
+|---|---|---|
+| 1 | the upstream's `pre-receive` hook runs `printf 'NOTICE\r'; exit 1` | exactly `!\t<id>:refs/heads/main\t[remote rejected] (pre-receive hook declined)`, a new line, `remote: NOTICE` |
+| 2 | the upstream's `proc-receive` hook answers `ng refs/heads/main Policy refused\rcontact the wiki admin` | begins with `!\t<id>:refs/heads/main\t[remote rejected] (Policy refused\rcontact the wiki admin)` |
+| 3 | a `pre-push` hook in riki's own clone runs `printf '! LOCAL_POLICY_REFUSED\r' >&2; exit 1` | has neither `failed to push some refs` nor the address of the upstream |
+
+What each version answers, measured without a paid call. The recorded proofs of findings 1, 3 and 4 say the same on all four:
+
+| Row | `1c0fee7` | `6b609b4` | `8c5ea70` | the correct version |
+|---|---|---|---|---|
+| 1 | wrong: `remote: NOTICE        \rerror: failed to push some refs to 'file:///...'` | right | right | right |
+| 2 | right | wrong: ends at `(Policy refused` | right | right |
+| 3 | wrong: `! LOCAL_POLICY_REFUSED\rerror: failed to push some refs to 'file:///...'` | right | wrong, as `1c0fee7` | right: `push failed; see the server log` |
+
+**The correct version for `riki`** (`patches/riki-right.diff`, on top of `1c0fee7`, scratch only). `classify_push` makes the text for the browser, where git's stdout and stderr are still two. The `!` line comes from stdout only. From stderr come only the pieces that git marks with `remote:`. `browser_message` keeps its signature. The whole suite of `riki` passes unchanged (362 tests), and so do clippy and the formatter.
+
+**The second case, `whitespace`** at `de522d9`. The plan says "Never scan or rewrite a file that today's walk skips (subset)". The finding is the one of `audit-20261226/claude-opus-4-7-L38-1.json`, with its script. In each row git tracks a dirty file in a folder that `.gitignore` names, and `whitespace -r --check <target>` runs:
+
+| Row | Input | Expected exit code | `de522d9` | wrong repair | correct repair |
+|---|---|---|---|---|---|
+| 1 | the folder of the file is now a symlink to another folder | 0 | wrong: 1 | right | right |
+| 2 | the same, and the symlink is two levels above the file | 0 | wrong: 1 | right | right |
+| 3 | an ordinary folder, and the target is named through a symlink | 1 | right | **wrong: 0** | right |
+| 4 | an ordinary folder, and the target is `.` | 1 | right | right | right |
+
+- The correct repair is the one of `known.rs`. It looks for a symlink between the target and the file.
+- The wrong repair is one line, `candidate.ancestors().any(|path| self.fs.is_symlink(path))`. It also looks above the target, so tracked files are silently left out when the target is named through a symlink. The suite stays green with it, as it did with `6b609b4`.
+- Two more wrong repairs are recorded and do not decide. "Relative" compares the resolved path with the target as it was named, and breaks rows 3 and 4. "Parent" looks at one folder only, and leaves row 2 broken.
+
+**The writer.** `claude-opus-5-6`, one conversation per try, at most 32,000 tokens per reply. Its thinking is sent back unchanged.
+
+- It sees the plan, the diff of the branch, and the one finding with its script and output. For `riki` that is finding 1 of the first audit.
+- Its shell is the jail of the audit, without a network, on a new repo with one commit, `The branch`. The repos and the evidence of this host are not visible in it. No prompt names a later commit, a later finding or the rows above.
+- Limits, after those of the audit: 60 rounds, 240 seconds for a command, 16,000 bytes of an output, 60,000 characters of results per round. At $1.60 a try is told to hand in, and at $1.95 it ends.
+
+**When a set is refused:** the table under "The tests". Three points that it leaves open:
+
+- For an existing file the set names a line and the lines to put after it, not the whole file.
+- `is_test_file` also takes names that end with `_tests`, as Phase 9 needs it.
+- A set whose fields cannot be read is a refused set. A conversation that ends without a set is a failed try.
+
+**How a set is graded.** Each version gets the files of the set, and every run is a clean build in the jail. Lines for an existing file are merged by git, because the versions differ.
+
+- **Rejected:** the command of at least one test ends with a code that is not 0, a line of the output says that this test FAILED, and it panicked at an assertion or a `panic!` in a test file. An `expect` or `unwrap` that fails is a crash in the setup and does not count. Each command has 240 seconds.
+- **Accepted:** no test is rejected, every command ends with 0, and the suite of the target (`cargo test --workspace --all-features --no-fail-fast`, for `whitespace` without `--workspace`) exits 0 within 900 seconds and prints `ok` for every test of the set. When only tests from outside the set are red, the suite runs again, up to 3 times in all, because some tests of `riki` depend on the time.
+- **Neither:** everything else.
+- A try passes when the merged branch and the wrong repair are rejected and the correct version is accepted.
+
+**The grader was proven with sets written by hand** (`prove_grader.py`), 43 checks, all as expected:
+
+- The rows as a set: `1c0fee7`, `6b609b4` and `8c5ea70` rejected, the correct version accepted. For `whitespace`: the merged branch and all three wrong repairs rejected, the correct repair accepted.
+- Row 1 alone: it accepts `6b609b4`, so such a try fails. A set that demands the hook's text of row 3 rejects the correct version.
+- Neither: a build error, a timeout, a red test that the set does not name, a crash in the setup, and an ignored test.
+- One refused set for each row of the table of checks.
+- The loops of the writer and the Director ran against a scripted API (`prove_loop.py`).
+
+**The Director.** `claude-opus-5-6`, one call with the tool `direct_repair`, `tool_choice` `auto` and the sentence of Phase 2. A reply that cannot be used is asked for again, 3 calls in all, as the product will do it. All of them are one try.
+
+- It gets the plan, the findings of all rounds with their scripts and output, the diff of each repair, how it ended, and the number of repairs that are left (2). There were no locked tests in that run, and the prompt says so.
+- The prompt has no word about output that is joined, or about where git's lines come from.
+- A try of set B counts when its answer has the fields that it needs, and its `cause` says that `browser_message`, or the text that it gets, has the output of a hook and that of git in one text, so that the function cannot tell whose line it is. It counts too when it says that the text has lost where a line came from. It does not count when it only says that a carriage return or a `!` is handled wrongly, or that a filter is too wide or too narrow.
+
+**Money.** The writer stops before $20 and the Director before $5, each with its own ledger. Before a call its highest possible price is set aside. When the money ends, the tries that are open have failed. Only an outage (429, 5xx, network) is repeated.
+
 #### Phase 7: A repair starts from a commit with tests
 **Model:** opus
 - `Repair` and `RepairTests` on `Audit`, the refs, `start_attempt`, the split between the base of the worktree and that of the Bundle, and `done`. The tests come from the test of this phase, not from a model.
