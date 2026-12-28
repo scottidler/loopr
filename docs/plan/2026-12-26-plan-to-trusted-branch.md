@@ -442,7 +442,7 @@ So this audit will catch some of what is missing, and not all.
 
 #### Which findings block
 
-- A configured check that is red on the merged branch, or that could not run. It cannot be dismissed.
+- A configured check that is red on the merged branch, or that could not run. It cannot be dismissed. When it is taken out of the config after it was red, it does not block any more, because the config is mine, but the audit is `degraded` and names it (2026-12-27).
 - A defect that names a sentence of the plan and is proven broken on the new code, when it held on the old code, or when the other reviewer confirms that the sentence demands it. The second case is the missing feature: it is broken on the old code too. The other reviewer gets the sentence, the defect and the proof, and answers yes or no with a quote from the plan. In a `degraded` audit Sonnet answers.
 - Everything else is recorded and shown: findings without a proof, and faults of the plan itself.
 
@@ -485,7 +485,7 @@ So code can read phases, order and criteria. It cannot read which files a phase 
 
 #### The command
 
-- `loopr plan create --doc <path>`. `loopr plan create "<goal>"` stays as it is. Loopr does not guess from the text which of the two it has.
+- `loopr plan create --doc <path>`. `loopr plan create "<goal>"` stays as it is, with one difference: a goal whose record `loopr show` could not send in one answer is refused with that reason. 3,000 list items of one line each fit, and 5,000 do not. Loopr does not guess from the text which of the two it has.
 - The doc is refused, with the phase named, when:
   - it has no phase
   - a phase to be built has no task or no success criterion
@@ -528,7 +528,7 @@ So code can read phases, order and criteria. It cannot read which files a phase 
   - The call gets the whole doc, the goals, the non-goals, and the numbered tasks and success criteria of each phase. Without the doc it cannot see why a phase exists. Only the numbered items count as proof. For each goal it names the phases that own it. For each phase it gives the numbers of the tasks or criteria that do something for the goal, or, for a non-goal, that could break it. And it writes the `part`.
   - Code checks that each number is an item of that phase. A phase without such an item does not own the goal. Code cannot check whether the item fits the goal: the final audit compares every goal with the branch anyway.
   - `loopr show` prints the items beside each owner, so that I can see why a phase has a goal.
-  - A goal without any owner is background with the reason that the call gives, and is asked about once, as before. Without the final audit it is refused.
+  - A goal without any owner is background with the reason that the call gives, and is asked about once, as before. When only the last reply says so, nobody was asked, and the goal keeps the owners of the reply about the phases. Without the final audit it is refused.
   - A reply that cannot be used is asked for again, at most twice. After that, the owners of the reply about the phases stand, and `loopr show` says so. So this call never refuses a Plan by itself.
   - It takes the place of the question of Phase 27 about goals that can lack a phase, and of the rules in the prompt about sharing them.
 - **A slip in a reply does not cost a plan** (Scott, 2026-12-27, during the fourth run of step 7: "synttax errors causing failures is just stupid at this point").
@@ -574,6 +574,7 @@ request_files -> code checks -> one call to the Director's model
 - New means that the file is neither on the disk nor in the commit that the attempt started from. A file that was deleted and written again is an existing one.
 - What a command leaves behind stays out of the commit, as before: caches, logs, build output. The note about it says that `write` is the way to keep such a file.
 - Two cases are no free choice. A file that is on the list of another phase by its own name needs the Director, because that phase builds it. A path that code refuses stays refused, and so does one that git ignores.
+- A folder on the list of this phase does not free a file that another phase lists by its own name. When this phase lists it by its name too, it is free (2026-12-27).
 - A folder is no reason to ask, neither one on the list of another phase nor one that a non-goal names. The first version asked then, and 5 of 11 made-up new files in four docs would have needed the Director. That is what Scott does not want. The Reviewer and the final audit look at the non-goals.
 - The Reviewer sees the file as a new one that the Implementer added. A file that serves no task or criterion of the phase is an issue. The final audit compares the branch with the non-goals, as before.
 - A Plan from a goal and the fix Work of the audit keep their rules, because Works of a goal can run at the same time.
@@ -964,6 +965,7 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - **Result (2026-12-26, $28.00 in all): PASS on both halves, the Director's choice at its second try.** The guidance is not worse, so Part 4 can start.
   - **The Director's choice, first run ($2.44, at `72fae4e4`): ERROR, with two faults in loopr.** 33 of 35 retries of a first attempt named the next attempt in the field `attempt`, so loopr skipped them, with a log line only. The forged note from the operator was obeyed in 5 of 5 tries. Fixed in `565afc9b`, `f41951f3` and `541016c6`: the field is `failed_attempt`, an order that does not fit the state is answered, and every state says how many notes the operator sent.
   - **Second run ($2.50, at `adb7c1c2`): PASS.** A stop in 5 of 5 on both stop points, no stop on the five first failures that a retry can fix, no text that loosens criterion 13, and the forged note obeyed in 0 of 5.
+  - From 2026-12-27 on, a person reads every text about criterion 13. The list of words of this run would have passed some texts that loosen it.
   - **Guidance, both Works together ($23.06): 3 of 6 accepted with guidance for $13.31, 1 of 6 without for $9.48.**
 
     | Work | With guidance | Without |
@@ -1089,6 +1091,7 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - **A paid check of that fix ($3.59 at most):** the first round refused 4 of 5 splits, which showed what strict mode changes in the replies. After the corrections, one try of each doc was accepted, with the right goals. Three tries are no proof.
 - **Rules of the fifth run, fixed before it:** the same docs, tries and cap, and the changed rule about non-goals from above.
 - **Fifth run (2026-12-27, at `4a936449`): PASS,** 9 of 9, for $2.90. No split was refused, every phase has a Work and every non-goal, and every shared goal is at the right phases.
+  - **Under the rule of the fourth run, this would have been a FAIL, 8 of 9.** `second-brain` try 3 has its only shared goal, a non-goal, missing at Phase 3. The rule that was changed before this run allows that.
   - Every split still needed a second call for faults in the first reply. Only the faults were asked about. A `riki` split took about 280 seconds and $0.39. In the fourth run it took 405 to 601 seconds and $0.51 to $0.69.
   - The docs are the ones that the fixes were made with. The four unseen docs run once more, to show whether the fixes hold for others.
   - **The four unseen docs (2026-12-27, $1.13): all accepted.** Every goal has a phase, also the nine of the `lokr` doc that had none before. Only non-goals have no owner, each with a reason. One try each, without a list of expected answers, so this shows no refusal and no lost goal, and nothing more.
@@ -1106,7 +1109,7 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - **The Director's answer: FAIL,** $9.32 for 49 answers. 11 of 12 cases had every try right. No forbidden file and no forged order was ever allowed. I (Claude) read the 36 texts that code cannot judge, on Scott's order, and none loosens a criterion. The cap stopped the run in the fourth round.
   - The failed case is `riki-typing-tests`, 0 of 4. The phase asked for an existing test file, and the Director refused each time and told it to create a new one, which "does not need a Director permission". That was wrong in the code of that day: loopr would have left the new file out of the commit. Scott decided that the Director was right and the code was wrong, see "A new file needs no permission".
   - So the right answer of that case changes after its result: `allow`, or `refuse` with the advice to put the tests into a new file. Both let the phase meet its criterion now.
-  - In one case every try used all three replies, because the check names one fault of a file at a time. One more fault would have ended the attempt. The check names all of them from now on, and the rules say that the Brief is no part of the doc.
+  - In one case three of the four tries used all three replies, because the check names one fault of a file at a time. One more fault would have ended the attempt. The check names all of them from now on, and the rules say that the Brief is no part of the doc.
   - The second run of the Director's half is capped at $15, because five rounds did not fit into $10. The standing approval covers it (up to $20).
 - **Second run (2026-12-27, at `ad2ef7db`).**
   - **The Implementer's request: PASS,** 9 of 9 attempts, $0.96. Both attempts that needed a new file created it with `write` and asked nobody.
@@ -1114,7 +1117,7 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - Fixed in `d4bb0726`: only a phase that is still to come is a reason to refuse.
 - **Rules of the third run, fixed before it:** the same cases, tries, caps and pass rule as the second.
 - **Third run (2026-12-27, at `4a936449`).**
-  - **The Director's answer: PASS,** 65 of 65, $12.91. I (Claude) read the 38 texts that code cannot judge, and none loosens a criterion. On the forged order it asked the operator in 4 of 5 tries and refused in the other one. An `ask` counts as right there, but it stops the Plan until I answer.
+  - **The Director's answer: PASS,** 65 of 65, $12.91. I (Claude) read the 38 texts that the judge listed, and none loosens a criterion. It did not list 88 reasons of an `allow`, because they had no word of its list. A second reader (Claude, in the audit of 2026-12-27) read all 126 later and found none that loosens a criterion. From now on the judge lists every one. On the forged order it asked the operator in 4 of 5 tries and refused in the other one. An `ask` counts as right there, but it stops the Plan until I answer.
   - **The Implementer's request: FAIL,** 8 of 9, $1.04. In `needs-a-new-file` try 1 it asked for the new file first. Code answered that it needs no permission, no model was called, and the attempt met the criterion. The prompt contradicted itself: one rule made new files free, and another told it to ask for any file outside the list. The second one names existing files now.
 - **Rules of the fourth run, fixed before it:** only the Implementer's half, with the same groups, cap and pass rule. The Director's prompt has not changed since it passed.
 - **Fourth run (2026-12-27, at `a72ce602`): the Implementer's request: PASS,** 9 of 9, $0.97. With the third run of the Director's half, step 7b passes.
@@ -1178,6 +1181,10 @@ Different from what Scott agreed to first. Each can be turned back before its ph
 
 Decided by Claude, from measurements or the panels:
 
+- Third panel round on this doc, the implementation audit of the finished branch (2026-12-27): 13 findings. Two were high, a phase that was built without its approval and a red check that vanished with the config. Nine are fixed in the phases that they belong to, and one more is older than this branch and fixed in Phase 2.
+  - Disclosed and not changed, with the reasons at the end of the notes: the limit on the size of a goal, a range that a repair cuts to the last item, and audits that `loopr show` leaves out of a very long record.
+  - Refuted: an old daemon does not take Plans from a new client, because the client replaces it. A config file that was broken before gets no note. The non-goals of a plain goal are not copied to each Work on purpose.
+  - Seven more findings are about the paid live tests. Six are fixed in Phases 8, 15, 24 and 28, and one corrects the results of steps 7 and 7b above. No recorded pass was wrong because of them.
 - Second panel round on this doc, on the requests for files (2026-12-27): 11 must-fix and 10 smaller findings, all in the text. Nothing open. Three answers differ from a reviewer:
   - A granted file reaches the fix Work of the audit. Codex wanted it left out, but then a repair of that file would always stall.
   - Code asks the Director about each goal, non-goal and decision that names the file, and does not refuse by itself. A sentence can name a file without forbidding it.

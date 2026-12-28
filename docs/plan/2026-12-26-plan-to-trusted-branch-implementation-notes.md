@@ -7387,3 +7387,19 @@ This section fixes two faults of the live tests, which an auditor found on 2026-
   {"unproven": "the_estimate_agrees_with_what_the_first_run_paid", "reason": "the prices and the formula are in the test file itself, and a break may only change code outside of tests/"}
 ]
 ```
+
+## Third panel round: what stays as it is
+
+These findings of the implementation audit of 2026-12-27 have no code. The numbers are those of the round.
+
+### Deviations
+
+- **10: a goal can be too big.** The plan says that `loopr plan create "<goal>"` stays as it is. But `why_too_big` in `size.rs` looks at every Plan, so a goal whose record cannot fit into one answer of `loopr show` is refused with exit 1 and that reason. A goal with 5,000 items of one line is refused now and was accepted on `main`. One with 3,000 is accepted by both. The plan says it now.
+- **11: a repair cuts a range to the last item.** `frame/repair.rs` reads "5-999" as item 5 when the doc ends there, and a full check of the reply would refuse it. It stays: the item that is kept is one that the model named and that it was asked about, so no wrong owner follows.
+- **13: `loopr show` can leave out audits.** When the record of a Plan is over 1 MiB, `fit` in `size.rs` cuts the long texts first, and then leaves out audits and background items. `left_out` in the answer says how many. It takes a record that is still over the limit with every text cut to 200 bytes. The store and `summary.md` keep all of them.
+
+### Refuted
+
+- An old daemon takes no Plan from a new client: the client compares the version and replaces the daemon.
+- A config file that was broken before a write gets no note.
+- The non-goals of a Plan from a goal are not copied to each Work. The rule in Part 5 is about phases.
