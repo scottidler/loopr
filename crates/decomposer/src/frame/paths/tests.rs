@@ -104,6 +104,30 @@ fn a_path_is_sorted_only_by_what_allows_it() {
     }
 }
 
+/// `src/page.rs` is a file here. The other one only has the same ending.
+#[test]
+fn a_path_in_full_is_not_sorted_by_another_file_with_the_same_ending() {
+    let tree = tree(&["src/page.rs", "demo/src/page.rs", "docs/a.md", "demo/docs/a.md"]);
+    let is_sorted = |named: &str, reply: &str| is_among(named, &tree, [path(reply, PathUse::Change)].iter());
+    for (named, reply) in [
+        ("src/page.rs", "demo/src/page.rs"),
+        ("src/page.rs", "demo/src/"),
+        ("src/page.rs", "web/src/page.rs"),
+        ("docs/", "demo/docs/"),
+        ("docs/", "demo/docs/a.md"),
+    ] {
+        assert!(!is_sorted(named, reply), "{named} by {reply}");
+    }
+    for (named, reply) in [
+        ("src/page.rs", "src/page.rs"),
+        ("src/page.rs", "src/"),
+        ("page.rs", "demo/src/page.rs"),
+        ("docs/", "docs/a.md"),
+    ] {
+        assert!(is_sorted(named, reply), "{named} by {reply}");
+    }
+}
+
 #[test]
 fn an_abbreviated_path_says_which_ones_it_can_be() {
     let tree = tree(&["core/src/page.rs", "server/src/page.rs", "docs/README.md"]);
