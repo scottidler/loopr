@@ -342,3 +342,102 @@ None.
 
 - It does not stall the Plan. The doc's table about refusals said that for the whole Decomposer, and the table above it said that this call never costs a Plan. The phases are already paid for, and the audit is told about a goal without an answer.
 - The doc now has a row of its own for this call, and one for the Director's answer about files. The code did not change.
+
+## Phase 3: Shorten a conversation without old thinking
+
+### Design decisions
+
+- The rule for both ways to shorten is one function, `Conversation::remove_thinking` in `crates/agents/src/conversation.rs`. It goes over all messages. A blank summary counts as a failed one, so it is covered too.
+- `Reply::new` works in this order: the request that was cut off goes, then blank text with the thinking after it, then thinking at the end. So a reply that had only thinking is empty, and every message of the model keeps at least one other block. That is why `remove_thinking` never leaves an empty message.
+- `Older::text` leaves out the whole thinking block, not only its signature, as the doc says.
+- The scripted models of the Implementer and of the Auditor now act as the API does. `conversation/signature.rs`, for tests only, gives each thinking block a signature over everything before it, and checks all of them at every call. So each scripted attempt with thinking tests the rule, not only the one that is named after it.
+
+### Deviations
+
+- `Reply::new` drops thinking at the end of every reply, and the doc says it only for a reply with nothing else. The same step covers both. A reply that is cut off while it thinks after some text ends in a thinking block that may have no whole signature. Nothing comes after it in the reply, so no other block depends on it. Phase 0 did not ask the API about such a reply.
+
+### Tradeoffs
+
+- Callers of `Reply::new` are the Implementer (`implementer/rounds.rs`) and the Auditor (`auditor/look.rs`), and `Conversation::older` has the Implementer only. The Auditor needed no change: after a reply that adds no message, it always adds a text to the last user message.
+- Input of a tool that is not an object goes back to the API as `{}`. Thinking after such a request in the same reply would be bound to the input as the model wrote it. The doc does not name this case and I did not test it, so I left it as it is.
+- The test with 1,000 random conversations now has thinking in them and checks the signatures before every reply. It takes 2.6 seconds.
+
+### Open questions
+
+None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "thinking stays after a summary",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "conversation.messages.drain(1..self.end);\n        conversation.remove_thinking();",
+    "new": "conversation.messages.drain(1..self.end);",
+    "run": "cargo test -p agents --lib -- a_shortened_conversation_has_no_thinking each_request_continues_the_one_before_except_after_a_summary conversation_is_always_valid_in_1000_random_ones",
+    "tests": [
+      "a_shortened_conversation_has_no_thinking",
+      "each_request_continues_the_one_before_except_after_a_summary",
+      "conversation_is_always_valid_in_1000_random_ones"
+    ]
+  },
+  {
+    "break": "thinking stays when a summary failed",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "conversation.remove_thinking();\n        conversation.wait_until",
+    "new": "conversation.wait_until",
+    "run": "cargo test -p agents --lib -- a_shortened_conversation_has_no_thinking each_request_continues_the_one_before_except_after_a_summary conversation_is_always_valid_in_1000_random_ones",
+    "tests": [
+      "a_shortened_conversation_has_no_thinking",
+      "each_request_continues_the_one_before_except_after_a_summary",
+      "conversation_is_always_valid_in_1000_random_ones"
+    ]
+  },
+  {
+    "break": "only one of the two kinds of thinking is known",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "Some(\"thinking\" | \"redacted_thinking\")",
+    "new": "Some(\"thinking\")",
+    "run": "cargo test -p agents --lib -- a_shortened_conversation_has_no_thinking a_reply_with_only_thinking_adds_no_message",
+    "tests": [
+      "a_shortened_conversation_has_no_thinking",
+      "a_reply_with_only_thinking_adds_no_message"
+    ]
+  },
+  {
+    "break": "thinking at the end of a reply stays",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "while content.last().is_some_and(is_thinking)",
+    "new": "while content.is_empty() && content.last().is_some_and(is_thinking)",
+    "run": "cargo test -p agents --lib -- a_reply_with_only_thinking_adds_no_message a_reply_loses_thinking_only_at_its_end_and_after_blank_text a_reviewer_that_only_thinks_is_told_and_goes_on",
+    "tests": [
+      "a_reply_with_only_thinking_adds_no_message",
+      "a_reply_loses_thinking_only_at_its_end_and_after_blank_text",
+      "a_reviewer_that_only_thinks_is_told_and_goes_on"
+    ]
+  },
+  {
+    "break": "thinking after blank text stays",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "after_blank_text |= is_blank;",
+    "new": "after_blank_text &= is_blank;",
+    "run": "cargo test -p agents --lib -- a_reply_loses_thinking_only_at_its_end_and_after_blank_text each_request_continues_the_one_before_except_after_a_summary",
+    "tests": [
+      "a_reply_loses_thinking_only_at_its_end_and_after_blank_text",
+      "each_request_continues_the_one_before_except_after_a_summary"
+    ]
+  },
+  {
+    "break": "the text for a summary has the thinking",
+    "file": "crates/agents/src/conversation.rs",
+    "old": ".iter().filter(|block| !is_thinking(block))",
+    "new": ".iter()",
+    "run": "cargo test -p agents --lib -- the_text_for_a_summary_has_no_thinking each_request_continues_the_one_before_except_after_a_summary",
+    "tests": [
+      "the_text_for_a_summary_has_no_thinking",
+      "each_request_continues_the_one_before_except_after_a_summary"
+    ]
+  }
+]
+```

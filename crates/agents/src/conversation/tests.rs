@@ -2,6 +2,7 @@
 
 use serde_json::json;
 
+use super::signature::{self, has_thinking, redacted, sign, thinking};
 use super::*;
 
 const LIMITS: ResultLimits = ResultLimits {
@@ -122,16 +123,19 @@ impl Random {
 #[test]
 fn conversation_is_always_valid_in_1000_random_ones() {
     let (mut dropped, mut left_nothing, mut summarized, mut failed) = (0, 0, 0, 0);
+    let mut lost_thinking = 0;
     for seed in 1..=1_000u64 {
         let mut random = Random(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed));
         let mut conversation = Conversation::new(FIRST);
         let mut summary = None;
         for step in 0..40 {
             let blocks = (0..random.below(5))
-                .map(|i| match random.below(6) {
+                .map(|i| match random.below(8) {
                     0 => say("some text"),
                     1 => say(" \n"),
                     2 => MessageContent::Other(json!({"type": "later", "n": i})),
+                    3 => thinking("hm"),
+                    4 => redacted(),
                     _ => ask(&format!("{step}-{i}")),
                 })
                 .collect();
@@ -141,7 +145,13 @@ fn conversation_is_always_valid_in_1000_random_ones() {
                 2 => StopReason::EndTurn,
                 _ => StopReason::ToolUse,
             };
-            let reply = reply(blocks, stop);
+            let mut turn = Turn {
+                content: blocks,
+                stop_reason: stop,
+            };
+            signature::check(conversation.messages());
+            sign(&mut turn, conversation.messages());
+            let reply = Reply::new(turn);
             dropped += usize::from(reply.dropped_request().is_some());
             left_nothing += usize::from(reply.is_empty());
             let results = reply
@@ -170,6 +180,7 @@ fn conversation_is_always_valid_in_1000_random_ones() {
                 } else if random.below(4) == 0
                     && let Some(older) = conversation.older()
                 {
+                    lost_thinking += usize::from(has_thinking(&older.conversation.messages[older.end..]));
                     if random.below(3) == 0 {
                         failed += 1;
                         older.summary_failed();
@@ -179,6 +190,7 @@ fn conversation_is_always_valid_in_1000_random_ones() {
                         older.replace(&text);
                         summary = Some(text);
                     }
+                    assert!(!has_thinking(conversation.messages()));
                 }
                 check(conversation.messages());
             }
@@ -190,7 +202,7 @@ fn conversation_is_always_valid_in_1000_random_ones() {
         }
     }
     // Each kind of step has to happen, or the test checks nothing.
-    let counts = [dropped, left_nothing, summarized, failed];
+    let counts = [dropped, left_nothing, summarized, failed, lost_thinking];
     assert!(counts.iter().all(|&n| n > 500), "{counts:?}");
 }
 
@@ -225,6 +237,107 @@ fn conversation_gets_no_message_from_a_reply_with_nothing_left() {
         assert_eq!(results(last), [("r0", "result 0", false)]);
         assert_eq!(texts(last), ["try smaller steps"]);
     }
+}
+
+#[test]
+fn a_reply_with_only_thinking_adds_no_message() {
+    for (content, stop) in [
+        (vec![thinking("hm")], StopReason::MaxTokens),
+        (vec![thinking("hm")], StopReason::EndTurn),
+        (vec![thinking("hm"), redacted()], StopReason::ContextFull),
+        (vec![thinking("hm"), ask("a")], StopReason::MaxTokens),
+        (vec![thinking("hm"), redacted(), ask("a")], StopReason::ContextFull),
+    ] {
+        let mut conversation = rounds(1);
+        conversation.add_round(reply(content, stop), vec![], LIMITS);
+        conversation.add_text("try smaller steps");
+        assert_eq!(conversation.messages().len(), 3);
+        assert!(!has_thinking(conversation.messages()));
+        let last = &conversation.messages()[2];
+        assert_eq!(results(last), [("r0", "result 0", false)]);
+        assert_eq!(texts(last), ["try smaller steps"]);
+    }
+}
+
+#[test]
+fn a_reply_loses_thinking_only_at_its_end_and_after_blank_text() {
+    let (first, second) = (thinking("one"), thinking("two"));
+    for (content, left) in [
+        (
+            vec![first.clone(), second.clone(), ask("a")],
+            vec![first.clone(), second.clone(), ask("a")],
+        ),
+        (
+            vec![first.clone(), say("I start"), second.clone()],
+            vec![first.clone(), say("I start")],
+        ),
+        (vec![say(" \n"), first.clone(), ask("a")], vec![ask("a")]),
+        (
+            vec![first.clone(), say(""), second, say("x"), redacted(), ask("a")],
+            vec![first, say("x"), ask("a")],
+        ),
+    ] {
+        let mut conversation = Conversation::new(FIRST);
+        let results = vec![ResultText::plain("ok"); usize::from(left.contains(&ask("a")))];
+        conversation.add_round(reply(content, StopReason::ToolUse), results, LIMITS);
+        assert_eq!(conversation.messages()[1].content, left);
+    }
+}
+
+/// Rounds with thinking in every reply, also in the newest ones.
+fn rounds_with_thinking(count: usize) -> Conversation {
+    let mut conversation = Conversation::new(FIRST);
+    for i in 0..count {
+        let id = format!("r{i}");
+        let mut turn = Turn {
+            content: vec![thinking("a plan"), redacted(), say("I look"), ask(&id)],
+            stop_reason: StopReason::ToolUse,
+        };
+        sign(&mut turn, conversation.messages());
+        conversation.add_round(Reply::new(turn), vec![ResultText::plain("x".repeat(300))], LIMITS);
+    }
+    signature::check(conversation.messages());
+    conversation
+}
+
+#[test]
+fn a_shortened_conversation_has_no_thinking() {
+    let ways: [(fn(Older<'_>), usize); 3] = [
+        (|older| older.replace("the recap"), 7),
+        (|older| older.replace(" "), 13),
+        (|older| older.summary_failed(), 13),
+    ];
+    for (shorten, messages) in ways {
+        let mut conversation = rounds_with_thinking(6);
+        assert!(has_thinking(&conversation.messages()[7..]), "in what stays");
+        shorten(conversation.older().unwrap());
+        assert!(!has_thinking(conversation.messages()));
+        assert_eq!(conversation.messages().len(), messages);
+        // Every request still has its result, and no message is empty.
+        check(conversation.messages());
+        // Nothing else of the newest messages is gone.
+        for (at, message) in conversation.messages().iter().rev().take(6).rev().enumerate() {
+            let id = format!("r{}", 3 + at / 2);
+            if at % 2 == 0 {
+                assert_eq!(message.content, [say("I look"), ask(&id)]);
+            } else {
+                assert_eq!(results(message), [(id.as_str(), "x".repeat(300).as_str(), false)]);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_text_for_a_summary_has_no_thinking() {
+    let mut conversation = rounds_with_thinking(6);
+    let text = conversation.older().unwrap().text();
+    for absent in ["signature", "thinking", "a plan"] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
+    assert!(
+        text.contains("--- assistant ---\nI look\n[tool call: tool-r0"),
+        "{text}"
+    );
 }
 
 #[test]

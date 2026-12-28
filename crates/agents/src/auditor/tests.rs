@@ -14,6 +14,7 @@ use llm::{
 use serde_json::{Value, json};
 
 use super::*;
+use crate::conversation::signature::{self, after_thinking};
 use crate::proof::tests::{Target, dropped_while_running, quick, runs, soon};
 
 /// 4,000 output tokens of Opus.
@@ -79,6 +80,7 @@ fn check(messages: &[Message]) {
         assert_eq!(asked, answered.collect::<Vec<_>>());
     }
     assert!(messages.len() % 2 == 1, "the last message is of the user");
+    signature::check(messages);
 }
 
 impl LlmClient for Model {
@@ -116,7 +118,10 @@ impl LlmClient for Model {
             model: self.answers_as.clone(),
             ..Usage::default()
         };
-        reply.expect("one call too many").map(|turn| (turn, usage))
+        reply.expect("one call too many").map(|mut turn| {
+            signature::sign(&mut turn, messages);
+            (turn, usage)
+        })
     }
 }
 
@@ -650,6 +655,30 @@ async fn a_reply_that_makes_no_sense_costs_a_round_and_no_more() {
     }
     assert_eq!(room.looks(0), [None]);
     assert!(room.audit.findings.is_empty());
+}
+
+#[tokio::test]
+async fn a_reviewer_that_only_thinks_is_told_and_goes_on() {
+    let Some(mut room) = Room::new(&[Rule]).await else {
+        return;
+    };
+    let only_thinking = |stop_reason| {
+        after_thinking(Turn {
+            content: Vec::new(),
+            stop_reason,
+        })
+    };
+    let model = Model::new([
+        after_thinking(bash("true")),
+        only_thinking(StopReason::MaxTokens),
+        only_thinking(StopReason::EndTurn),
+        after_thinking(report(json!([]))),
+    ]);
+    assert_eq!(room.run(&model).await, ReviewerOutcome::Finished);
+    let sizes: Vec<usize> = model.sent.lock().unwrap().iter().map(Vec::len).collect();
+    assert_eq!(sizes, [1, 3, 3, 3], "such a reply adds no message");
+    assert!(model.told(2).contains("cut off at the limit of 4000 output tokens"));
+    assert!(model.told(3).contains("You stopped without a report"));
 }
 
 #[tokio::test]

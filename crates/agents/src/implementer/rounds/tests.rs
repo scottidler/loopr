@@ -23,6 +23,7 @@ use crate::implementer::tests::{
 use crate::reply::script::refused;
 
 mod cause;
+mod thinking;
 
 /// Ends an attempt whose Bundle is not looked at.
 fn stop() -> Tool {
