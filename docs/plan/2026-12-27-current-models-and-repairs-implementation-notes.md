@@ -572,3 +572,20 @@ None.
 ### Tests proven to fail
 
 No test: this phase changes documentation only.
+
+## Phase 6: Outcome and Scott's decision
+
+### Design decisions
+- Part 2 is now the Director after a failed repair, without tests before the repair (2026-12-28, Scott). Phases 7 to 10 replace the old Phases 7 to 12. The old text is at `1f704b7a`.
+
+### Deviations
+- The success criterion of this phase demanded that both trials pass, and it FAILED. It was changed after Scott's decision, and the doc shows both forms. The numbers and the rules of the trial were not touched.
+
+### Tradeoffs
+- The Director's trial counts 5 of 5 by the rule of the phase and 2 of 5 by the stricter reading. Phase 10 counts both again on the product's own prompt.
+
+### Open questions
+None.
+
+### Tests proven to fail
+None. This phase has only documentation.
