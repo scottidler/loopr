@@ -183,6 +183,27 @@ async fn a_test_that_is_changed_or_has_moved_is_not_gone() {
     assert!(gone(&moved).await.is_empty());
 }
 
+/// One copy is the new place of one test, and the other one is lost.
+#[tokio::test]
+async fn two_deleted_tests_with_one_new_copy_are_one_lost_test() {
+    let twin = "#[test]\nfn twin() {}\n";
+    let (one, two) = (("tests/one.rs", Some(twin), None), ("tests/two.rs", Some(twin), None));
+    let (three, four) = (
+        ("tests/three.rs", None, Some(twin)),
+        ("tests/four.rs", None, Some(twin)),
+    );
+    assert_eq!(gone(&[one, two, three]).await.len(), 1);
+    assert!(gone(&[one, two, three, four]).await.is_empty());
+    assert!(gone(&[one, three, four]).await.is_empty());
+    // The same name twice in one file is one test to the runner, and one in the new place.
+    let twice = "def test_old(): walk()\ndef test_old(): walk()\n";
+    let moved = [
+        ("tests/test_a.py", Some(twice), None),
+        ("tests/test_b.py", None, Some(twice)),
+    ];
+    assert!(gone(&moved).await.is_empty());
+}
+
 /// Another test with the same short name does not stand in for it.
 #[tokio::test]
 async fn a_deleted_test_is_gone_also_when_an_unrelated_one_has_its_name() {

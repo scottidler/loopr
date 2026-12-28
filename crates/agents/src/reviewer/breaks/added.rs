@@ -124,24 +124,43 @@ async fn compare(repo: &Path, base: &str, head: &str) -> io::Result<(NewTests, V
             unread.push(format!("{count} with a computed title in {}", one_line(&path)));
         }
         let (before, after): (HashSet<_>, HashSet<_>) = (old.tests.iter().collect(), new.tests.iter().collect());
-        gone.extend(old.tests.iter().filter(|t| !after.contains(t)).map(|t| {
-            let (file, name) = (path.clone(), t.full_name(language));
-            Gone {
-                language,
-                name: t.name.clone(),
-                text: t.text.clone(),
-                label: NewTest { file, name }.label(),
-                has_successor: false,
-            }
-        }));
+        let mut lost = HashSet::new();
+        gone.extend(
+            old.tests
+                .iter()
+                .filter(|t| !after.contains(t) && lost.insert(*t))
+                .map(|t| {
+                    let (file, name) = (path.clone(), t.full_name(language));
+                    Gone {
+                        language,
+                        name: t.name.clone(),
+                        text: t.text.clone(),
+                        label: NewTest { file, name }.label(),
+                        has_successor: false,
+                    }
+                }),
+        );
         let mut seen = HashSet::new();
         for test in new.tests.iter().filter(|t| !before.contains(t) && seen.insert(*t)) {
             found.push((language, path.clone(), test.clone()));
         }
     }
-    // Before a new test takes the place of one that is gone, by its name alone.
-    let lost = |g: &&Gone| !found.iter().any(|(language, _, test)| g.has_moved_as(*language, test));
-    let lost: Vec<String> = gone.iter().filter(lost).map(|g| g.label.clone()).collect();
+    // Before a new test takes the place of one that is gone, by its name alone. Here each
+    // new test is the place of one, or two deleted twins would hide behind one copy.
+    let mut taken = HashSet::new();
+    let mut lost = Vec::new();
+    for before in &gone {
+        let mut places = found.iter().enumerate();
+        let place = places
+            .find(|(at, (language, _, test))| !taken.contains(at) && before.has_moved_as(*language, test))
+            .map(|(at, _)| at);
+        match place {
+            Some(at) => {
+                taken.insert(at);
+            }
+            None => lost.push(before.label.clone()),
+        }
+    }
     for (language, file, test) in found {
         let is_before = |g: &&mut Gone| !g.has_successor && g.language == language && g.name == test.name;
         if let Some(before) = gone.iter_mut().find(is_before) {

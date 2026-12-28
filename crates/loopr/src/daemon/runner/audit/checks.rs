@@ -42,7 +42,8 @@ pub(super) fn are_current<L: LlmClient + Send + Sync + 'static>(ctx: &DaemonCont
 }
 
 /// Write new results into `audit`. A check that was red on the same commit and is green
-/// now makes the audit a degraded one.
+/// now makes the audit a degraded one, and so does one that is not configured any more. The
+/// config belongs to the user, so that does not block.
 pub(super) fn replace(audit: &mut Audit, checks: Vec<AuditCheck>) {
     let before = std::mem::replace(&mut audit.checks, checks);
     for red in before.iter().filter(|check| check.is_red()) {
@@ -50,12 +51,15 @@ pub(super) fn replace(audit: &mut Audit, checks: Vec<AuditCheck>) {
             .checks
             .iter()
             .find(|c| (c.kind, &c.command) == (red.kind, &red.command));
-        if again.is_some_and(|again| !again.is_red()) {
-            audit.degraded.push(format!(
-                "the configured check `{}` ended with exit {}, and it passed when it ran again on the same commit",
-                red.command, red.exit_code
-            ));
-        }
+        let since = match again {
+            Some(again) if again.is_red() => continue,
+            Some(_) => "it passed when it ran again on the same commit",
+            None => "it is not configured any more, so it did not run again on the same commit",
+        };
+        audit.degraded.push(format!(
+            "the configured check `{}` ended with exit {}, and {since}",
+            red.command, red.exit_code
+        ));
     }
     audit.earlier_checks.extend(before);
 }

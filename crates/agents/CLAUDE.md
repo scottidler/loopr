@@ -180,7 +180,7 @@ For the two that are models of loopr:
 A Work with `fixes_audit` goes through `run_reviewer` like any other, with two additions that do not depend on the reviewer:
 
 - `proof::WithProofs` is its `CheckRunner`: behind the configured checks it runs the proofs of the audit on the commit of the Bundle, built as the audit builds it. A red one turns an accept into `ChangeRequested`. They are `CheckRun` records, because here a nonzero exit is a failure, and the criteria cite them. The breaks do not run them. A proof whose finding the operator has dismissed meanwhile does not run: `CheckOutcome.overruled` and `CheckRun.overruled` say so, with the exit code `-1`. It is not red, and it can be cited for its criterion. Never store it as exit 0.
-- `reviewer/fix.rs`: `breaks::gone_tests` compares the tests of both commits, and each one that is gone is an `error` issue. A renamed test is gone. One that moved is not when its code is the same, comments and white space aside: another test with its name can be an unrelated one. For every other Work only the prompts forbid it.
+- `reviewer/fix.rs`: `breaks::gone_tests` compares the tests of both commits, and each one that is gone is an `error` issue. A renamed test is gone. One that moved is not when its code is the same, comments and white space aside: another test with its name can be an unrelated one. Each new test is the place of one deleted test, so two that become one are one lost test. For every other Work only the prompts forbid it.
 
 ## Codex in the final audit
 

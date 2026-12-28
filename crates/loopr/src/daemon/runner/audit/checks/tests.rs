@@ -67,5 +67,24 @@ async fn a_result_counts_for_the_commands_that_ran() {
     let checks = run(&again.ctx, &again.audit).await.unwrap();
     replace(&mut audit, checks);
     assert_eq!((audit.checks.len(), &audit.earlier_checks), (2, &first));
-    assert!(audit.degraded.is_empty(), "nobody knows what the red one would say now");
+    let gone = "the configured check `exit 3` ended with exit 3, and it is not configured any more, so it did not \
+                run again on the same commit";
+    assert_eq!(audit.degraded, [gone], "nobody knows what it would say now");
+    assert!(!audit.is_blocked(), "the config belongs to the user");
+}
+
+/// Only a red one is worth a word, and one that is still red blocks by itself.
+#[tokio::test]
+async fn a_check_that_was_green_or_is_red_again_does_not_degrade_the_audit() {
+    let Checked { ctx, mut audit, _dir } = checked(&["true"], &["exit 3"]).await;
+    let first = run(&ctx, &audit).await.unwrap();
+    replace(&mut audit, first);
+    let without_the_green_one = checked(&[], &["exit 3"]).await;
+    let checks = run(&without_the_green_one.ctx, &without_the_green_one.audit)
+        .await
+        .unwrap();
+    replace(&mut audit, checks);
+    assert_eq!((audit.checks.len(), audit.earlier_checks.len()), (1, 2));
+    assert!(audit.degraded.is_empty(), "{:?}", audit.degraded);
+    assert!(audit.is_blocked());
 }
