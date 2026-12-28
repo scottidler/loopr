@@ -5,7 +5,9 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use llm::{FatalReason, LlmClient, LlmError, Message, MessageContent, ToolCall, ToolSchema, Turn, Usage};
+use llm::{
+    FatalReason, LlmClient, LlmError, Message, MessageContent, RetryableReason, ToolCall, ToolSchema, Turn, Usage,
+};
 use tokio::sync::Notify;
 
 use crate::price::price;
@@ -168,7 +170,7 @@ impl Budget {
                         budget: self,
                         number,
                         most,
-                        cost: 0,
+                        cost: most,
                     });
                 }
             }
@@ -182,6 +184,8 @@ struct Reserved<'a> {
     budget: &'a Budget,
     number: usize,
     most: u64,
+    /// The same as `most` until the result says something else. The API goes on with a
+    /// call that is dropped here, and bills it.
     cost: u64,
 }
 
@@ -259,7 +263,16 @@ impl<L: LlmClient> Paid<L> {
                 (Err(said), e.billed_usage().cloned().unwrap_or_default())
             }
         };
-        reserved.cost = price(model, &usage);
+        reserved.cost = match result {
+            Err(e) if e.billed_usage().is_none() => {
+                if was_refused(e) {
+                    0
+                } else {
+                    reserved.most
+                }
+            }
+            _ => price(model, &usage),
+        };
         self.calls.lock().unwrap().push(Call {
             what,
             request,
@@ -271,6 +284,21 @@ impl<L: LlmClient> Paid<L> {
 
     fn priced<'a>(&'a self, model: Option<&'a str>) -> &'a str {
         model.unwrap_or(self.inner.model())
+    }
+}
+
+/// Whether the API has done no work for a call that failed: it was refused with 429 or 529,
+/// for its key or for its form, or it was not sent. After anything else nobody knows.
+fn was_refused(error: &LlmError) -> bool {
+    match error {
+        LlmError::Retryable { reason } => {
+            matches!(
+                reason,
+                RetryableReason::RateLimited { .. } | RetryableReason::Overloaded
+            )
+        }
+        LlmError::Fatal { reason } => !matches!(reason, FatalReason::SchemaValidation { .. }),
+        LlmError::Truncated { .. } => false,
     }
 }
 

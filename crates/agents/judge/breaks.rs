@@ -26,6 +26,8 @@ pub struct Key {
 }
 
 const ENOUGH: usize = 2;
+/// "In at least two of three reviews."
+pub const REVIEWS: usize = 3;
 
 /// "First Work of the fourth run: the two known weak tests are `weak` in at
 /// least two of three reviews, and at most one test outside the three weak ones
@@ -163,12 +165,19 @@ fn misses(key: &Key, outcomes: &[Outcome]) -> Vec<String> {
     misses
 }
 
-/// `Ok` when both Works meet their key. A review without a result makes the
-/// whole an ERROR, also when the others already show a miss: that is said, and
-/// decides nothing.
+/// `Ok` when both Works meet their key. A review that is missing or has no result
+/// makes the whole an ERROR, also when the others already show a miss: that is
+/// said, and decides nothing.
 pub fn verdict(works: &[(&Key, Vec<Outcome>)]) -> Result<String, String> {
     let mut missed = Vec::new();
     let mut errors = Vec::new();
+    for key in [&FIRST, &SECOND] {
+        let of_key = works.iter().filter(|(known, _)| known.work == key.work);
+        let count: usize = of_key.map(|(_, outcomes)| outcomes.len()).sum();
+        if count != REVIEWS {
+            errors.push(format!("{}: {count} reviews, not {REVIEWS}", key.work));
+        }
+    }
     for (key, outcomes) in works {
         missed.extend(misses(key, outcomes).into_iter().map(|m| format!("{}: {m}", key.work)));
         for (at, outcome) in outcomes.iter().enumerate() {

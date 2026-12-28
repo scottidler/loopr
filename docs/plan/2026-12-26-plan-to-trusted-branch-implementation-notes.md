@@ -536,164 +536,7 @@ This section holds the fixes of the Part 1 audit. The audit read the code and ra
 - None.
 ### Tests proven to fail
 
-```bite
-[
-  {
-    "break": "a known weak test may be missed",
-    "file": "crates/agents/judge/breaks.rs",
-    "old": "if weak + open < ENOUGH {",
-    "new": "if false {",
-    "run": "cargo test -p agents --test live_reviewer_breaks",
-    "tests": [
-      "a_known_weak_test_that_is_missed_twice_fails",
-      "each_known_weak_test_has_to_be_weak_twice",
-      "a_missing_review_hides_no_miss_that_is_certain"
-    ]
-  },
-  {
-    "break": "any number of good tests may be called weak",
-    "file": "crates/agents/judge/breaks.rs",
-    "old": "others.len() > most)",
-    "new": "others.len() > most + 99)",
-    "run": "cargo test -p agents --test live_reviewer_breaks",
-    "tests": [
-      "one_test_that_is_not_known_as_weak_may_be_called_weak"
-    ]
-  },
-  {
-    "break": "any number of tests may be unclear",
-    "file": "crates/agents/judge/breaks.rs",
-    "old": "if unclear.len() > most {",
-    "new": "if false {",
-    "run": "cargo test -p agents --test live_reviewer_breaks",
-    "tests": [
-      "two_tests_of_the_second_work_may_be_unclear_in_each_review"
-    ]
-  },
-  {
-    "break": "a review without a result is ignored",
-    "file": "crates/agents/judge/breaks.rs",
-    "old": "if !errors.is_empty() {",
-    "new": "if false {",
-    "run": "cargo test -p agents --test live_reviewer_breaks",
-    "tests": [
-      "a_review_that_does_not_accept_is_an_error_and_no_result",
-      "an_api_error_is_no_result",
-      "the_cost_cap_stops_all_reviews"
-    ]
-  },
-  {
-    "break": "a refusal counts as a review without weak tests",
-    "file": "crates/agents/judge/breaks.rs",
-    "old": "if review.breaks.is_empty() {",
-    "new": "if false {",
-    "run": "cargo test -p agents --test live_reviewer_breaks",
-    "tests": [
-      "a_review_that_does_not_accept_is_an_error_and_no_result"
-    ]
-  },
-  {
-    "break": "a status that did not come back counts",
-    "file": "crates/agents/judge/breaks.rs",
-    "old": "all.clone().flatten().count(),",
-    "new": "all.clone().count(),",
-    "run": "cargo test -p agents --test live_reviewer_breaks",
-    "tests": [
-      "a_status_that_did_not_come_back_is_counted"
-    ]
-  },
-  {
-    "break": "green checks are not weak",
-    "file": "crates/agents/src/reviewer/breaks.rs",
-    "old": "    Outcome::Weak\n}",
-    "new": "    Outcome::Caught\n}",
-    "run": "cargo test -p agents --test live_reviewer_breaks",
-    "tests": [
-      "six_scripted_reviews_pass",
-      "every_reply_and_every_break_is_in_the_report"
-    ]
-  },
-  {
-    "break": "green checks are not weak, with real builds",
-    "file": "crates/agents/src/reviewer/breaks.rs",
-    "old": "    Outcome::Weak\n}",
-    "new": "    Outcome::Caught\n}",
-    "run": "cargo test -p agents --test live_reviewer_breaks -- --ignored --exact rehearsal_with_scripted_replies",
-    "tests": [
-      "rehearsal_with_scripted_replies"
-    ]
-  },
-  {
-    "break": "the rules are not asked for",
-    "file": "crates/agents/src/reviewer/challenge.rs",
-    "old": "round.add_rules(&work.rules, &earlier, &mut breaks)",
-    "new": "round.add_rules(&[], &earlier, &mut breaks)",
-    "run": "cargo test -p agents --test live_reviewer_breaks",
-    "tests": [
-      "one_request_has_the_tests_and_the_rules_of_a_work",
-      "six_scripted_reviews_pass"
-    ]
-  },
-  {
-    "break": "the replies are not kept",
-    "file": "crates/agents/judge/paid.rs",
-    "old": "Ok((reply, usage)) => (Ok(show(reply)), usage.clone()),",
-    "new": "Ok((_, usage)) => (Ok(String::new()), usage.clone()),",
-    "run": "cargo test -p agents --test live_reviewer_breaks",
-    "tests": [
-      "every_reply_and_every_break_is_in_the_report"
-    ]
-  },
-  {
-    "break": "the cap stops nothing",
-    "file": "crates/agents/judge/paid.rs",
-    "old": "if spent + reserved + most > self.cap {",
-    "new": "if false {",
-    "run": "cargo test -p agents --test live_reviewer_breaks",
-    "tests": [
-      "the_cost_cap_stops_all_reviews"
-    ]
-  },
-  {
-    "break": "any cap is allowed",
-    "file": "crates/agents/judge/paid.rs",
-    "old": "cap > 0.0 && cap <= MOST_DOLLARS",
-    "new": "cap > 0.0",
-    "run": "cargo test -p agents --test live_reviewer_breaks",
-    "tests": [
-      "a_cost_cap_is_a_number_up_to_twenty_dollars"
-    ]
-  },
-  {
-    "break": "the checks have a network",
-    "file": "crates/agents/judge/jail.rs",
-    "old": "--unshare-net --unshare-pid",
-    "new": "--unshare-pid",
-    "run": "cargo test -p agents --test live_reviewer_breaks",
-    "tests": [
-      "the_checks_have_no_network_no_home_and_write_only_to_the_checkout"
-    ]
-  },
-  {
-    "break": "the checks see the home folder",
-    "file": "crates/agents/judge/jail.rs",
-    "old": " --tmpfs {home} ",
-    "new": " ",
-    "run": "cargo test -p agents --test live_reviewer_breaks",
-    "tests": [
-      "the_checks_have_no_network_no_home_and_write_only_to_the_checkout"
-    ]
-  },
-  {
-    "unproven": "live_breaks_find_the_weak_tests",
-    "reason": "it is paid, and operator step 2 runs it; the rehearsal runs the same code with scripted replies"
-  },
-  {
-    "unproven": "the_rules_are_those_of_the_plan",
-    "reason": "it checks a table in the test file against the plan, and no code"
-  }
-]
-```
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `178f0dcf`.)
 
 ## Phase 3: Apply a break and read the result
 
@@ -7737,5 +7580,46 @@ This section fixes finding 12 of the third panel round on the plan, the implemen
   {"break": "a link in the commit is followed", "file": "crates/agents/src/reviewer/files.rs", "old": "[\"120000\", _, object] => Ok(format!(\"(a symbolic link to {:?})\", text(object).await?)),", "new": "[\"120000\", ..] => Ok(std::fs::read_to_string(target.join(path)).unwrap_or_default()),", "run": "cargo test -p agents --lib reviewer::tests::unchanged", "tests": ["reviewer::tests::unchanged::no_link_is_followed_out_of_the_commit"]},
   {"break": "each file has the whole limit", "file": "crates/agents/src/reviewer/files.rs", "old": "left = left.saturating_sub(shown.len());", "new": "left = left.saturating_sub(shown.len() / 99);", "run": "cargo test -p agents --lib reviewer::tests::unchanged", "tests": ["reviewer::tests::unchanged::many_files_share_one_limit"]},
   {"break": "a refusal of a Bundle without a change is an accept", "file": "crates/agents/src/reviewer.rs", "old": "Outcome::Verdict(verdict) => verdict,", "new": "Outcome::Verdict(_) => Verdict::Accept { summary: String::new(), evidence: Vec::new() },", "run": "cargo test -p agents --lib reviewer::tests::unchanged", "tests": ["reviewer::tests::unchanged::an_unmet_criterion_requests_changes"]}
+]
+```
+
+## Phase 8: The live test of the breaks
+
+This section fixes two faults of the live tests, which an auditor found on 2026-12-27. No recorded pass was wrong because of it.
+
+### Design decisions
+- `judge/paid.rs` is shared by the paid tests of Phases 8, 15, 21, 24, 27 and 28. A call without a result now costs the most that it can: a time limit, a broken stream, a body that cannot be read, a server error, and a call that is dropped. Before, it cost nothing, and the cap could be passed.
+- It costs nothing when the API has done no work: 429, 529, a refused key or request, and a call that was never sent.
+- `verdict` checks that both Works are there with three reviews each. An empty list was a pass, and so were two reviews.
+### Deviations
+- The two breaks "the cap stops nothing" and "any cap is allowed" are new, because the code that the old ones named is gone.
+### Tradeoffs
+- A server error with another number than 529 costs the most. The API can have done the work, and nobody knows.
+### Open questions
+- None.
+### Tests proven to fail
+
+```bite
+[
+  {"break": "a known weak test may be missed", "file": "crates/agents/judge/breaks.rs", "old": "if weak + open < ENOUGH {", "new": "if false {", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["a_known_weak_test_that_is_missed_twice_fails", "each_known_weak_test_has_to_be_weak_twice", "a_missing_review_hides_no_miss_that_is_certain"]},
+  {"break": "any number of good tests may be called weak", "file": "crates/agents/judge/breaks.rs", "old": "others.len() > most)", "new": "others.len() > most + 99)", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["one_test_that_is_not_known_as_weak_may_be_called_weak"]},
+  {"break": "any number of tests may be unclear", "file": "crates/agents/judge/breaks.rs", "old": "if unclear.len() > most {", "new": "if false {", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["two_tests_of_the_second_work_may_be_unclear_in_each_review"]},
+  {"break": "a review without a result is ignored", "file": "crates/agents/judge/breaks.rs", "old": "if !errors.is_empty() {", "new": "if false {", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["a_review_that_does_not_accept_is_an_error_and_no_result", "an_api_error_is_no_result", "the_cost_cap_stops_all_reviews"]},
+  {"break": "a refusal counts as a review without weak tests", "file": "crates/agents/judge/breaks.rs", "old": "if review.breaks.is_empty() {", "new": "if false {", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["a_review_that_does_not_accept_is_an_error_and_no_result"]},
+  {"break": "a status that did not come back counts", "file": "crates/agents/judge/breaks.rs", "old": "all.clone().flatten().count(),", "new": "all.clone().count(),", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["a_status_that_did_not_come_back_is_counted"]},
+  {"break": "green checks are not weak", "file": "crates/agents/src/reviewer/breaks.rs", "old": "    Outcome::Weak\n}", "new": "    Outcome::Caught\n}", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["six_scripted_reviews_pass", "every_reply_and_every_break_is_in_the_report"]},
+  {"break": "green checks are not weak, with real builds", "file": "crates/agents/src/reviewer/breaks.rs", "old": "    Outcome::Weak\n}", "new": "    Outcome::Caught\n}", "run": "cargo test -p agents --test live_reviewer_breaks -- --ignored --exact rehearsal_with_scripted_replies", "tests": ["rehearsal_with_scripted_replies"]},
+  {"break": "the rules are not asked for", "file": "crates/agents/src/reviewer/challenge.rs", "old": "round.add_rules(&work.rules, &earlier, &mut breaks)", "new": "round.add_rules(&[], &earlier, &mut breaks)", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["one_request_has_the_tests_and_the_rules_of_a_work", "six_scripted_reviews_pass"]},
+  {"break": "the replies are not kept", "file": "crates/agents/judge/paid.rs", "old": "Ok((reply, usage)) => (Ok(show(reply)), usage.clone()),", "new": "Ok((_, usage)) => (Ok(String::new()), usage.clone()),", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["every_reply_and_every_break_is_in_the_report"]},
+  {"break": "the cap stops nothing", "file": "crates/agents/judge/paid.rs", "old": "cap: micros(cap),", "new": "cap: micros(cap) * 1000,", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["the_cost_cap_stops_all_reviews"]},
+  {"break": "any cap is allowed", "file": "crates/agents/judge/paid.rs", "old": "if !(cap > 0.0 && cap <= most) {", "new": "if cap.is_nan() || cap <= 0.0 {", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["a_cost_cap_is_a_number_up_to_twenty_dollars"]},
+  {"break": "the checks have a network", "file": "crates/agents/judge/jail.rs", "old": "--unshare-net --unshare-pid", "new": "--unshare-pid", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["the_checks_have_no_network_no_home_and_write_only_to_the_checkout"]},
+  {"break": "the checks see the home folder", "file": "crates/agents/judge/jail.rs", "old": " --tmpfs {home} ", "new": " ", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["the_checks_have_no_network_no_home_and_write_only_to_the_checkout"]},
+  {"break": "a call without a result costs nothing", "file": "crates/agents/judge/paid.rs", "old": "RetryableReason::RateLimited { .. } | RetryableReason::Overloaded", "new": "_", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["a_call_without_a_result_costs_the_most_that_it_can"]},
+  {"break": "a call that the API has refused costs the most", "file": "crates/agents/judge/paid.rs", "old": "if was_refused(e) {", "new": "if was_refused(e) && e.is_unreadable_reply() {", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["a_call_without_a_result_costs_the_most_that_it_can"]},
+  {"break": "a call that is dropped costs nothing", "file": "crates/agents/judge/paid.rs", "old": "cost: most,", "new": "cost: 0,", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["a_call_that_is_dropped_costs_the_most_that_it_can"]},
+  {"break": "two reviews of a Work are enough", "file": "crates/agents/judge/breaks.rs", "old": "if count != REVIEWS {", "new": "if count > 99 {", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["fewer_reviews_than_the_step_demands_are_no_pass"]},
+  {"unproven": "live_breaks_find_the_weak_tests", "reason": "it is paid, and operator step 2 runs it; the rehearsal runs the same code with scripted replies"},
+  {"unproven": "the_rules_are_those_of_the_plan", "reason": "it checks a table in the test file against the plan, and no code"}
 ]
 ```

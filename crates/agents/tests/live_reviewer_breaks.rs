@@ -43,10 +43,13 @@ use agents::CheckRunner;
 use domain::{
     BreakOutcome, BreakResult, Plan, PlanRule, Review, RuleResult, RuleStatus, Verdict, WorkStatus, verdict_kind,
 };
-use llm::{AnthropicClient, FatalReason, LlmClient, LlmConfig, LlmError, ScriptedLlm, ToolCall, Usage};
+use llm::{
+    AnthropicClient, FatalReason, LlmClient, LlmConfig, LlmError, Message, RetryableReason, ScriptedLlm, ToolCall,
+    ToolSchema, Usage,
+};
 use tools::env::scrubbed;
 
-use breaks::{FIRST, Key, Outcome, SECOND, outcome, rules_report, status_name, verdict};
+use breaks::{FIRST, Key, Outcome, REVIEWS, SECOND, outcome, rules_report, status_name, verdict};
 use jail::Jail;
 use paid::{Budget, Call, Calls, Limits, Paid};
 use recorded::{BASE, CODE, Recorded, Replay, recorded};
@@ -68,7 +71,6 @@ mod repo;
 #[path = "common/saved.rs"]
 mod saved;
 
-const REVIEWS_PER_WORK: usize = 3;
 const MOST_THREADS: usize = 32;
 
 /// As in the run, but `--no-fail-fast`: without it cargo stops at the first test
@@ -444,7 +446,7 @@ async fn checkouts(dir: &Path) -> Result<Vec<(usize, usize, Checkout, Jail)>, St
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(MOST_THREADS);
-    let threads = (threads / (SUBJECTS.len() * REVIEWS_PER_WORK)).max(1);
+    let threads = (threads / (SUBJECTS.len() * REVIEWS)).max(1);
     let jail = |subject: &Subject| Jail::new(None, subject.place, threads, dir);
     let path = |at: usize, round: usize| dir.join(format!("work-{}-{round}", at + 1));
 
@@ -465,7 +467,7 @@ async fn checkouts(dir: &Path) -> Result<Vec<(usize, usize, Checkout, Jail)>, St
                 ));
             }
         }
-        for round in 2..=REVIEWS_PER_WORK {
+        for round in 2..=REVIEWS {
             let copied = scrubbed(Command::new("cp"))
                 .args(["-a", "--reflink=auto"])
                 .args([&first, &path(at, round)])
@@ -481,7 +483,7 @@ async fn checkouts(dir: &Path) -> Result<Vec<(usize, usize, Checkout, Jail)>, St
 
     let mut checkouts = Vec::new();
     for (at, subject) in SUBJECTS.iter().enumerate() {
-        for round in 1..=REVIEWS_PER_WORK {
+        for round in 1..=REVIEWS {
             let checkout = Checkout {
                 dir: path(at, round),
                 base: subject.base.to_string(),
@@ -638,7 +640,7 @@ async fn offline(client: impl Fn(usize, usize) -> ScriptedLlm, budget: Budget) -
     let dir = TempDir::new().unwrap();
     let mut jobs = Vec::new();
     for (at, subject) in SUBJECTS.iter().enumerate() {
-        for round in 1..=REVIEWS_PER_WORK {
+        for round in 1..=REVIEWS {
             let repo = dir.path().join(format!("{at}-{round}"));
             std::fs::create_dir(&repo).unwrap();
             init(&repo);
@@ -835,6 +837,84 @@ fn a_cost_cap_is_a_number_up_to_twenty_dollars() {
     }
 }
 
+/// What a call without a result counts. Nobody knows what the API did for it, so it is the
+/// most that it can cost, unless the API has refused it before any work.
+#[tokio::test]
+async fn a_call_without_a_result_costs_the_most_that_it_can() {
+    let network = |detail: &str| RetryableReason::Network {
+        detail: detail.to_string(),
+    };
+    let malformed = RetryableReason::MalformedBody {
+        detail: "EOF".to_string(),
+    };
+    let retryable = |reason| LlmError::Retryable { reason };
+    let fatal = |reason| LlmError::Fatal { reason };
+    let most = 500_000;
+    for (error, cost) in [
+        (retryable(network("timed out")), most),
+        (retryable(network("the stream broke off")), most),
+        (retryable(malformed), most),
+        (retryable(RetryableReason::ServerError { status: 500 }), most),
+        (retryable(RetryableReason::RateLimited { retry_after: None }), 0),
+        (retryable(RetryableReason::Overloaded), 0),
+        (fatal(FatalReason::Auth("no key".to_string())), 0),
+        (fatal(FatalReason::BadRequest("too long".to_string())), 0),
+    ] {
+        let paid = paid_call(Some(error));
+        let failed = paid.complete_free("", &[], None).await.unwrap_err();
+        assert_eq!(paid.calls.lock().unwrap()[0].cost, cost, "{failed}");
+        let spent = (paid.budget.spent_dollars() * 1e6).round() as u64;
+        assert_eq!(spent, cost, "{failed}");
+    }
+}
+
+/// A shutdown or a time limit drops the call, and the API goes on with it.
+#[tokio::test]
+async fn a_call_that_is_dropped_costs_the_most_that_it_can() {
+    let paid = paid_call(None);
+    let call = paid.complete_free("", &[], None);
+    let ended = tokio::time::timeout(Duration::from_millis(20), call).await;
+    assert!(ended.is_err());
+    assert_eq!((paid.budget.spent_dollars() * 1e6).round() as u64, 500_000);
+}
+
+/// The most is an answer of 20,000 tokens, for $0.50.
+fn paid_call(error: Option<LlmError>) -> Paid<Fails> {
+    Paid {
+        inner: Fails(std::sync::Mutex::new(error)),
+        budget: Arc::new(scripted_budget()),
+        calls: Calls::default(),
+        free_call: "verdict",
+    }
+}
+
+/// Never ends when it has no error.
+struct Fails(std::sync::Mutex<Option<LlmError>>);
+
+impl LlmClient for Fails {
+    async fn complete_with_tool(
+        &self,
+        _: &str,
+        _: &str,
+        _: ToolSchema,
+        _: Option<&str>,
+    ) -> Result<(ToolCall, Usage), LlmError> {
+        unreachable!("only plain calls are made")
+    }
+
+    async fn complete_free(&self, _: &str, _: &[Message], _: Option<&str>) -> Result<(String, Usage), LlmError> {
+        let error = self.0.lock().unwrap().take();
+        match error {
+            Some(error) => Err(error),
+            None => std::future::pending().await,
+        }
+    }
+
+    fn model(&self) -> &str {
+        REVIEWER_MODEL
+    }
+}
+
 /// `weak` and `unclear` name tests. Every other test of the key is caught.
 fn judged(key: &Key, weak: &[&str], unclear: &[&str]) -> Outcome {
     let tests = key.tests.iter().map(|test| {
@@ -918,6 +998,25 @@ fn a_missing_review_hides_no_miss_that_is_certain() {
         certain.contains("certain without it: second Work: `non_git_dir_check_exits_one`"),
         "{certain}"
     );
+}
+
+/// "In at least two of three reviews", of both Works.
+#[test]
+fn fewer_reviews_than_the_step_demands_are_no_pass() {
+    let first = |count| (&FIRST, vec![judged(&FIRST, FIRST.weak, &[]); count]);
+    let second = |count| (&SECOND, vec![judged(&SECOND, SECOND.weak, &[]); count]);
+    assert!(verdict(&[first(3), second(3)]).is_ok());
+    for (works, why) in [
+        (vec![], "first Work: 0 reviews, not 3"),
+        (vec![first(3)], "second Work: 0 reviews, not 3"),
+        (vec![first(3), first(3)], "second Work: 0 reviews, not 3"),
+        (vec![first(2), second(3)], "first Work: 2 reviews, not 3"),
+        (vec![first(3), second(4)], "second Work: 4 reviews, not 3"),
+    ] {
+        let result = verdict(&works).unwrap_err();
+        assert!(result.starts_with("ERROR, not a result\n"), "{result}");
+        assert!(result.contains(why), "{why}: {result}");
+    }
 }
 
 #[test]
