@@ -132,7 +132,9 @@ fn answer_of(entry: GoalEntry, frame: &Frame) -> Result<Answer, String> {
                 one_line(&named.phase)
             ));
         };
-        let numbers = named.items.iter().filter_map(|entry| read_range(entry)).flatten();
+        let ranges = named.items.iter().filter_map(|entry| read_range(entry));
+        // Before it is gone through: the end of a range can be any number.
+        let numbers = ranges.filter(|range| *range.end() <= frame.items().len()).flatten();
         let is_own = |number: &usize| phases[at].tasks.contains(number) || phases[at].criteria.contains(number);
         let items: BTreeSet<usize> = numbers.filter(is_own).collect();
         if items.is_empty() {

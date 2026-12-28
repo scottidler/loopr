@@ -617,6 +617,73 @@ async fn a_question_without_an_answer_keeps_the_reason() {
     assert_eq!(split.made.unproven_owners, None);
 }
 
+/// The question about it was in no prompt, so nobody was asked whether it was overlooked.
+#[tokio::test]
+async fn a_goal_that_only_the_last_reply_leaves_without_an_owner_keeps_its_first_ones() {
+    let without_the_shop = || {
+        let mut reply = good();
+        reply["goals"].as_array_mut().expect("a list").remove(3);
+        Ok(reply)
+    };
+    let last = Ok(json!({"goals": [nobody(SHOP)]}));
+    let split = split_with(phases(), vec![without_the_shop(), without_the_shop(), last], true).await;
+    assert!(!split.prompts[2].contains("to look at once more"));
+    assert_eq!((split.owners(SHOP).as_str(), split.owners(LOST).as_str()), ("1", "12"));
+    assert_eq!(split.reason(SHOP), None);
+    let why = split.made.unproven_owners.as_deref().expect("it is said");
+    let told = format!(
+        "{}: only the last reply about the owners said that nobody owns it, so there was no second look",
+        at(SHOP)
+    );
+    assert!(why.starts_with(&told), "{why}");
+    assert!(!why.contains("The last fault"), "{why}");
+}
+
+/// Two goals keep their first owners, and each for its own reason.
+#[tokio::test]
+async fn goals_that_keep_their_first_owners_are_named_with_the_reason_of_each() {
+    let only = |entry: Value| Ok(json!({"goals": [entry]}));
+    let mut first = good();
+    first["goals"].as_array_mut().expect("a list").drain(3..);
+    let replies = vec![Ok(first), only(owned(PAGE, vec![])), only(nobody(SHOP))];
+    let split = split_with(phases(), replies, true).await;
+    assert_eq!((split.owners(SHOP).as_str(), split.owners(PAGE).as_str()), ("1", "1"));
+    let why = split.made.unproven_owners.as_deref().expect("it is said");
+    let of_page = format!(
+        "{}: the call that decides who owns a goal gave no usable answer",
+        at(PAGE)
+    );
+    let of_shop = format!("{}: only the last reply about the owners said", at(SHOP));
+    assert!(why.contains(&of_page) && why.contains(&of_shop), "{why}");
+    let fault = format!("The last fault: Goals without an entry in `goals`: {}.", at(PAGE));
+    assert!(why.contains(&fault), "{why}");
+}
+
+/// A range that ends behind the last item is none, however long it is. The short one comes
+/// first, so that a reader without the limit fails here and does not go through the other.
+#[tokio::test]
+async fn a_range_that_ends_behind_the_doc_names_no_item() {
+    let count = plan_items(SEEDS).len();
+    for last in [count + 1, usize::MAX] {
+        let mut entry = owned(SEEN, vec![owner(LIST, &[], "")]);
+        entry["owners"][0]["items"] = json!([format!("1-{last}")]);
+        let answer = json!({"goals": [owned(SEEN, vec![owner(LIST, &[BAG], "")])]});
+        let split = split_with(phases(), vec![Ok(with(SEEN, entry)), Ok(answer)], true).await;
+        assert!(
+            split.fault().contains(&format!("The entry of {}: ", at(SEEN))),
+            "{last}"
+        );
+        assert_eq!(split.proof(1, SEEN), [at(BAG)]);
+    }
+    let mut entry = owned(SEEN, vec![owner(LIST, &[], "")]);
+    entry["owners"][0]["items"] = json!([format!("1-{count}")]);
+    let split = split_with(phases(), vec![Ok(with(SEEN, entry))], true).await;
+    assert!(
+        split.proof(1, SEEN).contains(&at(BAG)),
+        "the last item is still in the doc"
+    );
+}
+
 /// Without the final audit nobody else would look at it.
 #[tokio::test]
 async fn without_the_final_audit_each_goal_needs_an_owner() {

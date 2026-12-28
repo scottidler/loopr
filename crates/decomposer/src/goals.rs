@@ -48,6 +48,8 @@ pub(crate) async fn decide_owners<L: LlmClient>(
     }
     let system = assemble_owners_system(loader, &numbered(frame, doc), final_audit)?;
     let mut answers: BTreeMap<usize, Answer> = BTreeMap::new();
+    // Every goal that a prompt has asked about once more.
+    let mut looked_at_twice: BTreeSet<usize> = BTreeSet::new();
     let mut fault: Option<String> = None;
     let Calls { before, mut unreadable } = calls;
     let mut attempt = 0;
@@ -55,7 +57,9 @@ pub(crate) async fn decide_owners<L: LlmClient>(
     while attempt < MAX_DECOMPOSE_ATTEMPTS {
         call += 1;
         CallContext::begin_iteration(call);
-        let question = question(&answers, &asked);
+        let unowned: BTreeSet<usize> = asked.iter().copied().filter(|n| answers.contains_key(n)).collect();
+        let question = question(&unowned);
+        looked_at_twice.extend(unowned);
         let error: Vec<String> = fault.iter().cloned().chain(question).collect();
         let error = (!error.is_empty()).then(|| error.join("\n"));
         let user = assemble_owners_user(loader, &named_goals(frame, &asked), error.as_deref())?;
@@ -84,7 +88,7 @@ pub(crate) async fn decide_owners<L: LlmClient>(
                     continue;
                 }
                 // The question about it was in this prompt.
-                Answer::Nobody(_) => answers.contains_key(&number),
+                Answer::Nobody(_) => looked_at_twice.contains(&number),
             };
             if is_settled {
                 asked.remove(&number);
@@ -98,31 +102,42 @@ pub(crate) async fn decide_owners<L: LlmClient>(
         warn!(call, open = %as_ranges(&asked), faults = ?fault, "decomposer: goals to ask about again");
     }
 
+    let too_late = |n: &usize| answers.contains_key(n) && !looked_at_twice.contains(n);
+    let too_late: BTreeSet<usize> = asked.iter().copied().filter(too_late).collect();
     let unproven: BTreeSet<usize> = asked.into_iter().filter(|n| !answers.contains_key(n)).collect();
     for (number, answer) in answers {
-        take(owners, number, answer);
+        if !too_late.contains(&number) {
+            take(owners, number, answer);
+        }
     }
-    if unproven.is_empty() {
-        return Ok(None);
+    let mut kept = Vec::new();
+    if !too_late.is_empty() {
+        kept.push(format!(
+            "{}: only the last reply about the owners said that nobody owns it, so there was no second look, and the \
+             owners are those of the reply about the phases.",
+            as_ranges(&too_late)
+        ));
     }
-    let why = one_line(&truncate_retry_error(&fault.unwrap_or_default(), RETRY_ERROR_MAX_BYTES));
-    let goals = as_ranges(&unproven);
-    Ok(Some(format!(
-        "{goals}: the call that decides who owns a goal gave no usable answer, so the owners are those of the reply \
-         about the phases. The last fault: {why}"
-    )))
+    if !unproven.is_empty() {
+        let why = one_line(&truncate_retry_error(&fault.unwrap_or_default(), RETRY_ERROR_MAX_BYTES));
+        kept.push(format!(
+            "{}: the call that decides who owns a goal gave no usable answer, so the owners are those of the reply \
+             about the phases. The last fault: {why}",
+            as_ranges(&unproven)
+        ));
+    }
+    Ok((!kept.is_empty()).then(|| kept.join(" ")))
 }
 
 /// A goal without an owner is worth one more look, and then it is background.
-fn question(answers: &BTreeMap<usize, Answer>, asked: &BTreeSet<usize>) -> Option<String> {
-    let unowned: BTreeSet<usize> = asked.iter().copied().filter(|n| answers.contains_key(n)).collect();
+fn question(unowned: &BTreeSet<usize>) -> Option<String> {
     (!unowned.is_empty()).then(|| {
         format!(
             "Goals and non-goals without an owner, to look at once more: {}. Go through the items of all phases again for \
              each one, and look for one that was overlooked: a task that does something for the goal, or that could \
              break the non-goal. When there is none, the answer was right: leave `owners` empty again and give the \
              `reason`. Then it is accepted. Name no phase only to have named one.",
-            as_ranges(&unowned)
+            as_ranges(unowned)
         )
     })
 }
