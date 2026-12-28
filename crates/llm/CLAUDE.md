@@ -33,24 +33,41 @@ The Architect's Round 2 finding motivates this boundary: `ContextBuilder` placed
 
 - **Input that is not an object:** `ToolUse.input` then holds what the model wrote, as a JSON string when it is not JSON. The caller must not run the tool. On the wire the block goes back with `{}`, because the API wants an object.
 - **Unknown blocks**, such as `thinking`, are `MessageContent::Other` and go back unchanged. A `text` or `tool_use` block that lacks a field is an error.
-- **A cut-off reply is not an error** in `converse`. In the other two calls it is `Truncated`.
+- **A cut-off or refused reply is not an error** in `converse`: `Turn.stop_reason` says it, and the loops of `agents` handle it. In the other two calls it is one, see "Stop reasons".
 - **Cache markers:** one on the system prompt, which covers the tools too, and one on the last block of the last message. When the first message has several blocks, its first one has a marker too: the conversations of one audit start with the same block.
 - **The trace** gets only the messages that are new since the last request line, and `messages_from`, the position of the first. To put a conversation together: for each line, keep the messages before `messages_from`, drop the rest, add the line's own. `CallContext.conversation` remembers a hash per message, so every attempt needs its own context. After a line that could not be written, the next one holds everything. The marker on the last message is not in these lines.
 - **Default:** a client without `converse` answers `Fatal(NotSupported)`. So do test fakes; `ScriptedLlm` has `queue_turn`.
 
-## One forced tool
+## One call of one tool
 
-`complete_with_tool` answers with one call. A reply that calls the tool twice with different input is `SchemaValidation`: nobody knows which one the model means, and the caller asks again.
+- **The API refuses a forced call** (`tool_choice` of the type `tool` or `any`) with a 400. So `complete_with_tool` sends `auto`, and asks for the call in a sentence at the end of the user message (`asking_for_the_call`). The prompts do not have to ask for it.
+- **A reply without the call** is `SchemaValidation`, and the caller asks again. The same goes for a reply that calls the tool twice with different input: nobody knows which one the model means.
+
+## Stop reasons
+
+What `complete_with_tool` makes of a reply, also when a complete call is in it:
+
+| Stop reason | Result |
+|---|---|
+| `tool_use` | the call is read |
+| `max_tokens`, `model_context_window_exceeded` | `Truncated` |
+| `schema_enforcement_failed` | `SchemaValidation` |
+| `refusal` | `Refused`, which `is_final`: the same prompt brings the same answer |
+| `end_turn` or anything else | `SchemaValidation`, and its message names the stop reason |
+
+- `complete_free` reads the two of `Truncated` and `refusal` in the same way, although there is text in the reply. Anything else is a whole answer.
+- `converse` has one error, `SchemaValidation` for `schema_enforcement_failed`.
+- **Every one of these replies is paid for.** `LlmError::billed_usage` has the usage, and `MeteredLlmClient` counts it. A new error for a reply needs it too, or the cost cap does not see it.
 
 ## Strict tools
 
-`ToolSchema.strict` makes the API hold the input of the tool to its schema. It is a choice per tool, and only the tools of `decomposer` have it. It works together with a forced `tool_choice` (measured on 2026-12-27 with claude-sonnet-4-6). The API takes fewer schemas then, and answers any other one with a 400: `strict_faults` (`strict.rs`) knows the rules, so a crate with a strict tool checks its schema in a test. A 400 about such a schema names the tool in its error. A reply that was cut off or refused can still have another form.
+`ToolSchema.strict` makes the API hold the input of the tool to its schema. It is a choice per tool, and only the tools of `decomposer` have it. It works together with `tool_choice` `auto` (measured on 2026-12-28 with claude-sonnet-5-6). The API takes fewer schemas then, and answers any other one with a 400: `strict_faults` (`strict.rs`) knows the rules, so a crate with a strict tool checks its schema in a test. A 400 about such a schema names the tool in its error. A reply that was cut off or refused can still have another form.
 
 What a strict tool changes in the reply (paid runs of 2026-12-27):
 
 - **Every field has to be required.** The model leaves an optional one out: `background` was missing in 14 of 14 replies.
 - **The model writes the fields in the order of the schema,** and a `Value` sorts them by name. So the request puts them in the order of `required`.
-- **One reply, one call.** The model dealt its answer out to several calls, so the request has `disable_parallel_tool_use`.
+- **One reply, one call.** The model dealt its answer out to several calls, so the request has `disable_parallel_tool_use`, for every tool.
 - **A quotation mark that is not escaped is no error any more.** It ends the text there, and the reply is valid and lacks the rest. The prompts forbid the mark, and nothing in code can see it.
 
 `LlmError::is_unreadable_reply` and `is_final` say what another call can bring.

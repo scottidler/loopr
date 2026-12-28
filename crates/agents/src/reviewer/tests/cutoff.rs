@@ -1,4 +1,4 @@
-//! Verdicts that were cut off at the output limit.
+//! Verdicts that were cut off at the output limit, or refused.
 
 use super::*;
 use crate::reply::script::Script;
@@ -41,4 +41,13 @@ async fn cut_off_reply_uses_up_the_requeries_of_the_reviewer() {
         other => panic!("expected EscalationNeeded, got {other:?}"),
     }
     assert_eq!(llm.calls(), 2);
+}
+
+#[tokio::test]
+async fn a_refused_verdict_fails_the_review_with_the_reason_and_is_not_asked_again() {
+    let (result, llm) = review(Script::default().refused()).await;
+    let error = result.unwrap_err();
+    assert!(matches!(error, ReviewerError::Llm(_)), "{error:?}");
+    assert!(error.to_string().contains("the model refused to answer"), "{error}");
+    assert_eq!(llm.calls(), 1);
 }

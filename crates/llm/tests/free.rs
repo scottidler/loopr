@@ -190,6 +190,34 @@ async fn free_max_tokens_maps_to_truncated() {
     }
 }
 
+/// The text is there, and it is not an answer.
+#[tokio::test]
+async fn free_reply_that_was_refused_or_filled_the_window_is_not_a_whole_one() {
+    for (reason, refused) in [("refusal", true), ("model_context_window_exceeded", false)] {
+        let server = MockServer::start().await;
+        let mut body = text_response("I can");
+        body["stop_reason"] = json!(reason);
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        let client = AnthropicClient::new(test_config(server.uri()), "test-key".into()).unwrap();
+        let err = client
+            .complete_free("s", &[Message::user("q")], None)
+            .await
+            .unwrap_err();
+        let fits = match &err {
+            LlmError::Fatal {
+                reason: FatalReason::Refused { .. },
+            } => refused,
+            LlmError::Truncated { text, limit: 42, .. } => !refused && text == "I can",
+            _ => false,
+        };
+        assert!(fits, "{reason}: {err:?}");
+        assert_eq!(err.billed_usage().unwrap().output_tokens, 42);
+    }
+}
+
 #[tokio::test]
 async fn free_http_500_maps_to_retryable() {
     let server = MockServer::start().await;

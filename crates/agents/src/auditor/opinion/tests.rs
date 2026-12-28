@@ -13,6 +13,7 @@ use llm::{FatalReason, LlmError, Message, ToolCall, Usage};
 use super::*;
 use crate::auditor::AuditorConfig;
 use crate::auditor::tests::{Desk, Room};
+use crate::reply::script::refused;
 
 const PLAN: &str = "# Tool\n\n## Goals\n\n- It never writes **outside** of\n  its `own` folder\n- a table\n";
 
@@ -260,11 +261,21 @@ async fn without_an_answer_that_counts_there_is_no_opinion() {
     assert!(why.contains("- finding 2: `answers` is not a list"), "{why}");
     assert!(audit.findings.iter().all(|f| f.opinion.is_none()));
 
-    let refused = LlmError::Fatal {
+    let no_key = LlmError::Fatal {
         reason: FatalReason::Auth("no key".to_string()),
     };
-    let (audit, _) = asked([Err(refused)], RICH).await;
+    let (audit, _) = asked([Err(no_key)], RICH).await;
     assert!(matches!(&audit.reviewers[0].outcome, Some(ReviewerOutcome::Failed(why)) if why.contains("no key")));
+
+    // Paid for, and not asked again: the caller asks the next reviewer.
+    let paid = Usage {
+        output_tokens: 1_000,
+        ..Usage::default()
+    };
+    let (audit, model) = asked([Err(refused(paid))], RICH).await;
+    assert!(matches!(&audit.reviewers[0].outcome, Some(ReviewerOutcome::Failed(why)) if why.contains("refused")));
+    assert_eq!(model.asked.lock().unwrap().len(), 1);
+    assert!(audit.spent_micros() > 0);
 
     // As for two different answers in one reply.
     let twice = || {

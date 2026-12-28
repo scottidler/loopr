@@ -38,7 +38,8 @@
 //! because the LLM context that led to the error is suspect; the reconcile
 //! sweep re-derives ground truth from the store at the top of every
 //! iteration. The limits on passes and time (`limits.rs`) go on over a
-//! restart, and one that the budget forbids is not made.
+//! restart, and one that the budget forbids is not made. A model that refuses
+//! is no transient failure: the Plan stalls.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -53,7 +54,7 @@ use tracing::{debug, info, instrument, warn};
 
 use context::{ContextBuilder, ContextError};
 use domain::{BundleId, BundleStatus, Guidance, NoteId, PlanId, WorkId, WorkStatus};
-use llm::{LlmClient, Message, StageRun};
+use llm::{FatalReason, LlmClient, LlmError, Message, StageRun};
 use store::StoreError;
 
 use crate::config::DirectorConfig;
@@ -563,6 +564,13 @@ impl DirectorSession {
                     info!(plan_id = %plan_id, error = %e, "director: the last call failed during the shutdown");
                     stage.output("shutting_down", &true);
                     return Ok(DirectorIterOutcome::ShuttingDown);
+                }
+                // A new session would send the same state and pay for the same answer.
+                Err(LlmError::Fatal {
+                    reason: FatalReason::Refused { message, .. },
+                }) => {
+                    warn!(plan_id = %plan_id, iteration, "director: the model refused; transitioning Plan -> Stalled");
+                    return Err(stall_plan_and_need_help(deps, plan_id, message).await);
                 }
                 Err(e) => return Err(e.into()),
             };

@@ -50,7 +50,7 @@ fn classify_status_typed_reasons() {
 fn two_different_calls_of_the_tool_in_one_reply_are_no_answer() {
     let call = |name: &str, answer: &str| json!({ "type": "tool_use", "name": name, "input": { "answer": answer } });
     let read = |calls: &[Value]| {
-        let response = json!({ "content": calls, "usage": { "output_tokens": 7 } });
+        let response = json!({ "content": calls, "stop_reason": "tool_use", "usage": { "output_tokens": 7 } });
         extract_tool_call(&response, "answer", 100)
     };
     let (once, _) = read(&[call("other", "yes"), call("answer", "no"), call("answer", "no")]).unwrap();

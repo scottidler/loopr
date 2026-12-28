@@ -1,4 +1,4 @@
-//! The `LlmClient` trait: a call with one forced tool, a call for plain text,
+//! The `LlmClient` trait: a call with one tool, a call for plain text,
 //! and one call of a conversation with tools. Each returns the whole reply.
 //!
 //! Generics rather than `dyn` (scope memo U+4). `#[trait_variant::make(Send)]`
@@ -21,13 +21,13 @@ use crate::usage::Usage;
 /// with `let (payload, _usage) = ...`.
 #[trait_variant::make(Send)]
 pub trait LlmClient {
-    /// Send a tool-constrained completion. The backend forces the
-    /// model to invoke exactly the supplied tool (`tool_choice = {type:
-    /// "tool", name: tool.name}` in Anthropic's shape) and returns
-    /// the extracted `ToolCall` plus the response's `Usage`.
+    /// Ask for one call of `tool`, and return it with the response's
+    /// `Usage`. The backend offers the tool and asks for the call at the
+    /// end of `user`, because the API refuses to force it. A reply without
+    /// the call is `FatalReason::SchemaValidation`.
     ///
-    /// `system` and `user` are fully-assembled prompt strings; this
-    /// crate does NOT touch them beyond forwarding.
+    /// `system` and `user` are fully-assembled prompt strings. They do not
+    /// have to say that the tool has to be called.
     ///
     /// `model` overrides the configured default when `Some`. `None`
     /// uses the client's configured model (the common case). Callers

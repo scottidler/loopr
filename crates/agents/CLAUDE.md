@@ -357,6 +357,7 @@ Per-area contract tests in `tests/agents_visibility.rs`, `tests/reviewer_ac_visi
 
 - `director/limits.rs` counts passes and time over all restarts inside one `run_director`. A session that failed after ten good passes gets its restarts back, so a limit per session never ended. A Plan without a failure has always had the same limits, so none stalls earlier than that. The revival of the Plan starts a new count.
 - Before each restart inside a run, `WorkSpawner::may_start_director` asks the gate that the daemon asks before it starts a Director. When the budget is spent, the run ends, and the Plan waits for the budget.
+- **A refusal of the model is no reason for a restart:** the same state would bring it again, and each one is paid for. The Plan stalls with the reason (`stall_plan_and_need_help`).
 - A test that needs a restart has to fail with an error that is not retryable: `reply::call_until` tries the others again itself.
 
 ## What the Director sees

@@ -20,6 +20,7 @@ use crate::implementer::tests::model::{Model, cut_off, fatal, says, unusable};
 use crate::implementer::tests::{
     CollectingSink, Tool, bash, fake_worktree, init_repo, make_work, propose, real_tools, run, run_capture, write,
 };
+use crate::reply::script::refused;
 
 mod cause;
 
@@ -984,12 +985,17 @@ async fn tool_loop_counts_an_unusable_reply_in_the_cost_cap() {
         ..ImplementerConfig::default()
     };
     // Six rounds are $0.60, the failed summary makes it $0.70.
-    for (cap, calls, reason) in [(0.65, 6, "cost cap"), (0.75, 7, "stop")] {
+    for (cap, calls, reason, error) in [
+        (0.65, 6, "cost cap", unusable(cost())),
+        (0.75, 7, "stop", unusable(cost())),
+        (0.65, 6, "cost cap", refused(cost())),
+        (0.75, 7, "stop", refused(cost())),
+    ] {
         let model = (0..6)
             .fold(Model::default(), |model, n| {
                 model.then_with(asks([bash(&format!("echo {n}"))]), cost())
             })
-            .summary(Err(unusable(cost())))
+            .summary(Err(error))
             .then(asks([stop()]));
         let played = play_with(model, config(cap), &[], real_tools(), |_| {}).await;
         assert!(played.reason().contains(reason), "{cap}: {}", played.reason());

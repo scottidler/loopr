@@ -157,3 +157,183 @@ None.
   }
 ]
 ```
+
+## Phase 2: Ask for the tool instead of forcing it
+
+### Design decisions
+
+- The sentence is added in `crates/llm/src/anthropic.rs:asking_for_the_call`, after an empty line, with the same words and the same `tool_choice` as in the 70 calls of Phase 0.
+- `crates/llm/src/anthropic.rs:unfinished` reads the stop reasons that `complete_with_tool` and `complete_free` share. What only a tool has stands in `extract_tool_call`.
+- `FatalReason::Refused` has a message beside the usage, as `SchemaValidation` does. The text reaches the reason of a stalled Plan, a failed review and a failed reviewer of the audit, so nobody has to read a debug dump of the variant there.
+- `is_final` and `is_unreadable_reply` needed no change for a refusal: both name `SchemaValidation` alone.
+- The Director stalls in `crates/agents/src/director.rs:DirectorSession::iterate`, where the call is made, with `stall_plan_and_need_help`. `run_director` never starts again after `NeedHelp`, and the runner of the daemon saves the stall when that write failed.
+- Every use of `billed_usage` was read: `MeteredLlmClient` (all calls of the daemon, for `costs.jsonl` and the cap of a run), `Spend::billed` and `Spend::ask_director` (the cap of a Work), and the two calls of the Auditor (the cap of the audit). None of them needed a change.
+- What each role does after a refusal, and the test for it:
+
+| Role | Test |
+|---|---|
+| Decomposer | `a_refused_director_or_decomposer_stalls_the_plan_with_the_reason_and_its_cost`, `an_error_that_no_prompt_can_change_ends_it_at_once` |
+| Implementer | `tool_loop_ends_when_the_model_refuses`, from before |
+| Implementer, summary | `tool_loop_counts_an_unusable_reply_in_the_cost_cap`, now with a refusal too |
+| Reviewer | `a_refused_verdict_fails_the_review_with_the_reason_and_is_not_asked_again`. The breaks: `an_error_of_the_api_is_not_asked_again`, now with a refusal too |
+| Auditor | `a_refusal_costs_its_sentence_and_an_error_ends_the_reviewer` and `a_reviewer_of_the_branch_without_a_report_has_failed`, from before. The second opinion: `without_an_answer_that_counts_there_is_no_opinion`, now with a refusal too |
+| Director | `a_refused_director_stalls_the_plan_and_makes_no_second_call`, and the first one in this table |
+
+### Deviations
+
+- The second table says that the Plan stalls when the Decomposer is refused. That is so for the call that makes the Works or the phases. When the call about the owners of the goals is refused, the Plan goes on without a second call, the first owners stand, and the audit is told. The code did this before for every error that ends that call, and its tests say that this call never costs a Plan. It was left.
+- When a request for files is refused, the attempt of the Implementer ends with `LlmError`, and the Plan does not stall. That call is the Director's, but the table is about the Director's own run. It was so before for every error of the call, and a test now names the refusal.
+- `complete_free` reads `model_context_window_exceeded` as `Truncated` too. The doc names only `refusal` for it. Today such a reply passes as a whole answer, which is the same fault, and the two calls share the code.
+- The `limit` of `Truncated` is then the number of output tokens of the reply, not `llm.max-tokens`: the window had no more room, and the message to the model names that number.
+
+### Tradeoffs
+
+- The sentence is in the trace, as part of the user message. The span field `user_len` and the money that the Auditor sets aside before a call do not count its few bytes. Both see only what the caller sent.
+- `disable_parallel_tool_use` for every tool vs. only for strict ones: Phase 0 tested it for all, and two calls with different input are an error anyway.
+
+### Open questions
+
+- Should a refused call about the owners of the goals stall the Plan as well? As built, the audit looks at those goals, and the phases that were paid for are kept.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a request carries a key named temperature",
+    "file": "crates/llm/src/anthropic/converse.rs",
+    "old": "    model: &'a str,\n",
+    "new": "    #[serde(rename = \"temperature\")]\n    model: &'a str,\n",
+    "run": "cargo test -p llm --test anthropic no_request_has_a_temperature",
+    "tests": ["no_request_has_a_temperature"]
+  },
+  {
+    "break": "the request forces a tool again",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "kind: \"auto\"",
+    "new": "kind: \"any\"",
+    "run": "cargo test -p llm --test anthropic request",
+    "tests": ["no_request_forces_a_tool", "request_body_shape_matches_messages_api"]
+  },
+  {
+    "break": "the sentence is not at the end of the user message",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "content: asking_for_the_call(user, &tool.name)",
+    "new": "content: user.to_string()",
+    "run": "cargo test -p llm --test anthropic request_body_shape",
+    "tests": ["request_body_shape_matches_messages_api"]
+  },
+  {
+    "break": "a reply at max-tokens is not told apart",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "Some(\"max_tokens\") => max_tokens",
+    "new": "Some(\"max_tokens_\") => max_tokens",
+    "run": "cargo test -p llm --test anthropic stop_reason_max_tokens",
+    "tests": ["stop_reason_max_tokens_maps_to_truncated"]
+  },
+  {
+    "break": "a full context window is not told apart",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "Some(\"model_context_window_exceeded\") =>",
+    "new": "Some(\"window_exceeded\") =>",
+    "run": "cargo test -p llm --test anthropic stop_reason_context",
+    "tests": ["stop_reason_context_window_exceeded_maps_to_truncated"]
+  },
+  {
+    "break": "a refusal is not told apart",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "Some(\"refusal\") => {",
+    "new": "Some(\"refused\") => {",
+    "run": "cargo test -p llm --test anthropic stop_reason_refusal",
+    "tests": ["stop_reason_refusal_is_final"]
+  },
+  {
+    "break": "only `end_turn` speaks against a call",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "if stop_reason != \"tool_use\" {",
+    "new": "if stop_reason == \"end_turn\" {",
+    "run": "cargo test -p llm --test anthropic asked_again",
+    "tests": ["stop_reason_schema_enforcement_failed_is_asked_again", "any_other_stop_reason_is_asked_again_and_named"]
+  },
+  {
+    "break": "a refused reply with text is a whole answer",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "Some(\"refusal\") => {",
+    "new": "Some(\"refused\") => {",
+    "run": "cargo test -p llm --test free free_reply",
+    "tests": ["free_reply_that_was_refused_or_filled_the_window_is_not_a_whole_one"]
+  },
+  {
+    "break": "a broken schema counts as end_turn in a conversation",
+    "file": "crates/llm/src/anthropic/converse.rs",
+    "old": "\"schema_enforcement_failed\"",
+    "new": "\"schema_broken\"",
+    "run": "cargo test -p llm --test converse a_reply_that_broke_its_schema",
+    "tests": ["a_reply_that_broke_its_schema_is_an_error_that_carries_its_usage"]
+  },
+  {
+    "break": "a refusal carries no usage",
+    "file": "crates/llm/src/error.rs",
+    "old": "FatalReason::SchemaValidation { usage, .. } | FatalReason::Refused { usage, .. } => Some(usage)",
+    "new": "FatalReason::SchemaValidation { usage, .. } => Some(usage)",
+    "run": "cargo test -p llm --test converse a_refused_reply",
+    "tests": ["a_refused_reply_counts_towards_the_cost_of_its_plan"]
+  },
+  {
+    "break": "a refusal carries no usage",
+    "file": "crates/llm/src/error.rs",
+    "old": "FatalReason::SchemaValidation { usage, .. } | FatalReason::Refused { usage, .. } => Some(usage)",
+    "new": "FatalReason::SchemaValidation { usage, .. } => Some(usage)",
+    "run": "cargo test -p agents --lib tool_loop_counts_an_unusable_reply",
+    "tests": ["tool_loop_counts_an_unusable_reply_in_the_cost_cap"]
+  },
+  {
+    "break": "a refusal carries no usage",
+    "file": "crates/llm/src/error.rs",
+    "old": "FatalReason::SchemaValidation { usage, .. } | FatalReason::Refused { usage, .. } => Some(usage)",
+    "new": "FatalReason::SchemaValidation { usage, .. } => Some(usage)",
+    "run": "cargo test -p agents --lib without_an_answer_that_counts",
+    "tests": ["without_an_answer_that_counts_there_is_no_opinion"]
+  },
+  {
+    "break": "a refusal is a reply to ask again about",
+    "file": "crates/agents/src/reply.rs",
+    "old": "Err(e) => Err(e),",
+    "new": "Err(_) => Ok((Reply::Whole(String::new()), Usage::default())),",
+    "run": "cargo test -p agents --lib a_refused_verdict",
+    "tests": ["a_refused_verdict_fails_the_review_with_the_reason_and_is_not_asked_again"]
+  },
+  {
+    "break": "the Director starts again after a refusal",
+    "file": "crates/agents/src/director.rs",
+    "old": "reason: FatalReason::Refused { message, .. },",
+    "new": "reason: FatalReason::Auth(message),",
+    "run": "cargo test -p agents --lib a_refused_director",
+    "tests": ["a_refused_director_stalls_the_plan_and_makes_no_second_call"]
+  },
+  {
+    "break": "the Director of a daemon starts again after a refusal",
+    "file": "crates/agents/src/director.rs",
+    "old": "reason: FatalReason::Refused { message, .. },",
+    "new": "reason: FatalReason::Auth(message),",
+    "run": "cargo test -p loopr --test director_reconcile a_refused_director",
+    "tests": ["a_refused_director_or_decomposer_stalls_the_plan_with_the_reason_and_its_cost"]
+  },
+  {
+    "break": "the Decomposer asks again after a refusal",
+    "file": "crates/llm/src/error.rs",
+    "old": "!matches!(reason, FatalReason::SchemaValidation { .. })",
+    "new": "matches!(reason, FatalReason::ConfigInvalid(_) | FatalReason::BadRequest(_) | FatalReason::Auth(_))",
+    "run": "cargo test -p loopr --test director_reconcile a_refused_director",
+    "tests": ["a_refused_director_or_decomposer_stalls_the_plan_with_the_reason_and_its_cost"]
+  },
+  {
+    "break": "the calls of the Decomposer go on after a refusal",
+    "file": "crates/llm/src/error.rs",
+    "old": "!matches!(reason, FatalReason::SchemaValidation { .. })",
+    "new": "matches!(reason, FatalReason::ConfigInvalid(_) | FatalReason::BadRequest(_) | FatalReason::Auth(_))",
+    "run": "cargo test -p decomposer --lib that_no_prompt_can_change",
+    "tests": ["an_error_that_no_prompt_can_change_ends_it_at_once", "after_an_error_that_no_prompt_can_change_the_first_owners_stand_at_once"]
+  }
+]
+```

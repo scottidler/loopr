@@ -3,7 +3,17 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use llm::{LlmClient, LlmError, Message, MessageContent, MessageRole, ToolCall, ToolSchema, Usage};
+use llm::{FatalReason, LlmClient, LlmError, Message, MessageContent, MessageRole, ToolCall, ToolSchema, Usage};
+
+/// The model refused, and that cost `usage`.
+pub(crate) fn refused(usage: Usage) -> LlmError {
+    LlmError::Fatal {
+        reason: FatalReason::Refused {
+            message: "the model refused to answer".to_string(),
+            usage,
+        },
+    }
+}
 
 /// Plays its replies and keeps the messages of every call. Panics on a call past
 /// the script.
@@ -29,6 +39,10 @@ impl Script {
                 ..Usage::default()
             },
         }))
+    }
+
+    pub(crate) fn refused(self) -> Self {
+        self.push(Err(refused(Usage::default())))
     }
 
     fn push(self, reply: Result<(String, Usage), LlmError>) -> Self {

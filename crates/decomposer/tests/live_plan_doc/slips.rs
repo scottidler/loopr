@@ -1,5 +1,5 @@
 //! Does a slip in a reply still cost a plan? Two tries of each of the three docs, with the
-//! strict schemas of the product and its forced `tool_choice`. No judge looks at the Works:
+//! strict schemas of the product, as `llm` sends them. No judge looks at the Works:
 //! operator step 7 does that.
 //!
 //! ```text

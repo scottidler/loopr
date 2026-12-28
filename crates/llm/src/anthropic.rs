@@ -137,13 +137,13 @@ struct AnthropicRequest<'a> {
     system: Value,
     messages: [AnthropicMessage<'a>; 1],
     tools: [ToolSchemaWire<'a>; 1],
-    tool_choice: ToolChoiceWire<'a>,
+    tool_choice: ToolChoiceWire,
 }
 
 #[derive(Serialize)]
 struct AnthropicMessage<'a> {
     role: &'a str,
-    content: &'a str,
+    content: String,
 }
 
 #[derive(Serialize)]
@@ -233,13 +233,18 @@ impl Serialize for Either<'_> {
 }
 
 #[derive(Serialize)]
-struct ToolChoiceWire<'a> {
+struct ToolChoiceWire {
     #[serde(rename = "type")]
     kind: &'static str,
-    name: &'a str,
     /// One reply, one call: with a strict tool, the model deals its answer out to several.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     disable_parallel_tool_use: bool,
+}
+
+/// `user` with the request for the call at its end. The API of the current models refuses a
+/// forced call. Asked for here and not in the prompts, no caller can forget it, and a target
+/// with its own copies of the prompts has it too.
+fn asking_for_the_call(user: &str, tool: &str) -> String {
+    format!("{user}\n\nAnswer with one call of the tool `{tool}`, and with nothing else.")
 }
 
 /// Request-body shape for `complete_free`. No `tools`, no
@@ -465,13 +470,12 @@ impl AnthropicClient {
             system: build_system_block(system),
             messages: [AnthropicMessage {
                 role: "user",
-                content: user,
+                content: asking_for_the_call(user, &tool.name),
             }],
             tools: [tool.into()],
             tool_choice: ToolChoiceWire {
-                kind: "tool",
-                name: &tool.name,
-                disable_parallel_tool_use: tool.strict,
+                kind: "auto",
+                disable_parallel_tool_use: true,
             },
         };
 
@@ -789,12 +793,23 @@ fn content_of<'a>(response: &'a Value, usage: &Usage) -> Result<&'a [Value], Llm
     })
 }
 
-/// The error for a reply that reached the output limit, `None` for any other.
-/// The provider billed it, so the usage rides along for the cost counters.
-fn cut_off(response: &Value, max_tokens: u32) -> Option<LlmError> {
-    if response.get("stop_reason").and_then(Value::as_str) != Some("max_tokens") {
-        return None;
-    }
+/// The error for a reply that was cut off or refused, `None` for any other. The provider
+/// billed it, so the usage rides along for the cost counters.
+fn unfinished(response: &Value, usage: &Usage, max_tokens: u32) -> Option<LlmError> {
+    let limit = match response.get("stop_reason").and_then(Value::as_str) {
+        Some("max_tokens") => max_tokens,
+        // What the conversation left of the context window.
+        Some("model_context_window_exceeded") => u32::try_from(usage.output_tokens).unwrap_or(max_tokens),
+        Some("refusal") => {
+            return Some(LlmError::Fatal {
+                reason: FatalReason::Refused {
+                    message: "the model refused to answer (stop reason `refusal`)".into(),
+                    usage: usage.clone(),
+                },
+            });
+        }
+        _ => return None,
+    };
     let blocks = response.get("content").and_then(Value::as_array);
     let text = blocks
         .into_iter()
@@ -804,8 +819,8 @@ fn cut_off(response: &Value, max_tokens: u32) -> Option<LlmError> {
         .unwrap_or_default();
     Some(LlmError::Truncated {
         text: text.to_string(),
-        limit: max_tokens,
-        usage: extract_usage(response),
+        limit,
+        usage: usage.clone(),
     })
 }
 
@@ -815,11 +830,10 @@ fn cut_off(response: &Value, max_tokens: u32) -> Option<LlmError> {
 /// extended-thinking mode is enabled upstream and we do not surface
 /// that content to the Implementer.
 fn extract_text_block(response: &Value, max_tokens: u32) -> Result<(String, Usage), LlmError> {
-    if let Some(cut_off) = cut_off(response, max_tokens) {
-        return Err(cut_off);
-    }
-
     let usage = extract_usage(response);
+    if let Some(error) = unfinished(response, &usage, max_tokens) {
+        return Err(error);
+    }
 
     let content = content_of(response, &usage)?;
 
@@ -854,18 +868,30 @@ fn extract_text_block(response: &Value, max_tokens: u32) -> Result<(String, Usag
     })
 }
 
-/// Several calls of the tool with the same input are one. With different ones, nobody knows
-/// which of them the model means.
+/// The call counts only when the stop reason is `tool_use`: with any other one, its input can be
+/// cut off or have another form. Several calls of the tool with the same input are one. With
+/// different ones, nobody knows which of them the model means.
 fn extract_tool_call(
     response: &Value,
     expected_tool_name: &str,
     max_tokens: u32,
 ) -> Result<(ToolCall, Usage), LlmError> {
-    if let Some(cut_off) = cut_off(response, max_tokens) {
-        return Err(cut_off);
+    let usage = extract_usage(response);
+    if let Some(error) = unfinished(response, &usage, max_tokens) {
+        return Err(error);
     }
 
-    let usage = extract_usage(response);
+    let stop_reason = response["stop_reason"].as_str().unwrap_or("none");
+    if stop_reason != "tool_use" {
+        return Err(LlmError::Fatal {
+            reason: FatalReason::SchemaValidation {
+                message: format!(
+                    "the reply did not end with a call of the tool `{expected_tool_name}` (stop reason `{stop_reason}`)"
+                ),
+                usage,
+            },
+        });
+    }
 
     let content = content_of(response, &usage)?;
 

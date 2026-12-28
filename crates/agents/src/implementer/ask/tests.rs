@@ -19,6 +19,7 @@ use crate::config::ImplementerConfig;
 use crate::implementer::tests::model::{Model, fatal};
 use crate::implementer::tests::{Tool, bash, fake_worktree, init_repo, propose, real_tools, run, run_capture, write};
 use crate::implementer::{Deps, run_implementer};
+use crate::reply::script::refused;
 
 const DOC: &str = "# Shop\n\n## Non-Goals\n- `old/` stays as it is\n\n## Phases\n### Phase 1: Doors\n- Write a.txt\n";
 const DIRECTOR: &str = "claude-opus-4-7";
@@ -554,6 +555,11 @@ async fn after_three_replies_or_a_failed_call_nothing_is_allowed() {
         (
             start().directs(Err(fatal("no credit"))),
             "the Director could not be asked for files",
+            1,
+        ),
+        (
+            start().directs(Err(refused(Usage::default()))),
+            "the model refused to answer",
             1,
         ),
     ] {

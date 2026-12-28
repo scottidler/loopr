@@ -107,14 +107,19 @@ async fn request_body_shape_matches_messages_api() {
     assert_eq!(system[0]["text"], "SYS-PROMPT");
     assert_eq!(system[0]["cache_control"]["type"], "ephemeral");
     assert_eq!(body["messages"][0]["role"], "user");
-    assert_eq!(body["messages"][0]["content"], "USR-PROMPT");
+    assert_eq!(
+        body["messages"][0]["content"],
+        "USR-PROMPT\n\nAnswer with one call of the tool `submit_decomposition`, and with nothing else."
+    );
     assert_eq!(body["tools"][0]["name"], "submit_decomposition");
-    assert_eq!(body["tool_choice"]["type"], "tool");
-    assert_eq!(body["tool_choice"]["name"], "submit_decomposition");
+    assert_eq!(
+        body["tool_choice"],
+        json!({ "type": "auto", "disable_parallel_tool_use": true })
+    );
 }
 
-#[tokio::test]
-async fn no_request_has_a_temperature() {
+/// The bodies of all three calls, the one with a tool once strict and once not.
+async fn a_request_of_every_call() -> Vec<Value> {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
@@ -125,10 +130,13 @@ async fn no_request_has_a_temperature() {
         .await;
 
     let client = AnthropicClient::new(test_config(server.uri()), "test-key".into()).unwrap();
-    client
-        .complete_with_tool("sys", "usr", test_tool(), None)
-        .await
-        .unwrap();
+    let strict = ToolSchema {
+        strict: true,
+        ..test_tool()
+    };
+    for tool in [test_tool(), strict] {
+        client.complete_with_tool("sys", "usr", tool, None).await.unwrap();
+    }
     // The reply fits neither of these two calls. Only what they send counts here.
     let _ = client.complete_free("sys", &[Message::user("q")], None).await;
     let _ = client
@@ -136,11 +144,26 @@ async fn no_request_has_a_temperature() {
         .await;
 
     let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 3);
-    for request in &requests {
-        let body: Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(requests.len(), 4);
+    requests.iter().map(|request| request.body_json().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn no_request_has_a_temperature() {
+    for body in a_request_of_every_call().await {
         assert!(body.get("temperature").is_none(), "got {body}");
     }
+}
+
+/// The API answers a forced call with a 400.
+#[tokio::test]
+async fn no_request_forces_a_tool() {
+    let choices: Vec<Value> = a_request_of_every_call()
+        .await
+        .iter()
+        .map(|body| body["tool_choice"]["type"].clone())
+        .collect();
+    assert_eq!(choices, [json!("auto"), json!("auto"), Value::Null, Value::Null]);
 }
 
 #[tokio::test]
@@ -222,70 +245,95 @@ async fn http_500_maps_to_retryable() {
     assert!(matches!(err, LlmError::Retryable { .. }), "got: {err:?}");
 }
 
-#[tokio::test]
-async fn stop_reason_max_tokens_maps_to_truncated() {
+/// The error for a reply with this stop reason. A complete call of the tool is in it, so only the
+/// stop reason speaks against it.
+async fn error_of_a_complete_call(stop_reason: Value) -> LlmError {
     let server = MockServer::start().await;
-    let body = json!({
-        "id": "msg_01",
-        "type": "message",
-        "role": "assistant",
-        "model": "claude-sonnet-4-6-20260115",
-        "content": [{ "type": "tool_use", "id": "toolu_01", "name": "submit_decomposition", "input": {} }],
-        "stop_reason": "max_tokens",
-        "usage": { "input_tokens": 100, "output_tokens": 8192 }
-    });
+    let mut body = valid_tool_use_body("submit_decomposition", json!({ "works": [] }));
+    body["stop_reason"] = stop_reason;
     Mock::given(method("POST"))
-        .and(path("/v1/messages"))
         .respond_with(ResponseTemplate::new(200).set_body_json(body))
         .mount(&server)
         .await;
-
     let client = AnthropicClient::new(test_config(server.uri()), "test-key".into()).unwrap();
-    let err = client
+    let error = client
         .complete_with_tool("s", "u", test_tool(), None)
         .await
         .unwrap_err();
-    match err {
-        LlmError::Truncated { limit, usage, .. } => {
-            assert_eq!(limit, 8192);
-            assert_eq!(usage.output_tokens, 8192);
-        }
-        other => panic!("expected Truncated, got: {other:?}"),
+    assert_eq!(error.billed_usage().unwrap().output_tokens, 42, "it is paid for");
+    error
+}
+
+fn schema_message(error: LlmError) -> String {
+    assert!(error.is_unreadable_reply() && !error.is_final(), "{error:?}");
+    match error {
+        LlmError::Fatal {
+            reason: FatalReason::SchemaValidation { message, .. },
+        } => message,
+        other => panic!("expected SchemaValidation, got: {other:?}"),
     }
 }
 
 #[tokio::test]
+async fn stop_reason_max_tokens_maps_to_truncated() {
+    let error = error_of_a_complete_call(json!("max_tokens")).await;
+    assert!(matches!(error, LlmError::Truncated { limit: 8192, .. }), "{error:?}");
+}
+
+/// The limit is what the window had left, and not `max-tokens`.
+#[tokio::test]
+async fn stop_reason_context_window_exceeded_maps_to_truncated() {
+    let error = error_of_a_complete_call(json!("model_context_window_exceeded")).await;
+    assert!(matches!(error, LlmError::Truncated { limit: 42, .. }), "{error:?}");
+}
+
+#[tokio::test]
+async fn stop_reason_schema_enforcement_failed_is_asked_again() {
+    let message = schema_message(error_of_a_complete_call(json!("schema_enforcement_failed")).await);
+    assert!(message.contains("`schema_enforcement_failed`"), "{message}");
+}
+
+#[tokio::test]
+async fn stop_reason_refusal_is_final() {
+    let error = error_of_a_complete_call(json!("refusal")).await;
+    assert!(error.is_final() && !error.is_unreadable_reply(), "{error:?}");
+    assert!(
+        matches!(&error, LlmError::Fatal { reason: FatalReason::Refused { message, .. } } if message.contains("refused")),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn any_other_stop_reason_is_asked_again_and_named() {
+    for (reason, named) in [
+        (json!("end_turn"), "(stop reason `end_turn`)"),
+        (json!("something_new"), "(stop reason `something_new`)"),
+        (Value::Null, "(stop reason `none`)"),
+    ] {
+        let message = schema_message(error_of_a_complete_call(reason).await);
+        assert!(
+            message.contains("`submit_decomposition`") && message.contains(named),
+            "{message}"
+        );
+    }
+}
+
+/// The stop reason alone is no call either.
+#[tokio::test]
 async fn missing_tool_use_block_maps_to_schema_validation() {
     let server = MockServer::start().await;
-    let body = json!({
-        "id": "msg_01",
-        "type": "message",
-        "role": "assistant",
-        "model": "claude-sonnet-4-6-20260115",
-        "content": [{ "type": "text", "text": "I refuse to use the tool" }],
-        "stop_reason": "end_turn",
-        "usage": { "input_tokens": 100, "output_tokens": 10 }
-    });
+    let mut body = text_response("I refuse to use the tool");
+    body["stop_reason"] = json!("tool_use");
     Mock::given(method("POST"))
-        .and(path("/v1/messages"))
         .respond_with(ResponseTemplate::new(200).set_body_json(body))
         .mount(&server)
         .await;
-
     let client = AnthropicClient::new(test_config(server.uri()), "test-key".into()).unwrap();
-    let err = client
+    let error = client
         .complete_with_tool("s", "u", test_tool(), None)
         .await
         .unwrap_err();
-    assert!(
-        matches!(
-            err,
-            LlmError::Fatal {
-                reason: FatalReason::SchemaValidation { .. }
-            }
-        ),
-        "got: {err:?}"
-    );
+    assert_eq!(schema_message(error), "no tool-use content block");
 }
 
 #[tokio::test]
@@ -523,9 +571,7 @@ async fn a_strict_tool_says_so_and_another_one_says_nothing() {
     let sent = |at: usize| serde_json::from_slice::<Value>(&requests[at].body).unwrap();
     assert_eq!(sent(0)["tools"][0].get("strict"), None);
     assert_eq!(sent(1)["tools"][0]["strict"], true);
-    let choice = json!({"type": "tool", "name": "submit_decomposition"});
-    assert_eq!(sent(0)["tool_choice"], choice);
-    assert_eq!(sent(1)["tool_choice"]["disable_parallel_tool_use"], true);
+    assert_eq!(sent(0)["tool_choice"], sent(1)["tool_choice"]);
     // The model writes the fields in this order, and not in that of the alphabet.
     let text = String::from_utf8(requests[1].body.clone()).unwrap();
     let place = |name: &str| text.find(&format!("\"{name}\":{{")).unwrap();

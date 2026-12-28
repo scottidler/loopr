@@ -337,6 +337,57 @@ async fn stop_reasons_are_told_apart() {
 }
 
 #[tokio::test]
+async fn a_reply_that_broke_its_schema_is_an_error_that_carries_its_usage() {
+    let content = json!([{ "type": "tool_use", "id": "1", "name": "read", "input": {} }]);
+    let rig = Rig::replying(200, body(content, "schema_enforcement_failed")).await;
+    let err = rig.converse(&conversation(0)).await.unwrap_err();
+    assert!(err.is_unreadable_reply(), "{err:?}");
+    assert!(err.to_string().contains("schema_enforcement_failed"), "{err}");
+    assert_eq!(err.billed_usage().unwrap().output_tokens, 7);
+}
+
+/// For each of the three calls: the ledger names the Plan, and the counter of the cost cap of a
+/// run goes up.
+#[tokio::test]
+async fn a_refused_reply_counts_towards_the_cost_of_its_plan() {
+    let rig = Rig::replying(200, body(json!([{ "type": "text", "text": "No." }]), "refusal")).await;
+    let Rig { client, dir, .. } = rig;
+    let costs = Arc::new(CostSink::new(dir.path(), "pc-1"));
+    let snapshot = Arc::new(Mutex::new(ProcessSnapshot::new("claude-sonnet-4-6")));
+    let client = MeteredLlmClient::with_costs(client, Arc::clone(&snapshot), costs);
+    let context = CallContext {
+        plan_id: Some("pl-1".into()),
+        ..CallContext::default()
+    };
+    let [tool, _] = tools();
+    let messages = conversation(0);
+    CallContext::scope(context, async {
+        let refused = client.complete_with_tool("sys", "usr", tool, None).await.unwrap_err();
+        assert!(refused.is_final(), "{refused:?}");
+        let refused = client.complete_free("sys", &messages, None).await.unwrap_err();
+        assert!(refused.is_final(), "{refused:?}");
+        let (turn, _) = client.converse("sys", &messages, &tools(), None).await.unwrap();
+        assert_eq!(turn.stop_reason, StopReason::Refusal);
+    })
+    .await;
+
+    let ledger = std::fs::read_to_string(dir.path().join("costs.jsonl")).unwrap();
+    let lines: Vec<Value> = ledger.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(lines.len(), 3);
+    for line in &lines {
+        assert_eq!(
+            (&line["plan_id"], &line["input_tokens"]),
+            (&json!("pl-1"), &json!(1_000_000))
+        );
+        assert!(line["cost_usd"].as_f64().unwrap() > 0.0, "{line}");
+    }
+    let snapshot = snapshot.lock().unwrap();
+    let ledgered: f64 = lines.iter().map(|line| line["cost_usd"].as_f64().unwrap()).sum();
+    assert_eq!(snapshot.llm_calls, 3);
+    assert_eq!(snapshot.llm_cost_micros, (ledgered * 1e6).round() as u64);
+}
+
+#[tokio::test]
 async fn http_error_of_converse_is_read_as_for_the_other_calls() {
     let rig = Rig::replying(529, json!({ "type": "error", "error": { "type": "overloaded_error" } })).await;
     let err = rig.converse(&conversation(0)).await.unwrap_err();

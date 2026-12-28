@@ -13,12 +13,13 @@ use std::sync::Mutex;
 
 use serde_json::json;
 
-use domain::{PlanId, WorkStatus};
+use domain::{Plan, PlanId, PlanStatus, WorkStatus};
 use llm::{FatalReason, LlmClient, LlmError, Message, ToolCall, ToolSchema as LlmToolSchema, Usage};
 
 use super::{FakeStore, RecordingSpawner, fast_config, make_deps, make_work};
 use crate::config::DirectorConfig;
 use crate::director::{DirectorError, run_director};
+use crate::reply::script::Script;
 use crate::shutdown::Shutdown;
 
 /// `FakeLlm` variant that returns `Err` on specific 1-based call numbers
@@ -196,4 +197,28 @@ async fn over_the_budget_there_is_no_restart() {
         run_director(&PlanId::new(), &deps).await.unwrap();
         assert_eq!(deps.llm.calls(), calls);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_director_stalls_the_plan_and_makes_no_second_call() {
+    let plan = Plan::new("p".to_string());
+    let plan_id = plan.id.clone();
+    let works = vec![make_work(plan_id.clone(), "w", WorkStatus::Pending)];
+    let store = FakeStore::with_plan(works, vec![], plan);
+    let config = DirectorConfig {
+        max_restarts: 3,
+        ..fast_config()
+    };
+    // It panics on a second call.
+    let llm = Script::default().refused();
+    let deps = make_deps(llm, store, Arc::default(), config, Shutdown::default());
+    let error = run_director(&plan_id, &deps).await.unwrap_err();
+    assert!(
+        matches!(&error, DirectorError::NeedHelp(why) if why.starts_with("the model refused to answer")),
+        "{error:?}"
+    );
+    assert_eq!(deps.llm.calls(), 1);
+    assert_eq!(deps.store.plan_status(), Some(PlanStatus::Stalled));
+    let reason = deps.store.stalled_reason().unwrap();
+    assert!(reason.contains("the model refused to answer"), "{reason}");
 }

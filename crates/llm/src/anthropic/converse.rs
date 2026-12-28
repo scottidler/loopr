@@ -13,6 +13,9 @@ use crate::message::{Message, MessageContent, StopReason, Turn};
 use crate::tool::ToolSchema;
 use crate::usage::Usage;
 
+/// The stop reason of a reply whose strict tool has an input of another form.
+const SCHEMA_BROKEN: &str = "schema_enforcement_failed";
+
 /// No `tool_choice`: the model decides whether to use a tool.
 #[derive(Serialize)]
 struct ConverseRequest<'a> {
@@ -93,6 +96,14 @@ fn classify_converse_response(
 ) -> Result<(Turn, Usage), LlmError> {
     let response = read_body(status, body, retry_after)?;
     let usage = extract_usage(&response);
+    if response["stop_reason"] == SCHEMA_BROKEN {
+        return Err(LlmError::Fatal {
+            reason: FatalReason::SchemaValidation {
+                message: format!("the input of a tool broke its schema (stop reason `{SCHEMA_BROKEN}`)"),
+                usage,
+            },
+        });
+    }
     let content = content_of(&response, &usage)?
         .iter()
         .map(|block| read_block(block, &usage))
