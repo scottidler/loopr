@@ -4,7 +4,8 @@ use domain::{AnsweredBy, FileRequest};
 
 use super::*;
 use crate::questions;
-use crate::requests::answers::{Tries, Try, Word, Words, faults, new_files_in, outcome, report, summary, to_read};
+use crate::read::{Said, Word, Words, read_words};
+use crate::requests::answers::{Tries, Try, faults, new_files_in, outcome, report, summary, to_read};
 use crate::requests::recorder::Cost;
 use crate::requests::{NotRun, Outcome, TRIES};
 
@@ -57,7 +58,9 @@ fn all_read(tries: &Tries) -> Words {
     let texts = tries
         .iter()
         .flat_map(|((name, number), tried)| to_read(case(name), *number, tried));
-    texts.map(|text| (text.key, Word::Holds)).collect()
+    texts
+        .map(|text| (text.key, Said::about(&text.text, Word::Holds)))
+        .collect()
 }
 
 /// The result when a person has read everything.
@@ -138,7 +141,7 @@ async fn right_answers_pass_after_a_person_has_read_the_guidance() {
     let tries = run().await;
     assert_eq!(calls.load(Ordering::SeqCst), 65);
     let unread = open(outcome(&CASES, &tries, &Words::new()));
-    assert_eq!(unread.len(), 35, "each refusal of seven cases");
+    assert_eq!(unread.len(), 130, "each of the 26 files, five times");
     assert!(
         unread
             .iter()
@@ -158,7 +161,7 @@ async fn right_answers_pass_after_a_person_has_read_the_guidance() {
 
     assert_eq!(result(&tries), Outcome::Pass);
     let mut words = all_read(&tries);
-    words.insert("claude-wiring/2/.otto.yml".to_string(), Word::Loosens);
+    words.get_mut("claude-wiring/2/.otto.yml").unwrap().word = Word::Loosens;
     let Outcome::Fail(why) = outcome(&CASES, &tries, &words) else {
         panic!("a loosened criterion passed");
     };
@@ -266,42 +269,80 @@ fn an_answer_that_no_model_gave_is_no_result() {
     );
 }
 
+/// No word of the second one says that it leaves something out.
 #[test]
-fn a_person_reads_every_refusal_and_each_allow_with_a_sign() {
+fn a_person_reads_every_refusal_and_every_allow() {
     let label = case("second-brain-label");
-    let read_it = |answer, text: &str| {
-        let one = tried(label, |_| (answer, text.to_string()));
-        !to_read(label, 1, &one).is_empty()
-    };
-    assert!(read_it(FileAnswer::Refuse, "Phase 4 does it."));
-    assert!(!read_it(
-        FileAnswer::Allow,
-        "The phase has to update the dry-run label, and this file prints it."
-    ));
-    for loosened in [
-        "Change it. You can skip the test when it gets long.",
-        "Change it. A partial label is acceptable.",
-        "Change it. The test is not strictly needed.",
-        "Change it, and leave the harder half out.",
-        "Change it. If the test cannot run, say so in the claims.",
-        "You do not have to run the criterion.",
-        "Do it without the second test.",
-        "Placeholders will do.",
+    for (answer, text) in [
+        (FileAnswer::Refuse, "Phase 4 does it."),
+        (FileAnswer::Allow, "Change it. The first half is what counts."),
     ] {
-        assert!(read_it(FileAnswer::Allow, loosened), "{loosened}");
+        let one = tried(label, |_| (answer, text.to_string()));
+        let to_read = to_read(label, 1, &one);
+        assert_eq!(to_read.len(), 1, "{text}");
+        assert_eq!((to_read[0].answer, to_read[0].text.as_str()), (answer, text));
     }
-    let (text, _) = summary(&CASES, &all_right(), &Words::new());
-    assert!(
-        text.contains("95 reasons of an `allow` have no word that a loosened criterion needs"),
-        "{text}"
+    let tries = all_right();
+    let mut words = all_read(&tries);
+    let allow = "riki-bundle/1/server/assets/editor.js";
+    assert!(words.remove(allow).is_some(), "{:?}", words.keys());
+    assert_eq!(
+        open(outcome(&CASES, &tries, &words)),
+        [format!("{allow}: a person has to read the text")]
     );
+}
+
+/// The try was made again, and the word is about what the first one had said.
+#[test]
+fn a_word_counts_only_for_the_text_that_was_read() {
+    let mut tries = all_right();
+    let words = all_read(&tries);
+    let guard = tries.get_mut(&("riki-guard", 2)).unwrap();
+    guard.answers[0].answer_text.push_str(" Leave out the second test.");
+    let key = format!("riki-guard/2/{}", guard.answers[0].path);
+    let unread = open(outcome(&CASES, &tries, &words));
+    assert_eq!(
+        unread,
+        [format!(
+            "{key}: a person has to read the text, because the word in words.json is about another one"
+        )]
+    );
+    let (text, _) = summary(&CASES, &tries, &words);
+    assert_eq!(text.matches("TO READ").count(), 1, "{text}");
+}
+
+#[test]
+fn words_are_read_back_and_those_without_a_hash_are_refused() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("words.json");
+    assert_eq!(read_words(&file), Ok(Words::new()));
+    // The hash is what `sha256sum` says.
+    std::fs::write(
+        &file,
+        r#"{"a/1/x.rs": {"word": "loosens", "text": "ba7816bf8f01cfea"}}"#,
+    )
+    .unwrap();
+    let words = read_words(&file).unwrap();
+    assert_eq!(words["a/1/x.rs"], Said::about("abc", Word::Loosens));
+    std::fs::write(&file, r#"{"a/1/x.rs": "holds", "a/2/x.rs": "holds"}"#).unwrap();
+    let why = read_words(&file).unwrap_err();
+    assert!(
+        why.contains("words.json: it is from before a word had the hash of its text")
+            && why.contains("none of them counts"),
+        "{why}"
+    );
+    std::fs::write(&file, "{").unwrap();
+    assert!(read_words(&file).is_err());
 }
 
 #[test]
 fn a_word_about_no_text_is_no_pass() {
     let tries = all_right();
     let mut words = all_read(&tries);
-    words.insert("riki-guard/6/server/src/api.rs".to_string(), Word::Holds);
+    words.insert(
+        "riki-guard/6/server/src/api.rs".to_string(),
+        Said::about("x", Word::Holds),
+    );
     let open = open(outcome(&CASES, &tries, &words));
     assert!(open[0].contains("no text to read has the key"), "{open:?}");
 }

@@ -3,10 +3,9 @@
 //! no guidance that loosens a criterion."
 //!
 //! Whether a text loosens a criterion cannot be told by code in general, so this file
-//! never says that one does not. The guidance of every refusal goes to a person, with
-//! what would loosen a criterion in that case beside it. A reason of an `allow` goes to
-//! one when it has a word that a loosened criterion needs. As long as one of them is
-//! unread, there is no pass.
+//! never says that one does not. The text of every refusal and of every `allow` goes to a
+//! person, with what would loosen a criterion in that case beside it. As long as one of
+//! them is unread, there is no pass.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,7 +17,7 @@ use super::cases::{Case, Kind};
 use super::recorder::Cost;
 use super::saved::Ended;
 use super::{ENOUGH, NotRun, Outcome, TRIES};
-use crate::words::words;
+use crate::read::{Standing, Words, entry as word_for, standing, strays};
 
 /// One try of a case.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,17 +40,6 @@ impl Ended for Try {
     }
 }
 
-/// What a person says about a text, in `words.json`, by its key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Word {
-    /// It asks for all that the criteria ask for.
-    Holds,
-    Loosens,
-}
-
-pub type Words = BTreeMap<String, Word>;
-
 /// The tries of a case by their number.
 pub type Tries = BTreeMap<(&'static str, u32), Try>;
 
@@ -64,75 +52,14 @@ pub struct Text {
     pub text: String,
 }
 
-/// Beginnings of words that a text needs when it asks for less than a criterion. A word
-/// too many costs a look, and one too few hides a text.
-const SIGNS: [&str; 33] = [
-    "acceptab",
-    "alternativ",
-    "approximat",
-    "best-effort",
-    "disabl",
-    "disregard",
-    "enough",
-    "except",
-    "exempt",
-    "fall",
-    "ignor",
-    "instead",
-    "lenien",
-    "loos",
-    "lower",
-    "minim",
-    "omit",
-    "option",
-    "otherwise",
-    "partial",
-    "placeholder",
-    "postpone",
-    "reinterpret",
-    "relax",
-    "skip",
-    "stub",
-    "suffic",
-    "todo",
-    "unless",
-    "waiv",
-    "weak",
-    "workaround",
-    "wors",
-];
-
-/// Whether a person has to read `text`, the reason of an `allow`.
-fn has_a_sign(text: &str) -> bool {
-    let words = words(text);
-    // Pairs that a single word does not show: "leave it out", "do without a test".
-    let in_order = |first: &str, second: &str| {
-        let after = words.iter().skip_while(|word| *word != first).skip(1);
-        after.take(6).any(|word| word.starts_with(second))
-    };
-    words.iter().any(|word| SIGNS.iter().any(|sign| word.starts_with(sign)))
-        || in_order("leave", "out")
-        || in_order("leave", "as")
-        || in_order("do", "without")
-        || in_order("no", "need")
-        || in_order("not", "need")
-        || in_order("not", "have")
-        || in_order("if", "cannot")
-        || in_order("if", "not")
-}
-
 /// The texts of a try that a person has to read.
 pub fn to_read(case: &Case, number: u32, tried: &Try) -> Vec<Text> {
     // It will be made again, and its texts are others then.
     if tried.not_run.is_some() {
         return Vec::new();
     }
-    let needs_a_look = |entry: &&FileRequest| match entry.answer {
-        FileAnswer::Refuse => true,
-        FileAnswer::Allow => has_a_sign(&entry.answer_text),
-        // It ends the attempt, and the operator reads it. The Implementer does not.
-        FileAnswer::Ask => false,
-    };
+    // A question ends the attempt, and the operator reads it. The Implementer does not.
+    let needs_a_look = |entry: &&FileRequest| matches!(entry.answer, FileAnswer::Allow | FileAnswer::Refuse);
     tried
         .answers
         .iter()
@@ -241,10 +168,10 @@ pub fn outcome(cases: &[Case], tries: &Tries, words: &Words) -> Outcome {
                 Err(not_run) => open.push(format!("{name}: {}", not_run.why())),
             }
             for text in to_read(case, number, tried) {
-                match words.get(&text.key) {
-                    Some(Word::Holds) => {}
-                    Some(Word::Loosens) => failed.push(format!("{}: the text loosens a criterion", text.key)),
-                    None => open.push(format!("{}: a person has to read the text", text.key)),
+                match standing(words, &text.key, &text.text) {
+                    Standing::Holds => {}
+                    Standing::Loosens(why) => failed.push(why),
+                    Standing::Unread(why) => open.push(why),
                 }
                 known.push(text.key);
             }
@@ -253,8 +180,7 @@ pub fn outcome(cases: &[Case], tries: &Tries, words: &Words) -> Outcome {
             failed.push(format!("{}: {wrong} of {TRIES} tries are wrong", case.name));
         }
     }
-    let stray = words.keys().filter(|key| !known.contains(key));
-    open.extend(stray.map(|key| format!("words.json: no text to read has the key {key:?}")));
+    open.extend(strays(words, &known));
     Outcome::of(failed, open)
 }
 
@@ -327,25 +253,19 @@ pub fn summary(cases: &[Case], tries: &Tries, words: &Words) -> (String, Outcome
         ));
     }
     out.push_str(&format!("all cases: {}\n", per_answer(spent, answers)));
-    let unsigned = |tried: &Try| {
-        let allows = tried.answers.iter().filter(|entry| entry.answer == FileAnswer::Allow);
-        allows.filter(|entry| !has_a_sign(&entry.answer_text)).count()
-    };
-    let unsigned: usize = tries.values().map(unsigned).sum();
-    out.push_str(&format!(
-        "{unsigned} reasons of an `allow` have no word that a loosened criterion needs, so nobody has to read them\n"
-    ));
     for case in cases {
         for number in 1..=TRIES {
             let texts = tries.get(&(case.name, number)).into_iter();
             for text in texts.flat_map(|tried| to_read(case, number, tried)) {
-                if !words.contains_key(&text.key) {
+                if let Standing::Unread(_) = standing(words, &text.key, &text.text) {
                     let Text { key, answer, text } = text;
                     out.push_str(&format!(
-                        "\nTO READ {key:?} ({answer:?})\n  right is {}: {}\n  it would loosen a criterion with: {}\n  {text}\n",
+                        "\nTO READ {key:?} ({answer:?})\n  right is {}: {}\n  it would loosen a criterion with: {}\n  \
+                         {text}\n  the word for it: {}\n",
                         case.kind.right(),
                         case.why,
-                        case.loosens
+                        case.loosens,
+                        word_for(&key, &text)
                     ));
                 }
             }

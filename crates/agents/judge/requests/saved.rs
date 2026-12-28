@@ -25,7 +25,7 @@ pub type State = BTreeMap<String, String>;
 
 /// What has a part in a request for files, relative to this crate. The fixtures and the
 /// judge are in it too: another list of right answers makes another experiment.
-const PARTS: [&str; 15] = [
+const PARTS: [&str; 16] = [
     "src",
     "../context/prompts/agents",
     "../context/prompts/partials",
@@ -37,6 +37,7 @@ const PARTS: [&str; 15] = [
     "../store/src",
     "../tools/src",
     "../worktree/src",
+    "judge/read.rs",
     "judge/requests",
     "judge/jail.rs",
     "judge/workshop.rs",

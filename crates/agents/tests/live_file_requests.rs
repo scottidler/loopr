@@ -27,9 +27,9 @@
 //! - It needs `bwrap` and `python3`.
 //!
 //! It ends in PASS, or fails with FAIL or INCONCLUSIVE. The Director's half cannot pass by
-//! itself: a person reads the texts that it lists as TO READ, and writes `"holds"` or
-//! `"loosens"` for each key into `director/words.json` in the results. Then
-//! `the_results_so_far` judges again for free.
+//! itself: a person reads the texts that it lists as TO READ, which are those of every
+//! `allow` and every `refuse`, and writes an entry for each one into `director/words.json`
+//! in the results, as `judge/read.rs` shows. Then `the_results_so_far` judges again for free.
 //!
 //! `everything_is_ready` is free too. The rest is the offline twin.
 
@@ -43,9 +43,9 @@ use llm::{AnthropicClient, LlmConfig, Usage};
 
 use paid::{Budget, Limits};
 use play::Targets;
-use requests::answers::Words;
+use read::{Words, read_words};
 use requests::cases::CASES;
-use requests::saved::{Folder, State, read, state_now};
+use requests::saved::{Folder, State, state_now};
 use requests::{Outcome, TRIES, answers, attempts};
 
 #[path = "../judge/jail.rs"]
@@ -59,13 +59,12 @@ mod paid;
 mod play;
 #[path = "common/price.rs"]
 mod price;
+#[path = "../judge/read.rs"]
+mod read;
 #[path = "common/repo.rs"]
 mod repo;
 #[path = "../judge/requests.rs"]
 mod requests;
-#[path = "../judge/words.rs"]
-#[allow(dead_code)] // the tests of the reviewer use the rest
-mod words;
 #[path = "../judge/workshop.rs"]
 #[allow(dead_code)] // the recorder keeps the calls here
 mod workshop;
@@ -81,6 +80,9 @@ fn cap_of(half: &str) -> f64 {
         other => panic!("no half is called {other}"),
     }
 }
+
+/// Beside the tries of the Director's half.
+const WORDS: &str = "words.json";
 
 /// The halves, and their folders in the results.
 const DIRECTOR: &str = "director";
@@ -160,12 +162,8 @@ fn named_cap() -> Option<String> {
     std::env::var("LOOPR_TEST_COST_CAP_USD").ok()
 }
 
-fn read_words(folder: &Folder) -> Result<Words, String> {
-    Ok(read(&folder.root.join("words.json"))?.unwrap_or_default())
-}
-
 fn judged_answers(folder: &Folder) -> Result<(String, Outcome), String> {
-    let words = read_words(folder)?;
+    let words: Words = read_words(&folder.root.join(WORDS))?;
     Ok(answers::summary(&CASES, &folder.all(&questions())?, &words))
 }
 
