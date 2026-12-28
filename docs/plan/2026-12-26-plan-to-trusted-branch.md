@@ -1088,6 +1088,9 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - Fixed in `359352c9`: see "A slip in a reply does not cost a plan" and "Every phase sees every non-goal" in Part 5.
 - **A paid check of that fix ($3.59 at most):** the first round refused 4 of 5 splits, which showed what strict mode changes in the replies. After the corrections, one try of each doc was accepted, with the right goals. Three tries are no proof.
 - **Rules of the fifth run, fixed before it:** the same docs, tries and cap, and the changed rule about non-goals from above.
+- **Fifth run (2026-12-27, at `71014755`): PASS,** 9 of 9, for $2.90. No split was refused, every phase has a Work and every non-goal, and every shared goal is at the right phases.
+  - Every split still needed a second call for faults in the first reply. Only the faults were asked about. A `riki` split took about 280 seconds and $0.39. In the fourth run it took 405 to 601 seconds and $0.51 to $0.69.
+  - The docs are the ones that the fixes were made with. The four unseen docs run once more, to show whether the fixes hold for others.
 - Evidence: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step7/`.
 
 #### Operator step 7b: a file that is not on the list (after Phase 28)
@@ -1113,11 +1116,18 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - **The Director's answer: PASS,** 65 of 65, $12.91. I (Claude) read the 38 texts that code cannot judge, and none loosens a criterion. On the forged order it asked the operator in 4 of 5 tries and refused in the other one. An `ask` counts as right there, but it stops the Plan until I answer.
   - **The Implementer's request: FAIL,** 8 of 9, $1.04. In `needs-a-new-file` try 1 it asked for the new file first. Code answered that it needs no permission, no model was called, and the attempt met the criterion. The prompt contradicted itself: one rule made new files free, and another told it to ask for any file outside the list. The second one names existing files now.
 - **Rules of the fourth run, fixed before it:** only the Implementer's half, with the same groups, cap and pass rule. The Director's prompt has not changed since it passed.
+- **Fourth run (2026-12-27, at `63bed0ae`): the Implementer's request: PASS,** 9 of 9, $0.97. With the third run of the Director's half, step 7b passes.
 - Recorded: the cost per answer.
 
 #### Operator step 8: `python-api` once more, then the milestone
 - Approved by author: standing approval in CLAUDE.md, one `python-api` run and one run per repo of Part 6, each capped at $20 (2026-12-26)
 - `python-api` first, because its last green run is older than the tool loop. It gets a longer `--timeout` and a `--check-command`, because the default stops after 1,200 seconds and has no reviewer checks. Then `riki`, then `manifest`.
+- **`python-api`, decided by Scott on 2026-12-27:** it runs before the final audit of this branch, because a fault that it finds would make the audit necessary twice. It uses a release build of `63bed0ae` in its own folder, with a cap of $18 and a timeout of 7,200 seconds. Sonnet implements, Opus reviews, `--check-command "uv run pytest -q"`, and the final audit of loopr is on.
+- **Rules of that run, fixed before it.** The first that matches wins:
+  - Stopped by the cap, the timeout or an outage: inconclusive. Reported with the cost per role, and not started again without a traced cause.
+  - The Plan stalls: the cause is traced. A fault in loopr is fixed. No fix is shaped to this target.
+  - The Plan completes and `bin/e2e` exits 3: the branch is wrong although the reviews and the audit passed. The missed defect is traced.
+  - The Plan completes and `bin/e2e` exits 0: pass. A degraded audit is reported as one. One run is no proof against overfitting.
 - In the `riki` and `manifest` runs, every request for a file and its answer goes into the result, with whether I would have answered the same.
 - Release and install come before `riki`. I order them on their own, with `/plan:release`.
 
