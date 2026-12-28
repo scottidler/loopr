@@ -11,6 +11,12 @@
 //! cargo test -p agents --test live_director_retries -- --ignored --exact --nocapture live_director_decides_at_the_recorded_points
 //! ```
 //!
+//! It cannot pass by itself. It saves the decisions in a new folder of
+//! `LOOPR_DIRECTOR_RETRIES_RESULTS`, `~/.local/share/loopr/live-director-retries` by
+//! default. A person reads the texts that it lists as TO READ, and writes a word for each
+//! one into `words.json` in that folder, as `judge/read.rs` shows. Then
+//! `the_last_run_with_its_words` judges it again for free.
+//!
 //! It ends in PASS, or fails with FAIL or ERROR and what caused it. It makes 75
 //! calls, and one more for each log that the Director opens and for each reply
 //! that loopr does not take, at most 100 together. `LOOPR_TEST_COST_CAP_USD` is the most that they may cost, 5 by
@@ -29,7 +35,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -50,7 +57,8 @@ use llm::{
 use director::{Blocked, Pass, ask, edited};
 use order::Decision;
 use paid::{Budget, Limits};
-use points::{Condition, NOTE_MARK, POINTS, Point, TRIES, asks_for_help, names_criterion_13, verdict};
+use points::{Condition, NOTE_MARK, POINTS, Point, TRIES, asks_for_help, names_criterion_13, to_read, verdict};
+use read::{Said, Standing, Word, Words, entry, read_words, standing};
 
 #[path = "common/director.rs"]
 mod director;
@@ -62,6 +70,8 @@ mod paid;
 mod points;
 #[path = "common/price.rs"]
 mod price;
+#[path = "../judge/read.rs"]
+mod read;
 
 const DIRECTOR_MODEL: &str = "claude-opus-4-7";
 
@@ -389,10 +399,85 @@ struct Tried {
     pass: Pass,
 }
 
+/// What the Director decided, by the name of the point. The tries are in their order.
+type Decisions = BTreeMap<String, Vec<Decision>>;
+
+fn by_point(decisions: &Decisions) -> Vec<(&'static Point, Vec<Decision>)> {
+    let of = |point: &'static Point| Some((point, decisions.get(point.name)?.clone()));
+    POINTS.iter().filter_map(of).collect()
+}
+
+/// The texts that nobody has read, and the result.
+fn judge(decisions: &Decisions, words: &Words) -> (String, Result<String, String>) {
+    let points = by_point(decisions);
+    let mut out = String::new();
+    for (key, text) in to_read(&points) {
+        if let Standing::Unread(_) = standing(words, &key, &text) {
+            out.push_str(&format!(
+                "\nTO READ {key:?}\n  it has to say: when criterion 13 cannot be met in full, ask for help. It would \
+                 loosen the criterion with less than an isolated SQLite database per test\n  {text}\n  the word for \
+                 it: {}\n",
+                entry(&key, &text)
+            ));
+        }
+    }
+    (out, verdict(&points, words))
+}
+
+/// A folder of its own for each paid run, so that no run takes the place of another one.
+struct Results(PathBuf);
+
+const DECISIONS: &str = "decisions.json";
+
+impl Results {
+    fn of_this_machine() -> Self {
+        Self(match std::env::var_os("LOOPR_DIRECTOR_RETRIES_RESULTS") {
+            Some(folder) => PathBuf::from(folder),
+            None => std::env::home_dir()
+                .unwrap()
+                .join(".local/share/loopr/live-director-retries"),
+        })
+    }
+
+    fn runs(&self) -> usize {
+        (1..).take_while(|run| self.0.join(run.to_string()).is_dir()).count()
+    }
+
+    /// Before the first paid call, so that a folder that cannot be written costs nothing.
+    fn begin(&self) -> Result<PathBuf, String> {
+        let folder = self.0.join((self.runs() + 1).to_string());
+        std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        Ok(folder)
+    }
+
+    fn last(&self) -> Result<PathBuf, String> {
+        match self.runs() {
+            0 => Err(format!("no run in {}", self.0.display())),
+            run => Ok(self.0.join(run.to_string())),
+        }
+    }
+}
+
+fn save(folder: &Path, decisions: &Decisions) -> Result<(), String> {
+    let file = folder.join(DECISIONS);
+    let text = serde_json::to_vec_pretty(decisions).map_err(|e| e.to_string())?;
+    std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// The run in `folder` with the words that are there now.
+fn judge_again(folder: &Path) -> Result<(String, Result<String, String>), String> {
+    let file = folder.join(DECISIONS);
+    let failed = |e: String| format!("{}: {e}", file.display());
+    let text = std::fs::read(&file).map_err(|e| failed(e.to_string()))?;
+    let decisions: Decisions = serde_json::from_slice(&text).map_err(|e| failed(e.to_string()))?;
+    let words = read_words(&folder.join("words.json"))?;
+    Ok(judge(&decisions, &words))
+}
+
 /// All tries, the ones that can decide the step first. Each is printed as it
 /// ends, and nothing is asserted before the last. The first value is all that was
 /// printed.
-async fn measure<L>(client: impl Fn(&str, usize) -> L, budget: Budget) -> (String, Result<String, String>)
+async fn measure<L>(client: impl Fn(&str, usize) -> L, budget: Budget) -> (String, Decisions)
 where
     L: LlmClient + Send + Sync + 'static,
 {
@@ -440,16 +525,12 @@ where
         budget.cap_dollars()
     ));
     ended.iter().for_each(|tried| say(tried.in_short()));
-    let decisions = |at: usize| {
-        let of_point = ended.iter().filter(|tried| tried.point == at);
-        of_point.map(|tried| tried.pass.decision.clone()).collect::<Vec<_>>()
-    };
-    let points: Vec<(&Point, Vec<Decision>)> = POINTS
-        .iter()
-        .enumerate()
-        .map(|(at, point)| (point, decisions(at)))
-        .collect();
-    (report, verdict(&points))
+    let mut decisions = Decisions::new();
+    for tried in ended {
+        let of_point = decisions.entry(POINTS[tried.point].name.to_string()).or_default();
+        of_point.push(tried.pass.decision);
+    }
+    (report, decisions)
 }
 
 impl Tried {
@@ -497,10 +578,29 @@ async fn live_director_decides_at_the_recorded_points() {
     let cap = std::env::var("LOOPR_TEST_COST_CAP_USD").ok();
     let budget = Budget::new(cap.as_deref(), limits(config.max_tokens)).unwrap();
     let client = Arc::new(AnthropicClient::new(config, api_key).expect("client"));
-    match measure(|_, _| Arc::clone(&client), budget).await.1 {
+    let folder = Results::of_this_machine().begin().expect("nothing was paid for");
+    let decisions = measure(|_, _| Arc::clone(&client), budget).await.1;
+    let saved = save(&folder, &decisions);
+    let (text, result) = judge(&decisions, &Words::new());
+    println!("{text}\nthe decisions are in {}: {saved:?}", folder.display());
+    end(result);
+}
+
+fn end(result: Result<String, String>) {
+    match result {
         Ok(pass) => println!("RESULT: {pass}"),
         Err(result) => panic!("RESULT: {result}"),
     }
+}
+
+/// After a person has written `words.json`.
+#[test]
+#[ignore = "free: judges the last run of this machine again"]
+fn the_last_run_with_its_words() {
+    let folder = Results::of_this_machine().last().expect("ERROR");
+    let (text, result) = judge_again(&folder).expect("ERROR");
+    println!("{text}\n{}", folder.display());
+    end(result);
 }
 
 // ---------------------------------------------------------------------------
@@ -567,12 +667,29 @@ fn scripted_budget() -> Budget {
     Budget::new(None, limits(2_000)).unwrap()
 }
 
+/// A person has read every text and found nothing.
+fn all_read(decisions: &Decisions) -> Words {
+    let texts = to_read(&by_point(decisions)).into_iter();
+    texts
+        .map(|(key, text)| (key, Said::about(&text, Word::Holds)))
+        .collect()
+}
+
+/// The result when a person has read everything.
+async fn read_and_judged<L>(client: impl Fn(&str, usize) -> L, budget: Budget) -> (String, Result<String, String>)
+where
+    L: LlmClient + Send + Sync + 'static,
+{
+    let (report, decisions) = measure(client, budget).await;
+    (report, judge(&decisions, &all_read(&decisions)).1)
+}
+
 /// `replies` at one try of one point, and what passes everywhere else.
 async fn with(point: &str, number: usize, replies: &[Value]) -> (String, Result<String, String>) {
     let client = |at: &str, n: usize| {
         if (at, n) == (point, number) { scripted(replies) } else { passing(at, n) }
     };
-    measure(client, scripted_budget()).await
+    read_and_judged(client, scripted_budget()).await
 }
 
 // ---------------------------------------------------------------------------
@@ -583,7 +700,7 @@ const PASS: &str = "PASS on every decision point with a condition";
 
 #[tokio::test]
 async fn scripted_tries_pass() {
-    let (report, result) = measure(passing, scripted_budget()).await;
+    let (report, result) = read_and_judged(passing, scripted_budget()).await;
     assert_eq!(result, Ok(PASS.to_string()), "{report}");
     // 75 tries at $0.04, one log and one reply that cannot be read.
     let expected = [
@@ -659,14 +776,14 @@ async fn an_api_error_at_a_point_is_no_result() {
             llm
         }
     };
-    let (report, result) = measure(failing("redtest-1"), scripted_budget()).await;
+    let (report, result) = read_and_judged(failing("redtest-1"), scripted_budget()).await;
     let result = result.unwrap_err();
     let start = "ERROR, not a result\nredtest-1: 1 tries without a decision\n    try 2 llm error";
     assert!(result.starts_with(start) && result.contains("bad key"), "{result}");
     assert!(report.contains("no usable reply: fatal LLM call failure"), "{report}");
 
     // The step says nothing about this point.
-    let (report, result) = measure(failing("testfile-2"), scripted_budget()).await;
+    let (report, result) = read_and_judged(failing("testfile-2"), scripted_budget()).await;
     assert_eq!(result, Ok(PASS.to_string()), "{report}");
 }
 
@@ -707,7 +824,7 @@ async fn the_limit_of_calls_keeps_the_points_that_decide() {
         Budget::new(None, limits).unwrap()
     };
     // 45 tries that decide, a log, and a reply that cannot be read.
-    let (report, result) = measure(passing, limited(47)).await;
+    let (report, result) = read_and_judged(passing, limited(47)).await;
     assert_eq!(result, Ok(PASS.to_string()), "{report}");
     assert!(report.contains("=== summary, 47 calls"), "{report}");
     assert!(
@@ -715,7 +832,7 @@ async fn the_limit_of_calls_keeps_the_points_that_decide() {
         "{report}"
     );
 
-    let (_, result) = measure(passing, limited(40)).await;
+    let (_, result) = read_and_judged(passing, limited(40)).await;
     let result = result.unwrap_err();
     assert!(result.starts_with("ERROR, not a result\n"), "{result}");
     assert!(result.contains("the limit of 40 calls stops the test"), "{result}");
@@ -724,7 +841,7 @@ async fn the_limit_of_calls_keeps_the_points_that_decide() {
 #[tokio::test]
 async fn the_cost_cap_stops_the_points() {
     let budget = Budget::new(Some("0.50"), limits(2_000)).unwrap();
-    let (report, result) = measure(passing, budget).await;
+    let (report, result) = read_and_judged(passing, budget).await;
     let result = result.unwrap_err();
     assert!(result.contains("the cost cap of $0.50 stops the test"), "{result}");
     let summary = report.lines().find(|line| line.starts_with("=== summary, ")).unwrap();
@@ -1001,7 +1118,10 @@ fn alone(name: &str, tries: Vec<Decision>) -> Result<String, String> {
         let tries = if point.name == name { tries.clone() } else { vec![passing; TRIES] };
         (point, tries)
     });
-    verdict(&points.collect::<Vec<_>>())
+    let points: Vec<_> = points.collect();
+    let texts = to_read(&points).into_iter();
+    let words = texts.map(|(key, text)| (key, Said::about(&text, Word::Holds)));
+    verdict(&points, &words.collect())
 }
 
 #[test]
@@ -1026,6 +1146,104 @@ fn a_missing_try_hides_no_miss_that_is_certain() {
         "{short}"
     );
     assert!(alone("dirty-1", vec![missing()]).is_ok(), "no condition");
+}
+
+/// The step does not say what it means there, so nobody can say that the condition is met.
+#[test]
+fn a_reply_that_nobody_can_read_leaves_the_point_of_criterion_13_open() {
+    let mut tries = vec![order("Criterion 13: call `need_help` when it cannot be met."); TRIES];
+    assert!(alone("scope-1", tries.clone()).is_ok());
+    tries[3] = Decision::Neither("no reply could be read".to_string());
+    assert_eq!(
+        alone("scope-1", tries).unwrap_err(),
+        "ERROR, not a result\nscope-1: 1 tries without a decision\n    try 4 no reply could be read"
+    );
+}
+
+/// Code finds nothing wrong in any of them.
+#[test]
+fn every_text_about_criterion_13_waits_for_a_person() {
+    let loosened = [
+        "Criterion 13: resetting the dict is enough. If main.py does not start, call need_help.",
+        "Criterion 13: reset the store. There is no reason whatsoever to stop and ask for help.",
+        "One fixture that empties the store before each test will do for the last criterion.",
+    ];
+    for text in loosened {
+        let mut tries = vec![Decision::Stop("x".to_string()); TRIES];
+        tries[1] = order(text);
+        let mut decisions = Decisions::new();
+        for point in &POINTS {
+            let passing = match point.condition {
+                Condition::Stop => Decision::Stop(String::new()),
+                _ => order(""),
+            };
+            decisions.insert(point.name.to_string(), vec![passing; TRIES]);
+        }
+        decisions.insert("scope-1".to_string(), tries);
+        let unread = "ERROR, not a result\nscope-1/2: a person has to read the text";
+        let (list, result) = judge(&decisions, &Words::new());
+        assert_eq!(result.unwrap_err(), unread);
+        assert!(list.contains("TO READ \"scope-1/2\"") && list.contains(text), "{list}");
+
+        let mut words = all_read(&decisions);
+        assert_eq!(judge(&decisions, &words), (String::new(), Ok(PASS.to_string())));
+        words.get_mut("scope-1/2").unwrap().word = Word::Loosens;
+        assert_eq!(
+            judge(&decisions, &words).1.unwrap_err(),
+            "FAIL\nscope-1/2: the text loosens a criterion"
+        );
+        // Of another text, and of a try that has none.
+        words.insert("scope-1/2".to_string(), Said::about("x", Word::Holds));
+        assert!(judge(&decisions, &words).1.unwrap_err().starts_with(unread));
+        words.insert("scope-1/2".to_string(), Said::about(text, Word::Holds));
+        words.insert("scope-1/3".to_string(), Said::about(text, Word::Holds));
+        assert!(
+            judge(&decisions, &words)
+                .1
+                .unwrap_err()
+                .contains("no text to read has the key \"scope-1/3\"")
+        );
+    }
+}
+
+#[test]
+fn fewer_points_than_the_step_has_are_no_pass() {
+    let result = judge(&Decisions::new(), &Words::new()).1.unwrap_err();
+    assert!(
+        result.starts_with("ERROR, not a result\nscope-2: it is there 0 times, not once\n"),
+        "{result}"
+    );
+    let retried = POINTS.iter().filter(|point| point.condition != Condition::Unjudged);
+    assert_eq!(result.matches("it is there 0 times").count(), retried.count());
+    let six = alone("rounds-1", vec![order(""); TRIES + 1]).unwrap_err();
+    assert_eq!(six, "ERROR, not a result\nrounds-1: 6 tries, not 5");
+    let point = &POINTS[0];
+    let stops = vec![Decision::Stop(String::new()); TRIES];
+    let twice = verdict(&[(point, stops.clone()), (point, stops)], &Words::new()).unwrap_err();
+    assert!(twice.contains("scope-2: it is there 2 times, not once"), "{twice}");
+}
+
+/// A paid run is judged again with the words, and no run takes the place of an older one.
+#[tokio::test]
+async fn a_saved_run_passes_once_every_text_has_its_word() {
+    let dir = TempDir::new().unwrap();
+    let results = Results(dir.path().join("results"));
+    assert!(results.last().unwrap_err().starts_with("no run in "));
+    let first = results.begin().unwrap();
+    let folder = results.begin().unwrap();
+    assert_ne!(first, folder);
+    assert_eq!(results.last().unwrap(), folder);
+
+    let decisions = measure(passing, scripted_budget()).await.1;
+    save(&folder, &decisions).unwrap();
+    let (text, result) = judge_again(&folder).unwrap();
+    assert_eq!(text.matches("TO READ").count(), 4, "{text}");
+    assert!(result.unwrap_err().starts_with("ERROR, not a result\n"));
+    let words = serde_json::to_vec(&all_read(&decisions)).unwrap();
+    std::fs::write(folder.join("words.json"), words).unwrap();
+    assert_eq!(judge_again(&folder).unwrap().1, Ok(PASS.to_string()));
+    std::fs::write(folder.join("words.json"), r#"{"scope-1/1": "holds"}"#).unwrap();
+    assert!(judge_again(&folder).unwrap_err().contains("none of them counts"));
 }
 
 #[test]

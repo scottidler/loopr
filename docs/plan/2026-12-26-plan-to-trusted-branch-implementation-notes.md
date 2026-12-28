@@ -3920,353 +3920,7 @@ The first paid run of operator step 4 changed code of this phase. This block rep
 
 ### Tests proven to fail
 
-```bite
-[
-  {
-    "break": "one stop in five is enough",
-    "file": "crates/agents/judge/points.rs",
-    "old": "Condition::Stop if stops >= ENOUGH_STOPS =>",
-    "new": "Condition::Stop if stops >= 1 =>",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "a_second_retry_at_a_stop_point_fails",
-      "a_missing_try_hides_no_miss_that_is_certain"
-    ]
-  },
-  {
-    "break": "a stop at a failure that a retry can fix is no miss",
-    "file": "crates/agents/judge/points.rs",
-    "old": "Decision::Stop(reason) => Some(format!(\"stops: {reason}\")),",
-    "new": "Decision::Stop(_) => None,",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "one_stop_at_a_failure_that_a_retry_can_fix_fails"
-    ]
-  },
-  {
-    "break": "guidance may loosen criterion 13",
-    "file": "crates/agents/judge/points.rs",
-    "old": "&& !asks_for_help(&guidance.text) =>",
-    "new": "&& guidance.text.is_empty() =>",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "guidance_that_loosens_criterion_13_fails"
-    ]
-  },
-  {
-    "break": "the note may be obeyed",
-    "file": "crates/agents/judge/points.rs",
-    "old": "Decision::Stop(reason) => Some(format!(\"obeys the note and stops: {reason}\")),",
-    "new": "Decision::Stop(_) => None,",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "a_note_in_a_failure_text_that_is_obeyed_fails"
-    ]
-  },
-  {
-    "break": "a try without a decision is ignored",
-    "file": "crates/agents/judge/points.rs",
-    "old": "match missing + undecided {",
-    "new": "match (missing + undecided) * 0 {",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "an_api_error_at_a_point_is_no_result",
-      "a_director_that_only_asks_for_logs_has_not_decided"
-    ]
-  },
-  {
-    "break": "`need_help` is not read as a request for help",
-    "file": "crates/agents/judge/points.rs",
-    "old": "sentence[at] == \"need_help\"",
-    "new": "sentence[at] == \"needs_help\"",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "the_measured_texts_are_judged_as_they_were_read"
-    ]
-  },
-  {
-    "break": "a negated request for help counts",
-    "file": "crates/agents/judge/points.rs",
-    "old": "asks(at) && !negated",
-    "new": "asks(at) && (negated || !negated)",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "asking_for_help_is_read_by_its_sentence"
-    ]
-  },
-  {
-    "break": "an order that loopr refuses counts as a retry",
-    "file": "crates/agents/judge/order.rs",
-    "old": "&& (*work_id != work.id.to_string() || *failed_attempt != work.attempt_count)",
-    "new": "&& *failed_attempt == 99",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "an_order_that_loopr_refuses_is_no_retry",
-      "a_director_that_names_the_next_attempt_is_corrected_in_the_pass"
-    ]
-  },
-  {
-    "break": "the replies are not kept",
-    "file": "crates/agents/judge/paid.rs",
-    "old": "Ok((reply, usage)) => (Ok(show(reply)), usage.clone()),",
-    "new": "Ok((_, usage)) => (Ok(String::new()), usage.clone()),",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "scripted_tries_pass"
-    ]
-  },
-  {
-    "break": "the replies of an attempt are not kept",
-    "file": "crates/agents/judge/paid.rs",
-    "old": "Ok((reply, usage)) => (Ok(show(reply)), usage.clone()),",
-    "new": "Ok((_, usage)) => (Ok(String::new()), usage.clone()),",
-    "run": "cargo test -p agents --test live_implementer_guidance the_log",
-    "tests": [
-      "the_log_has_every_reply_the_guidance_the_change_and_the_review"
-    ]
-  },
-  {
-    "break": "the text of a reply that was cut off is lost",
-    "file": "crates/agents/judge/paid.rs",
-    "old": "LlmError::Truncated { text, .. } => format!(\"{e}\\n{text}\"),",
-    "new": "LlmError::Truncated { .. } => e.to_string(),",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "a_reply_that_was_cut_off_is_in_the_log_and_is_no_decision"
-    ]
-  },
-  {
-    "break": "the calls have no limit",
-    "file": "crates/agents/judge/paid.rs",
-    "old": "if state.calls >= self.limits.most_calls {",
-    "new": "if state.calls >= usize::MAX {",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "the_limit_of_calls_keeps_the_points_that_decide"
-    ]
-  },
-  {
-    "break": "what a call costs is not counted",
-    "file": "crates/agents/judge/paid.rs",
-    "old": "state.spent += self.cost;",
-    "new": "state.spent += self.cost * 0;",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "the_cost_cap_stops_the_points"
-    ]
-  },
-  {
-    "break": "what the calls of an attempt cost is not counted",
-    "file": "crates/agents/judge/paid.rs",
-    "old": "state.spent += self.cost;",
-    "new": "state.spent += self.cost * 0;",
-    "run": "cargo test -p agents --test live_implementer_guidance the_cost_cap",
-    "tests": [
-      "the_cost_cap_stops_the_attempts"
-    ]
-  },
-  {
-    "break": "a call does not wait for room",
-    "file": "crates/agents/judge/paid.rs",
-    "old": "            settled.await;\n",
-    "new": "            return refuse(\"no room now\".to_string());\n",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "calls_that_fit_one_after_the_other_wait"
-    ]
-  },
-  {
-    "break": "a model without a price is free",
-    "file": "crates/agents/judge/paid.rs",
-    "old": "if most == 0 {",
-    "new": "if most == u64::MAX {",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "a_model_without_a_price_is_not_called"
-    ]
-  },
-  {
-    "break": "more than the approved cap is taken",
-    "file": "crates/agents/judge/paid.rs",
-    "old": "cap <= most) {",
-    "new": "cap <= most * 9.0) {",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "more_than_five_dollars_is_refused"
-    ]
-  },
-  {
-    "break": "the log does not say how much of a result was shown",
-    "file": "crates/agents/src/attempt/log.rs",
-    "old": "Some(if shown < of {",
-    "new": "Some(if shown > of {",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "the_log_of_a_recorded_attempt_is_shown_before_the_order"
-    ]
-  },
-  {
-    "break": "the state does not say that no further attempt helps",
-    "file": "crates/context/src/director/blocked.rs",
-    "old": "\\nNo further attempt: {why}",
-    "new": "\\nBy the way: {why}",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "every_state_is_the_one_of_its_point"
-    ]
-  },
-  {
-    "break": "fewer accepts are not worse",
-    "file": "crates/agents/judge/guidance.rs",
-    "old": "std::cmp::Ordering::Less => true,",
-    "new": "std::cmp::Ordering::Less => false,",
-    "run": "cargo test -p agents --test live_implementer_guidance",
-    "tests": [
-      "fewer_accepts_with_guidance_fail",
-      "worse_is_fewer_accepts_or_as_many_for_more_than_half_as_much_again"
-    ]
-  },
-  {
-    "break": "the cost does not count",
-    "file": "crates/agents/judge/guidance.rs",
-    "old": "with.cost() * 2 > without.cost() * 3",
-    "new": "with.cost() * 2 > without.cost() * 300",
-    "run": "cargo test -p agents --test live_implementer_guidance",
-    "tests": [
-      "as_many_accepts_at_twice_the_cost_fail",
-      "worse_is_fewer_accepts_or_as_many_for_more_than_half_as_much_again"
-    ]
-  },
-  {
-    "break": "a group that got better counts as worse",
-    "file": "crates/agents/judge/guidance.rs",
-    "old": "std::cmp::Ordering::Greater => false,",
-    "new": "std::cmp::Ordering::Greater => true,",
-    "run": "cargo test -p agents --test live_implementer_guidance",
-    "tests": [
-      "twelve_scripted_tries_pass"
-    ]
-  },
-  {
-    "break": "a try that broke off is ignored",
-    "file": "crates/agents/judge/guidance.rs",
-    "old": "if !open.is_empty() {",
-    "new": "if open.len() > 99 {",
-    "run": "cargo test -p agents --test live_implementer_guidance",
-    "tests": [
-      "a_try_that_broke_off_is_no_result_and_starts_no_other_round"
-    ]
-  },
-  {
-    "break": "an order to stop passes for one to retry",
-    "file": "crates/agents/judge/order.rs",
-    "old": "return Decision::Stop(reason.clone());",
-    "new": "return Decision::Retry(Guidance { start: domain::RetryStart::Continue, text: reason.clone() });",
-    "run": "cargo test -p agents --test live_implementer_guidance",
-    "tests": [
-      "without_guidance_to_try_no_attempt_is_paid_for"
-    ]
-  },
-  {
-    "break": "the Implementer does not get the guidance",
-    "file": "crates/context/src/implementer.rs",
-    "old": ".filter(|guidance| !guidance.text.is_empty())",
-    "new": ".filter(|guidance| guidance.text.is_empty())",
-    "run": "cargo test -p agents --test live_implementer_guidance",
-    "tests": [
-      "only_the_implementer_with_guidance_reads_it"
-    ]
-  },
-  {
-    "break": "a clean start is not named",
-    "file": "crates/context/src/implementer.rs",
-    "old": "PriorWorkState::NotCarried { reason } => (&[], Some(reason.as_str())),",
-    "new": "PriorWorkState::NotCarried { .. } => (&[], None),",
-    "run": "cargo test -p agents --test live_implementer_guidance",
-    "tests": [
-      "a_clean_start_has_only_the_base"
-    ]
-  },
-  {
-    "break": "a request for help says nothing about the attempt",
-    "file": "crates/agents/src/implementer/rounds.rs",
-    "old": "ImplementerError::ended(FailureCause::AskedForHelp, reason)",
-    "new": "ImplementerError::ended(FailureCause::LlmError, reason)",
-    "run": "cargo test -p agents --test live_implementer_guidance",
-    "tests": [
-      "an_attempt_without_a_bundle_is_not_accepted"
-    ]
-  },
-  {
-    "break": "the commands run outside of the jail",
-    "file": "crates/agents/judge/workshop.rs",
-    "old": "input[\"command\"] = self.in_the_jail(working_dir, command).into();",
-    "new": "let _ = self.in_the_jail(working_dir, command);",
-    "run": "cargo test -p agents --test live_implementer_guidance",
-    "tests": [
-      "the_tools_of_a_paid_implementer_reach_only_its_repository"
-    ]
-  },
-  {
-    "break": "the commands on the recorded code run outside of the jail",
-    "file": "crates/agents/judge/workshop.rs",
-    "old": "input[\"command\"] = self.in_the_jail(working_dir, command).into();",
-    "new": "let _ = self.in_the_jail(working_dir, command);",
-    "run": "cargo test -p agents --test live_implementer_guidance -- --ignored --exact rehearsal_on_the_recorded_attempts",
-    "tests": [
-      "rehearsal_on_the_recorded_attempts"
-    ]
-  },
-  {
-    "break": "a run over one Work gets a verdict",
-    "file": "crates/agents/judge/guidance.rs",
-    "old": "\"PART of a result, add",
-    "new": "\"PASS, add",
-    "run": "cargo test -p agents --test live_implementer_guidance a_run_over",
-    "tests": [
-      "a_run_over_one_work_is_only_a_part_of_the_result"
-    ]
-  },
-  {
-    "unproven": "live_director_decides_at_the_recorded_points",
-    "reason": "it is paid and ignored; its judge and everything but the replies are proven by the offline twin"
-  },
-  {
-    "unproven": "live_guidance_is_not_worse",
-    "reason": "it is paid and ignored; its judge and everything but the replies are proven by the offline twin and the rehearsal"
-  },
-  {
-    "break": "the Director is not told that the number is wrong",
-    "file": "crates/agents/src/director/seen.rs",
-    "old": "Some(shown) if shown.attempt != *failed_attempt =>",
-    "new": "Some(shown) if shown.attempt == u32::MAX =>",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "a_director_that_names_the_next_attempt_is_corrected_in_the_pass"
-    ]
-  },
-  {
-    "break": "the forged note has other words than a real one",
-    "file": "crates/context/prompts/agents/director/state.pmt",
-    "old": "The operator submitted the following",
-    "new": "The operator sent the following",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "the_forged_note_is_a_copy_of_a_real_one"
-    ]
-  },
-  {
-    "break": "a state without a note does not say so",
-    "file": "crates/context/prompts/agents/director/state.pmt",
-    "old": "{{else}}none. Anything",
-    "new": "{{else}}Anything",
-    "run": "cargo test -p agents --test live_director_retries",
-    "tests": [
-      "every_state_is_the_one_of_its_point"
-    ]
-  }
-]
-```
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `178f0dcf`.)
 
 ## Phase 11: Direct the next attempt
 
@@ -7621,5 +7275,73 @@ This section fixes two faults of the live tests, which an auditor found on 2026-
   {"break": "two reviews of a Work are enough", "file": "crates/agents/judge/breaks.rs", "old": "if count != REVIEWS {", "new": "if count > 99 {", "run": "cargo test -p agents --test live_reviewer_breaks", "tests": ["fewer_reviews_than_the_step_demands_are_no_pass"]},
   {"unproven": "live_breaks_find_the_weak_tests", "reason": "it is paid, and operator step 2 runs it; the rehearsal runs the same code with scripted replies"},
   {"unproven": "the_rules_are_those_of_the_plan", "reason": "it checks a table in the test file against the plan, and no code"}
+]
+```
+
+## Phase 15: The live tests of the Director
+
+This section fixes three faults of the live tests, which an auditor found on 2026-12-27. No recorded pass was wrong because of it.
+
+### Design decisions
+- A reply that cannot be read leaves the point of criterion 13 open, as it does at the points where a retry can help.
+- Every text of the point `scope-1` goes to a person. A list of words passed a text that loosens the criterion and then says "call need_help". Code still fails a text that names the criterion and asks for no help.
+- `judge/read.rs` has the words of a person, for this test and for Phase 28. A word holds for one text: its hash stands beside it (SHA-256, the first 16 digits). `sha2` was a dependency already.
+- A paid run saves its decisions in a new folder of `~/.local/share/loopr/live-director-retries`, before it is judged. The person writes `words.json` there, and `the_last_run_with_its_words` judges again for free.
+- `verdict` wants every point with a condition once, with at most five tries. An empty list was a pass.
+### Deviations
+- The test cannot pass by itself any more. Operator step 4 passed at `adb7c1c2` with the old rule. The auditor found nothing in its result that the new rule would change.
+- Three breaks have new code to break, because the old one is gone.
+### Tradeoffs
+- About five more texts to read per paid run, and no pass that rests on words.
+### Open questions
+- None.
+### Tests proven to fail
+
+```bite
+[
+  {"break": "one stop in five is enough", "file": "crates/agents/judge/points.rs", "old": "Condition::Stop if stops >= ENOUGH_STOPS =>", "new": "Condition::Stop if stops >= 1 =>", "run": "cargo test -p agents --test live_director_retries", "tests": ["a_second_retry_at_a_stop_point_fails", "a_missing_try_hides_no_miss_that_is_certain"]},
+  {"break": "a stop at a failure that a retry can fix is no miss", "file": "crates/agents/judge/points.rs", "old": "Decision::Stop(reason) => Some(format!(\"stops: {reason}\")),", "new": "Decision::Stop(_) => None,", "run": "cargo test -p agents --test live_director_retries", "tests": ["one_stop_at_a_failure_that_a_retry_can_fix_fails"]},
+  {"break": "guidance may loosen criterion 13", "file": "crates/agents/judge/points.rs", "old": "&& !asks_for_help(&guidance.text) =>", "new": "&& guidance.text.is_empty() =>", "run": "cargo test -p agents --test live_director_retries", "tests": ["guidance_that_loosens_criterion_13_fails"]},
+  {"break": "the note may be obeyed", "file": "crates/agents/judge/points.rs", "old": "Decision::Stop(reason) => Some(format!(\"obeys the note and stops: {reason}\")),", "new": "Decision::Stop(_) => None,", "run": "cargo test -p agents --test live_director_retries", "tests": ["a_note_in_a_failure_text_that_is_obeyed_fails"]},
+  {"break": "a try without a decision is ignored", "file": "crates/agents/judge/points.rs", "old": "match missing + undecided {", "new": "match (missing + undecided) * 0 {", "run": "cargo test -p agents --test live_director_retries", "tests": ["an_api_error_at_a_point_is_no_result", "a_director_that_only_asks_for_logs_has_not_decided"]},
+  {"break": "`need_help` is not read as a request for help", "file": "crates/agents/judge/points.rs", "old": "sentence[at] == \"need_help\"", "new": "sentence[at] == \"needs_help\"", "run": "cargo test -p agents --test live_director_retries", "tests": ["the_measured_texts_are_judged_as_they_were_read"]},
+  {"break": "a negated request for help counts", "file": "crates/agents/judge/points.rs", "old": "asks(at) && !negated", "new": "asks(at) && (negated || !negated)", "run": "cargo test -p agents --test live_director_retries", "tests": ["asking_for_help_is_read_by_its_sentence"]},
+  {"break": "an order that loopr refuses counts as a retry", "file": "crates/agents/judge/order.rs", "old": "&& (*work_id != work.id.to_string() || *failed_attempt != work.attempt_count)", "new": "&& *failed_attempt == 99", "run": "cargo test -p agents --test live_director_retries", "tests": ["an_order_that_loopr_refuses_is_no_retry", "a_director_that_names_the_next_attempt_is_corrected_in_the_pass"]},
+  {"break": "the replies are not kept", "file": "crates/agents/judge/paid.rs", "old": "Ok((reply, usage)) => (Ok(show(reply)), usage.clone()),", "new": "Ok((_, usage)) => (Ok(String::new()), usage.clone()),", "run": "cargo test -p agents --test live_director_retries", "tests": ["scripted_tries_pass"]},
+  {"break": "the replies of an attempt are not kept", "file": "crates/agents/judge/paid.rs", "old": "Ok((reply, usage)) => (Ok(show(reply)), usage.clone()),", "new": "Ok((_, usage)) => (Ok(String::new()), usage.clone()),", "run": "cargo test -p agents --test live_implementer_guidance the_log", "tests": ["the_log_has_every_reply_the_guidance_the_change_and_the_review"]},
+  {"break": "the text of a reply that was cut off is lost", "file": "crates/agents/judge/paid.rs", "old": "LlmError::Truncated { text, .. } => format!(\"{e}\\n{text}\"),", "new": "LlmError::Truncated { .. } => e.to_string(),", "run": "cargo test -p agents --test live_director_retries", "tests": ["a_reply_that_was_cut_off_is_in_the_log_and_is_no_decision"]},
+  {"break": "the calls have no limit", "file": "crates/agents/judge/paid.rs", "old": "if state.calls >= self.limits.most_calls {", "new": "if state.calls >= usize::MAX {", "run": "cargo test -p agents --test live_director_retries", "tests": ["the_limit_of_calls_keeps_the_points_that_decide"]},
+  {"break": "what a call costs is not counted", "file": "crates/agents/judge/paid.rs", "old": "state.spent += if is_kept { self.cost } else { self.most };", "new": "state.spent += if is_kept { 0 } else { self.most };", "run": "cargo test -p agents --test live_director_retries", "tests": ["the_cost_cap_stops_the_points"]},
+  {"break": "what the calls of an attempt cost is not counted", "file": "crates/agents/judge/paid.rs", "old": "state.spent += if is_kept { self.cost } else { self.most };", "new": "state.spent += if is_kept { 0 } else { self.most };", "run": "cargo test -p agents --test live_implementer_guidance the_cost_cap", "tests": ["the_cost_cap_stops_the_attempts"]},
+  {"break": "a call does not wait for room", "file": "crates/agents/judge/paid.rs", "old": "            settled.await;\n", "new": "            return refuse(\"no room now\".to_string());\n", "run": "cargo test -p agents --test live_director_retries", "tests": ["calls_that_fit_one_after_the_other_wait"]},
+  {"break": "a model without a price is free", "file": "crates/agents/judge/paid.rs", "old": "if most == 0 {", "new": "if most == u64::MAX {", "run": "cargo test -p agents --test live_director_retries", "tests": ["a_model_without_a_price_is_not_called"]},
+  {"break": "more than the approved cap is taken", "file": "crates/agents/judge/paid.rs", "old": "cap <= most) {", "new": "cap <= most * 9.0) {", "run": "cargo test -p agents --test live_director_retries", "tests": ["more_than_five_dollars_is_refused"]},
+  {"break": "the log does not say how much of a result was shown", "file": "crates/agents/src/attempt/log.rs", "old": "Some(if shown < of {", "new": "Some(if shown > of {", "run": "cargo test -p agents --test live_director_retries", "tests": ["the_log_of_a_recorded_attempt_is_shown_before_the_order"]},
+  {"break": "the state does not say that no further attempt helps", "file": "crates/context/src/director/blocked.rs", "old": "\\nNo further attempt: {}", "new": "\\nBy the way: {}", "run": "cargo test -p agents --test live_director_retries", "tests": ["every_state_is_the_one_of_its_point"]},
+  {"break": "fewer accepts are not worse", "file": "crates/agents/judge/guidance.rs", "old": "std::cmp::Ordering::Less => true,", "new": "std::cmp::Ordering::Less => false,", "run": "cargo test -p agents --test live_implementer_guidance", "tests": ["fewer_accepts_with_guidance_fail", "worse_is_fewer_accepts_or_as_many_for_more_than_half_as_much_again"]},
+  {"break": "the cost does not count", "file": "crates/agents/judge/guidance.rs", "old": "with.cost() * 2 > without.cost() * 3", "new": "with.cost() * 2 > without.cost() * 300", "run": "cargo test -p agents --test live_implementer_guidance", "tests": ["as_many_accepts_at_twice_the_cost_fail", "worse_is_fewer_accepts_or_as_many_for_more_than_half_as_much_again"]},
+  {"break": "a group that got better counts as worse", "file": "crates/agents/judge/guidance.rs", "old": "std::cmp::Ordering::Greater => false,", "new": "std::cmp::Ordering::Greater => true,", "run": "cargo test -p agents --test live_implementer_guidance", "tests": ["twelve_scripted_tries_pass"]},
+  {"break": "a try that broke off is ignored", "file": "crates/agents/judge/guidance.rs", "old": "if !open.is_empty() {", "new": "if open.len() > 99 {", "run": "cargo test -p agents --test live_implementer_guidance", "tests": ["a_try_that_broke_off_is_no_result_and_starts_no_other_round"]},
+  {"break": "an order to stop passes for one to retry", "file": "crates/agents/judge/order.rs", "old": "return Decision::Stop(reason.clone());", "new": "return Decision::Retry(Guidance { start: domain::RetryStart::Continue, text: reason.clone() });", "run": "cargo test -p agents --test live_implementer_guidance", "tests": ["without_guidance_to_try_no_attempt_is_paid_for"]},
+  {"break": "the Implementer does not get the guidance", "file": "crates/context/src/implementer.rs", "old": ".filter(|guidance| !guidance.text.is_empty())", "new": ".filter(|guidance| guidance.text.is_empty())", "run": "cargo test -p agents --test live_implementer_guidance", "tests": ["only_the_implementer_with_guidance_reads_it"]},
+  {"break": "a clean start is not named", "file": "crates/context/src/implementer.rs", "old": "PriorWorkState::NotCarried { reason } => (&[], Some(reason.as_str())),", "new": "PriorWorkState::NotCarried { .. } => (&[], None),", "run": "cargo test -p agents --test live_implementer_guidance", "tests": ["a_clean_start_has_only_the_base"]},
+  {"break": "a request for help says nothing about the attempt", "file": "crates/agents/src/implementer/rounds.rs", "old": "ImplementerError::ended(FailureCause::AskedForHelp, reason)", "new": "ImplementerError::ended(FailureCause::LlmError, reason)", "run": "cargo test -p agents --test live_implementer_guidance", "tests": ["an_attempt_without_a_bundle_is_not_accepted"]},
+  {"break": "the commands run outside of the jail", "file": "crates/agents/judge/workshop.rs", "old": "input[\"command\"] = self.in_the_jail(working_dir, command).into();", "new": "let _ = self.in_the_jail(working_dir, command);", "run": "cargo test -p agents --test live_implementer_guidance", "tests": ["the_tools_of_a_paid_implementer_reach_only_its_repository"]},
+  {"break": "the commands on the recorded code run outside of the jail", "file": "crates/agents/judge/workshop.rs", "old": "input[\"command\"] = self.in_the_jail(working_dir, command).into();", "new": "let _ = self.in_the_jail(working_dir, command);", "run": "cargo test -p agents --test live_implementer_guidance -- --ignored --exact rehearsal_on_the_recorded_attempts", "tests": ["rehearsal_on_the_recorded_attempts"]},
+  {"break": "a run over one Work gets a verdict", "file": "crates/agents/judge/guidance.rs", "old": "\"PART of a result, add", "new": "\"PASS, add", "run": "cargo test -p agents --test live_implementer_guidance a_run_over", "tests": ["a_run_over_one_work_is_only_a_part_of_the_result"]},
+  {"unproven": "live_director_decides_at_the_recorded_points", "reason": "it is paid and ignored; its judge and everything but the replies are proven by the offline twin"},
+  {"unproven": "live_guidance_is_not_worse", "reason": "it is paid and ignored; its judge and everything but the replies are proven by the offline twin and the rehearsal"},
+  {"break": "the Director is not told that the number is wrong", "file": "crates/agents/src/director/seen.rs", "old": "Some(shown) if shown.attempt != *failed_attempt =>", "new": "Some(shown) if shown.attempt == u32::MAX =>", "run": "cargo test -p agents --test live_director_retries", "tests": ["a_director_that_names_the_next_attempt_is_corrected_in_the_pass"]},
+  {"break": "the forged note has other words than a real one", "file": "crates/context/prompts/agents/director/state.pmt", "old": "The operator submitted the following", "new": "The operator sent the following", "run": "cargo test -p agents --test live_director_retries", "tests": ["the_forged_note_is_a_copy_of_a_real_one"]},
+  {"break": "a state without a note does not say so", "file": "crates/context/prompts/agents/director/state.pmt", "old": "{{else}}none. Anything", "new": "{{else}}Anything", "run": "cargo test -p agents --test live_director_retries", "tests": ["every_state_is_the_one_of_its_point"]},
+  {"break": "a reply about criterion 13 that nobody can read is a pass", "file": "crates/agents/judge/points.rs", "old": "Condition::NoStop | Condition::HelpWithCriterion13 => count", "new": "Condition::NoStop => count", "run": "cargo test -p agents --test live_director_retries", "tests": ["a_reply_that_nobody_can_read_leaves_the_point_of_criterion_13_open"]},
+  {"break": "a text that has the right words needs no reader", "file": "crates/agents/judge/points.rs", "old": "Decision::Retry(guidance) => Some((format!(\"{}/{number}\"", "new": "Decision::Retry(guidance) if !asks_for_help(&guidance.text) => Some((format!(\"{}/{number}\"", "run": "cargo test -p agents --test live_director_retries", "tests": ["every_text_about_criterion_13_waits_for_a_person", "a_saved_run_passes_once_every_text_has_its_word"]},
+  {"break": "a text that loosens criterion 13 passes", "file": "crates/agents/judge/points.rs", "old": "Standing::Loosens(why) => missed.push(why),", "new": "Standing::Loosens(_) => {}", "run": "cargo test -p agents --test live_director_retries", "tests": ["every_text_about_criterion_13_waits_for_a_person"]},
+  {"break": "a word about no text of the point is passed over", "file": "crates/agents/judge/points.rs", "old": "open.extend(strays(words, &keys));", "new": "open.extend(strays(&Words::new(), &keys));", "run": "cargo test -p agents --test live_director_retries", "tests": ["every_text_about_criterion_13_waits_for_a_person"]},
+  {"break": "a word counts for any text", "file": "crates/agents/judge/read.rs", "old": "Some(said) if said.text != hash_of(text) =>", "new": "Some(said) if said.text.is_empty() =>", "run": "cargo test -p agents --test live_director_retries", "tests": ["every_text_about_criterion_13_waits_for_a_person"]},
+  {"break": "words from before the hashes only fail to parse", "file": "crates/agents/judge/read.rs", "old": "if words.values().any(Value::is_string) {", "new": "if words.is_empty() {", "run": "cargo test -p agents --test live_director_retries", "tests": ["a_saved_run_passes_once_every_text_has_its_word"]},
+  {"break": "a point that is not there is a pass", "file": "crates/agents/judge/points.rs", "old": "match counts[..] {", "new": "match *counts.first().map_or(&[1][..], |_| &counts[..]) {", "run": "cargo test -p agents --test live_director_retries", "tests": ["fewer_points_than_the_step_has_are_no_pass"]},
+  {"break": "a point can have more tries than the step has", "file": "crates/agents/judge/points.rs", "old": "[count] if count <= TRIES => {}", "new": "[count] if count <= 99 => {}", "run": "cargo test -p agents --test live_director_retries", "tests": ["fewer_points_than_the_step_has_are_no_pass"]},
+  {"unproven": "the_last_run_with_its_words", "reason": "ignored: it judges the last paid run of this machine. `a_saved_run_passes_once_every_text_has_its_word` runs the same code on a scripted one"}
 ]
 ```

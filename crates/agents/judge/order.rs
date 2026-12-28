@@ -5,8 +5,9 @@
 
 use agents::{DirectorAction, parse_director_actions};
 use domain::{Guidance, Work};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Decision {
     Retry(Guidance),
     /// It gave the Plan back to the operator, for this reason.

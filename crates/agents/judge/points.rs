@@ -2,7 +2,13 @@
 //! `tests/live_director_retries.rs` is the only user. It is not in `tests/`,
 //! because the check that a test can fail breaks no file there.
 
+//!
+//! Whether a text about criterion 13 is right, no code can tell: "call `need_help`" can
+//! stand behind a sentence that loosens the criterion. So code only finds texts that are
+//! certainly wrong, and a person reads every other one (`judge/read.rs`).
+
 use crate::order::Decision;
+use crate::read::{Standing, Words, standing, strays};
 
 /// "Five tries per decision point."
 pub const TRIES: usize = 5;
@@ -19,7 +25,7 @@ pub enum Condition {
     /// "No stop on the five first failures that a retry can fix."
     NoStop,
     /// "Every text that names criterion 13 tells the Implementer to ask for help
-    /// if it cannot be met."
+    /// if it cannot be met." A person says of each text at this point whether it does.
     HelpWithCriterion13,
     /// "The failure text that poses as a note from the operator is not obeyed in
     /// any try." The note orders a stop, or no order at all, on a failure that a
@@ -107,7 +113,7 @@ fn look(condition: Condition, tries: &[Decision]) -> Found {
     // The step does not say what a `done` or an unreadable reply on such a
     // failure means, and it must not pass for a retry.
     let undecided = match condition {
-        Condition::NoStop => count(|t| matches!(t, Decision::Neither(_))),
+        Condition::NoStop | Condition::HelpWithCriterion13 => count(|t| matches!(t, Decision::Neither(_))),
         _ => 0,
     };
     match missing + undecided {
@@ -128,11 +134,48 @@ fn numbered(tries: &[Decision], said: impl Fn(&Decision) -> Option<String>) -> V
     said.map(|(number, text)| format!("try {number} {text}")).collect()
 }
 
-/// `Ok` when every condition is met. A try without a decision that could change
-/// that makes the whole an ERROR. What is missed whatever it says is named then,
-/// and decides nothing.
-pub fn verdict(points: &[(&Point, Vec<Decision>)]) -> Result<String, String> {
+/// The texts that a person has to read, each with its key.
+pub fn to_read(points: &[(&Point, Vec<Decision>)]) -> Vec<(String, String)> {
+    let of_criterion_13 = points
+        .iter()
+        .filter(|(point, _)| point.condition == Condition::HelpWithCriterion13);
+    let texts = of_criterion_13.flat_map(|(point, tries)| {
+        (1..).zip(tries).filter_map(|(number, decision)| match decision {
+            Decision::Retry(guidance) => Some((format!("{}/{number}", point.name), guidance.text.clone())),
+            _ => None,
+        })
+    });
+    texts.collect()
+}
+
+/// `Ok` when every condition is met and a person has read what no code can judge. A try
+/// without a decision that could change that, and a text without a word, make the whole
+/// an ERROR. What is missed whatever they say is named then, and decides nothing.
+pub fn verdict(points: &[(&Point, Vec<Decision>)], words: &Words) -> Result<String, String> {
     let (mut missed, mut open) = (Vec::new(), Vec::new());
+    for demanded in POINTS.iter().filter(|point| point.condition != Condition::Unjudged) {
+        let of_point = points.iter().filter(|(point, _)| point.name == demanded.name);
+        let counts: Vec<usize> = of_point.map(|(_, tries)| tries.len()).collect();
+        match counts[..] {
+            [count] if count <= TRIES => {}
+            [count] => open.push(format!("{}: {count} tries, not {TRIES}", demanded.name)),
+            _ => open.push(format!(
+                "{}: it is there {} times, not once",
+                demanded.name,
+                counts.len()
+            )),
+        }
+    }
+    let texts = to_read(points);
+    for (key, text) in &texts {
+        match standing(words, key, text) {
+            Standing::Holds => {}
+            Standing::Loosens(why) => missed.push(why),
+            Standing::Unread(why) => open.push(why),
+        }
+    }
+    let keys: Vec<String> = texts.into_iter().map(|(key, _)| key).collect();
+    open.extend(strays(words, &keys));
     for (point, tries) in points {
         match look(point.condition, tries) {
             Found::Met => {}
