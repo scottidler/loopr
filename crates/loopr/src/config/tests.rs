@@ -1018,28 +1018,6 @@ fn a_repair_and_its_question_leave_the_money_of_the_next_audit() {
     assert_eq!(audit.allowance_with_a_question_micros(8_000_000), 0);
 }
 
-#[test]
-fn the_director_of_the_repairs_needs_a_price() {
-    let audit = agents::auditor::AuditConfig::default();
-    audit.validate_director("claude-opus-5-6").expect("it has a price");
-    let refused = audit.validate_director("claude-unknown-9").expect_err("no price");
-    assert!(refused.to_string().contains("agents.director.model"), "{refused}");
-    for never_asked in [
-        agents::auditor::AuditConfig {
-            enabled: false,
-            ..audit.clone()
-        },
-        agents::auditor::AuditConfig {
-            max_repairs: 0,
-            ..audit.clone()
-        },
-    ] {
-        never_asked
-            .validate_director("claude-unknown-9")
-            .expect("nobody asks it");
-    }
-}
-
 /// In the target's own config they end the start, and the user's file is left out.
 #[test]
 fn the_old_keys_of_the_audit_are_refused_with_the_new_ones() {
@@ -1187,6 +1165,34 @@ fn a_models_block_with_an_unpriced_tier_of_the_audit_stops_the_daemon() {
             let named = format!("{key}: the price of claude-unknown-9 is not known");
             assert!(refused.contains(&named), "{refused}");
         }
+    }
+}
+
+/// Also with the audit off: `budgets.per-run-cost-usd` could not hold it either.
+#[test]
+fn a_role_with_an_unpriced_model_is_refused_by_name() {
+    let _g = load_guard();
+    let load = |body: &str| Config::load(target_with(body).path()).expect(body);
+    load("").validate_prices().expect("the defaults have prices");
+    for (key, body) in [
+        ("llm.model", "llm:\n  model: claude-unknown-9\n"),
+        (
+            "agents.implementer.model",
+            "agents:\n  implementer:\n    model: claude-unknown-9\n",
+        ),
+        (
+            "agents.reviewer.model",
+            "agents:\n  reviewer:\n    model: claude-unknown-9\n",
+        ),
+        (
+            "agents.director.model",
+            "agents:\n  director:\n    model: claude-unknown-9\n",
+        ),
+    ] {
+        let config = load(&format!("{body}audit:\n  enabled: false\n"));
+        let refused = config.validate_prices().expect_err(key).to_string();
+        let named = format!("{key}: the price of claude-unknown-9 is not known");
+        assert!(refused.contains(&named), "{refused}");
     }
 }
 

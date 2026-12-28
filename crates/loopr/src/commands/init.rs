@@ -158,8 +158,8 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   The model behind each tier. Every role that does not name a model itself
 #   takes the one of a tier, so a new model version is a change here and nowhere
 #   else. The audit needs `primary` and `advisor` to differ, Haiku is refused as
-#   `primary`, and a model of the audit without a known price is refused at
-#   startup. The defaults:
+#   `primary`, and a model without a known price is refused at startup for
+#   every role, because no cost cap could limit it. The defaults:
 #
 #     primary: claude-sonnet-5-6
 #     lightweight: claude-haiku-5-5

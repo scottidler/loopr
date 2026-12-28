@@ -180,17 +180,6 @@ impl AuditConfig {
         Ok(())
     }
 
-    /// The Director can be asked about a failed repair, so its `model` needs a price.
-    pub fn validate_director(&self, model: &str) -> Result<(), ConfigError> {
-        if self.enabled && self.max_repairs > 0 && rate_for(model).is_none() {
-            return Err(ConfigError::Audit(format!(
-                "max-cost-usd could not limit the Director, which is asked about a failed repair: the price of its \
-                 model {model} (agents.director.model) is not known"
-            )));
-        }
-        Ok(())
-    }
-
     /// What the audit of `round` may have spent, in millionths of a dollar, when the
     /// other audits of the Plan have spent `others`. A later one may spend what the first
     /// one has left.

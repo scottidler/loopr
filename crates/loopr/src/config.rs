@@ -17,6 +17,7 @@ use std::time::Duration;
 use agents::AgentsConfig;
 use agents::auditor::{AuditConfig, CODEX};
 use llm::{LlmConfig, ModelTiers};
+use telemetry::digest::cost::rate_for;
 use tools::ToolsConfig;
 use worktree::WorktreeConfig;
 
@@ -462,6 +463,25 @@ impl Config {
                 .resolve_checked(model)
                 .map_err(|e| LooprError::DaemonStartup(format!("{key}: {e}")))?;
             reject_haiku(key, model)?;
+        }
+        Ok(())
+    }
+
+    /// Every role needs a model with a known price: loopr counts any other one as free, so
+    /// no cost cap would hold it. `AuditConfig::validate` says it for those of the audit.
+    pub fn validate_prices(&self) -> Result<(), LooprError> {
+        let agents = &self.agents;
+        for (key, model) in [
+            ("llm.model", &self.llm.model),
+            ("agents.implementer.model", &agents.implementer.model),
+            ("agents.reviewer.model", &agents.reviewer.model),
+            ("agents.director.model", &agents.director.model),
+        ] {
+            if rate_for(model).is_none() {
+                return Err(LooprError::DaemonStartup(format!(
+                    "{key}: the price of {model} is not known, so no cost cap could limit it"
+                )));
+            }
         }
         Ok(())
     }
