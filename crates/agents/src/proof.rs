@@ -10,6 +10,7 @@ mod folder;
 mod records;
 mod workshop;
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -303,6 +304,9 @@ async fn build(
     Ok(Ok(checkout))
 }
 
+/// Far more than any `pyproject.toml` has.
+const PYPROJECT_MAX_BYTES: u64 = 1024 * 1024;
+
 /// `configured`, or else what the files in the root of `checkout` ask for. Code
 /// without either needs no build: a script, for example.
 fn build_commands(checkout: &Path, configured: &[String]) -> Vec<String> {
@@ -314,11 +318,22 @@ fn build_commands(checkout: &Path, configured: &[String]) -> Vec<String> {
         commands.push("cargo build --workspace".to_string());
     }
     // Many a `pyproject.toml` only configures a linter.
-    let pyproject = std::fs::read_to_string(checkout.join("pyproject.toml")).unwrap_or_default();
+    let pyproject = start_of(&checkout.join("pyproject.toml"), PYPROJECT_MAX_BYTES).unwrap_or_default();
     if checkout.join("uv.lock").exists() || pyproject.lines().any(|line| line.trim() == "[project]") {
         commands.push("uv sync".to_string());
     }
     commands
+}
+
+/// The first `max` bytes of the file at `path`. A link is not followed: this runs outside of
+/// the jail, and the code of the target can link to any file of the user.
+fn start_of(path: &Path, max: u64) -> std::io::Result<String> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(std::io::Error::other("it is no regular file"));
+    }
+    let mut start = Vec::new();
+    std::fs::File::open(path)?.take(max).read_to_end(&mut start)?;
+    Ok(String::from_utf8_lossy(&start).into_owned())
 }
 
 /// A repository of its own with the history of `commit`, and no other branch or

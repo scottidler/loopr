@@ -142,7 +142,7 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 - **A checkout is a repository of its own,** with the history of its commit and no remote. A worktree of the target would have its git directory outside of the jail, and a build that asks git would fail. Tags are not copied.
 - **No records of loopr** (`proof/records.rs`). A target can commit `.loopr/taskstore`, which has the reviews of earlier Works. Then no file below `.loopr` is in the checkout or in its git objects, and git shows a note in its place. The rest of the history stays.
 - **Packages** (`tools::jail::Packages`): the build has a network and writes what it downloads next to the checkouts, on top of the user's caches. A proof has no network and sees both. The caches of the registries are shown whole. The git repositories and the local builds in them can be private code of other projects, so they are hidden, and only a repository that a lock file of a checkout names is copied in. A target without a committed lock file gets none.
-- `build_commands`: the config, or else `cargo build --workspace` and `uv sync` by the files in the root.
+- `build_commands`: the config, or else `cargo build --workspace` and `uv sync` by the files in the root. This side runs outside of the jail, so read no file of a checkout there through a link or without a limit (`start_of`).
 - `remove_leftovers` runs at the start of the daemon. A build can close folders even for their owner, so removing opens them first, and never through a link.
 - `tests/recorded_proofs.rs` has the recorded symlink write on a small program, and two ignored tests on the recorded repositories.
 

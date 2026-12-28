@@ -421,3 +421,26 @@ fn the_files_say_how_to_build_unless_the_config_does() {
     assert!(commands(&[("pyproject.toml", "[tool.ruff]\n")], &[]).is_empty());
     assert_eq!(commands(&[cargo], &["make", "make extra"]), ["make", "make extra"]);
 }
+
+/// This side of the build is outside of the jail, and the code can be anything.
+#[test]
+fn a_pyproject_is_read_neither_through_a_link_nor_without_a_limit() {
+    let dir = TempDir::new().unwrap();
+    let project = dir.path().join("elsewhere.toml");
+    std::fs::write(&project, "[project]\n").unwrap();
+    let checkout = dir.path().join("checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    let path = checkout.join("pyproject.toml");
+    let commands = || build_commands(&checkout, &[]);
+    symlink(&project, &path).unwrap();
+    assert!(commands().is_empty(), "the file behind the link was read");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, "[project]\n").unwrap();
+    assert_eq!(commands(), ["uv sync"]);
+    // A header behind the limit is not found, and the one before it still is.
+    let filler = "# x\n".repeat(PYPROJECT_MAX_BYTES as usize / 4);
+    std::fs::write(&path, format!("{filler}[project]\n")).unwrap();
+    assert!(commands().is_empty(), "more than the limit was read");
+    std::fs::write(&path, format!("[project]\n{filler}\u{e4}\n")).unwrap();
+    assert_eq!(commands(), ["uv sync"]);
+}
