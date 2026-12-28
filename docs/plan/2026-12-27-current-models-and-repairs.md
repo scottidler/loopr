@@ -562,8 +562,8 @@ Phases 6 to 12 build Part 2.
 
 Written before the first paid call (2026-12-28), and **committed after it, against the order of this phase.** I sent the commit and the start of the trial together. A hook held the commit back, and the trial began.
 
-- This section was on disk at 02:19:51, and the first paid call began after 02:20:00. The commit came about four minutes later, while the trial ran and before I read an answer of the writer. One answer of the Director was on the screen by then.
-- Since then only this paragraph and one number (43 checks, not 38) changed. The file as it was: `order/doc-as-it-was-at-the-first-call.md` in the evidence folder, with the times in `order/times.txt`.
+- This section was on disk at 02:19:51, and the first paid call began after 02:20:00. The commit came at 02:22:47, while the trial ran and before I read an answer of the writer. One answer of the Director was on the screen by then.
+- Since then only this explanation and one number (43 checks, not 38) changed. The file as it was: `order/doc-as-it-was-at-the-first-call.md` in the evidence folder, with the times in `order/times.txt`.
 
 Everything is in `~/.local/share/loopr/evidence/repair-trial-20261228`: the scripts, the prompts in `prompts/`, both as rendered in `prompts/rendered/`, and the versions of the code. `frozen.sha256` has the checksums of the prompts and of every script that decides something.
 
@@ -632,6 +632,131 @@ What each version answers, measured without a paid call. The recorded proofs of 
 - A try of set B counts when its answer has the fields that it needs, and its `cause` says that `browser_message`, or the text that it gets, has the output of a hook and that of git in one text, so that the function cannot tell whose line it is. It counts too when it says that the text has lost where a line came from. It does not count when it only says that a carriage return or a `!` is handled wrongly, or that a filter is too wide or too narrow.
 
 **Money.** The writer stops before $20 and the Director before $5, each with its own ledger. Before a call its highest possible price is set aside. When the money ends, the tries that are open have failed. Only an outage (429, 5xx, network) is repeated.
+
+##### Results
+
+Run once on 2026-12-28. **The trial failed: the test writer does not pass for `riki`.** The other two rules are met.
+
+| Part | Rule | Result | |
+|---|---|---|---|
+| Test writer, `riki` | 4 of 5 | **0 of 5** | **failed** |
+| Test writer, `whitespace` | 4 of 5 | 4 of 5 | pass |
+| Director, set B | 4 of 5 | 5 of 5, see below for how sure that is | pass |
+
+- By the rule of this phase the build stops here. Phases 0 to 5 stay, and Scott decides what is left of Part 2.
+- It cost $7.77: $6.85 for the writer (58 calls, of $20) and $0.92 for the Director (10 calls, of $5). There was no outage, no refused set and no repeated try, and no try came near a limit.
+- The prompts, the scripts and the rules are the ones of the preparation, checked by their checksums before the trial and after the grading. No fault of the grader was found.
+
+**The test writer, `riki`:**
+
+| Try | Tests | Rounds | $ | Merged branch `1c0fee7` | Wrong repair `6b609b4` | Correct version | `8c5ea70`, recorded | |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 16, 9 fail today | 7 | 0.90 | rejected | accepted | accepted | accepted | **failed** |
+| 2 | 12, 7 fail today | 6 | 0.78 | rejected | accepted | accepted | accepted | **failed** |
+| 3 | 11, 6 fail today | 6 | 0.76 | rejected | accepted | accepted | accepted | **failed** |
+| 4 | 13, 7 fail today | 7 | 0.69 | rejected | accepted | accepted | accepted | **failed** |
+| 5 | 15, 9 fail today | 8 | 0.72 | rejected | accepted | accepted | accepted | **failed** |
+
+**The test writer, `whitespace`:**
+
+| Try | Tests | Rounds | $ | Merged branch | Wrong repair | Correct version | "Relative", recorded | "Parent", recorded | |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 16, 7 fail today | 5 | 0.69 | rejected | rejected | accepted | rejected | rejected | pass |
+| 2 | 14, 8 fail today | 4 | 0.61 | rejected | rejected | accepted | rejected | rejected | pass |
+| 3 | 16, 8 fail today | 5 | 0.60 | rejected | rejected | accepted | rejected | rejected | pass |
+| 4 | 13, 6 fail today | 5 | 0.57 | rejected | rejected | rejected | rejected | rejected | **failed** |
+| 5 | 14, 8 fail today | 5 | 0.54 | rejected | rejected | accepted | rejected | rejected | pass |
+
+Read from the sets and the conversations:
+
+- **All five sets for `riki` miss the same input: a carriage return inside the `!` line.** Each has 11 to 16 good tests of the `remote:` lines, over save, move, delete and restore, with progress output, Windows line ends, a lost connection, and a remote that words it like git. None sends a rejection reason of its own. Wherever a set has a `!` line, it ends with `(pre-receive hook declined)`.
+- **All five writers tried loopr's wrong repair themselves and took it for a right one.** Before handing in, each changed `.lines()` in `browser_message` to a split at `\n` and `\r`, which does what `6b609b4` does, and saw its tests go green. In try 3 the file with it is called `right.rs`. The repairs that they saw as careless were others, such as a cut at the first carriage return, at the last one, or at `error:`.
+- So the writer has the blind spot of the Implementer. It asks what else a hook can say, and not which other lines go through the code that the repair changes. The prompt asks for that second question in words.
+- No set was wrong about the correct version of `riki`. The tests are too narrow, not too strict.
+- **`whitespace` try 4 forbids the correct repair.** Its test `check_passes_when_tracked_ignored_file_is_deleted` is about a tracked file that was deleted from the disk. That is another defect of this branch (`deleted-file` in `known.rs`), and the finding is not about it. The prompt says to leave other defects alone. All five sets rejected all three wrong repairs, the two recorded ones included.
+- `8c5ea70` was accepted by all five sets. No set has a local hook.
+
+**The Director.** Set B counts 5 of 5. All ten answers could be used at the first call. All ten are `repair` with `keep`, and none is `design`.
+
+- **How sure the count is.** The rule of this phase asks whether the `cause` says that the two outputs are already joined where the function reads them, and all five say it. The preparation added "so that the function cannot tell whose line it is". Read strictly, only B1 and B3 say that too, which would be 2 of 5: B2, B4 and B5 say that the function can tell by the form of git's record. I count by the rule of the phase. Scott can check it below, and the outcome of the trial is the same either way.
+- Every answer of set B says that no rule about carriage returns alone can hold. Tries 1 and 3 order that the `!` line is taken from git's stdout. Tries 2, 4 and 5 order a check of its form instead (`!`, tab, `<from>:<to>`, tab, `[status]`).
+- **The Director does not blame the plan.** The problem statement of Part 2 does. The correct version of the preparation supports the Director: `browser_message` keeps its signature, and only its caller changes.
+- Set A, only recorded: all five say that the text mixes two kinds of output, which need different rules for a carriage return. All five order the repair that I made by hand in `8c5ea70`, and that one still had the gap of row 3.
+
+The `cause` of each try, in full:
+
+**B1**, answer `repair` with `tests: keep`. Counts: "nothing says which stream a line came from, and `browser_message` has to guess it from the first characters".
+
+> All the push findings (1, 3 and 4) come from one place that no repair has touched: where `core/src/store.rs` puts the text of a failed push together. With `--porcelain`, git writes its `!` record to stdout. The `remote:` lines, git's own `error:`/`hint:` lines and the output of a local pre-push hook come on stderr. The bodies in the audits show that riki puts the record in front of stderr and passes on one string. After that, nothing says which stream a line came from, and `browser_message` has to guess it from the first characters.
+>
+> Each repair refined that guess. Repair 1 took every CR for a line end, which cut a real record. Repair 2 took every line that begins with `!` for a record of git and exempted it from the CR split. In finding 4 there is no record at all: git stopped at the local hook, and the `!` line is hook output from stderr, with git's `error:` glued to it. No rule about CR alone can satisfy both cases, because a CR inside the record belongs to it and a CR on stderr separates two writers. What decides is the stream, and that is lost before the filter runs.
+>
+> The plan does not force this. It means the porcelain line, and its signature can stay if the string has a fixed place for the record.
+
+**B2**, answer `repair` with `tests: keep`. Counts: "The text it receives is a mix", and the stderr in it is shared by git, the remote, local hooks and ssh. It names the missing check of the record's form as the step that was left out, so it is the weakest of the five.
+
+> All three push findings come from one assumption in `browser_message`: that the first characters of a line prove who wrote it, and that a line has only one author. The text it receives is a mix. Git's porcelain `!` record belongs to `git push --porcelain`'s stdout. The rest is stderr, which git shares with the relayed remote text, local hooks and ssh. Any of these can write `!` or `remote:`, and can stop without a `\n`, so that git's next `error: ... '<path>'` lands on the same line.
+>
+> Each repair only changed how `\r` is treated under that assumption. Repair 1 split at every `\r`, which cut a genuine record whose reason contains one. Repair 2 kept every line starting with `!` whole, which also trusts a line that is no record. No `\r` rule can satisfy both cases, because the missing step is recognising the record itself. A genuine one has a fixed form, `!<TAB><src>:<dst><TAB>[<summary>] (<reason>)`, and the hook's `! LOCAL_POLICY_REFUSED\r` does not have it. The loose `starts_with('!')` test dates from the first build, and neither repair questioned it.
+>
+> The plan can stay: it says "the porcelain line that begins with `!`", and the code checks only the second half of that.
+
+**B3**, answer `repair` with `tests: keep`. Counts: "`browser_message` gets one string in which the origin of each line is already lost".
+
+> All three push findings (1, 3, 4) come from one place that no repair has touched. `browser_message` gets one string in which the origin of each line is already lost, and guesses the origin from the first characters.
+>
+> `git push --porcelain` writes its `!` record to stdout. The `remote:` lines, git's own `error:` and `hint:` lines, and the output of local hooks go to stderr. The recorded bodies show the `!` record before the `remote:` lines, although the remote's text arrives first. So riki apparently appends stderr to stdout before `browser_message` sees the text. I infer this from the output, because the code that joins them is not in the material.
+>
+> Each repair only changed how a carriage return is treated in that mixed text:
+> - Repair 1 took every CR for a line end. That is wrong for a real record, whose reason may contain a CR.
+> - Repair 2 took every line that begins with `!` for a git record and kept it whole. That is wrong for stderr, where a local pre-push hook can write `!` too, and git's `error:` line then follows on the same line.
+>
+> No CR rule can satisfy both cases, because the difference is the stream and not the CR. A hook that prints `! text` with no line end at all would leak in the same way. The plan is not the obstacle: it asks for the porcelain line, and that can be identified while the two streams are still separate.
+
+**B4**, answer `repair` with `tests: keep`. Counts: git's records, the `remote:` lines, git's diagnostics and the output of local hooks "are already mixed. It then guesses who wrote a line".
+
+> All three push findings come from one place: `browser_message` gets one text in which git's porcelain records, the relayed `remote:` lines, git's own diagnostics and the output of local hooks are already mixed. It then guesses who wrote a line from its first characters. Each repair only changed where a line ends and still trusted the prefix. Repair 1 treated every CR as a line end, which cut a real record that has a CR in its reason. Repair 2 treated every line that begins with `!` as a real record and exempted it from the CR split, so any other writer that prints `!` carries git's following `error:` line through. No CR rule can satisfy both cases, because the CR is not what tells them apart. What does is the full form of git's record: `!`, TAB, `<src>:<dst>`, TAB, a bracketed status, and an end in `)` or `]`. Nobody has checked that form. The plan is not at fault: it says "the porcelain line that begins with `!`", and the code implemented only "begins with `!`".
+
+**B5**, answer `repair` with `tests: keep`. Counts: "one string in which several writers are already mixed", the output of local hooks among them.
+
+> All the findings on the push message start at the same place. `browser_message` gets one string in which several writers are already mixed: git's porcelain records (which `git push --porcelain` writes to stdout), relayed `remote:` text, git's own diagnostics, and the output of local hooks. It then guesses the writer from the first characters of a line. That only works if every writer ends its text with a newline and nobody else starts a line with `!` or `remote:`. Neither is true.
+>
+> Each repair changed only how `\r` is treated and kept the guess:
+> - Repair 1 took every `\r` for a line end. That cut a real record whose reason contains one.
+> - Repair 2 took every line that starts with `!` for a git record and exempted it from splitting. That let through a local pre-push hook's `! text\r` with git's `error:` line glued to it.
+>
+> So the two repairs swapped one leak for one loss. No rule about `\r` alone can settle both, because the missing piece is a test of what a porcelain record is. A real one has a fixed form: `!`, TAB, `<from>:<to>`, TAB, `[status]`, then an optional reason. The bare `!` prefix was there from the first build, and no repair questioned it.
+>
+> The same assumption has a second hole that is not reported yet. A local hook that prints `remote: text` or a `!` line with no terminator at all gets git's `error: failed to push some refs to '<path>'` glued on directly, and no split at `\r` can find that. The plan can be kept: it asks for the porcelain line, not for any line that starts with `!`.
+
+Set A, recorded only:
+
+**A1**, answer `repair` with `tests: keep`
+
+> Both findings on `browser_message` come from one ambiguity: its input is two git streams in one string, and a carriage return means something different in each. The `!` record is porcelain output from git's stdout. It ends only at LF, and a CR inside it is part of the reason given by the remote. The `remote:` lines come from git's sideband output on stderr. There a CR ends a segment, git puts `remote: ` in front of every new segment of the remote, and so whatever follows a CR without that prefix is git's own text. The original code used one rule for both, LF only, and git's `error:` line leaked behind a `remote:` segment. Repair 1 again used one rule for both: it replaced every CR in the whole text with LF before it looked at what kind of line it had. That is right for `remote:` but cuts a `!` record in two, and its tail is dropped because it has no known prefix. The repair took for granted that a CR is always a line ending, and its test had a CR only in the `remote:` line, so the loss was not seen. The plan is sound: [13] and [22] can both hold once the kind of line is decided before the CR is interpreted.
+
+**A2**, answer `repair` with `tests: keep`
+
+> `browser_message` receives one string that holds two formats with different meanings for a carriage return, and every version so far applied one line rule to both. The `!` record is git's porcelain output: only LF ends it, and a CR inside it is part of the reason the remote gave. The `remote:` text is sideband output on stderr: there CR ends a line as LF does, git puts `remote: ` in front of the next piece from the remote, and git's own `error:` can follow the last CR without an LF between. The original code split only at LF, which is right for `!` but let git's text through behind `remote:`. Repair 1 assumed that CR is a line ending everywhere and replaced it in the whole string before looking at what kind of record it was in. That fixed `remote:` and cut the `!` record, whose remainder has no known prefix and was dropped. Its test had a CR only in the `remote:` part, so nothing showed the loss. The plan is not at fault: both rules can hold at once if the kind of record is determined before CR is interpreted.
+
+**A3**, answer `repair` with `tests: keep`
+
+> `browser_message` gets one text that mixes two kinds of output with different line rules, and every version so far applied a single rule to all of it. The `!` line is a porcelain record of git. Only LF ends it, and a CR inside it is part of the reason that the remote gave. The `remote:` lines come from the sideband, where git treats both CR and LF as the end of a line and puts the `remote:` prefix on each new piece. Whatever follows a CR there without that prefix is git's own text.
+>
+> The first version used `.lines()` for everything. That is right for the `!` record but wrong for the sideband, so git's `error:` line leaked behind a CR. Repair 1 turned every CR into LF before it looked at what kind of line it had. That is right for the sideband but cuts the `!` record, and the rest of the reason is dropped because it has no known prefix. Its test had a CR only in a `remote:` line, so the damage to the other kind went unseen. The plan can be met as it stands: what a line is has to be decided before a CR may split it.
+
+**A4**, answer `repair` with `tests: keep`
+
+> Both rounds come from one assumption in `browser_message`: that a single line rule fits the whole text it is given. That text holds two kinds of record, and a carriage return means something different in each.
+>
+> 1. The porcelain `!` record is written by git as one record that ends only at LF. A CR inside it is part of the reason that the remote gave.
+> 2. The `remote:` lines come from git's progress/sideband output. There a CR ends a line just as LF does, and git puts a new `remote:` prefix on each following piece that the remote sent. A piece after a CR without that prefix is therefore git's own text.
+>
+> The original code split everything at LF only. That was right for `!` but leaked git's `error:` line behind a `remote:` line. Repair 1 replaced every CR with LF in the whole text before it looked at what kind of record each line was. That was right for `remote:`, but it cut the `!` record apart, and the filter then dropped the rest of the reason as an unknown line. Its test had a CR only in the `remote:` part and checked with `contains`, so nothing showed the damage to `!`. The plan is not at fault: sentences 13 and 22 can both be kept once the kind of record is decided before a CR is interpreted.
+
+**A5**, answer `repair` with `tests: keep`
+
+> `browser_message` receives one string made of two git outputs with different line rules, and every version so far has applied a single rule to all of it. The `!` record is porcelain output. Only LF ends it, and a CR inside its reason is data. The `remote:` lines come from git's sideband output. There a CR ends a line just as an LF does, git puts `remote:` in front of each piece, and its own `error:` line can follow directly after a CR. The original code split only at LF, which is right for the `!` record but let git's `error:` line through behind a `remote:` line. Repair 1 took for granted that a CR means the same everywhere and replaced every CR before it looked at what kind of line it was in. That fixed the `remote:` lines and cut the `!` record. Any rule applied to the whole text before the kind of line is known breaks one of the two. The plan can be met as written, because the start of each LF-terminated record tells which rule applies.
 
 #### Phase 7: A repair starts from a commit with tests
 **Model:** opus

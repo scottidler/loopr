@@ -537,3 +537,38 @@ None.
 ### Tests proven to fail
 
 - Only the doc and these notes change, so there is no block.
+
+## Phase 6: The trial, before any of Part 2 is built
+
+**Not passed.** The test writer passes 0 of 5 tries for `riki` and 4 of 5 for `whitespace`. The Director passes 5 of 5 of set B. By the rule of the phase the build stops. It cost $7.77 ($6.85 and $0.92). The numbers of every try are in the planning doc, and everything else is in `~/.local/share/loopr/evidence/repair-trial-20261228`.
+
+### Design decisions
+
+- The correct version for `riki` begins at `1c0fee7`, not at `8c5ea70`, and passes the suite of `riki` unchanged. `browser_message` keeps its signature there, so that a set which calls it anyway can still be accepted.
+- That version also keeps the remote's carriage returns and cuts git's last line where no line end stands before it. Tests that are right should not fail on it.
+- The wrong repair for `whitespace` is the shortest one that fixes the reported case, keeps the suite green and breaks something that worked. Two more are recorded, so that the outcome does not hang on one choice.
+- A set names lines for an existing file (`after_line`, `lines`) and does not send the whole file. Then it can only gain lines, and git can merge them into another version.
+- `is_test_file` in the scripts takes names that end with `_tests`. The product does not yet. That was for Phase 9.
+- A rejection counts only when the test panicked at an assertion or a `panic!` in a test file.
+- The writer had 60 rounds, as the look at the whole branch has, and not the 20 of a group of sentences. No try used more than 8.
+
+### Deviations
+
+- **The rules were committed after the first paid call, not before.** I sent the commit and the start of the trial together. A hook stopped the commit, and the trial began. The text and the frozen scripts were on disk before the first call. The doc has the times, and the commit says it.
+- The preparation words the Director's rule more strictly than the phase does. The doc shows both counts, 5 of 5 and 2 of 5.
+- The Director got no locked tests, because that run had none.
+- `otto ci` and `plan-bite` are for a phase that passed. This commit is a docs commit without a phase line.
+
+### Tradeoffs
+
+- Five tries at the same time and the grading one after the other vs. all at once: some tests of `riki` depend on the time, and no suite had to run a second time.
+- One prompt that was not changed after the first try vs. improving it: the rules of the phase, and a second prompt would be fitted to the case that failed.
+
+### Open questions
+
+- What is left of Part 2? The writer took loopr's wrong repair for the right one in all five tries for `riki`, so its tests would have let it through.
+- The Director answered `repair` in all ten tries and never `design`. In set B it says that the plan can stay. Does the plan of `riki` count as the cause at all, as the problem statement says?
+
+### Tests proven to fail
+
+No test: this phase changes documentation only.
