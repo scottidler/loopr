@@ -15,14 +15,17 @@ source wins; fix this doc.
 
 v5 has **seven named Roles** and **two FSMs** that reference them. Roles
 are not all the same kind of thing: some are LLM agents running Ralph
-loops, some are deterministic Rust code, one is the daemon itself, one
-is a pure function. Lumping them together as "agents" is a v4 habit
+loops, one is an LLM agent without a loop, some are deterministic Rust
+code, one is the daemon itself. Lumping them together as "agents" is a v4 habit
 that confuses architectural discussion; this doc untangles it.
+
+A Role is an **agent** when a model in it writes prose or makes a
+judgment that another Role acts on. It needs neither a loop nor tools.
 
 Three properties define what a Role actually is:
 
-1. **Kind.** LLM Ralph loop, deterministic code, daemon-internal,
-   or pure function.
+1. **Kind.** LLM Ralph loop, LLM calls without a loop, deterministic
+   code, or daemon-internal.
 2. **Owner.** The crate that holds the code performing the Role.
 3. **FSM authority.** Which transition edges the Role appears on in
    `PlanStatus` and `WorkStatus`.
@@ -53,16 +56,17 @@ Grouped by what actually performs them at runtime:
 |-------------|---------------------------|-----------------|----------------|
 | Reactor     | Daemon-internal routing   | `loopr`         | Yes            |
 | Integrator  | Deterministic Rust code   | `integrator`    | Yes            |
-| Decomposer  | Function (LLM-backed)     | `decomposer`    | Yes            |
+| Decomposer  | LLM calls, no loop        | `decomposer`    | Yes            |
 | Implementer | LLM Ralph loop            | `agents`        | Yes            |
 | Reviewer    | LLM Ralph loop            | `agents`        | Yes            |
 | Researcher  | LLM Ralph loop            | `agents`        | No (deferred)  |
-| Director    | LLM Ralph loop            | `agents`        | No (deferred)  |
+| Director    | LLM loop with a history   | `agents`        | No (built since) |
 
 "First Gate" tracks [vision.md §First Gate](vision.md#first-gate) and
 [§Explicitly Not in First Gate](vision.md#explicitly-not-in-first-gate).
-Roles marked "No" exist as `Role` variants today, are referenced by FSM
-edges, but have no running code yet.
+The Researcher exists as a `Role` variant and has no running code yet.
+The Auditor has running code and is no `Role` variant, because it
+authorizes no FSM edge. It has its own section below.
 
 ### Reactor
 
@@ -76,7 +80,8 @@ the deterministic, forward-moving edges in both FSMs.
   - Implementer returned a Bundle → `Work: InProgress -> InReview`
   - Reviewer returned `Verdict::Reject` → `Work: InReview -> InProgress`
   - No active sessions remain on an Integrated Work → `Work: Integrated -> Done`
-  - All child Works Done → `Plan: Active -> Complete` *(shared with Decomposer)*
+  - All child Works ended → `Plan: Active -> Auditing`
+  - The audit has no open blocking finding → `Plan: Auditing -> Complete`
   - A parent Plan goes Superseded → cascade child Works to `Superseded`
 - Why it shows up as a `Role` variant at all: `#[derive(Fsm)]`
   requires every edge to be authorized by a `Role`. Giving the daemon
@@ -111,27 +116,24 @@ architectural property, not a convention.
 
 ### Decomposer
 
-A **pure function** that happens to call the LLM. Not a Ralph loop,
-not an agent. Defined in `crates/decomposer` with two entry points:
+An **LLM agent without a loop**. It writes the brief that each
+Implementer builds from, so its prose decides what gets built. For a
+goal it also chooses the Works, their dependencies and their criteria.
+For a planning doc, code takes those from the phases. It has no tools,
+and code checks every reply. Defined in `crates/decomposer` with two
+entry points:
 
 ```rust
 fn plan(goal: &Goal, ctx: &mut Context) -> Result<Plan>;
 fn decompose(plan: &Plan, ctx: &mut Context) -> Result<WorkDag>;
 ```
 
-- FSM edge it authorizes:
-  - `Plan: Active -> Complete` *(shared with Reactor)*. The
-    decomposer emits the terminal transition when its output matches
-    an "all-deps-satisfied-and-done" shape; the Reactor fires the
-    same edge when runtime state reaches the same condition.
-- Why it is a Role at all: same reason as Reactor. The FSM needs
-  an authorizing Role, and "the decomposer function" is a clearer
-  authority tag than reusing Reactor for a transition that is
-  semantically the decomposer's output.
-- v3 and v5 both explicitly choose "decomposer is a function, not an
-  agent" (v4 briefly treated it as one; that added nothing). A future
-  `Strategy` trait pluggable by config is the escape valve, not an
-  agent loop.
+- FSM edges it authorizes: **none.** The Reactor completes a Plan, and
+  only after its audit.
+- Until 2026-12-27 this doc said "a function, not an agent". That was
+  about its shape, and the shape stays: v4 ran it through the agent
+  harness, and that added nothing. A future `Strategy` trait pluggable
+  by config is the escape valve, not an agent loop.
 
 ### Implementer
 
@@ -186,114 +188,124 @@ fn run_researcher(query: &Query, deps: &Deps<...>) -> Result<Finding>;
 
 ### Director
 
-An **LLM Ralph loop** in `crates/agents`:
+An **LLM agent** in `crates/agents` (`run_director`), one per live Plan.
+It polls the store, and on each pass it sees the state of its Plan and
+answers with typed orders (`DirectorAction`). It keeps a history between
+passes, so it is no strict Ralph loop.
 
-```rust
-fn run_director(event: &Event, deps: &Deps<...>) -> Result<Action>;
-```
+- What it does:
+  - orders the next attempt of a Blocked Work, with guidance for the
+    Implementer, after it has read the log of a failed one if it wants to
+  - accepts Reviewed Bundles that wait for a decision
+  - assigns a Ready Work that the Reactor has missed
+  - answers a phase that asks for a file outside its list
+  - gives up when it cannot go on, and the Plan becomes `Stalled`
+- What it does not do: split a Plan again, or supersede or abandon
+  anything. The FSM grants the edges, and no `DirectorAction` uses them.
+- FSM edges it authorizes: see the tables below. The daemon also runs
+  the operator's overrides (`loopr plan override`, `loopr work override`)
+  under this Role.
 
-- Handles escalations the Reactor is not authorized to make:
-  kicking an `Active` Plan back to `Draft` for re-decomposition,
-  `Abandoning` a whole Plan, or `Superseding` a Work that has been
-  overtaken. Also owns the routine-orchestration plane that v3's
-  Coordinator agent used to own — see "Lineage" below for why these
-  are unified under one Role.
-- FSM edges it authorizes:
-  - `Plan: Active -> Draft` *(override)*: re-decompose
-  - `Plan: Pending -> Draft` *(override)*: re-interview
-  - `Plan: {Active, Pending, Draft} -> {Superseded, Abandoned}`
-    *(shared with Reactor, but Director is the only Role authorized
-    for these from `Active`/`Pending`/`Draft` without the override
-    table). Reactor drives them in the routine-cascade case, Director
-    in the escalation case.
-  - `Work: any-non-terminal -> {Superseded, Abandoned}`
-    *(shared with Reactor; same split of routine vs. escalation)*
-- Deferred from First Gate. Until the Director agent is implemented
-  in `agents`, escalations in First Gate runs result in exit-with-error;
-  see [vision.md §Explicitly Not in First
-  Gate](vision.md#explicitly-not-in-first-gate). The FSM edges are
-  in the table so Stage 7's code can be written against them without
-  another domain-crate change when the agent lands.
+### Auditor
+
+The **LLM agents of the final audit**, in `crates/agents` (`auditor.rs`).
+They run when every Work of a Plan has ended and compare the merged
+branch with the plan. Not a variant of `Role`.
+
+- Who looks: one model goes through the plan sentence by sentence, and
+  Codex looks at the whole branch in one go. Another model takes the
+  place of Codex when it cannot run, and the audit is then degraded.
+- What comes out: a saved `Audit`. A finding needs a proof, a script that
+  loopr runs on the code from before the Plan and on the merged branch.
+- FSM edges it authorizes: **none.** The Reactor reads the `Audit` and
+  completes the Plan, orders a Work that repairs it, or stalls the Plan.
+- With `audit.enabled: false` nobody looks, and the record says so.
 
 ## The Two FSMs
 
-Only `PlanStatus` has shipped. `WorkStatus` is designed in
-[`crates/domain/docs/design/2026-04-20-hierarchy.md`](design/2026-04-20-hierarchy.md)
-and is about to land in Stage 6. `Spec`, `Phase`, `Tick`, and `Bundle`
-are deferred and will gain their own status enums when their records
-are introduced.
+`PlanStatus` and `WorkStatus` are the two that name Roles most. The
+tables below are copies: the `#[fsm(...)]` attribute in the source wins.
 
-### `PlanStatus` (shipped, v0.5.11-v0.5.16)
+### `PlanStatus`
 
-Six variants, terminal set `{Complete, Superseded, Abandoned}`.
+Eight variants, terminal set `{Complete, Superseded, Abandoned}`.
 Canonical source: `crates/domain/src/plan.rs`.
 
 **Transitions:**
 
-| From    | To         | By                       |
-|---------|------------|--------------------------|
-| Draft   | Pending    | Reactor                  |
-| Draft   | Active     | Reactor                  |
-| Draft   | Superseded | Reactor, Director        |
-| Draft   | Abandoned  | Reactor, Director        |
-| Pending | Active     | Reactor                  |
-| Pending | Superseded | Reactor, Director        |
-| Pending | Abandoned  | Reactor, Director        |
-| Active  | Complete   | Reactor, Decomposer      |
-| Active  | Superseded | Reactor, Director        |
-| Active  | Abandoned  | Reactor, Director        |
+| From     | To         | By                |
+|----------|------------|-------------------|
+| Draft    | Pending    | Reactor           |
+| Draft    | Active     | Reactor           |
+| Draft    | Superseded | Reactor, Director |
+| Draft    | Abandoned  | Reactor, Director |
+| Pending  | Active     | Reactor           |
+| Pending  | Superseded | Reactor, Director |
+| Pending  | Abandoned  | Reactor, Director |
+| Active   | Auditing   | Reactor           |
+| Active   | Stalled    | Director, Reactor |
+| Active   | Superseded | Reactor, Director |
+| Active   | Abandoned  | Reactor, Director |
+| Auditing | Complete   | Reactor           |
+| Auditing | Active     | Reactor           |
+| Auditing | Stalled    | Director, Reactor |
+| Auditing | Abandoned  | Reactor, Director |
 
 **Overrides:**
 
-| From    | To    | By        |
-|---------|-------|-----------|
-| Active  | Draft | Director  |
-| Pending | Draft | Director  |
+| From    | To        | By       |
+|---------|-----------|----------|
+| Active  | Draft     | Director |
+| Pending | Draft     | Director |
+| Stalled | Active    | Director |
+| Stalled | Abandoned | Director |
 
-### `WorkStatus` (Stage 6 draft)
+### `WorkStatus`
 
 Ten variants, terminal set `{Done, Superseded, Abandoned}`. Canonical
-source once Stage 6 ships: `crates/domain/src/work.rs`; table locked
-in `hierarchy.md`.
+source: `crates/domain/src/work.rs`.
 
 **Transitions** (see `hierarchy.md` for full per-edge rationale):
 
-| From       | To         | By                       |
-|------------|------------|--------------------------|
-| Draft      | Pending    | Reactor                  |
-| Draft      | Ready      | Reactor                  |
-| Draft      | Superseded | Reactor, Director        |
-| Draft      | Abandoned  | Reactor, Director        |
-| Pending    | Ready      | Reactor                  |
-| Pending    | Superseded | Reactor, Director        |
-| Pending    | Abandoned  | Reactor, Director        |
-| Ready      | InProgress | Reactor                  |
-| Ready      | Blocked    | Reactor                  |
-| Ready      | Superseded | Reactor, Director        |
-| Ready      | Abandoned  | Reactor, Director        |
-| InProgress | Blocked    | Reactor, Implementer     |
-| InProgress | InReview   | Implementer              |
-| InProgress | Superseded | Reactor, Director        |
-| InProgress | Abandoned  | Reactor, Director        |
-| Blocked    | Ready      | Reactor                  |
-| Blocked    | Superseded | Reactor, Director        |
-| Blocked    | Abandoned  | Reactor, Director        |
-| InReview   | InProgress | Reactor                  |
-| InReview   | Integrated | Integrator               |
-| InReview   | Superseded | Reactor, Director        |
-| InReview   | Abandoned  | Reactor, Director        |
-| Integrated | Done       | Reactor                  |
-| Integrated | Superseded | Reactor, Director        |
-| Integrated | Abandoned  | Reactor, Director        |
+| From       | To         | By                   |
+|------------|------------|----------------------|
+| Draft      | Pending    | Reactor              |
+| Draft      | Ready      | Reactor              |
+| Draft      | Superseded | Reactor, Director    |
+| Draft      | Abandoned  | Reactor, Director    |
+| Pending    | Ready      | Reactor              |
+| Pending    | Blocked    | Reactor              |
+| Pending    | Superseded | Reactor, Director    |
+| Pending    | Abandoned  | Reactor, Director    |
+| Ready      | InProgress | Reactor              |
+| Ready      | Blocked    | Reactor              |
+| Ready      | Superseded | Reactor, Director    |
+| Ready      | Abandoned  | Reactor, Director    |
+| InProgress | Blocked    | Reactor, Implementer |
+| InProgress | InReview   | Implementer          |
+| InProgress | Superseded | Reactor, Director    |
+| InProgress | Abandoned  | Reactor, Director    |
+| Blocked    | Ready      | Reactor, Director    |
+| Blocked    | Superseded | Reactor, Director    |
+| Blocked    | Abandoned  | Reactor, Director    |
+| InReview   | InProgress | Reactor              |
+| InReview   | Integrated | Integrator           |
+| InReview   | Superseded | Reactor, Director    |
+| InReview   | Abandoned  | Reactor, Director    |
+| Integrated | Done       | Reactor, Director    |
+| Integrated | Superseded | Reactor, Director    |
+| Integrated | Abandoned  | Reactor, Director    |
 
 **Overrides:**
 
-| From       | To       | By          |
-|------------|----------|-------------|
-| Ready      | Done     | Reactor     |
-| InProgress | Ready    | Reactor     |
-| InProgress | InReview | Reactor     |
-| InReview   | Ready    | Reactor     |
+| From       | To       | By       |
+|------------|----------|----------|
+| Ready      | Done     | Reactor  |
+| InProgress | Ready    | Reactor  |
+| InProgress | InReview | Reactor  |
+| InReview   | Ready    | Reactor  |
+| InReview   | Blocked  | Reactor  |
+| InProgress | Blocked  | Director |
 
 Notable edges explained:
 
@@ -397,19 +409,14 @@ escalation edges. The current split keeps the daemon's routing logic
 free of LLM opinions and confines LLM-driven state resets to a named,
 observable actor.
 
-Until the Director agent is implemented (deferred from First Gate),
-Director-authored edges are unreachable through normal runtime paths;
-escalations exit with an error instead. The edges remain in the FSM
-so Stage 7+ code can be written against them without a domain-crate
-change when the agent lands.
-
 ## Adding a Role or a State
 
 Additions are cheap if they respect the existing categorization.
 Guidelines for future stages:
 
 - **A new Role** should have a clear `Kind` from the taxonomy above
-  (LLM Ralph loop, deterministic code, daemon-internal, function). If
+  (LLM Ralph loop, LLM calls without a loop, deterministic code,
+  daemon-internal). If
   it does not fit, the taxonomy needs revisiting before the Role is
   added. Do not invent a fifth Kind silently.
 - **A new status variant** must have at least one "in" edge and,

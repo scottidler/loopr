@@ -1,6 +1,6 @@
 # Loopr v5
 
-A reactive daemon that takes a fully-specified Plan as input and runs a typed pipeline (decompose, implement, review, integrate) against a target git repository, ultimately publishing a Tick. Stage 9 is the current target; v5 is currently single-tier (Plan to Work, flat) and earns Spec/Phase, Coordinator-as-LLM, and Director on the Tier-1/2/3 deferred roadmap.
+A reactive daemon that takes a fully-specified Plan as input and runs a typed pipeline (decompose, implement, review, integrate, audit) against a target git repository, ultimately publishing a Tick. Stage 9 is the current target; v5 is currently single-tier (Plan to Work, flat) and earns Spec/Phase on the deferred roadmap.
 
 ## Language
 
@@ -32,15 +32,18 @@ _Avoid_: Release, Build, Snapshot, Checkpoint.
 
 ### Roles
 
-There are seven Role variants in `domain::Role`. They differ by *Kind* (LLM Ralph loop, deterministic code, daemon-internal routing, or pure function), and only some are LLM agents. Lumping them as "agents" was a v4 habit; v5 untangles it via [docs/roles-and-states.md](docs/roles-and-states.md).
+There are seven Role variants in `domain::Role`. The Auditor is an agent without a variant, because it authorizes no FSM edge. They differ by *Kind* (LLM Ralph loop, LLM calls without a loop, deterministic code, or daemon-internal routing), and only some are LLM agents. Lumping them as "agents" was a v4 habit; v5 untangles it via [docs/roles-and-states.md](docs/roles-and-states.md).
+
+**Agent**:
+A role in which a model writes prose or makes a judgment that another role acts on. A loop or tools are not required. Whether a role loops is its *Kind*, not whether it is an agent.
 
 **Reactor**:
 The daemon itself, not an LLM. Performs deterministic FSM routing: dependency gating, post-Verdict transitions, parent-child cascades. _Not_ an agent; never holds an LLM opinion. Renamed from `Coordinator` per ADR-0002.
 _Avoid_: Coordinator, Manager, Foreman, Mayor, Daemon, Router.
 
 **Decomposer**:
-A pure function (`fn decompose<L: LlmClient>(plan, target, llm) -> Result<Vec<Work>>`) that calls an LLM. Owns the `Plan: Active to Complete` edge as well as the daemon's. Not a Ralph loop, not an agent.
-_Avoid_: Planner, Decomposition agent.
+An LLM agent in `crates/decomposer` that turns a Plan into Works. It writes the brief that each Implementer builds from. For a goal it also chooses the Works, their dependencies and their criteria. For a planning doc, code takes those from the phases. It makes a few LLM calls without tools, and code checks every reply. Not a Ralph loop. Authorizes no FSM edges.
+_Avoid_: Planner.
 
 **Implementer**:
 An LLM Ralph loop in `crates/agents` that takes one Work to a proposed Bundle inside its dedicated worktree. The only Implementer-authored FSM edge is `Work: InProgress to InReview`.
@@ -59,8 +62,12 @@ An LLM Ralph loop that produces a typed `Finding` artifact about the target. Aut
 _Avoid_: Investigator, Scout, Indexer.
 
 **Director**:
-An LLM Ralph loop for escalation and judgment: kicking a Plan back to Draft for re-decomposition, abandoning a stuck Plan, superseding overtaken Works. Authorizes the override edges that Coordinator cannot. _Not yet built_; deferred to Tier 3.1. Until it lands, escalations exit with an error.
+An LLM agent in `crates/agents`, one per live Plan, that decides what the daemon's fixed rules cannot. It orders the next attempt of a Blocked Work, with guidance, and accepts Reviewed Bundles that wait for a decision. It answers a phase that asks for a file outside its list. When it cannot go on, the Plan becomes `Stalled`. It keeps a history between its passes, so it is no strict Ralph loop. The operator's overrides run under its Role too.
 _Avoid_: Supervisor, Lifeguard, Witness, Watchdog.
+
+**Auditor**:
+The LLM agents in `crates/agents` that compare a Plan's merged branch with the plan, after its last Work and before the Plan is `Complete`. One model looks at the plan sentence by sentence, and Codex looks at the whole branch. Another model takes the place of Codex when it cannot run. A finding needs a proof, which loopr runs. Not a variant of `domain::Role`, and authorizes no FSM edges: the daemon acts on the saved `Audit`.
+_Avoid_: Reviewer (that one judges a single Bundle).
 
 ### Operating concepts
 
@@ -110,7 +117,7 @@ The decomposition shape selector — `Brief` (Plan to Work flat) or `Full` (Plan
 
 - **v3** had `Coordinator` as the top LLM agent (1199 lines in `~/repos/scottidler/loopr/src/agents/coordinator.rs`). Five-Role enum: `Coordinator | Integrator | Implementer | Reviewer | Researcher`.
 - **v4** renamed that agent to `Director` (1421-line `agents/director.rs`; `coordinator.rs` was deleted). `Coordinator` survived as a Role enum variant for the daemon's mechanical FSM edges. Seven-Role enum (added `Decomposer`, `Director`).
-- **v5** inherits v4's seven Roles. ADR-0002 renames `Coordinator` to **`Reactor`** — the v5 LLM-orchestrator role is `Director` (deferred), and the daemon's deterministic plane wants a name that reads as mechanical, not as an agent. The `Reactor` name also encodes vision.md's "Loopr is reactive" thesis directly into the type system.
+- **v5** inherits v4's seven Roles. ADR-0002 renames `Coordinator` to **`Reactor`** — the v5 LLM-orchestrator role is `Director`, and the daemon's deterministic plane wants a name that reads as mechanical, not as an agent. The `Reactor` name also encodes vision.md's "Loopr is reactive" thesis directly into the type system.
 
 ## Flagged ambiguities
 
