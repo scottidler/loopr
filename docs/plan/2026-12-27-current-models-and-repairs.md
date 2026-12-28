@@ -35,7 +35,7 @@ It is built after Part 1, because the trial has to run on the models that loopr 
 | What breaks | Why | Known from |
 |---|---|---|
 | The Decomposer, the Auditor's second opinion and the Reviewer's breaks fail at once | `send_request` forces one tool. 5.6 answers with a 400 | the trial: `tool_choice: type "tool" and "any" are not supported for this model.` |
-| A long attempt of the Implementer can end with a 400 | loopr shortens a conversation and keeps the newest messages. Their thinking blocks belong to the conversation before the change | the migration guide of the API. Not tested |
+| A long attempt of the Implementer can end with a 400 | loopr shortens a conversation and keeps the newest messages. Their thinking blocks belong to the conversation before the change | the migration guide of the API, and Phase 0 |
 | A reply that broke its schema can be used | the stop reason `schema_enforcement_failed` counts as `end_turn`, and `extract_tool_call` looks at no stop reason but `max_tokens` | the code |
 | Replies are cut off more often | 5.6 always thinks, and thinking counts towards `llm.max-tokens` | the migration guide. The longest reply so far, without thinking, hit the limit of 20,000 |
 | The config does not move the roles | every role has its own model id as default, so `models:` changes only a role that names a tier | the code |
@@ -387,6 +387,44 @@ Phases 0 to 5 build Part 1.
   - The control is not refused: Phase 3 has no proof, and the question has to be asked in another way.
   - A cleaned conversation is refused: the summary replaces all messages (Alternative 3).
 - **Success criteria:** the answers are in this doc, with their counts. At least 9 of 10 calls for each tool, a 400 for the control, and a 200 for both cleaned conversations.
+
+##### Results
+
+Asked on 2026-12-28. Every pass rule is met. There were 130 requests, no outage and no repeated try, for $5.96 of the $10. Scripts, rules and raw answers: `~/.local/share/loopr/evidence/api-questions-20261227`.
+
+**1. Reach.** Both models answer with a 200. The account can use Opus 5.6. A forced call gets a 400 from both, with the text from the trial.
+
+**2. `auto` with the sentence.** A try counts when the stop reason is `tool_use` and the reply has exactly one call, of the asked tool:
+
+| Tool | Model | Requests from | Calls | Output tokens | Tries with thinking |
+|---|---|---|---|---|---|
+| `submit_decomposition` | Sonnet 5.6 | loopr v0.7.25 against a local endpoint, 2 goals | 10 of 10 | 1,845 to 4,056 | 10 |
+| `submit_phases` | Sonnet 5.6 | the trace, 2 requests | 10 of 10 | 901 to 8,030 | 7 |
+| `submit_owners` | Sonnet 5.6 | the trace, 1 request | 10 of 10 | 941 to 2,116 | 1 |
+| `submit_breaks` | Sonnet 5.6 | the trace, 7 requests | 10 of 10 | 418 to 6,221 | 10 |
+| `answer` | Opus 5.6 | the trace, 2 requests | 10 of 10 | 284 to 814 | 9 |
+| `submit_breaks`, only recorded | Opus 5.6 | the same 7 | 10 of 10 | 271 to 5,316 | 8 |
+| `answer`, only recorded | Sonnet 5.6 | the same 2 | 10 of 10 | 275 to 1,008 | 6 |
+
+- No reply had text beside the call, and none was cut off at the recorded limit of 20,000.
+- Every input had the required fields and types of its schema, also for the two tools without `strict`. Whether the callers would accept the content was not checked.
+- The two extra rows are for a config with `reviewer: advisor`, as the `riki` run had, and for `audit.replacement`.
+
+**3 and 4. A shortened conversation.** Each model worked on two recorded Works of the Implementer, `wk-g3bxv` and `wk-en4oq`, with real tool results from a copy of the repo. After 6 rounds (13 messages) the script shortened the conversation by the rules of `Older`. The summary was written by the model itself.
+
+| Request | Expected | Sonnet 5.6 | Opus 5.6 |
+|---|---|---|---|
+| The conversation unchanged | 200 | 2 of 2 | 2 of 2 |
+| Control: summary, thinking kept | 400 | 2 of 2 | 2 of 2 |
+| Control: old results removed, thinking kept | 400 | 2 of 2 | 2 of 2 |
+| Summary, all thinking removed | 200 | 2 of 2 | 2 of 2 |
+| Old results removed, all thinking removed | 200 | 2 of 2 | 2 of 2 |
+| One more round after each of the last two | 200 | 4 of 4 | 4 of 4 |
+
+- The text of the 400: "Invalid `signature` in `thinking` block. The block is bound to a different conversation." It names the block and the first message that was changed.
+- "One more round" sends the reply back unchanged, with any new thinking in it. 6 of the 8 had some, so new thinking after a shortened start is accepted too.
+- Not every reply has thinking, so a shortened conversation without any in its newest messages would go on today. That is why the error would come only sometimes.
+- Five replies had two thinking blocks in a row. Phase 3 has to remove every one of them.
 
 #### Phase 1: The models and the config
 **Model:** sonnet
