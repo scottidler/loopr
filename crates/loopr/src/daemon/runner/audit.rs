@@ -12,6 +12,7 @@ mod reviewers;
 mod step;
 
 use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,8 +22,10 @@ use llm::{LlmClient, StageRun};
 use store::StoreError;
 use tracing::{info, instrument};
 
+pub use self::direct::{Past, question_config};
 use self::fix::fix_for;
 pub(super) use self::reviewers::Auditors;
+pub use self::reviewers::audited_plan;
 use self::step::{Step, next_step};
 use super::{Ended, saved_halfway};
 use crate::daemon::DaemonContext;
@@ -163,14 +166,14 @@ where
         }
         Step::Ask(audit) => {
             // Without the files for it, no answer could order a repair.
-            if let Err(why) = repair_of(ctx, &plan, &works, &audits, &audit, None).await? {
+            if let Err(why) = repair_of(&ctx.target, &plan, &works, &audits, &audit, None).await? {
                 return Ok(Some(Ended::GaveUp(why)));
             }
             // Boxed: the future of an audit is near the stack of a worker already.
             Box::pin(direct::ask(ctx, &plan, &works, &audits, &audit, &tip)).await
         }
         Step::Repair { audit, direction } => {
-            let fix = match repair_of(ctx, &plan, &works, &audits, &audit, direction).await? {
+            let fix = match repair_of(&ctx.target, &plan, &works, &audits, &audit, direction).await? {
                 Ok(fix) => fix,
                 Err(why) => return Ok(Some(Ended::GaveUp(why))),
             };
@@ -377,16 +380,17 @@ where
     }
 }
 
-/// The Work that repairs `audit`, or why no Work can. `audits` are all of the Plan.
-async fn repair_of<L: LlmClient + Send + Sync + 'static>(
-    ctx: &DaemonContext<L>,
+/// The Work that repairs `audit`, or why no Work can. `audits` are all of the Plan, and
+/// `direction` is the answer in `audit.directions` that orders it.
+pub async fn repair_of(
+    target: &Path,
     plan: &Plan,
     works: &[Work],
     audits: &[Audit],
     audit: &Audit,
     direction: Option<usize>,
 ) -> Result<Result<Work, String>, String> {
-    let files = git::files_of(&ctx.target, &audit.head_commit).await;
+    let files = git::files_of(target, &audit.head_commit).await;
     let files = files.map_err(|e| format!("the files of the audited commit could not be listed: {e}"))?;
     let last = repairs(audits, works).pop();
     Ok(fix_for(audit, direction, last, &plan.goal, works, &files))

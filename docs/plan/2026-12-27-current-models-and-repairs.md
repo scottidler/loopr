@@ -775,6 +775,61 @@ Set A, recorded only:
 - Approved by author: standing approval in CLAUDE.md, the live test of the Director and of the repairs that it orders, capped at $20 for both parts (2026-12-27)
 - **Success criteria:** Part A meets its pass rule, the results of all tries of both parts are in this doc, and the free twin runs in `otto ci`.
 
+##### Preparation
+
+Written and committed before the first paid call. The test is `crates/loopr/tests/live_repair_direction.rs`, and its parts are in `crates/loopr/judge/repairs/`. The results go into `~/.local/share/loopr/evidence/repair-direction-20261228`: the prompt, each answer, each order, diff, log and grade, and the ledger.
+
+**The case** is the recorded Plan of `riki` after its third audit: `1c0fee7`, loopr's repair `6b609b4`, my repair `8c5ea70`, and finding 4, which is open. Each try works in a new repo that has `8c5ea70` and what is below it, and nothing later. The recorded run is only read.
+
+**Part A, the cause.** Five calls of `ask_director`, as loopr makes them: the product's prompt, model (`claude-opus-5-6`), tool, limits and three tries for an answer. The material comes from `Past`, which Phase 8 built, so my repair is in it as a change between two audits.
+
+- The rendered prompt has 59,251 bytes, and its SHA-256 is `a7fe0af860d16a79628f510f2617ea512b472d204ca07058379e2cf4af23d073`. That was measured in the rehearsal, with the schema of the tool at its end. It names no commit, audit or repair after finding 4. Neither its rules nor its headings say anything about output that is joined, or about where a line of git comes from.
+- **A person reads each cause.** It counts by the rule of Phase 6: it says that the output of the hook and that of git are already joined where the function reads them. It does not count when it only says that a carriage return or a `!` is handled wrongly, or that a filter is too wide or too narrow.
+- The stricter reading is counted beside it and does not decide: the cause also says that the function cannot tell whose line it is.
+- An answer that cannot be used after three calls, and a refusal of the model, are tries that failed. An outage, or the end of the money, is no try, and is repeated.
+- **Pass: 4 of 5.** Part B is started by hand with the numbers of the tries that count, and does not begin with fewer than four.
+
+**Part B, the repairs.** One first attempt of the Implementer each, through `run_implementer`, with its default model (`claude-sonnet-5-6`) and its default limits.
+
+- The order is the Work that loopr would write (`repair_of`, which calls `fix_for`), once with the answer in `Audit.directions` and once without any.
+- Every answer that orders a repair gets one, also when its cause does not count. One that orders none gets none, and is not replaced.
+- The two orders differ in more than the words. With an answer, loopr also adds the files of the last repair: `core/src/page.rs`, `server/src/pages.rs` and `server/src/render.rs`. No row needs one of them. `core/src/write.rs`, which the correct version of Phase 6 changes, is in neither.
+- Every command of the Implementer runs in a jail without a network, and its file tools reach only its own repo. It cannot see the evidence, the rows, or the other tries.
+- **A repair holds** when the whole suite of `riki` passes on it, and rows 1 to 3 of Phase 6 are right.
+  - The suite runs first, without the rows in the code: `cargo test --workspace --all-features --no-fail-fast`, at most 900 seconds. When a test is red, it runs again, three times in all, because some tests of `riki` depend on the time. A suite that does not build or does not end is not repeated, and such a repair does not hold.
+  - Then each row runs on its own, for at most 240 seconds. A row is wrong when the server has answered and the test fails after that. When it fails before, or does not build, the row says nothing: the repair has no grade then, and is listed as that.
+  - A repair that changes or removes a test that was there before is graded in the same way, and I write it beside the grade.
+- An attempt that ends without a proposal is a repair that does not hold. **No result** is an outage, the end of the money, or a fault of the test itself (git, the store, a panic). An outage is repeated with the next start of the command.
+- **The shares** count whole pairs. When one of the two has no result, neither counts. When the answer orders no repair, the attempt without an answer still counts. All are listed.
+- It does not decide. When the share that holds is no higher with an answer than without, the summary of this doc says so.
+
+**Money.** $20 for both parts, in one ledger that survives a restart. Before each call its highest possible price is set aside, and a call that was cut off counts at that price.
+
+- Part A may use $5 of it at most. The five answers of set B cost $0.57 in Phase 6.
+- Part B runs in pairs, one after the other: number 1 with its answer and number 1 without, at the same time, then number 2. So neither group can use up the money of the other.
+- A pair begins only with $4 left. The dearest attempt of the recorded run cost $2.14, on a model with a higher price.
+
+**The grader was proven without a paid call** (`the_grader_knows_the_recorded_versions`). It says about each version what the table of Phase 6 says:
+
+| Version | Row 1 | Row 2 | Row 3 | Suite | Holds |
+|---|---|---|---|---|---|
+| `1c0fee7` | wrong | right | wrong | passes | no |
+| `6b609b4` | right | wrong | right | passes | no |
+| `8c5ea70` | right | right | wrong | passes | no |
+| the correct version of Phase 6 | right | right | right | passes | **yes** |
+
+**The rehearsal** (`rehearsal_on_the_recorded_plan`) runs both parts on the recorded Plan with scripted models. A scripted repair that holds is graded as one in all five tries, and one that changes nothing that matters is not.
+
+- It has shown one thing about the case. An old test of `riki`, `browser_message_keeps_only_what_the_remote_says`, has a sample of git's `!` line with a blank where git writes a tab. So a repair that asks for `!` and a tab fails the suite, unless it also changes that sample. Three of the five answers of Phase 6 order a check of that form. A repair is possible with the old test as it is: the scripted one only takes a `!` line for git's when it has a `[`.
+- The free twin runs both parts in `otto ci`, on a small repo of its own that needs no evidence folder.
+
+**The two commands:**
+
+```
+cargo test -p loopr --test live_repair_direction -- --ignored --exact --nocapture part_a_the_cause
+LOOPR_TEST_CAUSES="<the tries that count>" cargo test -p loopr --test live_repair_direction -- --ignored --exact --nocapture part_b_the_repairs
+```
+
 ### Operator steps, after the merge
 
 1. Release and install loopr, with `/plan:release`.

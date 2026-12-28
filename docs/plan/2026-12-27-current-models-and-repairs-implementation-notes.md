@@ -1376,3 +1376,196 @@ None.
   }
 ]
 ```
+
+## Phase 10: The live test
+
+This is its first half: the test, its free twin, the grader and the rules, all before the first paid call. The results follow in a second commit.
+
+### Design decisions
+
+- `daemon::runner` exports `Past`, `audited_plan`, `question_config` and `repair_of`. `Past::collect` and `repair_of` take the store and the target now, not a `DaemonContext`, so the test uses what loopr runs and has no copy of it.
+- `crates/loopr/judge/repairs/`: `case.rs` (the records, and a repo without later commits), `cause.rs` (Part A), `attempt.rs` (Part B), `grade.rs`. The client with the cost cap, the ledger, the jail and the tools of a paid Implementer are the ones of `crates/agents/judge`, included by path.
+- The numbers of the causes that count go into Part B by hand (`LOOPR_TEST_CAUSES`), and fewer than four end it before a call.
+- A row prints `ANSWER` as soon as the server has answered. What fails after that is wrong, what fails before says nothing. The rows are the ones of Phase 6 with that line moved up.
+- The suite of `riki` runs without the rows in the code, so that a red suite and a wrong row are two facts.
+
+### Deviations
+
+- `repair_of` became reachable and not `fix_for` alone. It also lists the files of the commit and finds the repair before, which `fix_for` needs.
+- The rules name a result that the phase does not: a repair without a grade, when a row could not run against it. It counts as no result.
+
+### Tradeoffs
+
+- The Implementer runs without the Reviewer, as the phase says. A repair that the Reviewer would have sent back for a changed test can hold here, so a changed old test is written beside the grade.
+- With an answer, the order also has the files of the last repair. That is what loopr does, so the two groups differ in more than the words.
+
+### Open questions
+
+- An old test of `riki` has a sample of git's `!` line without the tab. A repair that checks for the tab fails the suite, and three of the five answers of Phase 6 order a check of that form. The rules were not changed for it: the suite decides.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the order of the group with an answer does not have it",
+    "file": "crates/loopr/judge/repairs/attempt.rs",
+    "old": "&audit, at).await",
+    "new": "&audit, at.filter(|_| false)).await",
+    "run": "cargo test -p loopr --test live_repair_direction",
+    "tests": [
+      "both_parts_run_on_the_questions_and_the_orders_of_loopr"
+    ]
+  },
+  {
+    "break": "the Implementer can see a later commit",
+    "file": "crates/loopr/judge/repairs/case.rs",
+    "old": "source.to_str().unwrap(), commit]",
+    "new": "source.to_str().unwrap(), \"+refs/heads/*:refs/heads/all/*\"]",
+    "run": "cargo test -p loopr --test live_repair_direction",
+    "tests": [
+      "both_parts_run_on_the_questions_and_the_orders_of_loopr"
+    ]
+  },
+  {
+    "break": "a cause that has a result is paid for again",
+    "file": "crates/loopr/judge/repairs/cause.rs",
+    "old": "self.answer(*number).is_none());",
+    "new": "self.answer(*number).is_none() || *number > 0);",
+    "run": "cargo test -p loopr --test live_repair_direction",
+    "tests": [
+      "a_part_that_has_run_is_not_paid_for_again"
+    ]
+  },
+  {
+    "break": "an answer that orders no repair gets one",
+    "file": "crates/loopr/judge/repairs/attempt.rs",
+    "old": "directions.push(answer.repair().cloned());",
+    "new": "directions.push(answer.direction.clone());",
+    "run": "cargo test -p loopr --test live_repair_direction",
+    "tests": [
+      "an_answer_that_orders_no_repair_gets_none"
+    ]
+  },
+  {
+    "break": "three causes that count are enough",
+    "file": "crates/loopr/judge/repairs.rs",
+    "old": "CAUSES_THAT_COUNT: usize = 4",
+    "new": "CAUSES_THAT_COUNT: usize = 3",
+    "run": "cargo test -p loopr --test live_repair_direction",
+    "tests": [
+      "part_b_needs_four_causes_that_count"
+    ]
+  },
+  {
+    "break": "an outage of the Director is a try that failed",
+    "file": "crates/loopr/judge/repairs/cause.rs",
+    "old": "if !why.starts_with(NO_REPLY) ||",
+    "new": "if !why.is_empty() ||",
+    "run": "cargo test -p loopr --test live_repair_direction",
+    "tests": [
+      "an_outage_is_no_result_and_is_asked_again"
+    ]
+  },
+  {
+    "break": "a refusal of the model is an outage",
+    "file": "crates/loopr/judge/repairs/cause.rs",
+    "old": "why.contains(REFUSED) =>",
+    "new": "why.contains(\"no such word\") =>",
+    "run": "cargo test -p loopr --test live_repair_direction",
+    "tests": [
+      "a_refusal_of_the_model_is_a_try_that_failed"
+    ]
+  },
+  {
+    "break": "a pair begins without the money for it",
+    "file": "crates/loopr/judge/repairs/attempt.rs",
+    "old": "if left < needed {",
+    "new": "if left < 0.0 {",
+    "run": "cargo test -p loopr --test live_repair_direction",
+    "tests": [
+      "the_money_ends_with_whole_pairs"
+    ]
+  },
+  {
+    "break": "an attempt without a proposal does not count",
+    "file": "crates/loopr/judge/repairs/attempt.rs",
+    "old": "Some(Outcome::DoesNotHold(format!(\"no proposal: {why}\")))",
+    "new": "Some(Outcome::Unclear(why))",
+    "run": "cargo test -p loopr --test live_repair_direction",
+    "tests": [
+      "an_attempt_without_a_proposal_does_not_hold"
+    ]
+  },
+  {
+    "break": "a wrong row counts as one that could not run",
+    "file": "crates/loopr/judge/repairs/grade.rs",
+    "old": "if !run.timed_out => Verdict::Wrong",
+    "new": "if !run.timed_out => Verdict::Unclear",
+    "run": "cargo test -p loopr --test live_repair_direction",
+    "tests": [
+      "a_repair_holds_only_with_every_row_and_the_whole_suite"
+    ]
+  },
+  {
+    "break": "a red suite runs once",
+    "file": "crates/loopr/judge/repairs/grade.rs",
+    "old": "SUITE_RUNS: usize = 3",
+    "new": "SUITE_RUNS: usize = 1",
+    "run": "cargo test -p loopr --test live_repair_direction",
+    "tests": [
+      "a_red_test_is_run_again_and_a_build_that_fails_is_not"
+    ]
+  },
+  {
+    "break": "a row that never got an answer is wrong",
+    "file": "crates/loopr/judge/repairs/grade.rs",
+    "old": "_ => Verdict::Unclear",
+    "new": "_ => Verdict::Wrong",
+    "run": "cargo test -p loopr --test live_repair_direction",
+    "tests": [
+      "a_row_without_an_answer_is_unclear_and_not_wrong"
+    ]
+  },
+  {
+    "break": "the grader takes a wrong row for a right one",
+    "file": "crates/loopr/judge/repairs/grade.rs",
+    "old": "(true, 0) => Verdict::Right",
+    "new": "(true, _) => Verdict::Right",
+    "run": "cargo test -p loopr --test live_repair_direction -- --ignored --exact the_grader_knows_the_recorded_versions",
+    "tests": [
+      "the_grader_knows_the_recorded_versions"
+    ]
+  },
+  {
+    "break": "the Director does not see what changed between the audits",
+    "file": "crates/loopr/src/daemon/runner/audit/direct.rs",
+    "old": "(&pair[0].head_commit, &pair[1].head_commit)",
+    "new": "(&pair[0].head_commit, &pair[0].head_commit)",
+    "run": "cargo test -p loopr --test live_repair_direction -- --ignored --exact rehearsal_on_the_recorded_plan",
+    "tests": [
+      "rehearsal_on_the_recorded_plan"
+    ]
+  },
+  {
+    "unproven": "part_a_the_cause",
+    "reason": "it pays for calls of the API; the twin runs the same code"
+  },
+  {
+    "unproven": "part_b_the_repairs",
+    "reason": "it pays for calls of the API; the twin runs the same code"
+  },
+  {
+    "unproven": "row_1_a_hook_of_the_server_that_ends_with_a_carriage_return",
+    "reason": "it is code of riki that the grader puts into a checkout, and no test of loopr. the_grader_knows_the_recorded_versions shows it red and green"
+  },
+  {
+    "unproven": "row_2_a_reason_with_a_carriage_return_inside",
+    "reason": "it is code of riki that the grader puts into a checkout, and no test of loopr. the_grader_knows_the_recorded_versions shows it red and green"
+  },
+  {
+    "unproven": "row_3_a_local_hook_that_looks_like_a_record",
+    "reason": "it is code of riki that the grader puts into a checkout, and no test of loopr. the_grader_knows_the_recorded_versions shows it red and green"
+  }
+]
+```

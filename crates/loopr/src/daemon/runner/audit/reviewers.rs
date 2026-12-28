@@ -117,7 +117,7 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
 }
 
 /// The plan as everybody sees it who is asked about `audit`.
-pub(super) fn audited_plan(plan: &Plan, works: &[Work], audit: &Audit) -> AuditedPlan {
+pub fn audited_plan(plan: &Plan, works: &[Work], audit: &Audit) -> AuditedPlan {
     AuditedPlan {
         text: plan.goal.clone(),
         numbered: numbered_plan(&plan.goal),

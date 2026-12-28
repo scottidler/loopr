@@ -154,6 +154,14 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - Tests that take a Plan to `Complete` set `audit.enabled = false`, or their model is asked for an audit.
 - **Proofs** run in `agents::proof`, with `AuditConfig::proof_config`. The start of the daemon removes the checkouts that a killed audit left in `.loopr/audits`.
 
+### The paid test of the Director after a failed repair
+
+- `tests/live_repair_direction.rs` measures it on the recorded Plan of `riki`: Part A asks for the cause, and Part B builds repairs with the answers and without them. `judge/repairs/` has both parts and the grader. It lies outside `tests/`, so that `plan-bite` can break it. The free twin of both parts is in the same test file.
+- It uses the product's own question and order. For that, `daemon::runner` exports `Past`, `audited_plan`, `question_config` and `repair_of`, and they take the store, the target and the config instead of a `DaemonContext`.
+- Part A cannot pass by itself: a person reads the causes and starts Part B with the numbers of those that count (`LOOPR_TEST_CAUSES`).
+- Both parts share one ledger beside the results. A saved result is not paid for again, and an attempt that an outage or the cap has ended is saved under another name, so that it is made again.
+- `tests/fixtures/repairs/rows_tests.rs` is code of `riki` and no test of loopr. The grader puts it into a checkout.
+
 ## What a person sees of an audit
 
 `summary/audit.rs:shown` sorts the records of all rounds into `ipc::ShownAudit`, the last round first. `summary.md` of the Plan, `loopr show <plan-id>`, the trace and `loopr watch` all show that, so they agree. Never sort the findings in a second place.

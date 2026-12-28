@@ -6,10 +6,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agents::auditor::{AuditDesk, AuditorConfig, AuditorDeps, NoDirection, Permit, ask_director, changes};
+use agents::auditor::{AuditConfig, AuditDesk, AuditorConfig, AuditorDeps, NoDirection, Permit, ask_director, changes};
 use context::{AuditChanges, EarlierAudit, GivenUpRepair, LastBundle, RepairHistory};
 use domain::{Audit, Plan, Review, Work, WorkStatus, repairs};
 use llm::{CallContext, LlmClient, StageRun};
+use store::Store;
 use tracing::{info, warn};
 use worktree::newest_bundle;
 
@@ -58,21 +59,15 @@ async fn ask_and_save<L: LlmClient + Send + Sync + 'static>(
     seen: &Audit,
     tip: &str,
 ) -> Result<Option<Ended>, String> {
-    let past = Past::collect(ctx, works, audits).await?;
     let config = &ctx.audit_config;
+    let past = Past::collect(&ctx.store, &ctx.target, config.diff_byte_cap, works, audits).await?;
     let others = audits.iter().filter(|a| a.id != seen.id).map(Audit::spent_micros).sum();
     let desk = Desk { ctx, plan_id: &plan.id };
     let deps = AuditorDeps {
         llm: &*ctx.llm,
         context: &*ctx.context_builder,
         desk: &CostDesk(desk),
-        config: AuditorConfig {
-            model: ctx.director_config.model.clone(),
-            max_rounds: 1,
-            max_time: None,
-            max_spent_micros: config.allowance_with_a_question_micros(others),
-            diff_byte_cap: config.diff_byte_cap,
-        },
+        config: question_config(config, &ctx.director_config.model, others),
     };
     let audited = audited_plan(plan, works, seen);
     let history = past.shown(works, audits, config.max_repairs);
@@ -121,6 +116,18 @@ async fn ask_and_save<L: LlmClient + Send + Sync + 'static>(
     Ok(None)
 }
 
+/// What `ask_director` may use with `model`, when the other audits of the Plan have spent
+/// `others`, in millionths of a dollar.
+pub fn question_config(config: &AuditConfig, model: &str, others: u64) -> AuditorConfig {
+    AuditorConfig {
+        model: model.to_string(),
+        max_rounds: 1,
+        max_time: None,
+        max_spent_micros: config.allowance_with_a_question_micros(others),
+        diff_byte_cap: config.diff_byte_cap,
+    }
+}
+
 /// Whether nobody has changed what the Director saw. What it costs is saved meanwhile.
 fn is_unchanged(stored: &Audit, seen: &Audit) -> bool {
     let of = |audit: &Audit| (audit.findings.clone(), audit.checks.clone(), audit.directions.clone());
@@ -147,7 +154,7 @@ impl<L: LlmClient + Send + Sync + 'static> AuditDesk for CostDesk<'_, L> {
 }
 
 /// What the records and the repository say about the audits and the repairs so far.
-struct Past {
+pub struct Past {
     /// What changed from each audit to the next one.
     changes: Vec<AuditChanges>,
     /// Of each repair that was given up, the oldest first.
@@ -155,36 +162,34 @@ struct Past {
 }
 
 impl Past {
-    async fn collect<L: LlmClient + Send + Sync + 'static>(
-        ctx: &DaemonContext<L>,
+    /// `audits` are all of the Plan, the first round first. A change with more than `cap`
+    /// bytes is a list of files.
+    pub async fn collect(
+        store: &Store,
+        target: &Path,
+        cap: usize,
         works: &[Work],
         audits: &[Audit],
     ) -> Result<Self, String> {
-        let cap = ctx.audit_config.diff_byte_cap;
         let mut changes = Vec::new();
         for pair in audits.windows(2) {
             let (from, to) = (&pair[0].head_commit, &pair[1].head_commit);
-            let change = between(&ctx.target, Some(from), to, cap).await?;
+            let change = between(target, Some(from), to, cap).await?;
             changes.push(change.unwrap_or(AuditChanges::None));
         }
         let mut past = Vec::new();
         for work in given_up(audits, works) {
-            let bundles = ctx
-                .store
-                .bundles()
-                .list_by_work_id(&work.id)
-                .await
-                .map_err(unreadable)?;
+            let bundles = store.bundles().list_by_work_id(&work.id).await.map_err(unreadable)?;
             let mut reviews = Vec::new();
             for bundle in &bundles {
-                let of_bundle = ctx.store.reviews().list_by_bundle(&bundle.id).await;
+                let of_bundle = store.reviews().list_by_bundle(&bundle.id).await;
                 reviews.extend(Review::last_of(&of_bundle.map_err(unreadable)?).cloned());
             }
             let last = match newest_bundle(bundles) {
                 None => LastBundle::None,
                 Some(bundle) => {
                     let head = bundle.head_commit.as_deref().unwrap_or_default();
-                    let change = between(&ctx.target, bundle.base_commit.as_deref(), head, cap).await?;
+                    let change = between(target, bundle.base_commit.as_deref(), head, cap).await?;
                     change.map_or(LastBundle::Gone, LastBundle::Changes)
                 }
             };
@@ -196,7 +201,8 @@ impl Past {
         })
     }
 
-    fn shown<'a>(&'a self, works: &'a [Work], audits: &'a [Audit], max_repairs: u32) -> RepairHistory<'a> {
+    /// What the Director is told, when loopr orders at most `max_repairs`.
+    pub fn shown<'a>(&'a self, works: &'a [Work], audits: &'a [Audit], max_repairs: u32) -> RepairHistory<'a> {
         let earlier = audits.iter().zip(&self.changes);
         let given_up = given_up(audits, works).into_iter().zip(&self.given_up);
         let ordered = u32::try_from(repairs(audits, works).len()).unwrap_or(u32::MAX);

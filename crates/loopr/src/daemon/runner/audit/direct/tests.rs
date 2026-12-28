@@ -82,7 +82,9 @@ async fn it_collects_the_changes_and_how_the_given_up_repairs_ended() {
         ctx.store.reviews().create(review).await.unwrap();
     }
 
-    let past = Past::collect(&ctx, &works, &audits).await.unwrap();
+    let past = Past::collect(&ctx.store, &ctx.target, 100_000, &works, &audits)
+        .await
+        .unwrap();
     let history = past.shown(&works, &audits, 5);
     let [earlier] = &history.earlier[..] else {
         panic!("{:?}", history.earlier)
@@ -117,7 +119,9 @@ async fn a_repair_without_a_bundle_has_no_code() {
     let ctx = ctx_for_test(dir.path().to_path_buf()).await;
     let audits = [audit(&PlanId::new(), 1, &head)];
     let works = [repair(&audits[0], None, WorkStatus::Abandoned)];
-    let past = Past::collect(&ctx, &works, &audits).await.unwrap();
+    let past = Past::collect(&ctx.store, &ctx.target, 100_000, &works, &audits)
+        .await
+        .unwrap();
     let history = past.shown(&works, &audits, 3);
     assert_eq!(history.given_up[0].last_bundle, LastBundle::None);
     assert!(history.earlier.is_empty());
