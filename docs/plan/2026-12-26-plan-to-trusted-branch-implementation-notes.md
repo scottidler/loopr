@@ -6256,552 +6256,7 @@ Merge of the two branches with audit fixes. Both had rewritten the breaks of thi
 
 ### Tests proven to fail
 
-```bite
-[
-  {
-    "break": "\"after Phase 8\" is read as a step",
-    "file": "crates/decomposer/src/doc/step.rs",
-    "old": "\"phase\" | \"phases\" => kind = Some(true),",
-    "new": "\"phase\" | \"phases\" => kind = Some(false),",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::this_plan_is_refused_for_the_operator_steps_between_its_phases",
-      "doc::tests::an_operator_step_before_or_after_all_phases_is_kept_apart",
-      "doc::tests::an_operator_step_between_two_phases_is_refused",
-      "doc::tests::an_operator_step_at_an_unknown_place_is_refused"
-    ]
-  },
-  {
-    "break": "any words after the number make a phase",
-    "file": "crates/decomposer/src/doc/heading.rs",
-    "old": "    rest.is_empty() || rest.starts_with([':'",
-    "new": "    rest.is_empty() || !rest.is_empty() || rest.starts_with([':'",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_heading_about_a_phase_is_none",
-      "doc::heading::tests::a_phase_is_a_number_and_a_mark_after_it",
-      "doc::heading::tests::an_operator_step_is_told_from_a_sentence_about_them"
-    ]
-  },
-  {
-    "break": "the model is read from another line",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "values_of(&i.text, &[\"model\"])",
-    "new": "values_of(&i.text, &[\"part\"])",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::this_plan_is_read_once_its_operator_steps_are_taken_out",
-      "doc::tests::a_phase_keeps_its_items_and_its_model_line"
-    ]
-  },
-  {
-    "break": "a criterion in the label's own line counts as a task",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "} else if is_met || continues_label {",
-    "new": "} else if continues_label {",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::recorded_plans_of_another_shape_are_read",
-      "doc::tests::success_criteria_are_found_in_each_form"
-    ]
-  },
-  {
-    "break": "an item is listed twice",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "        list.push(item.number);",
-    "new": "        list.push(item.number);\n        list.push(item.number);",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::each_item_of_a_phase_is_in_exactly_one_list"
-    ]
-  },
-  {
-    "break": "the other repos are forgotten",
-    "file": "crates/decomposer/src/doc/repo.rs",
-    "old": "    names.retain(|name| !is_same(name, &target));",
-    "new": "    names.retain(|name| is_same(name, &target) && name.is_empty());",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::recorded_docs_with_phases_for_two_repos_are_refused",
-      "doc::tests::a_phase_for_another_repo_is_refused",
-      "doc::repo::tests::every_other_repo_is_named"
-    ]
-  },
-  {
-    "break": "the own repo counts as another one",
-    "file": "crates/decomposer/src/doc/repo.rs",
-    "old": "    names.retain(|name| !is_same(name, &target));",
-    "new": "    names.retain(|name| name != &target || is_same(name, &target));",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_phase_for_another_repo_is_refused",
-      "doc::repo::tests::the_same_repo_has_many_spellings"
-    ]
-  },
-  {
-    "break": "the number is the key of a phase",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "known.insert(p.heading.to_lowercase())",
-    "new": "known.insert(p.heading.chars().take(7).collect::<String>())",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::two_phases_with_the_same_number_stay_apart"
-    ]
-  },
-  {
-    "break": "two phases can share a heading",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "!known.insert(p.heading.to_lowercase())",
-    "new": "!known.insert(format!(\"{}{}\", p.line, p.heading))",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::two_phases_with_the_same_heading_are_refused"
-    ]
-  },
-  {
-    "break": "what was observed is a task",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "let list = if is_observed(item) {",
-    "new": "let list = if is_observed(item) && item.number == 0 {",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::what_was_observed_on_main_is_never_a_requirement"
-    ]
-  },
-  {
-    "break": "the title over several phases is a phase",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "if !has_tasks && has_nested(",
-    "new": "if !has_tasks && own.len() > 99 && has_nested(",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_heading_over_several_phases_is_only_their_title"
-    ]
-  },
-  {
-    "break": "\"None.\" is an open question",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "words.find(|text| !wording::is_none(text))",
-    "new": "words.find(|text| !text.is_empty())",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::open_questions_are_refused"
-    ]
-  },
-  {
-    "break": "\"on the author's yes\" is not noticed",
-    "file": "crates/decomposer/src/doc/wording.rs",
-    "old": "\"yes\" | \"ok\" => of_person,",
-    "new": "\"yes\" | \"ok\" => false && of_person,",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_phase_that_waits_for_an_approval_is_refused",
-      "doc::wording::tests::a_phase_that_waits_for_a_person_is_found"
-    ]
-  },
-  {
-    "break": "an approval needs no date",
-    "file": "crates/decomposer/src/doc/wording.rs",
-    "old": ".any(is_date)",
-    "new": ".any(|part| is_date(part) || true)",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::wording::tests::an_approval_needs_the_action_and_a_date"
-    ]
-  },
-  {
-    "break": "\"zero code\" is not noticed",
-    "file": "crates/decomposer/src/doc/wording.rs",
-    "old": "    \"zero code\",\n",
-    "new": "",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_phase_that_builds_nothing_is_refused",
-      "doc::wording::tests::a_phase_without_code_says_so_in_a_statement"
-    ]
-  },
-  {
-    "break": "\"Implemented\" is no finished status",
-    "file": "crates/decomposer/src/doc/wording.rs",
-    "old": "w == \"implemented\" || w == \"superseded\"",
-    "new": "w == \"superseded\"",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_finished_doc_is_refused",
-      "doc::wording::tests::a_finished_status_is_not_a_status_that_mentions_it"
-    ]
-  },
-  {
-    "break": "\"n/a\" is an open question",
-    "file": "crates/decomposer/src/doc/wording.rs",
-    "old": "\"\" | \"none\" | \"n a\"",
-    "new": "\"\" | \"none\"",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::wording::tests::no_open_question_can_be_written_in_a_few_ways"
-    ]
-  },
-  {
-    "break": "a doc without a phase is read",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "refusals.insert(0, Refusal::NoPhase);",
-    "new": "refusals.clear();",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_doc_without_phases_is_refused"
-    ]
-  },
-  {
-    "break": "a phase without a task is read",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "faults.push(Refusal::NoTask { phase: name() });",
-    "new": "drop(name());",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_phase_without_a_task_is_refused"
-    ]
-  },
-  {
-    "break": "a phase without a criterion is read",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "faults.push(Refusal::NoCriterion { phase: name() });",
-    "new": "drop(name());",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_phase_without_a_success_criterion_is_refused"
-    ]
-  },
-  {
-    "break": "an operator step in a phase is a task",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "} else if is_step(&item.text) {",
-    "new": "} else if is_step(&item.text) && item.number == 0 {",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::an_operator_step_inside_the_last_phase_is_no_task_of_it"
-    ]
-  },
-  {
-    "break": "a heading for several phases is skipped",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "        if has_criterion {",
-    "new": "        if has_criterion && *line == 0 {",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_heading_for_several_phases_is_refused"
-    ]
-  },
-  {
-    "break": "only the first reason is shown",
-    "file": "crates/decomposer/src/doc/refusal.rs",
-    "old": "self.0.iter().try_for_each",
-    "new": "self.0.iter().take(1).try_for_each",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_refusal_names_every_reason_and_what_to_do"
-    ]
-  },
-  {
-    "break": "\"Phase 1 and 2\" is one phase",
-    "file": "crates/decomposer/src/doc/heading.rs",
-    "old": "\"&\" | \"+\" | \"/\" | \"and\" | \"to\"",
-    "new": "\"&\"",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::heading::tests::one_heading_can_name_several_phases"
-    ]
-  },
-  {
-    "break": "the outermost heading decides",
-    "file": "crates/decomposer/src/doc/heading.rs",
-    "old": "headings.rev().find_map(says)",
-    "new": "headings.into_iter().find_map(says)",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::heading::tests::some_sections_only_talk_about_phases"
-    ]
-  },
-  {
-    "break": "a second label belongs to the value",
-    "file": "crates/decomposer/src/label.rs",
-    "old": "value.split(\" **\")",
-    "new": "value.split(\"****\")",
-    "run": "cargo test -p decomposer --lib label::",
-    "tests": [
-      "label::tests::a_label_is_read_with_and_without_bold"
-    ]
-  },
-  {
-    "break": "each line can have a label",
-    "file": "crates/decomposer/src/label.rs",
-    "old": "line == 0 || *at > 0 || field.starts_with(\"**\")",
-    "new": "line == 0 || *at > 0 || !field.is_empty()",
-    "run": "cargo test -p decomposer --lib label::",
-    "tests": [
-      "label::tests::a_colon_in_a_wrapped_sentence_is_no_label"
-    ]
-  },
-  {
-    "break": "\"Part:\" is a task",
-    "file": "crates/decomposer/src/label.rs",
-    "old": "\"model\", \"part\",",
-    "new": "\"model\",",
-    "run": "cargo test -p decomposer --lib",
-    "tests": [
-      "label::tests::only_known_labels_are_about_the_phase",
-      "owners::tests::plan_items_that_are_metadata_of_a_phase_do_not_make_a_builder"
-    ]
-  },
-  {
-    "break": "an observation below a criterion is a part of it",
-    "file": "crates/decomposer/src/items.rs",
-    "old": "            && !starts_an_observation(content)\n",
-    "new": "",
-    "run": "cargo test -p decomposer --lib items::",
-    "tests": [
-      "items::tests::what_was_observed_is_an_item_of_its_own"
-    ]
-  },
-  {
-    "break": "only \"Observed on\" is an observation",
-    "file": "crates/decomposer/src/section.rs",
-    "old": "\"after\" | \"at\" | \"before\" | \"in\" | \"live\" | \"now\" | \"on\"",
-    "new": "\"on\"",
-    "run": "cargo test -p decomposer --lib section::",
-    "tests": [
-      "section::tests::an_observation_can_say_where_and_when"
-    ]
-  },
-  {
-    "break": "what was observed needs a Work",
-    "file": "crates/decomposer/src/owners.rs",
-    "old": ".filter(|_| !is_observed(item))",
-    "new": ".filter(|_| !is_observed(item) || item.number > 0)",
-    "run": "cargo test -p decomposer --lib owners::",
-    "tests": [
-      "owners::tests::plan_items_of_a_phase_that_say_what_was_observed_can_be_background"
-    ]
-  },
-  {
-    "break": "an example counts",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "is_listed && !is_observed(item) && item.kind != ItemKind::Fence",
-    "new": "is_listed && !is_observed(item)",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::an_example_or_a_quote_of_an_approval_gives_none",
-      "doc::tests::each_repo_of_a_phase_is_seen_and_no_example_of_one",
-      "doc::tests::an_approval_is_asked_for_by_a_heading_or_a_lead_in_too"
-    ]
-  },
-  {
-    "break": "a yes in the middle of a sentence counts",
-    "file": "crates/decomposer/src/doc/wording.rs",
-    "old": "text.strip_prefix(\"Approved by author:\").is_some_and(|record| {",
-    "new": "text.split_once(\"Approved by author:\").is_some_and(|(_, record)| {",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::an_example_or_a_quote_of_an_approval_gives_none",
-      "doc::wording::tests::an_approval_needs_the_action_and_a_date"
-    ]
-  },
-  {
-    "break": "only the text of an item asks for a yes",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "headings.chain(&item.context).chain([&item.text])\n    });\n    let mut texts",
-    "new": "headings.take(0).chain([&item.text])\n    });\n    let mut texts",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::an_approval_is_asked_for_by_a_heading_or_a_lead_in_too"
-    ]
-  },
-  {
-    "break": "\"approval required\" is not noticed",
-    "file": "crates/decomposer/src/doc/wording.rs",
-    "old": "is_wanted || of_person",
-    "new": "of_person",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::wording::tests::a_phase_that_waits_for_a_person_is_found",
-      "doc::tests::an_approval_is_asked_for_by_a_heading_or_a_lead_in_too"
-    ]
-  },
-  {
-    "break": "a step in a list has the time of the list",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "None if !is_observed(item) && item.context",
-    "new": "None if false && item.context",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::an_operator_step_that_is_an_item_keeps_its_own_time"
-    ]
-  },
-  {
-    "break": "a step that was not chosen counts",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "Mark::Step(_) => above.any(is_not_chosen),",
-    "new": "Mark::Step(_) => above.any(|_| false),",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::an_operator_step_that_was_not_chosen_is_none"
-    ]
-  },
-  {
-    "break": "\"after\" wins against \"before\"",
-    "file": "crates/decomposer/src/doc/step.rs",
-    "old": "        && after > before\n",
-    "new": "        && after > before + 99\n",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::an_operator_step_with_no_place_left_is_refused"
-    ]
-  },
-  {
-    "break": "every short label is a note",
-    "file": "crates/decomposer/src/label.rs",
-    "old": "SHORT_LABELS.contains(&label.as_str()) &&",
-    "new": "!label.is_empty() &&",
-    "run": "cargo test -p decomposer --lib -- doc:: label::",
-    "tests": [
-      "doc::tests::an_instruction_is_a_task_in_each_form",
-      "label::tests::only_a_known_label_with_a_few_words_is_a_note"
-    ]
-  },
-  {
-    "break": "a heading with nothing under it is a note",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "is_criterion || is_note(item) || is_heading_of(section, item)",
-    "new": "is_criterion || is_note(item) || item.kind == ItemKind::Heading",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::an_instruction_is_a_task_in_each_form"
-    ]
-  },
-  {
-    "break": "each label at the head is about the doc",
-    "file": "crates/decomposer/src/doc/background.rs",
-    "old": "ABOUT_THE_DOC.contains(&label.as_str())",
-    "new": "!label.is_empty()",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_goal_at_the_head_of_the_doc_is_no_background"
-    ]
-  },
-  {
-    "break": "a goal under \"References\" is a reference",
-    "file": "crates/decomposer/src/doc/background.rs",
-    "old": "Some((Section::Rules | Section::Decisions, _))",
-    "new": "Some((Section::Decisions, _))",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_goal_under_references_is_no_background"
-    ]
-  },
-  {
-    "break": "a heading alone is a criterion",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "ItemKind::Heading => item.headings[depth..].iter().any(|h| names_criteria(&h.text)),",
-    "new": "ItemKind::Heading => true,",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::criteria_without_words_are_none"
-    ]
-  },
-  {
-    "break": "the label belongs to the task above it",
-    "file": "crates/decomposer/src/items.rs",
-    "old": "            && !starts_the_criteria(content)\n",
-    "new": "",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_criterion_right_under_a_task_is_none_of_its_words"
-    ]
-  },
-  {
-    "break": "only the first label of a line is read",
-    "file": "crates/decomposer/src/label.rs",
-    "old": "let fields = words.split(\" **\").enumerate();",
-    "new": "let fields = words.split(\" **\").take(1).enumerate();",
-    "run": "cargo test -p decomposer --lib -- doc:: label::",
-    "tests": [
-      "doc::tests::each_repo_of_a_phase_is_seen_and_no_example_of_one",
-      "label::tests::each_label_of_a_line_is_read"
-    ]
-  },
-  {
-    "break": "the first name ends the list of repos",
-    "file": "crates/decomposer/src/doc/repo.rs",
-    "old": "[first, ..] if names.is_empty() || first.contains('/')",
-    "new": "[first, ..] if names.is_empty()",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::repo::tests::every_other_repo_is_named"
-    ]
-  },
-  {
-    "break": "a folder in braces is a repo",
-    "file": "crates/decomposer/src/doc/repo.rs",
-    "old": "[first, ..] if !is_plain(first) => {}",
-    "new": "[first, ..] if !is_plain(first) && first.is_empty() => {}",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::repo::tests::the_same_repo_has_many_spellings"
-    ]
-  },
-  {
-    "break": "\"this phase builds nothing\" is not noticed",
-    "file": "crates/decomposer/src/doc/wording.rs",
-    "old": "lower.strip_prefix(\"this phase \")",
-    "new": "lower.strip_prefix(\"that phase \")",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_phase_that_says_it_builds_nothing_is_refused",
-      "doc::wording::tests::a_phase_without_code_says_so_in_a_statement"
-    ]
-  },
-  {
-    "break": "only the words under a question count",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "[&item.text].into_iter().chain(headings).chain(&item.context);",
-    "new": "[&item.text].into_iter().chain(headings.take(0));",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::a_question_is_open_whatever_stands_under_it"
-    ]
-  },
-  {
-    "break": "the first heading is always the title",
-    "file": "crates/decomposer/src/doc.rs",
-    "old": "filter(|top| has_phases || !is_phase(top))",
-    "new": "filter(|top| has_phases || !is_phase(top) || top.level == 1)",
-    "run": "cargo test -p decomposer --lib doc::",
-    "tests": [
-      "doc::tests::the_only_phase_can_be_the_first_heading"
-    ]
-  },
-  {
-    "break": "what was observed binds",
-    "file": "crates/decomposer/src/section.rs",
-    "old": "    if is_observed(item) {\n        return None;",
-    "new": "    if is_observed(item) && items.is_empty() {\n        return None;",
-    "run": "cargo test -p decomposer --lib -- section:: owners::",
-    "tests": [
-      "section::tests::what_was_observed_or_is_an_alternative_binds_nobody",
-      "owners::tests::plan_items_that_were_observed_under_a_goal_can_be_background"
-    ]
-  },
-  {
-    "break": "the audit asks about what was observed",
-    "file": "crates/decomposer/src/binding.rs",
-    "old": "items.iter().filter(|item| !says_something || !is_observed(item))",
-    "new": "items.iter().filter(|_| says_something || !says_something)",
-    "run": "cargo test -p decomposer --lib -- binding::",
-    "tests": [
-      "binding::tests::what_was_observed_under_a_goal_is_no_sentence"
-    ]
-  }
-]
-```
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `178f0dcf`.)
 
 ## Phase 23: findings of the implementation audit about the frame
 
@@ -8504,5 +7959,90 @@ A fix from after the `python-api` run of operator step 8.
   {"break": "an item without an answer is asked for once", "file": "crates/decomposer/src/owners.rs", "old": "        &missing,\n        &wrongly", "new": "        &wrongly", "run": "cargo test -p decomposer --lib frame::", "tests": ["frame::tests::asked::a_new_fault_in_an_answer_is_asked_about_and_the_rest_of_the_answer_stays"]},
   {"break": "silence about an item puts it into the background", "file": "crates/decomposer/src/frame/repair.rs", "old": "if (shares.is_empty() && background.is_empty()) || !", "new": "if (shares.is_empty() && background.is_empty() && { reply.background.push(BackgroundEntry { items: vec![number.to_string()], reason: \"silence\".into() }); true }) || !", "run": "cargo test -p decomposer --lib frame::", "tests": ["frame::tests::asked::silence_leaves_a_decision_in_the_background_and_an_item_without_an_owner"]},
   {"unproven": "live_splits_without_a_refusal", "reason": "ignored: it calls a paid API. Its judge is proven by the offline twin, and it was run on 2026-12-27"}
+]
+```
+
+## Phase 22: Read a planning doc
+
+This section fixes finding 1 of the third panel round on the plan, the implementation audit of 2026-12-27.
+
+### Design decisions
+- `doc/wording/approved.rs` reads sentences that wait for a person with a verb: "until approved by the author", "until the author has approved it", "Must be approved by Anna before it runs", "once signed off by the owner", "until Anna says yes". `waits_for_a_yes` asks it after its own list of nouns.
+- "Approved" alone says nothing. The sentence has to make something wait for it: with "until", "once", "unless" and the like, with "must" or "has to", or with "before" behind the person.
+- It also has to say for whom: the author, the operator, the owner, or a first name without an article. "Until approved" without a person, or by somebody else, waits only in an order to wait, such as "Do not start until approved".
+- "The Reviewer", "an admin" and "the server" are no persons, because a program has those. A word in backticks is the value of a field.
+### Deviations
+- None.
+### Tradeoffs
+- "Nothing is sent until the list is approved" is refused, although it can describe a program. The plan says that a doc is refused when the words leave it open.
+- "Once approved, the request is stored" is not refused, although a phase can mean itself with it. Most docs that say this describe a program.
+### Checked by hand
+- 340 planning docs in the plan and design folders of my repos, before and after: 3 refusals for an approval before, the same 3 after, and none that is new. All 47,843 items of these docs were also read one by one with the new rules alone, and none waits for a yes. So the docs show no false alarm, and they have no example of the missing forms either: those are only in the tests.
+### Open questions
+- None.
+### Tests proven to fail
+
+```bite
+[
+  {"break": "\"after Phase 8\" is read as a step", "file": "crates/decomposer/src/doc/step.rs", "old": "\"phase\" | \"phases\" => kind = Some(true),", "new": "\"phase\" | \"phases\" => kind = Some(false),", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::this_plan_is_refused_for_the_operator_steps_between_its_phases", "doc::tests::an_operator_step_before_or_after_all_phases_is_kept_apart", "doc::tests::an_operator_step_between_two_phases_is_refused", "doc::tests::an_operator_step_at_an_unknown_place_is_refused"]},
+  {"break": "any words after the number make a phase", "file": "crates/decomposer/src/doc/heading.rs", "old": "    rest.is_empty() || rest.starts_with([':'", "new": "    rest.is_empty() || !rest.is_empty() || rest.starts_with([':'", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_heading_about_a_phase_is_none", "doc::heading::tests::a_phase_is_a_number_and_a_mark_after_it", "doc::heading::tests::an_operator_step_is_told_from_a_sentence_about_them"]},
+  {"break": "the model is read from another line", "file": "crates/decomposer/src/doc.rs", "old": "values_of(&i.text, &[\"model\"])", "new": "values_of(&i.text, &[\"part\"])", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::this_plan_is_read_once_its_operator_steps_are_taken_out", "doc::tests::a_phase_keeps_its_items_and_its_model_line"]},
+  {"break": "a criterion in the label's own line counts as a task", "file": "crates/decomposer/src/doc.rs", "old": "} else if is_met || continues_label {", "new": "} else if continues_label {", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::recorded_plans_of_another_shape_are_read", "doc::tests::success_criteria_are_found_in_each_form"]},
+  {"break": "an item is listed twice", "file": "crates/decomposer/src/doc.rs", "old": "        list.push(item.number);", "new": "        list.push(item.number);\n        list.push(item.number);", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::each_item_of_a_phase_is_in_exactly_one_list"]},
+  {"break": "the other repos are forgotten", "file": "crates/decomposer/src/doc/repo.rs", "old": "    names.retain(|name| !is_same(name, &target));", "new": "    names.retain(|name| is_same(name, &target) && name.is_empty());", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::recorded_docs_with_phases_for_two_repos_are_refused", "doc::tests::a_phase_for_another_repo_is_refused", "doc::repo::tests::every_other_repo_is_named"]},
+  {"break": "the own repo counts as another one", "file": "crates/decomposer/src/doc/repo.rs", "old": "    names.retain(|name| !is_same(name, &target));", "new": "    names.retain(|name| name != &target || is_same(name, &target));", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_phase_for_another_repo_is_refused", "doc::repo::tests::the_same_repo_has_many_spellings"]},
+  {"break": "the number is the key of a phase", "file": "crates/decomposer/src/doc.rs", "old": "known.insert(p.heading.to_lowercase())", "new": "known.insert(p.heading.chars().take(7).collect::<String>())", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::two_phases_with_the_same_number_stay_apart"]},
+  {"break": "two phases can share a heading", "file": "crates/decomposer/src/doc.rs", "old": "!known.insert(p.heading.to_lowercase())", "new": "!known.insert(format!(\"{}{}\", p.line, p.heading))", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::two_phases_with_the_same_heading_are_refused"]},
+  {"break": "what was observed is a task", "file": "crates/decomposer/src/doc.rs", "old": "let list = if is_observed(item) {", "new": "let list = if is_observed(item) && item.number == 0 {", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::what_was_observed_on_main_is_never_a_requirement"]},
+  {"break": "the title over several phases is a phase", "file": "crates/decomposer/src/doc.rs", "old": "if !has_tasks && has_nested(", "new": "if !has_tasks && own.len() > 99 && has_nested(", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_heading_over_several_phases_is_only_their_title"]},
+  {"break": "\"None.\" is an open question", "file": "crates/decomposer/src/doc.rs", "old": "words.find(|text| !wording::is_none(text))", "new": "words.find(|text| !text.is_empty())", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::open_questions_are_refused"]},
+  {"break": "\"on the author's yes\" is not noticed", "file": "crates/decomposer/src/doc/wording.rs", "old": "\"yes\" | \"ok\" => of_person,", "new": "\"yes\" | \"ok\" => false && of_person,", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_phase_that_waits_for_an_approval_is_refused", "doc::wording::tests::a_phase_that_waits_for_a_person_is_found"]},
+  {"break": "an approval needs no date", "file": "crates/decomposer/src/doc/wording.rs", "old": ".any(is_date)", "new": ".any(|part| is_date(part) || true)", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::wording::tests::an_approval_needs_the_action_and_a_date"]},
+  {"break": "\"zero code\" is not noticed", "file": "crates/decomposer/src/doc/wording.rs", "old": "    \"zero code\",\n", "new": "", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_phase_that_builds_nothing_is_refused", "doc::wording::tests::a_phase_without_code_says_so_in_a_statement"]},
+  {"break": "\"Implemented\" is no finished status", "file": "crates/decomposer/src/doc/wording.rs", "old": "w == \"implemented\" || w == \"superseded\"", "new": "w == \"superseded\"", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_finished_doc_is_refused", "doc::wording::tests::a_finished_status_is_not_a_status_that_mentions_it"]},
+  {"break": "\"n/a\" is an open question", "file": "crates/decomposer/src/doc/wording.rs", "old": "\"\" | \"none\" | \"n a\"", "new": "\"\" | \"none\"", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::wording::tests::no_open_question_can_be_written_in_a_few_ways"]},
+  {"break": "a doc without a phase is read", "file": "crates/decomposer/src/doc.rs", "old": "refusals.insert(0, Refusal::NoPhase);", "new": "refusals.clear();", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_doc_without_phases_is_refused"]},
+  {"break": "a phase without a task is read", "file": "crates/decomposer/src/doc.rs", "old": "faults.push(Refusal::NoTask { phase: name() });", "new": "drop(name());", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_phase_without_a_task_is_refused"]},
+  {"break": "a phase without a criterion is read", "file": "crates/decomposer/src/doc.rs", "old": "faults.push(Refusal::NoCriterion { phase: name() });", "new": "drop(name());", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_phase_without_a_success_criterion_is_refused"]},
+  {"break": "an operator step in a phase is a task", "file": "crates/decomposer/src/doc.rs", "old": "} else if is_step(&item.text) {", "new": "} else if is_step(&item.text) && item.number == 0 {", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::an_operator_step_inside_the_last_phase_is_no_task_of_it"]},
+  {"break": "a heading for several phases is skipped", "file": "crates/decomposer/src/doc.rs", "old": "        if has_criterion {", "new": "        if has_criterion && *line == 0 {", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_heading_for_several_phases_is_refused"]},
+  {"break": "only the first reason is shown", "file": "crates/decomposer/src/doc/refusal.rs", "old": "self.0.iter().try_for_each", "new": "self.0.iter().take(1).try_for_each", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_refusal_names_every_reason_and_what_to_do"]},
+  {"break": "\"Phase 1 and 2\" is one phase", "file": "crates/decomposer/src/doc/heading.rs", "old": "\"&\" | \"+\" | \"/\" | \"and\" | \"to\"", "new": "\"&\"", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::heading::tests::one_heading_can_name_several_phases"]},
+  {"break": "the outermost heading decides", "file": "crates/decomposer/src/doc/heading.rs", "old": "headings.rev().find_map(says)", "new": "headings.into_iter().find_map(says)", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::heading::tests::some_sections_only_talk_about_phases"]},
+  {"break": "a second label belongs to the value", "file": "crates/decomposer/src/label.rs", "old": "value.split(\" **\")", "new": "value.split(\"****\")", "run": "cargo test -p decomposer --lib label::", "tests": ["label::tests::a_label_is_read_with_and_without_bold"]},
+  {"break": "each line can have a label", "file": "crates/decomposer/src/label.rs", "old": "line == 0 || *at > 0 || field.starts_with(\"**\")", "new": "line == 0 || *at > 0 || !field.is_empty()", "run": "cargo test -p decomposer --lib label::", "tests": ["label::tests::a_colon_in_a_wrapped_sentence_is_no_label"]},
+  {"break": "\"Part:\" is a task", "file": "crates/decomposer/src/label.rs", "old": "\"model\", \"part\",", "new": "\"model\",", "run": "cargo test -p decomposer --lib", "tests": ["label::tests::only_known_labels_are_about_the_phase", "owners::tests::plan_items_that_are_metadata_of_a_phase_do_not_make_a_builder"]},
+  {"break": "an observation below a criterion is a part of it", "file": "crates/decomposer/src/items.rs", "old": "            && !starts_an_observation(content)\n", "new": "", "run": "cargo test -p decomposer --lib items::", "tests": ["items::tests::what_was_observed_is_an_item_of_its_own"]},
+  {"break": "only \"Observed on\" is an observation", "file": "crates/decomposer/src/section.rs", "old": "\"after\" | \"at\" | \"before\" | \"in\" | \"live\" | \"now\" | \"on\"", "new": "\"on\"", "run": "cargo test -p decomposer --lib section::", "tests": ["section::tests::an_observation_can_say_where_and_when"]},
+  {"break": "what was observed needs a Work", "file": "crates/decomposer/src/owners.rs", "old": ".filter(|_| !is_observed(item))", "new": ".filter(|_| !is_observed(item) || item.number > 0)", "run": "cargo test -p decomposer --lib owners::", "tests": ["owners::tests::plan_items_of_a_phase_that_say_what_was_observed_can_be_background"]},
+  {"break": "an example counts", "file": "crates/decomposer/src/doc.rs", "old": "is_listed && !is_observed(item) && item.kind != ItemKind::Fence", "new": "is_listed && !is_observed(item)", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::an_example_or_a_quote_of_an_approval_gives_none", "doc::tests::each_repo_of_a_phase_is_seen_and_no_example_of_one", "doc::tests::an_approval_is_asked_for_by_a_heading_or_a_lead_in_too"]},
+  {"break": "a yes in the middle of a sentence counts", "file": "crates/decomposer/src/doc/wording.rs", "old": "text.strip_prefix(\"Approved by author:\").is_some_and(|record| {", "new": "text.split_once(\"Approved by author:\").is_some_and(|(_, record)| {", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::an_example_or_a_quote_of_an_approval_gives_none", "doc::wording::tests::an_approval_needs_the_action_and_a_date"]},
+  {"break": "only the text of an item asks for a yes", "file": "crates/decomposer/src/doc.rs", "old": "headings.chain(&item.context).chain([&item.text])\n    });\n    let mut texts", "new": "headings.take(0).chain([&item.text])\n    });\n    let mut texts", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::an_approval_is_asked_for_by_a_heading_or_a_lead_in_too"]},
+  {"break": "\"approval required\" is not noticed", "file": "crates/decomposer/src/doc/wording.rs", "old": "is_wanted || of_person", "new": "of_person", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::wording::tests::a_phase_that_waits_for_a_person_is_found", "doc::tests::an_approval_is_asked_for_by_a_heading_or_a_lead_in_too"]},
+  {"break": "a step in a list has the time of the list", "file": "crates/decomposer/src/doc.rs", "old": "None if !is_observed(item) && item.context", "new": "None if false && item.context", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::an_operator_step_that_is_an_item_keeps_its_own_time"]},
+  {"break": "a step that was not chosen counts", "file": "crates/decomposer/src/doc.rs", "old": "Mark::Step(_) => above.any(is_not_chosen),", "new": "Mark::Step(_) => above.any(|_| false),", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::an_operator_step_that_was_not_chosen_is_none"]},
+  {"break": "\"after\" wins against \"before\"", "file": "crates/decomposer/src/doc/step.rs", "old": "        && after > before\n", "new": "        && after > before + 99\n", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::an_operator_step_with_no_place_left_is_refused"]},
+  {"break": "every short label is a note", "file": "crates/decomposer/src/label.rs", "old": "SHORT_LABELS.contains(&label.as_str()) &&", "new": "!label.is_empty() &&", "run": "cargo test -p decomposer --lib -- doc:: label::", "tests": ["doc::tests::an_instruction_is_a_task_in_each_form", "label::tests::only_a_known_label_with_a_few_words_is_a_note"]},
+  {"break": "a heading with nothing under it is a note", "file": "crates/decomposer/src/doc.rs", "old": "is_criterion || is_note(item) || is_heading_of(section, item)", "new": "is_criterion || is_note(item) || item.kind == ItemKind::Heading", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::an_instruction_is_a_task_in_each_form"]},
+  {"break": "each label at the head is about the doc", "file": "crates/decomposer/src/doc/background.rs", "old": "ABOUT_THE_DOC.contains(&label.as_str())", "new": "!label.is_empty()", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_goal_at_the_head_of_the_doc_is_no_background"]},
+  {"break": "a goal under \"References\" is a reference", "file": "crates/decomposer/src/doc/background.rs", "old": "Some((Section::Rules | Section::Decisions, _))", "new": "Some((Section::Decisions, _))", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_goal_under_references_is_no_background"]},
+  {"break": "a heading alone is a criterion", "file": "crates/decomposer/src/doc.rs", "old": "ItemKind::Heading => item.headings[depth..].iter().any(|h| names_criteria(&h.text)),", "new": "ItemKind::Heading => true,", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::criteria_without_words_are_none"]},
+  {"break": "the label belongs to the task above it", "file": "crates/decomposer/src/items.rs", "old": "            && !starts_the_criteria(content)\n", "new": "", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_criterion_right_under_a_task_is_none_of_its_words"]},
+  {"break": "only the first label of a line is read", "file": "crates/decomposer/src/label.rs", "old": "let fields = words.split(\" **\").enumerate();", "new": "let fields = words.split(\" **\").take(1).enumerate();", "run": "cargo test -p decomposer --lib -- doc:: label::", "tests": ["doc::tests::each_repo_of_a_phase_is_seen_and_no_example_of_one", "label::tests::each_label_of_a_line_is_read"]},
+  {"break": "the first name ends the list of repos", "file": "crates/decomposer/src/doc/repo.rs", "old": "[first, ..] if names.is_empty() || first.contains('/')", "new": "[first, ..] if names.is_empty()", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::repo::tests::every_other_repo_is_named"]},
+  {"break": "a folder in braces is a repo", "file": "crates/decomposer/src/doc/repo.rs", "old": "[first, ..] if !is_plain(first) => {}", "new": "[first, ..] if !is_plain(first) && first.is_empty() => {}", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::repo::tests::the_same_repo_has_many_spellings"]},
+  {"break": "\"this phase builds nothing\" is not noticed", "file": "crates/decomposer/src/doc/wording.rs", "old": "lower.strip_prefix(\"this phase \")", "new": "lower.strip_prefix(\"that phase \")", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_phase_that_says_it_builds_nothing_is_refused", "doc::wording::tests::a_phase_without_code_says_so_in_a_statement"]},
+  {"break": "only the words under a question count", "file": "crates/decomposer/src/doc.rs", "old": "[&item.text].into_iter().chain(headings).chain(&item.context);", "new": "[&item.text].into_iter().chain(headings.take(0));", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::a_question_is_open_whatever_stands_under_it"]},
+  {"break": "the first heading is always the title", "file": "crates/decomposer/src/doc.rs", "old": "filter(|top| has_phases || !is_phase(top))", "new": "filter(|top| has_phases || !is_phase(top) || top.level == 1)", "run": "cargo test -p decomposer --lib doc::", "tests": ["doc::tests::the_only_phase_can_be_the_first_heading"]},
+  {"break": "what was observed binds", "file": "crates/decomposer/src/section.rs", "old": "    if is_observed(item) {\n        return None;", "new": "    if is_observed(item) && items.is_empty() {\n        return None;", "run": "cargo test -p decomposer --lib -- section:: owners::", "tests": ["section::tests::what_was_observed_or_is_an_alternative_binds_nobody", "owners::tests::plan_items_that_were_observed_under_a_goal_can_be_background"]},
+  {"break": "the audit asks about what was observed", "file": "crates/decomposer/src/binding.rs", "old": "items.iter().filter(|item| !says_something || !is_observed(item))", "new": "items.iter().filter(|_| says_something || !says_something)", "run": "cargo test -p decomposer --lib -- binding::", "tests": ["binding::tests::what_was_observed_under_a_goal_is_no_sentence"]},
+  {"break": "a verb asks for no yes", "file": "crates/decomposer/src/doc/wording.rs", "old": "approved::waits_for_a_verb(text, author)", "new": "approved::waits_for_a_verb(\"\", author)", "run": "cargo test -p decomposer --lib doc::wording", "tests": ["doc::wording::tests::a_phase_that_waits_until_somebody_has_approved_it_is_found"]},
+  {"break": "a phase that waits until the author has approved it is built", "file": "crates/decomposer/src/doc/wording/approved.rs", "old": "Some(Verb::Finite) => self.is_active(at, false),", "new": "Some(Verb::Finite) => at > 99 && self.is_active(at, false),", "run": "cargo test -p decomposer --lib doc::wording", "tests": ["doc::wording::tests::a_phase_that_waits_until_somebody_has_approved_it_is_found"]},
+  {"break": "only the active form waits", "file": "crates/decomposer/src/doc/wording/approved.rs", "old": "self.is_passive(at, at + len) || self.is_active(at, true)", "new": "len > 9 || self.is_active(at, true)", "run": "cargo test -p decomposer --lib doc::wording", "tests": ["doc::wording::tests::a_phase_that_waits_until_somebody_has_approved_it_is_found"]},
+  {"break": "every \"approved\" waits for a yes", "file": "crates/decomposer/src/doc/wording/approved.rs", "old": "self.is_passive(at, at + len) || self.is_active(at, true)", "new": "len < 9 || self.is_active(at, true)", "run": "cargo test -p decomposer --lib doc::wording", "tests": ["doc::wording::tests::what_a_program_or_a_record_says_about_an_approval_waits_for_nobody"]},
+  {"break": "a program that waits for an approval is a phase that waits", "file": "crates/decomposer/src/doc/wording/approved.rs", "old": "first.is_some_and(|word| word.is_in(ORDERS_TO_WAIT))", "new": "first.is_some()", "run": "cargo test -p decomposer --lib doc::wording", "tests": ["doc::wording::tests::what_a_program_or_a_record_says_about_an_approval_waits_for_nobody"]},
+  {"break": "the name of a role is a person", "file": "crates/decomposer/src/doc/wording/approved.rs", "old": "(!has_an_article && word.is_a_name())", "new": "(!has_an_article || word.is_a_name())", "run": "cargo test -p decomposer --lib doc::wording", "tests": ["doc::wording::tests::what_a_program_or_a_record_says_about_an_approval_waits_for_nobody"]},
+  {"break": "the value of a field is an approval", "file": "crates/decomposer/src/doc/wording/approved.rs", "old": "if word.raw.contains('`') {", "new": "if word.raw.is_empty() {", "run": "cargo test -p decomposer --lib doc::wording", "tests": ["doc::wording::tests::what_a_program_or_a_record_says_about_an_approval_waits_for_nobody"]},
+  {"break": "a list that was approved holds up what uses it", "file": "crates/decomposer/src/doc/wording/approved.rs", "old": ".take_while(|word| !word.is_in(RELATIVE))", "new": ".take_while(|word| !word.raw.is_empty())", "run": "cargo test -p decomposer --lib doc::wording", "tests": ["doc::wording::tests::what_a_program_or_a_record_says_about_an_approval_waits_for_nobody"]}
 ]
 ```

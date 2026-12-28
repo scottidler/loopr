@@ -1,5 +1,7 @@
 //! What the words of a planning doc say, where no heading and no label does.
 
+mod approved;
+
 use crate::section::words;
 
 /// "Zero code" is how a planning doc calls a spike. A plain "no code" can also
@@ -84,7 +86,8 @@ pub(super) fn waits_for_a_yes(text: &str, author: Option<&str>) -> Option<String
             _ => false,
         }
     };
-    let at = (0..words.len()).find(|at| waits(*at))?;
+    let found = (0..words.len()).find(|at| waits(*at));
+    let at = found.or_else(|| approved::waits_for_a_verb(text, author))?;
     Some(raw[at.saturating_sub(4)..(at + 3).min(raw.len())].join(" "))
 }
 

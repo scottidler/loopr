@@ -53,6 +53,54 @@ fn a_phase_that_waits_for_a_person_is_found() {
     }
 }
 
+#[test]
+fn a_phase_that_waits_until_somebody_has_approved_it_is_found() {
+    for text in [
+        "Do not start until approved by the author.",
+        "Do not start until the author has approved it",
+        "Must be approved by Anna before it runs",
+        "Stop here until Anna says yes",
+        "Run it once signed off by the owner",
+        "Only when it has been explicitly approved by Anna",
+        "The list is approved by the operator before the second task",
+        "Not without being signed off by Bob",
+        "Wait until Bob has signed off",
+        "The author has to approve the list first",
+        "Hold this until I approve it",
+        "Start it after Anna has given her OK",
+        "Go on when the owner gives the go-ahead",
+        "Do not run it until approved",
+        "Nothing is sent until the list is approved.",
+        "Wait until it has been signed off by legal",
+        "Never merge it unless the security team has approved it",
+    ] {
+        assert!(waits_for_a_yes(text, Some("anna")).is_some(), "{text}");
+    }
+}
+
+#[test]
+fn what_a_program_or_a_record_says_about_an_approval_waits_for_nobody() {
+    for text in [
+        "An approved request is stored",
+        "Approved by author: one paid run (2026-12-26)",
+        "The list was approved by the author on Monday",
+        "Once approved, the request is stored",
+        "Store the request once it is approved by the server",
+        "Wait until `status` is `approved`",
+        "A Bundle must be approved by the Reviewer before the merge",
+        "Print the requests that must be approved by an admin",
+        "After the migration, run the steps approved by the author",
+        "Test that a request is not sent until it is approved",
+        "Do not store an approved request twice",
+        "Loop until the user says yes",
+        "Until the build is green, show who approved it",
+        "Do not wait. Print the approved ones",
+        "Once done, use the list that was approved by the author",
+    ] {
+        assert_eq!(waits_for_a_yes(text, Some("anna")), None, "{text}");
+    }
+}
+
 fn is_approved(text: &str) -> bool {
     before_the_approval(text).is_some()
 }
