@@ -27,11 +27,13 @@ const RESULT_LIMITS: ResultLimits = ResultLimits {
 /// Calls after the limit, for a reviewer that did not report when it was told to.
 const LATE_CALLS: u32 = 1;
 
-/// Code has fewer bytes per token than prose.
-const BYTES_PER_TOKEN: u64 = 3;
+/// Code has fewer bytes per token than prose, and the 5.6 models count up to 35%
+/// more tokens for the same text than the models before them.
+const BYTES_PER_TOKEN: u64 = 2;
 
-/// It costs twice of what a whole reply of Opus did in the recorded audits.
-const LONG_REPLY_TOKENS: u64 = 4_000;
+/// The longest reply of an Auditor in the recorded audits had 1,296 tokens. Those had
+/// no thinking, which counts as output.
+const LONG_REPLY_TOKENS: u64 = 8_000;
 
 /// Rounds for the repair of a proof that could not tell.
 const REPAIR_ROUNDS: u32 = 5;

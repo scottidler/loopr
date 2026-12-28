@@ -294,7 +294,7 @@ async fn without_an_answer_that_counts_there_is_no_opinion() {
     assert!(audit.findings.iter().all(|f| f.opinion.is_none()));
 
     // The first call fits, and there is no money for a second one.
-    let (audit, model) = asked([unreadable()], 150_000).await;
+    let (audit, model) = asked([unreadable()], 250_000).await;
     assert_eq!(audit.reviewers[0].outcome, Some(ReviewerOutcome::OutOfMoney));
     assert_eq!(model.asked.lock().unwrap().len(), 1);
     let (audit, model) = asked([], 100_000).await;

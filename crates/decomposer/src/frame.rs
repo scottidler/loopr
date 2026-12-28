@@ -35,7 +35,7 @@ pub(crate) use repair::Open;
 pub(crate) use reply::{DocReply, read_doc_reply, submit_phases_schema};
 
 /// How long the briefs of all phases together may be, so that the reply stays below
-/// the default of `llm.max-tokens`, 20,000 tokens. The other half is for the rest.
+/// the default of `llm.max-tokens`, 32,000 tokens. The rest is for thinking and the other fields.
 const BRIEFS_MAX_WORDS: usize = 6000;
 const BRIEF_MAX_WORDS: usize = 250;
 const BRIEF_MIN_WORDS: usize = 40;

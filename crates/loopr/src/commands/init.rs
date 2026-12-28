@@ -173,7 +173,7 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   reply. A higher value also means waiting longer for a reply that does not
 #   come. The default:
 #
-#     max-tokens: 20000
+#     max-tokens: 32000
 #
 # audit:
 #   When every Work of a Plan has ended, its merged branch is audited before the

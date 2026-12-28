@@ -154,7 +154,7 @@ async fn converse_sends_tools_and_blocks_and_marks_system_and_last_block() {
         rig.sent().await,
         [json!({
             "model": "claude-sonnet-5-6",
-            "max_tokens": 20_000,
+            "max_tokens": 32_000,
             "stream": true,
             "system": [{ "type": "text", "text": "sys", "cache_control": marker }],
             "tools": [

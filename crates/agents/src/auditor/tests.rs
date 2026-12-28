@@ -566,7 +566,7 @@ async fn the_money_ends_the_audit_in_the_middle_of_a_sentence() {
     let Some(mut room) = Room::new(&[Rule, Rule, Rule]).await else {
         return;
     };
-    room.max_spent_micros = 7 * CALL_MICROS;
+    room.max_spent_micros = 8 * CALL_MICROS;
     let model = Model::new([
         bash("true"),
         report(json!([])),
@@ -606,7 +606,7 @@ async fn no_call_begins_without_the_money_for_it() {
     let Some(mut room) = Room::new(&[Rule]).await else {
         return;
     };
-    room.max_spent_micros = 4 * CALL_MICROS;
+    room.max_spent_micros = 5 * CALL_MICROS;
     // Its answer is in the next request, and nothing of that is in the cache.
     let model = Model::new([bash("true"), bash("head -c 19000 /dev/zero | tr '\\0' x"), bash("true")]);
     let desk = Desk::new([]);
@@ -808,7 +808,7 @@ async fn a_look_at_the_branch_that_was_cut_off_counts_only_for_what_it_reported(
     let Some(mut room) = Room::new(&[Rule, Rule]).await else {
         return;
     };
-    room.max_spent_micros = 3 * CALL_MICROS;
+    room.max_spent_micros = 4 * CALL_MICROS;
     let model = Model::new([bash("true"), report(json!([finding(PROOF)]))]);
     assert_eq!(room.run_branch(&model).await, ReviewerOutcome::OutOfMoney);
     assert_eq!((cut(&room), room.audit.findings.len()), ((1, 0), 1));
@@ -842,4 +842,10 @@ async fn a_dropped_reviewer_ends_its_processes() {
     let Room { target, checkouts, .. } = room;
     drop(checkouts);
     assert!(soon(|| target.folders() == 0).await, "its folder is still there");
+}
+
+/// 2,000 bytes are 1,000 tokens written to the cache, and the reply has 8,000.
+#[test]
+fn what_a_call_can_cost_counts_two_bytes_to_a_token_and_a_long_reply() {
+    assert_eq!(super::look::reserve("claude-opus-5-6", 2_000), 5_000 + 160_000);
 }

@@ -65,7 +65,7 @@ impl Default for LlmConfig {
     fn default() -> Self {
         Self {
             model: ModelTiers::default().primary,
-            max_tokens: 20_000,
+            max_tokens: 32_000,
             api_key_env: "ANTHROPIC_API_KEY".into(),
             api_base_url: "https://api.anthropic.com".into(),
         }

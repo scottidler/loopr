@@ -6,9 +6,17 @@ fn scaled_timeout_grows_with_max_tokens() {
     assert_eq!(scaled_timeout_secs(0), 60);
     assert_eq!(scaled_timeout_secs(1024), 60 + 25);
     assert_eq!(scaled_timeout_secs(8192), 60 + 204);
-    assert_eq!(scaled_timeout_secs(20_000), 560);
     // Monotonic: a larger token budget never shrinks the ceiling.
     assert!(scaled_timeout_secs(16384) > scaled_timeout_secs(8192));
+}
+
+#[test]
+fn the_default_max_tokens_gives_860s_of_silence_and_1720s_for_a_call() {
+    let max_tokens = LlmConfig::default().max_tokens;
+    assert_eq!(
+        time_limits(max_tokens),
+        (Duration::from_secs(860), Duration::from_secs(1720))
+    );
 }
 
 #[test]

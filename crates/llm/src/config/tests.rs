@@ -6,7 +6,7 @@ use super::*;
 fn default_values() {
     let cfg = LlmConfig::default();
     assert_eq!(cfg.model, "claude-sonnet-5-6");
-    assert_eq!(cfg.max_tokens, 20_000);
+    assert_eq!(cfg.max_tokens, 32_000);
     assert_eq!(cfg.api_key_env, "ANTHROPIC_API_KEY");
     assert_eq!(cfg.api_base_url, "https://api.anthropic.com");
 }

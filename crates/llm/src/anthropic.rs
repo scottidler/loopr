@@ -44,7 +44,7 @@ const BASE_TIMEOUT_SECS: u64 = 60;
 const TIMEOUT_OUTPUT_TOKENS_PER_SEC: u64 = 40;
 
 /// How long the API may be silent, before the first byte and between two
-/// chunks: `BASE + max_tokens / RATE`. The default of 20,000 gives 560s.
+/// chunks: `BASE + max_tokens / RATE`. The default of 32,000 gives 860s.
 fn scaled_timeout_secs(max_tokens: u32) -> u64 {
     BASE_TIMEOUT_SECS + (max_tokens as u64) / TIMEOUT_OUTPUT_TOKENS_PER_SEC
 }
@@ -52,6 +52,12 @@ fn scaled_timeout_secs(max_tokens: u32) -> u64 {
 /// The whole call may take this many times the limit on silence. Pings reset
 /// that limit, and a call has to end at some point.
 const CALL_LIMIT_IN_SILENCES: u32 = 2;
+
+/// The limit on silence and the limit on the whole call.
+fn time_limits(max_tokens: u32) -> (Duration, Duration) {
+    let silence = Duration::from_secs(scaled_timeout_secs(max_tokens));
+    (silence, silence * CALL_LIMIT_IN_SILENCES)
+}
 
 /// Anthropic Messages API version header value. Pinned to a known-
 /// stable date; upgrade deliberately when a specific newer feature is
@@ -107,11 +113,11 @@ impl AnthropicClient {
         headers.insert("x-api-key", key_val);
         headers.insert("anthropic-version", HeaderValue::from_static(ANTHROPIC_VERSION));
 
-        let silence = Duration::from_secs(scaled_timeout_secs(config.max_tokens));
+        let (silence, whole_call) = time_limits(config.max_tokens);
         let http = reqwest::Client::builder()
             .default_headers(headers)
             .read_timeout(silence)
-            .timeout(silence * CALL_LIMIT_IN_SILENCES)
+            .timeout(whole_call)
             .build()
             .map_err(|e| LlmError::Fatal {
                 reason: FatalReason::ConfigInvalid(format!("reqwest client build failed: {e}")),

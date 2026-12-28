@@ -441,3 +441,74 @@ None.
   }
 ]
 ```
+
+## Phase 4: Room for thinking
+### Design decisions
+- `llm.max-tokens` is 32,000, `LONG_REPLY_TOKENS` 8,000, `BYTES_PER_TOKEN` 2: `LlmConfig::default` and `auditor/look.rs`. `compact-at-tokens` stays.
+- The two time limits are made in one function, `time_limits` in `llm/src/anthropic.rs`, which the client and the test both use. It gives 860 s of silence and 1,720 s for a call at 32,000, as the doc says, so the doc's sentence stays.
+- The comment of `BRIEFS_MAX_WORDS` in `decomposer/src/frame.rs` names the new default. The number of words stays.
+- Money limits in tests moved because a call of an Auditor now sets aside 8,000 tokens of reply, twice what a scripted reply of 4,000 costs. Before, it set aside about one such reply.
+  - `the_money_ends_the_audit_in_the_middle_of_a_sentence`: 7 calls of money to 8. The reviewer is told to report after the fifth call again.
+  - `a_look_at_the_branch_that_was_cut_off_counts_only_for_what_it_reported`: 3 to 4. With 3, the report call no longer fits.
+  - `no_call_begins_without_the_money_for_it`: 4 to 5. It passed with 4, but then the limit was reached before the long output, which the test is about.
+  - `without_an_answer_that_counts_there_is_no_opinion`: $0.15 to $0.25. The first call has to fit and a second one must not.
+  - The money tests in `crates/loopr/tests` pass unchanged.
+- Test literals of 20,000 that are a script's own value stay: the usage of a cut-off reply, and the longest reply of the offline budgets of the paid tests. They do not claim to be the default. The request body in `llm/tests/converse.rs` does, and it says 32,000 now.
+### Deviations
+- None.
+### Tradeoffs
+- A `time_limits` function vs a test of `scaled_timeout_secs` and the factor apart: only the function fails when the client's limit for a whole call changes.
+### Open questions
+- None.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the default reply limit is the old one",
+    "file": "crates/llm/src/config.rs",
+    "old": "max_tokens: 32_000,",
+    "new": "max_tokens: 20_000,",
+    "run": "cargo test -p llm --lib -- the_default_max_tokens_gives_860s_of_silence_and_1720s_for_a_call default_values",
+    "tests": [
+      "the_default_max_tokens_gives_860s_of_silence_and_1720s_for_a_call",
+      "default_values"
+    ]
+  },
+  {
+    "break": "a whole call may take three silences",
+    "file": "crates/llm/src/anthropic.rs",
+    "old": "const CALL_LIMIT_IN_SILENCES: u32 = 2;",
+    "new": "const CALL_LIMIT_IN_SILENCES: u32 = 3;",
+    "run": "cargo test -p llm --lib -- the_default_max_tokens_gives_860s_of_silence_and_1720s_for_a_call",
+    "tests": ["the_default_max_tokens_gives_860s_of_silence_and_1720s_for_a_call"]
+  },
+  {
+    "break": "three bytes to a token",
+    "file": "crates/agents/src/auditor/look.rs",
+    "old": "const BYTES_PER_TOKEN: u64 = 2;",
+    "new": "const BYTES_PER_TOKEN: u64 = 3;",
+    "run": "cargo test -p agents --lib -- what_a_call_can_cost_counts_two_bytes_to_a_token_and_a_long_reply",
+    "tests": ["what_a_call_can_cost_counts_two_bytes_to_a_token_and_a_long_reply"]
+  },
+  {
+    "break": "the audit sets aside the old reply",
+    "file": "crates/agents/src/auditor/look.rs",
+    "old": "const LONG_REPLY_TOKENS: u64 = 8_000;",
+    "new": "const LONG_REPLY_TOKENS: u64 = 4_000;",
+    "run": "cargo test -p agents --lib -- what_a_call_can_cost_counts_two_bytes_to_a_token_and_a_long_reply without_an_answer_that_counts_there_is_no_opinion",
+    "tests": [
+      "what_a_call_can_cost_counts_two_bytes_to_a_token_and_a_long_reply",
+      "without_an_answer_that_counts_there_is_no_opinion"
+    ]
+  },
+  {
+    "break": "the template of loopr init names the old limit",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "#     max-tokens: 32000",
+    "new": "#     max-tokens: 20000",
+    "run": "cargo test -p loopr --lib -- template_names_the_default_and_the_limit_of_max_tokens",
+    "tests": ["template_names_the_default_and_the_limit_of_max_tokens"]
+  }
+]
+```
