@@ -512,3 +512,28 @@ None.
   }
 ]
 ```
+
+## Phase 5: One paid run with 5.6
+
+### Design decisions
+
+- The run folder is new: `~/.local/share/loopr/evidence/riki-run-5-6-20261228`. `target` is a fresh clone of the trial's target at `e6f3abc`, with only `main` and no remote. `bin/built-from.txt` has the commit and the checksum of the binary.
+- The roles were read before the run by a small program outside the repo that calls `Config::load` in the jail, on the same config. The daemon was started and stopped once in a copy of the folder, without the key.
+- The numbers come from the trace (`trace.jsonl`), `costs.jsonl` and `audits.jsonl`. The same script gave the known numbers for the run of 2026-12-27 first: 399 calls, 13 with a forced tool, $13.11.
+- The trace writes only the new messages of a conversation. After it was shortened, it writes all of them. That is how the table can say what was left of the thinking.
+
+### Deviations
+
+- None. No constant changed, because no pass rule asked for it.
+
+### Tradeoffs
+
+- "No model is named" is taken at its word, so the Reviewer ran on Sonnet 5.6. In the trial and in the run of the day before it was on Opus. The run tests the defaults, and its cost for the Reviewer cannot be compared with the earlier one.
+
+### Open questions
+
+- None.
+
+### Tests proven to fail
+
+- Only the doc and these notes change, so there is no block.

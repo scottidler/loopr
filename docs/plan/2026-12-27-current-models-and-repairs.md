@@ -484,6 +484,50 @@ Asked on 2026-12-28. Every pass rule is met. There were 130 requests, no outage 
 - Also recorded: the replies without a call, per tool, and the cost per role.
 - **Success criteria:** the run passes. Its numbers are in this doc, whichever way it went.
 
+##### Results
+
+Run once on 2026-12-28, from 01:12 to 01:57. **Every pass rule is met.** The binary was `loopr v0.7.25-8-g5f8509dd`, the release build of Phase 4's commit. 139 calls cost $5.98 of the $20. Codex runs on a login and has no price in that sum. Everything of the run: `~/.local/share/loopr/evidence/riki-run-5-6-20261228`.
+
+Checked before the first call, in a copy of the jail and without the key: the config loads, and the six roles resolve to Sonnet 5.6 (`llm`, Implementer, Reviewer, `audit.replacement`) and Opus 5.6 (Director, first reviewer of the audit). `riki`'s own checks are green at `e6f3abc`.
+
+| Rule | Measured | |
+|---|---|---|
+| From the split to a finished audit | 4 phases built, audit 1 finished, one repair, audit 2 finished. Neither audit was degraded | pass |
+| No call ends with a 400 | 139 of 139 calls: status 200 | pass |
+| `submit_phases`, `submit_owners`, `submit_breaks` in the trace | 2, 2 and 8 calls. `answer` came too, once | pass |
+| A summary, and a call after it | 4 summaries in 3 Works, with 9 calls after them | pass |
+| No reply ends with `max_tokens` | 0 of 139. The longest reply had 6,828 tokens of 32,000 (Reviewer) | pass |
+| 99% of the Auditor's replies are at most 8,000 tokens | 45 of 45. The longest had 3,195 tokens, the median 455 | pass |
+
+- No constant changes, and the run is not repeated.
+- **45 replies are few for a 99% figure.** With so few it only says that none was over the limit.
+- **The removal of old thinking was needed each time.** All four times, the three replies that were kept had come with thinking: 1, 3, 4 and 3 blocks. None of it was in the next request, and the API took it. By the control of Phase 0, a request with that thinking would have got a 400.
+
+**Replies without a call.** None:
+
+| Tool | Model | Calls asked for | Replies without the call |
+|---|---|---|---|
+| `submit_phases` | Sonnet 5.6 | 2 | 0 |
+| `submit_owners` | Sonnet 5.6 | 2 | 0 |
+| `submit_breaks` | Sonnet 5.6 | 8 | 0 |
+| `answer` | Opus 5.6 | 1 | 0 |
+
+- `submit_phases` and `submit_owners` were each asked twice, because loopr wanted a correction of the content (an owner that stays one, and sentences without an answer).
+- The other conversations with tools had 90 replies, 46 of the Implementer and 44 of the Auditor. Each had a call.
+
+**Cost per role:**
+
+| Role | Model | Calls | Cost | Longest reply, in tokens |
+|---|---|---|---|---|
+| Decomposer | Sonnet 5.6 | 4 | $0.15 | 3,714 |
+| Implementer, with its summaries | Sonnet 5.6 | 50 | $2.01 | 6,210 |
+| Reviewer | Sonnet 5.6 | 14 | $0.85 | 6,828 |
+| Director | Opus 5.6 | 26 | $0.63 | 711 |
+| Auditor | Opus 5.6 | 45 | $2.35 | 3,195 |
+
+- **The Plan stalled at the end,** as in the run of the day before. Audit 1 had three findings, and two of them blocked. The repair fixed those two and the Reviewer accepted it, but audit 2 blocks it with three new ones. All three are about pushes in `core/src/store.rs`, and in two of them a line of the remote is now lost. That does not count here. It is the case that Part 2 is about.
+- `audit.replacement` was never asked, because Codex answered. So Sonnet 5.6 in that role has only its tries of Phase 0.
+
 Phases 6 to 12 build Part 2.
 
 #### Phase 6: The trial, before any of Part 2 is built
