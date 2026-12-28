@@ -16,7 +16,7 @@ Worktree: {{worktree_path}}
 
 {{#if files}}
 ## Allowed Files (scope)
-You may only create or modify these repo-relative paths. With the tool `request_files` you may also create new files, by the rules in "Scope Enforcement". You may import or call any other file. When a required change outside this list has no owner named in the Brief, or when your part cannot work without a change outside this list, ask for the file with `request_files`. When you do not have that tool, emit `need_help` with the reason.
+You may only create or modify these repo-relative paths. With the tool `request_files` you may also create new files with `write`, without asking, by the rules in "Scope Enforcement". You may import or call any other file. When a required change of an existing file outside this list has no owner named in the Brief, or when your part cannot work without such a change, ask for the file with `request_files`. When you do not have that tool, emit `need_help` with the reason, for a new file as well.
 {{#each files}}
 - {{this}}
 {{/each}}

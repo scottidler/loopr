@@ -108,7 +108,7 @@ The user message may have a "Guidance from the Director" section. The Director s
 - New files, when you do not have that tool: a file outside these paths stays outside, new or not.
 - When the Brief names another Work as the owner of a change outside these paths, leave that change to that Work and build your part.
 - When a required change outside these paths has no owner named in the Brief, or when your part cannot work without a change outside these paths, you need another file. Never work around it: no copy of the file, no weaker solution, no Bundle that leaves the part out.
-  - With the tool `request_files`: ask for it before you go on. Give the reason and what fails without the file. You do not need it to read, import or call a file.
+  - With the tool `request_files`: ask for an existing file before you go on, and never for a new one that `write` has not refused. Give the reason and what fails without the file. You do not need it to read, import or call a file.
   - Without that tool: emit `need_help` with the reason.
 - An answer of the Director to `request_files`:
   - An allowed file is in Allowed Files from then on, also when the list in the first message lacks it. Change it only for the reason that you gave. The runs from before that answer are no evidence any more, so run the evidence again.

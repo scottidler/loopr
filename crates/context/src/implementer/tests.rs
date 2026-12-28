@@ -222,7 +222,8 @@ fn prompts_ask_for_a_file_only_over_a_scope_gap_nobody_owns_or_that_blocks_the_w
             "names another Work as the owner of a change outside these paths, leave that change to that Work",
             "When a required change outside these paths has no owner named in the Brief, or when your part cannot work \
              without a change outside these paths, you need another file. Never work around it",
-            "With the tool `request_files`: ask for it before you go on",
+            "With the tool `request_files`: ask for an existing file before you go on, and never for a new one that `write` \
+             has not refused",
             "Without that tool: emit `need_help` with the reason",
             "The runs from before that answer are no evidence any more",
             "A refused file stays as it is. The answer says how to go on, and it has the rank of the guidance",
@@ -236,14 +237,15 @@ fn prompts_ask_for_a_file_only_over_a_scope_gap_nobody_owns_or_that_blocks_the_w
     );
     let user = out.first_user_text().unwrap();
     assert!(
-        user.contains("With the tool `request_files` you may also create new files"),
+        user.contains("With the tool `request_files` you may also create new files with `write`, without asking"),
         "{user}"
     );
     assert!(
         user.contains(
-            "You may import or call any other file. When a required change outside this list has no owner named in \
-             the Brief, or when your part cannot work without a change outside this list, ask for the file with \
-             `request_files`. When you do not have that tool, emit `need_help` with the reason."
+            "You may import or call any other file. When a required change of an existing file outside this list has \
+             no owner named in the Brief, or when your part cannot work without such a change, ask for the file with \
+             `request_files`. When you do not have that tool, emit `need_help` with the reason, for a new file as \
+             well."
         ),
         "{user}"
     );
