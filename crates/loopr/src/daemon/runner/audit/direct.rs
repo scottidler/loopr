@@ -66,7 +66,7 @@ async fn ask_and_save<L: LlmClient + Send + Sync + 'static>(
     let deps = AuditorDeps {
         llm: &*ctx.llm,
         context: &*ctx.context_builder,
-        desk: &CostDesk(desk),
+        desk: &CostDesk { desk, plan, seen, tip },
         config: question_config(config, &ctx.director_config.model, others),
     };
     let audited = audited_plan(plan, works, seen);
@@ -80,6 +80,10 @@ async fn ask_and_save<L: LlmClient + Send + Sync + 'static>(
         _ = shutdown.wait() => return Ok(Some(Ended::Done)),
         answer = tokio::time::timeout(Duration::from_secs(limit), asking) => answer,
     };
+    // What it would say about the state before is not true any more.
+    if !matches!(answer, Ok(Ok(_))) && !is_as_seen(ctx, plan, seen, tip).await? {
+        return Ok(None);
+    }
     let stall = |why: String| Ok(Some(Ended::GaveUp(why_it_stalls(&why, audits, seen, works))));
     let no_answer = "the Director could not say what follows the repair that failed, and a revival asks it again";
     let direction = match answer {
@@ -105,13 +109,21 @@ async fn ask_and_save<L: LlmClient + Send + Sync + 'static>(
 
     let _git = ctx.git_lock.lock().await;
     let _dismissals = ctx.runners.lock().await;
-    let mut stored = ctx.store.audits().get(&seen.id).await.map_err(unreadable)?;
-    if !is_unchanged(&stored, seen) || tip_of(ctx, plan).await? != tip {
+    if !is_as_seen(ctx, plan, seen, tip).await? {
         warn!(audit_id = %seen.id, "something has changed while the Director was asked; its answer is dropped");
         return Ok(None);
     }
+    let mut stored = ctx.store.audits().get(&seen.id).await.map_err(unreadable)?;
     stored.directions.push(direction);
-    save(ctx, &mut stored).await?;
+    if let Err(why) = save(ctx, &mut stored).await {
+        // Not tried again by itself: that would ask and pay once more. The file of the store
+        // can have the answer, and the next start of the daemon reads it.
+        return Ok(Some(Ended::GaveUp(format!(
+            "the answer of the Director could not be saved, or only halfway: {why}. A restart of the daemon reads \
+             what there is. To go on:\n    loopr daemon stop\n    loopr plan override {} --to active",
+            plan.id
+        ))));
+    }
     info!(audit_id = %seen.id, number = stored.directions.len(), "the answer of the Director is saved");
     Ok(None)
 }
@@ -134,17 +146,38 @@ fn is_unchanged(stored: &Audit, seen: &Audit) -> bool {
     of(stored) == of(seen)
 }
 
+/// Whether the audit and the tip of the branch are the ones that the Director was told about.
+async fn is_as_seen<L: LlmClient + Send + Sync + 'static>(
+    ctx: &DaemonContext<L>,
+    plan: &Plan,
+    seen: &Audit,
+    tip: &str,
+) -> Result<bool, String> {
+    let stored = ctx.store.audits().get(&seen.id).await.map_err(unreadable)?;
+    Ok(is_unchanged(&stored, seen) && tip_of(ctx, plan).await? == tip)
+}
+
 /// Saves the cost of the question alone. The operator can dismiss a finding of the audit
-/// meanwhile, and that must not get lost, nor stop the question.
-struct CostDesk<'a, L: LlmClient + Send + Sync + 'static>(Desk<'a, L>);
+/// meanwhile, and that must not get lost. The Director is not asked again about it then.
+struct CostDesk<'a, L: LlmClient + Send + Sync + 'static> {
+    desk: Desk<'a, L>,
+    plan: &'a Plan,
+    seen: &'a Audit,
+    tip: &'a str,
+}
 
 impl<L: LlmClient + Send + Sync + 'static> AuditDesk for CostDesk<'_, L> {
     async fn permit(&self) -> Permit {
-        self.0.permit().await
+        match is_as_seen(self.desk.ctx, self.plan, self.seen, self.tip).await {
+            Ok(true) => self.desk.permit().await,
+            // The next step is decided anew.
+            Ok(false) => Permit::PlanLeft,
+            Err(why) => Permit::Refused(why),
+        }
     }
 
     async fn save(&self, audit: &mut Audit) -> Result<(), String> {
-        let ctx = self.0.ctx;
+        let ctx = self.desk.ctx;
         // `audit.dismiss` holds it too.
         let _dismissals = ctx.runners.lock().await;
         let mut stored = ctx.store.audits().get(&audit.id).await.map_err(unreadable)?;

@@ -71,11 +71,14 @@ where
 {
     // Why the last audit was cut short. Unknown when it was in another process.
     let mut cut_short = None;
+    let mut is_first = true;
     loop {
         if ctx.shutdown().requested() {
             return Ended::Done;
         }
-        match advance(ctx, plan_id, reviewers, &mut cut_short).await {
+        let step = advance(ctx, plan_id, reviewers, &mut cut_short, is_first).await;
+        is_first = false;
+        match step {
             Ok(None) => {}
             Ok(Some(ended)) => return ended,
             Err(e) => {
@@ -87,12 +90,14 @@ where
     }
 }
 
-/// One step. `None` when another one follows.
+/// One step. `None` when another one follows. `is_first`: this run of the audit has done
+/// nothing yet.
 async fn advance<L, R>(
     ctx: &Arc<DaemonContext<L>>,
     plan_id: &PlanId,
     reviewers: &R,
     cut_short: &mut Option<String>,
+    is_first: bool,
 ) -> Result<Option<Ended>, String>
 where
     L: LlmClient + Send + Sync + 'static,
@@ -103,7 +108,6 @@ where
     // reasons: the operator revived it, or a repair was given up. A restart leaves the
     // status as it is. With an unfinished audit it is always a revival, because loopr
     // orders a repair, and so leaves the audit for `Active`, only after a finished one.
-    // It is true once per change to `Auditing`, so what it allows cannot loop.
     let is_revived = begun == Ok(true);
     let mut plan = ctx.store.plans().get(plan_id).await.map_err(unreadable)?;
     match plan.status {
@@ -117,8 +121,10 @@ where
     let tip = tip_of(ctx, &plan).await?;
 
     let step = next_step(&audits, &works, &tip, &ctx.audit_config);
-    // Before anything is ordered or paid for a check that can be green by now.
-    if is_revived
+    // Before anything is ordered or paid for a check that can be green by now. Once per run
+    // of the audit, and not only when it was revived: the daemon can end meanwhile, and then
+    // nothing says that the operator had asked for it.
+    if is_first
         && step.is_about_a_blocked_audit()
         && let Some(last) = audits.last().filter(|a| a.red_checks().next().is_some())
     {
@@ -165,6 +171,10 @@ where
             look(ctx, &plan, &works, audit, last, reviewers, cut_short).await
         }
         Step::Ask(audit) => {
+            // It would not count for `max-repairs`, and the answer could order one more.
+            if let Some(stall) = repairs_saved_halfway(ctx, plan_id, &works).await? {
+                return Ok(Some(stall));
+            }
             // Without the files for it, no answer could order a repair.
             if let Err(why) = repair_of(&ctx.target, &plan, &works, &audits, &audit, None).await? {
                 return Ok(Some(Ended::GaveUp(why)));
@@ -184,12 +194,9 @@ where
             if stored.updated_at != audit.updated_at || tip_of(ctx, &plan).await? != tip {
                 return Ok(None);
             }
-            // It was ordered already, and only a part of that was saved.
-            let in_file = ctx.store.works().list_by_parent_id_in_file(plan_id).await;
-            let mut in_file = in_file.map_err(unreadable)?;
-            in_file.retain(|w| w.fixes_audit.as_ref() == Some(&audit.id) && w.direction == direction);
-            if !in_file.is_empty() {
-                return Ok(Some(Ended::GaveUp(saved_halfway(plan_id, in_file.len()))));
+            // It can have been ordered already.
+            if let Some(stall) = repairs_saved_halfway(ctx, plan_id, &works).await? {
+                return Ok(Some(stall));
             }
             let id = order_fix(ctx, fix).await?;
             info!(audit_id = %audit.id, work_id = %id, ?direction, "the audit has blocking findings; a new Work repairs them");
@@ -214,9 +221,22 @@ where
     }
 }
 
+/// The stall for repairs of the Plan that the store has in its file and not in its index.
+/// `works` are those of the index.
+async fn repairs_saved_halfway<L: LlmClient + Send + Sync + 'static>(
+    ctx: &DaemonContext<L>,
+    plan_id: &PlanId,
+    works: &[Work],
+) -> Result<Option<Ended>, String> {
+    let in_file = ctx.store.works().list_by_parent_id_in_file(plan_id).await;
+    let mut missing = in_file.map_err(unreadable)?;
+    missing.retain(|w| w.fixes_audit.is_some() && works.iter().all(|known| known.id != w.id));
+    Ok((!missing.is_empty()).then(|| Ended::GaveUp(saved_halfway(plan_id, missing.len()))))
+}
+
 /// Run the configured checks of a finished audit once more, on the same commit: a red one
 /// can have been an accident, and nobody can overrule it. A revival by the operator leads
-/// here, and so does a repair that was given up. No model is asked. What they say now
+/// here, and so do a repair that was given up and a restart of the daemon. No model is asked. What they say now
 /// decides, and the results from before are kept.
 async fn check_again<L: LlmClient + Send + Sync + 'static>(
     ctx: &Arc<DaemonContext<L>>,

@@ -273,6 +273,10 @@ fn a_failure_that_says_nothing_about_the_repair_gives_nothing_up() {
         integration("store"),
         integration("update"),
         integration("dirty-working-tree"),
+        FailureCause::IntegrationFailed {
+            kind: None,
+            validated: None,
+        },
     ] {
         let last = repair(vec![rejected(), rejected(), idle(cause.clone())]);
         assert_eq!(last.given_up(MAX), None, "{cause:?}");

@@ -99,9 +99,11 @@ impl FailureCause {
             | Self::ToolsFailed { .. }
             | Self::NothingToPropose
             | Self::OutOfScope => true,
-            Self::IntegrationFailed { kind, .. } => {
-                kind.as_deref().is_none_or(|kind| !NOT_ABOUT_THE_BUNDLE.contains(&kind))
-            }
+            // An unknown kind is from an end that was written down halfway, and it can be
+            // the machine.
+            Self::IntegrationFailed { kind, .. } => kind
+                .as_deref()
+                .is_some_and(|kind| !NOT_ABOUT_THE_BUNDLE.contains(&kind)),
             Self::ModelRefused
             | Self::CostCap
             | Self::LlmError

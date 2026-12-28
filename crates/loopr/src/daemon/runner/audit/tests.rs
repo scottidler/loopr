@@ -406,6 +406,17 @@ async fn a_repair_that_was_saved_halfway_is_not_ordered_again() {
             "{reason}"
         );
         assert_eq!(left.fixes().await.len(), ordered);
+
+        // The answer is void after a dismissal, and no other one is asked for either.
+        if direction.is_some() {
+            let mut audit = left.audits().await.pop().unwrap();
+            audit.findings.push(blocking("it hides"));
+            save(&left.ctx, &mut audit).await.unwrap();
+            let Ended::GaveUp(reason) = left.look_with(&nobody).await else {
+                panic!("it did not stop")
+            };
+            assert!(reason.contains("saved only halfway"), "{reason}");
+        }
     }
 }
 

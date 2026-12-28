@@ -1591,3 +1591,652 @@ This is the second half of the phase: the two paid parts, on the test and the ru
 
 - Part B could not tell the groups apart, because every repair held. Is that enough for Scott, or does he want a harder case?
 - "Alternative 8: Only raise `max-rounds`" was turned down because it "buys more tries and no better ones". This run does not support that reason: the tries without an answer were as good.
+
+## Phase 1: The models and the config, after the implementation audit
+
+### Design decisions
+
+- `Config::validate_prices` asks for a price for the Decomposer, the Implementer, the Reviewer and the Director at the start of the daemon. `AuditConfig::validate` still does it for the audit. `AuditConfig::validate_director` is gone.
+
+### Deviations
+
+- The goal of the plan said that a model without a price is refused, and the code did it only for the audit. The audit found it.
+- A Director without a price is refused also with `max-repairs: 0`. Phase 8 had allowed that.
+
+### Tradeoffs
+
+None.
+
+### Open questions
+
+None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a request carries a key named temperature",
+    "file": "crates/llm/src/anthropic/converse.rs",
+    "old": "    model: &'a str,\n",
+    "new": "    #[serde(rename = \"temperature\")]\n    model: &'a str,\n",
+    "run": "cargo test -p llm --test anthropic no_request_has_a_temperature",
+    "tests": [
+      "no_request_has_a_temperature"
+    ]
+  },
+  {
+    "break": "the error of max-tokens names another model",
+    "file": "crates/llm/src/config.rs",
+    "old": "Haiku 4.5 cannot write a longer",
+    "new": "Haiku 5.5 cannot write a longer",
+    "run": "cargo test -p llm --lib the_error_of_a_too_high_max_tokens",
+    "tests": [
+      "the_error_of_a_too_high_max_tokens_names_haiku_4_5_and_no_default_tier"
+    ]
+  },
+  {
+    "break": "an unknown key of llm is accepted",
+    "file": "crates/llm/src/config.rs",
+    "old": "#[serde(rename_all = \"kebab-case\", deny_unknown_fields, default)]",
+    "new": "#[serde(rename_all = \"kebab-case\", default)]",
+    "run": "cargo test -p llm --lib yaml_with_a_temperature_is_refused",
+    "tests": [
+      "yaml_with_a_temperature_is_refused"
+    ]
+  },
+  {
+    "break": "an unknown key of llm is accepted at load",
+    "file": "crates/llm/src/config.rs",
+    "old": "#[serde(rename_all = \"kebab-case\", deny_unknown_fields, default)]",
+    "new": "#[serde(rename_all = \"kebab-case\", default)]",
+    "run": "cargo test -p loopr --lib a_config_with_a_temperature_is_refused_at_load",
+    "tests": [
+      "a_config_with_a_temperature_is_refused_at_load"
+    ]
+  },
+  {
+    "break": "a default tier has no price",
+    "file": "crates/telemetry/src/digest/cost.rs",
+    "old": "\"claude-haiku-5-5\" => Some",
+    "new": "\"claude-haiku-5-x\" => Some",
+    "run": "cargo test -p llm --lib every_default_tier_has_a_price",
+    "tests": [
+      "every_default_tier_has_a_price"
+    ]
+  },
+  {
+    "break": "the Director is on the primary tier",
+    "file": "crates/loopr/src/config.rs",
+    "old": "  director: { model: advisor }",
+    "new": "  director: { model: primary }",
+    "run": "cargo test -p loopr --lib one_change_of_a_tier_moves_every_role",
+    "tests": [
+      "one_change_of_a_tier_moves_every_role"
+    ]
+  },
+  {
+    "break": "without a config the Director has the primary model",
+    "file": "crates/loopr/src/config.rs",
+    "old": "  director: { model: advisor }",
+    "new": "  director: { model: primary }",
+    "run": "cargo test -p loopr --lib without_any_config_the_roles_are_the_same",
+    "tests": [
+      "without_any_config_the_roles_are_the_same"
+    ]
+  },
+  {
+    "break": "the Reviewer keeps its default when the tiers move",
+    "file": "crates/loopr/src/config.rs",
+    "old": "  reviewer: { model: primary }\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib a_role_that_names_a_model_keeps_it",
+    "tests": [
+      "a_role_that_names_a_model_keeps_it"
+    ]
+  },
+  {
+    "break": "the replacement may be the first reviewer",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "if self.replacement == self.reviewers[0] {",
+    "new": "if self.replacement.is_empty() {",
+    "run": "cargo test -p loopr --lib a_models_block_with_one_model_for_primary_and_advisor",
+    "tests": [
+      "a_models_block_with_one_model_for_primary_and_advisor_stops_the_daemon"
+    ]
+  },
+  {
+    "break": "Haiku is accepted for the roles",
+    "file": "crates/loopr/src/config.rs",
+    "old": "contains(\"haiku\")",
+    "new": "contains(\"no-such-model\")",
+    "run": "cargo test -p loopr --lib a_models_block_with_haiku_as_primary",
+    "tests": [
+      "a_models_block_with_haiku_as_primary_stops_the_daemon"
+    ]
+  },
+  {
+    "break": "the prices are not checked when the audit is off",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "if rate_for(model).is_none() {",
+    "new": "if rate_for(model).is_none() && self.enabled {",
+    "run": "cargo test -p loopr --lib a_models_block_with_an_unpriced_tier",
+    "tests": [
+      "a_models_block_with_an_unpriced_tier_of_the_audit_stops_the_daemon"
+    ]
+  },
+  {
+    "break": "the template names the old advisor",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "#     advisor: claude-opus-5-6",
+    "new": "#     advisor: claude-opus-4-7",
+    "run": "cargo test -p loopr --lib template_models_block_holds_the_default_tiers",
+    "tests": [
+      "template_models_block_holds_the_default_tiers_and_no_temperature"
+    ]
+  },
+  {
+    "break": "the Reviewer needs no price",
+    "file": "crates/loopr/src/config.rs",
+    "old": "            (\"agents.reviewer.model\", &agents.reviewer.model),\n            (\"agents.director",
+    "new": "            (\"agents.director",
+    "run": "cargo test -p loopr --lib a_role_with_an_unpriced_model",
+    "tests": [
+      "a_role_with_an_unpriced_model_is_refused_by_name"
+    ]
+  }
+]
+```
+
+## Phase 8: Give up, ask, and repair again, after the implementation audit
+
+### Design decisions
+
+- An answer that cannot be saved stalls the Plan instead of a new try, because a new try asks and pays again.
+- `repairs_saved_halfway` looks at all repairs of the Plan, not at one answer, and is also asked before a question.
+- The configured checks run again once per run of the audit. No field says that a revival waits for them.
+- `CostDesk` asks before every call whether the audit and the branch are the ones that the Director was told about.
+
+### Deviations
+
+- A red check also runs again after a restart of the daemon. The plan says so now.
+- `only_a_phase_of_a_planning_doc_is_offered_the_request` waited for `Blocked`, which a repair that asks for help now leaves at once. It failed one CI run. It waits for the end of the attempt now.
+
+### Tradeoffs
+
+- The cost of a call that is cut off is not saved. The calls of the audit have the same limit, and a price that is set aside before each call would be a change of all of them.
+
+### Open questions
+
+None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "one more attempt than the limit is waited for",
+    "file": "crates/domain/src/stop.rs",
+    "old": "if self.attempt_count >= max_attempts {",
+    "new": "if self.attempt_count > max_attempts {",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "stop::tests::a_repair_whose_attempts_are_used_up_is_given_up"
+    ]
+  },
+  {
+    "break": "the same failure twice gives nothing up",
+    "file": "crates/domain/src/stop.rs",
+    "old": "Some(NoRetry::SameFailure { first, second }) => Some(",
+    "new": "Some(NoRetry::SameFailure { first, second }) if first == second => Some(",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "stop::tests::a_repair_that_failed_twice_the_same_way_is_given_up"
+    ]
+  },
+  {
+    "break": "an Implementer that asks for help is not heard",
+    "file": "crates/domain/src/stop.rs",
+    "old": "_ if self.blocked_cause == Some(FailureCause::AskedForHelp)",
+    "new": "_ if self.blocked_cause == Some(FailureCause::NoToolUsed)",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "stop::tests::a_repair_whose_implementer_asked_for_help_is_given_up"
+    ]
+  },
+  {
+    "break": "a call for help gives a repair up beside other open Works",
+    "file": "crates/domain/src/stop.rs",
+    "old": "(open.next()?, open.next())",
+    "new": "(open.next()?, None::<&Work>)",
+    "run": "cargo test -p domain --lib stop",
+    "tests": [
+      "stop::tests::a_repair_is_given_up_when_the_running_director_asks_for_help"
+    ]
+  },
+  {
+    "break": "only git can fail without the fault of the Bundle",
+    "file": "crates/domain/src/cause.rs",
+    "old": "!NOT_ABOUT_THE_BUNDLE.contains(&kind)",
+    "new": "kind != \"git\"",
+    "run": "cargo test --no-fail-fast -p domain -p integrator --lib -- says_nothing_about_the_repair not_the_fault_of_a_bundle",
+    "tests": [
+      "stop::tests::a_failure_that_says_nothing_about_the_repair_gives_nothing_up",
+      "error::tests::what_is_not_the_fault_of_a_bundle_gives_no_repair_up"
+    ]
+  },
+  {
+    "break": "a pass does not look for repairs that are over",
+    "file": "crates/agents/src/director.rs",
+    "old": "work.given_up(deps.config.max_work_attempts) {\n                // Boxed",
+    "new": "work.given_up(u32::MAX) {\n                // Boxed",
+    "run": "cargo test -p agents --lib director::tests::repairs",
+    "tests": [
+      "director::tests::repairs::each_pass_begins_with_the_repairs_that_are_over",
+      "director::tests::repairs::a_repair_that_could_not_be_given_up_ends_the_pass_before_the_model_is_asked"
+    ]
+  },
+  {
+    "break": "a call for help ends the other way round",
+    "file": "crates/agents/src/director.rs",
+    "old": "&& Box::pin(give_up_repair(deps, work, why)).await?",
+    "new": "&& !Box::pin(give_up_repair(deps, work, why)).await?",
+    "run": "cargo test -p agents --lib director::tests::repairs",
+    "tests": [
+      "director::tests::repairs::a_call_for_help_gives_up_the_repair_when_nothing_else_is_open",
+      "director::tests::repairs::a_call_for_help_stalls_the_plan_in_every_other_case"
+    ]
+  },
+  {
+    "break": "a retry of a repair that is over is ordered",
+    "file": "crates/agents/src/director.rs",
+    "old": "work.given_up(deps.config.max_work_attempts) {\n                        Box",
+    "new": "work.given_up(deps.config.max_work_attempts).filter(|_| false) {\n                        Box",
+    "run": "cargo test -p agents --lib director::tests::repairs",
+    "tests": [
+      "director::tests::repairs::a_retry_of_a_repair_that_is_over_gives_it_up"
+    ]
+  },
+  {
+    "break": "the start does not ask for the prices",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "    config.validate_prices()?;\n",
+    "new": "",
+    "run": "cargo test -p loopr --test validation_gate a_director_without_a_price",
+    "tests": [
+      "a_director_without_a_price_refuses_daemon_start"
+    ]
+  },
+  {
+    "break": "a question may use the money of the next audit",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "micros(self.max_cost_usd - self.next_round_cost_usd)",
+    "new": "micros(self.max_cost_usd)",
+    "run": "cargo test -p loopr --lib config::tests",
+    "tests": [
+      "config::tests::a_repair_and_its_question_leave_the_money_of_the_next_audit"
+    ]
+  },
+  {
+    "break": "the first audit leaves money for no repair",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "if round == 1 && self.max_repairs > 0 {",
+    "new": "if round == 1 {",
+    "run": "cargo test -p loopr --lib config::tests",
+    "tests": [
+      "config::tests::the_first_audit_leaves_money_for_the_one_after_a_repair"
+    ]
+  },
+  {
+    "break": "an old key is only unknown",
+    "file": "crates/loopr/src/config.rs",
+    "old": "        \"max-rounds\",\n",
+    "new": "        \"max-round\",\n",
+    "run": "cargo test -p loopr --lib config::tests",
+    "tests": [
+      "config::tests::the_old_keys_of_the_audit_are_refused_with_the_new_ones"
+    ]
+  },
+  {
+    "break": "only a Blocked Work is open",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "if works.iter().any(|w| !w.status.is_terminal()) {",
+    "new": "if works.iter().any(|w| w.status == WorkStatus::Blocked) {",
+    "run": "cargo test -p loopr --lib runner::audit::step",
+    "tests": [
+      "daemon::runner::audit::step::tests::a_repair_that_is_open_is_built_and_a_branch_that_moved_is_audited"
+    ]
+  },
+  {
+    "break": "an answer holds for a branch that has moved",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "if last.head_commit != tip {",
+    "new": "if last.head_commit != tip && last.directions.is_empty() {",
+    "run": "cargo test -p loopr --lib runner::audit::step",
+    "tests": [
+      "daemon::runner::audit::step::tests::an_answer_about_a_branch_that_moved_is_not_looked_at"
+    ]
+  },
+  {
+    "break": "the question is not in the stall",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "Some(question)),",
+    "new": "Some(question).filter(|q| q.is_empty())),",
+    "run": "cargo test --no-fail-fast -p loopr --lib --test failed_repair -- row_1_a_question a_question_about_the_plan",
+    "tests": [
+      "daemon::runner::audit::step::tests::row_1_a_question_or_the_end_stalls_with_its_words",
+      "a_question_about_the_plan_waits_for_the_operator_and_is_asked_once"
+    ]
+  },
+  {
+    "break": "one repair more than the limit",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "if repairs >= config.max_repairs as usize {",
+    "new": "if repairs > config.max_repairs as usize {",
+    "run": "cargo test --no-fail-fast -p loopr --lib --test failed_repair --test final_audit -- row_2_without row_5_without a_red_check_gets a_plan_never_gets a_saved_repair_waits after_the_last_repair",
+    "tests": [
+      "daemon::runner::audit::step::tests::row_2_without_a_repair_that_is_left_it_stalls",
+      "daemon::runner::audit::step::tests::a_red_check_gets_a_repair_and_stalls_without_one",
+      "daemon::runner::audit::tests::row_5_without_a_repair_it_stalls_until_its_finding_is_dismissed",
+      "a_plan_never_gets_a_fourth_repair",
+      "a_saved_repair_waits_for_a_higher_number_of_repairs",
+      "the_same_defect_after_the_last_repair_stalls_until_it_is_dismissed"
+    ]
+  },
+  {
+    "break": "nobody asks whether the next audit can be paid",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "if !config.next_round_is_paid(spent) {",
+    "new": "if spent == 0 && !config.next_round_is_paid(spent) {",
+    "run": "cargo test --no-fail-fast -p loopr --lib --test failed_repair -- row_3_without without_the_money",
+    "tests": [
+      "daemon::runner::audit::step::tests::row_3_without_the_money_for_the_next_audit_it_stalls",
+      "without_the_money_for_the_next_audit_the_plan_waits_for_a_higher_limit"
+    ]
+  },
+  {
+    "break": "a Work does not use its answer up",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "w.direction == Some(at);",
+    "new": "w.direction == Some(at + 1);",
+    "run": "cargo test --no-fail-fast -p loopr --lib --test failed_repair -- row_4_a_repair an_answer_whose_repair",
+    "tests": [
+      "daemon::runner::audit::step::tests::row_4_a_repair_of_the_director_is_ordered_once",
+      "an_answer_whose_repair_was_given_up_is_followed_by_another_question"
+    ]
+  },
+  {
+    "break": "the second repair needs no question either",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "None if repairs > 0 =>",
+    "new": "None if repairs > 1 =>",
+    "run": "cargo test -p loopr --lib runner::audit::step",
+    "tests": [
+      "daemon::runner::audit::step::tests::row_5_after_a_repair_the_director_is_asked"
+    ]
+  },
+  {
+    "break": "the first repair needs a question",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "None if repairs > 0 =>",
+    "new": "None if repairs < 9 =>",
+    "run": "cargo test -p loopr --lib runner::audit::step",
+    "tests": [
+      "daemon::runner::audit::step::tests::row_6_the_first_repair_needs_no_question"
+    ]
+  },
+  {
+    "break": "an answer holds for other findings",
+    "file": "crates/domain/src/direction.rs",
+    "old": "findings.eq(self.findings.iter().copied()) && same_checks",
+    "new": "findings.count() > 0 && same_checks",
+    "run": "cargo test -p loopr --lib runner::audit::step",
+    "tests": [
+      "daemon::runner::audit::step::tests::an_answer_is_void_when_other_findings_are_open"
+    ]
+  },
+  {
+    "break": "an answer holds for other red checks of the same number",
+    "file": "crates/domain/src/direction.rs",
+    "old": " && red.iter().all(|c| self.red_checks.contains(c));",
+    "new": ";",
+    "run": "cargo test -p loopr --lib runner::audit::step",
+    "tests": [
+      "daemon::runner::audit::step::tests::an_answer_is_void_when_other_checks_are_red"
+    ]
+  },
+  {
+    "break": "the repairs of one audit have no order",
+    "file": "crates/domain/src/direction.rs",
+    "old": "round(work).map(|audit| audit.round), work.direction)",
+    "new": "round(work).map(|audit| audit.round), 0)",
+    "run": "cargo test -p loopr --lib runner::audit",
+    "tests": [
+      "daemon::runner::audit::step::tests::the_repairs_are_in_the_order_of_their_audits_and_answers",
+      "daemon::runner::audit::direct::tests::it_collects_the_changes_and_how_the_given_up_repairs_ended"
+    ]
+  },
+  {
+    "break": "the words of the Director are not in the order",
+    "file": "crates/loopr/src/daemon/runner/audit/fix.rs",
+    "old": "directed.unwrap_or_default();",
+    "new": "directed.filter(|words| words.is_empty()).unwrap_or_default();",
+    "run": "cargo test --no-fail-fast -p loopr --lib --test failed_repair -- the_words_of_the_director",
+    "tests": [
+      "daemon::runner::audit::fix::tests::the_words_of_the_director_come_before_the_findings",
+      "a_merged_repair_that_broke_something_gets_another_one_with_the_words_of_the_director"
+    ]
+  },
+  {
+    "break": "the files of the last repair are gone",
+    "file": "crates/loopr/src/daemon/runner/audit/fix.rs",
+    "old": "of_last.unwrap_or_default().iter().chain(order.files);",
+    "new": "order.files.iter();",
+    "run": "cargo test -p loopr --lib runner::audit::fix",
+    "tests": [
+      "daemon::runner::audit::fix::tests::a_directed_repair_has_the_files_of_the_last_one_and_the_new_ones"
+    ]
+  },
+  {
+    "break": "a repair without a Bundle seems to have lost its code",
+    "file": "crates/loopr/src/daemon/runner/audit/direct.rs",
+    "old": "None => LastBundle::None,",
+    "new": "None => LastBundle::Gone,",
+    "run": "cargo test -p loopr --lib runner::audit::direct",
+    "tests": [
+      "daemon::runner::audit::direct::tests::a_repair_without_a_bundle_has_no_code"
+    ]
+  },
+  {
+    "break": "a Work that may change every file is not seen",
+    "file": "crates/loopr/src/daemon/runner/audit/direct.rs",
+    "old": "if works.iter().any(|w| w.files.is_empty()) {",
+    "new": "if works.iter().all(|w| w.files.is_empty()) {",
+    "run": "cargo test -p loopr --lib runner::audit::direct",
+    "tests": [
+      "daemon::runner::audit::direct::tests::a_repair_may_change_the_files_of_every_work"
+    ]
+  },
+  {
+    "break": "the change between two audits is empty",
+    "file": "crates/loopr/src/daemon/runner/audit/direct.rs",
+    "old": "(&pair[0].head_commit, &pair[1].head_commit)",
+    "new": "(&pair[0].head_commit, &pair[0].head_commit)",
+    "run": "cargo test -p loopr --test failed_repair by_hand",
+    "tests": [
+      "the_director_sees_what_was_changed_by_hand_between_two_audits"
+    ]
+  },
+  {
+    "break": "an answer about an old commit is saved",
+    "file": "crates/loopr/src/daemon/runner/audit/direct.rs",
+    "old": "Ok(is_unchanged(&stored, seen) && tip_of(ctx, plan).await? == tip)",
+    "new": "Ok(is_unchanged(&stored, seen) && !tip.is_empty() && !plan.goal.is_empty())",
+    "run": "cargo test -p loopr --test failed_repair an_answer_about",
+    "tests": [
+      "an_answer_about_a_branch_that_has_moved_is_dropped_and_its_cost_is_kept"
+    ]
+  },
+  {
+    "break": "an answer about a dismissed finding is saved",
+    "file": "crates/loopr/src/daemon/runner/audit/direct.rs",
+    "old": "Ok(is_unchanged(&stored, seen) && tip_of",
+    "new": "Ok(stored.id == seen.id && tip_of",
+    "run": "cargo test -p loopr --test failed_repair a_dismissal",
+    "tests": [
+      "a_dismissal_during_the_question_holds_and_its_answer_is_dropped"
+    ]
+  },
+  {
+    "break": "nobody hears why no answer counts",
+    "file": "crates/loopr/src/daemon/runner/audit/direct.rs",
+    "old": "{no_answer}: {why}\"",
+    "new": "{no_answer}: {}\", why.len()",
+    "run": "cargo test -p loopr --test failed_repair without_an_answer",
+    "tests": [
+      "without_an_answer_that_counts_the_plan_stalls_and_says_why"
+    ]
+  },
+  {
+    "break": "the question comes before the look at the files",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "            if let Err(why) = repair_of(&ctx.target, &plan, &works, &audits, &audit, None).await? {",
+    "new": "            if let Err(why) = repair_of(&ctx.target, &plan, &works, &audits, &audit, None).await?\n                && audits.len() > 9\n            {",
+    "run": "cargo test -p loopr --test failed_repair a_finding_that_needs",
+    "tests": [
+      "a_finding_that_needs_a_file_of_nobody_stalls_before_the_question"
+    ]
+  },
+  {
+    "break": "a revival does not run a red check again",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "a.red_checks().next().is_some()",
+    "new": "a.red_checks().nth(9).is_some()",
+    "run": "cargo test --no-fail-fast -p loopr --test failed_repair --test final_audit -- a_revival_runs",
+    "tests": [
+      "a_revival_runs_a_red_check_before_it_orders_or_asks",
+      "a_revival_runs_the_checks_once_more"
+    ]
+  },
+  {
+    "break": "a Work that is only in the file is ordered again",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "Ok((!missing.is_empty()).then(",
+    "new": "Ok((missing.len() > 9).then(",
+    "run": "cargo test -p loopr --lib runner::audit::tests",
+    "tests": [
+      "daemon::runner::audit::tests::a_repair_that_was_saved_halfway_is_not_ordered_again"
+    ]
+  },
+  {
+    "break": "a saved answer is not found",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "(!works.iter().any(is_used) &&",
+    "new": "(works.is_empty() &&",
+    "run": "cargo test -p loopr --test failed_repair a_saved_answer",
+    "tests": [
+      "a_saved_answer_orders_one_repair_and_is_not_paid_for_again"
+    ]
+  },
+  {
+    "break": "an Implementer that asks for help gets another attempt",
+    "file": "crates/domain/src/stop.rs",
+    "old": "_ if self.blocked_cause == Some(FailureCause::AskedForHelp)",
+    "new": "_ if self.blocked_cause == Some(FailureCause::NoToolUsed)",
+    "run": "cargo test -p loopr --test failed_repair without_an_audit",
+    "tests": [
+      "a_repair_that_is_given_up_gets_another_one_without_an_audit_in_between"
+    ]
+  },
+  {
+    "break": "a restart leaves a repair that is over",
+    "file": "crates/domain/src/stop.rs",
+    "old": "if self.attempt_count >= max_attempts {",
+    "new": "if self.attempt_count > max_attempts {",
+    "run": "cargo test -p loopr --test failed_repair a_restart",
+    "tests": [
+      "a_restart_gives_up_a_repair_that_is_over"
+    ]
+  },
+  {
+    "break": "the runner gives no repair up",
+    "file": "crates/loopr/src/daemon/context/repair.rs",
+    "old": "work.given_up(self.director_config.max_work_attempts)",
+    "new": "work.given_up(u32::MAX)",
+    "run": "cargo test -p loopr --lib context::repair",
+    "tests": [
+      "daemon::context::repair::tests::a_repair_that_is_over_is_abandoned_with_the_reason"
+    ]
+  },
+  {
+    "break": "a Work that has moved on counts as given up",
+    "file": "crates/loopr/src/daemon/context/repair.rs",
+    "old": "nothing is given up\");\n                return Ok(false);",
+    "new": "nothing is given up\");\n                return Ok(true);",
+    "run": "cargo test -p loopr --lib context::repair",
+    "tests": [
+      "daemon::context::repair::tests::a_repair_that_somebody_has_moved_is_left_alone"
+    ]
+  },
+  {
+    "break": "a dismissed finding keeps the Plan from its end",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "if last.allows_completion_at(tip) {",
+    "new": "if last.allows_completion_at(tip) && last.findings.is_empty() {",
+    "run": "cargo test -p loopr --lib runner::audit::step",
+    "tests": [
+      "daemon::runner::audit::step::tests::a_dismissed_finding_is_not_open"
+    ]
+  },
+  {
+    "break": "a repair that is only in the file does not stop a question",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "            // It would not count for `max-repairs`, and the answer could order one more.\n            if let Some(stall) = repairs_saved_halfway(ctx, plan_id, &works).await? {",
+    "new": "            if let Some(stall) = repairs_saved_halfway(ctx, plan_id, &works).await?\n                && audits.len() > 9\n            {",
+    "run": "cargo test -p loopr --lib runner::audit::tests",
+    "tests": [
+      "daemon::runner::audit::tests::a_repair_that_was_saved_halfway_is_not_ordered_again"
+    ]
+  },
+  {
+    "break": "a red check runs again only after a revival",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "    if is_first\n",
+    "new": "    if is_first\n        && is_revived\n",
+    "run": "cargo test -p loopr --test failed_repair a_revival_runs",
+    "tests": [
+      "a_revival_runs_a_red_check_before_it_orders_or_asks"
+    ]
+  },
+  {
+    "break": "an answer that cannot be saved is tried again",
+    "file": "crates/loopr/src/daemon/runner/audit/direct.rs",
+    "old": "    if let Err(why) = save(ctx, &mut stored).await {\n",
+    "new": "    if let Err(why) = save(ctx, &mut stored).await {\n        if !why.is_empty() {\n            return Err(why);\n        }\n",
+    "run": "cargo test -p loopr --test failed_repair an_answer_that_was_saved_halfway",
+    "tests": [
+      "an_answer_that_was_saved_halfway_is_not_paid_for_again"
+    ]
+  },
+  {
+    "break": "the Director is asked again about a finding that is gone",
+    "file": "crates/loopr/src/daemon/runner/audit/direct.rs",
+    "old": "            Ok(false) => Permit::PlanLeft,",
+    "new": "            Ok(false) => self.desk.permit().await,",
+    "run": "cargo test -p loopr --test failed_repair a_dismissal_during_an_answer",
+    "tests": [
+      "a_dismissal_during_an_answer_that_does_not_count_ends_the_question"
+    ]
+  },
+  {
+    "break": "an integration that failed for an unknown reason gives a repair up",
+    "file": "crates/domain/src/cause.rs",
+    "old": ".is_some_and(|kind| !NOT",
+    "new": ".is_none_or(|kind| !NOT",
+    "run": "cargo test -p domain --lib a_failure_that_says_nothing",
+    "tests": [
+      "stop::tests::a_failure_that_says_nothing_about_the_repair_gives_nothing_up"
+    ]
+  }
+]
+```

@@ -496,7 +496,8 @@ async fn a_saved_repair_waits_for_a_higher_number_of_repairs() {
 /// red by accident.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_revival_runs_a_red_check_before_it_orders_or_asks() {
-    for has_answer in [true, false] {
+    // Without a revival: the daemon has ended while the checks ran after one.
+    for (has_answer, is_revived) in [(true, true), (false, true), (true, false), (false, false)] {
         let Some(case) = Case::new().await else { return };
         let mut left = Left::new(&case);
         left.audit.findings.clear();
@@ -511,11 +512,17 @@ async fn a_revival_runs_a_red_check_before_it_orders_or_asks() {
         let store = Store::open(case.repo()).await.unwrap();
         let mut plan = store.plans().get(case.plan_id()).await.unwrap();
         let version = plan.updated_at;
-        plan.stall("not now".to_string(), Role::Director).unwrap();
+        if is_revived {
+            plan.stall("not now".to_string(), Role::Director).unwrap();
+        } else {
+            plan.transition(PlanStatus::Auditing, Role::Reactor).unwrap();
+        }
         let (role, kind) = (Role::Director, TargetKind::Normal);
         store.plans().update(plan, version, role, kind).await.unwrap();
         store.close().await.unwrap();
-        case.target.revive().await;
+        if is_revived {
+            case.target.revive().await;
+        }
 
         let models = Models::default();
         let green = |config: &mut Config| config.integrator.validation_commands = vec!["true".to_string()];
@@ -593,6 +600,65 @@ async fn a_dismissal_during_the_question_holds_and_its_answer_is_dropped() {
     assert_eq!(audit.findings[0].dismissed.as_deref(), Some("the plan allows it"));
     assert_eq!((directions(audit), cost_of_the_questions(audit)), (0, DIRECTION_MICROS));
     assert_eq!(ended.fixes.len(), 1);
+    daemon.stop().await;
+}
+
+/// An answer that does not count is not asked for again when the finding is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dismissal_during_an_answer_that_does_not_count_ends_the_question() {
+    let Some(case) = Case::new().await else { return };
+    let left = Left::new(&case);
+    let audit = left.audit.clone();
+    left.save(&case).await;
+    let models = Models::default().directing([design_without_a_question()]);
+    let (dismissed, go_on) = mpsc::channel::<()>();
+    *models.meanwhile.lock().unwrap() = Some(Box::new(move || go_on.recv().unwrap()));
+    let daemon = case.start(&models).await;
+    wait_until("the Director is asked", async || models.questions() == 1).await;
+    case.dismiss(&daemon, &audit, 1).await;
+    dismissed.send(()).unwrap();
+    let ended = case.ends(&daemon, PlanStatus::Complete).await;
+    assert_eq!(
+        (models.questions(), cost_of_the_questions(&ended.audits[0])),
+        (1, DIRECTION_MICROS)
+    );
+    daemon.stop().await;
+}
+
+/// The store writes its file before its index, and the second write can fail alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_that_was_saved_halfway_is_not_paid_for_again() {
+    let Some(case) = Case::new().await else { return };
+    Left::new(&case).save(&case).await;
+    let models = Models::default().repairing([right()]).directing([repair()]);
+    // The store compares the times of its file and its index in whole seconds.
+    let next_second = || std::thread::sleep(std::time::Duration::from_millis(1100));
+    *models.meanwhile.lock().unwrap() = Some(Box::new(next_second));
+    let index = rusqlite::Connection::open(case.repo().join(".loopr/taskstore/taskstore.db")).unwrap();
+    index
+        .execute_batch(
+            "CREATE TRIGGER no_answers BEFORE INSERT ON records \
+             WHEN NEW.collection = 'audits' AND NEW.data_json LIKE '%\"directions\":[{%' \
+             BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        .unwrap();
+    let daemon = case.start(&models).await;
+    let ended = case.ends(&daemon, PlanStatus::Stalled).await;
+    assert!(
+        ended.reason.contains("could not be saved, or only halfway"),
+        "{}",
+        ended.reason
+    );
+    assert_eq!((models.questions(), directions(&ended.audits[0])), (1, 0));
+    daemon.stop().await;
+    index.execute_batch("DROP TRIGGER no_answers").unwrap();
+    drop(index);
+
+    case.target.revive().await;
+    let daemon = case.start(&models).await;
+    let ended = case.ends(&daemon, PlanStatus::Complete).await;
+    assert_eq!((models.questions(), directions(&ended.audits[0])), (1, 1));
+    assert_eq!(ended.fixes[1].direction, Some(0));
     daemon.stop().await;
 }
 

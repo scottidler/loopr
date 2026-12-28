@@ -534,7 +534,11 @@ async fn only_a_phase_of_a_planning_doc_is_offered_the_request() {
         case.save().await;
         let models = Models::new([Does::Ask(vec![("need_help", json!({ "reason": "stop" }))])]);
         let daemon = case.start(&models, |_| {}).await;
-        case.blocked(&daemon).await;
+        // Not `blocked`: loopr gives up a repair that asks for help at once.
+        wait_until("the attempt has ended", async || {
+            !case.stored(&daemon).await.failed_attempts.is_empty()
+        })
+        .await;
         let offered = models.offered.lock().unwrap().clone();
         assert!(offered.contains(&"need_help".to_string()));
         assert_eq!(

@@ -20,7 +20,7 @@ Sonnet and Opus go to 5.6, and moving to another model that loopr has a price fo
 
 When the final audit finds a defect, loopr repairs it, and the repair can break something else. Today loopr then stops, and nobody has asked why the repair failed. From now on the Director is asked. It gets everything that the audits and the repairs have left behind, says what the cause is, and then orders another repair, asks Scott about the plan, or gives up. The number of repairs has a limit.
 
-This does not make a repair right. A paid trial shows that the Director finds the cause. Whether its words make the next repair better is not shown: in Phase 10 all five repairs with an answer held, and so did all five without one. That is one case with 5 tries each, and no rate.
+This does not make a repair right. On one recorded case, the Director named the cause in 10 of 10 tries by the looser of two readings, and in 3 of 10 by the stricter one. The finding that it was given already said a part of it. Whether its words make the next repair better is not shown: in Phase 10 all five repairs with an answer held, and so did all five without one. All of this is one case, and no rate. No paid run has yet gone from a failed repair through the question, the next repair, its review and the next audit.
 
 It is built after Part 1, because the trial had to run on the models that loopr will use.
 
@@ -137,7 +137,7 @@ audit:
 - **What stops the daemon at its start** when a `models:` block moves all roles. The checks exist, and the messages name the key:
   - `primary` and `advisor` are the same model: the audit needs two
   - `primary` is a Haiku
-  - a tier of the audit has no price, also when the audit is off
+  - a role has no price, also when the audit is off. Only the models of the audit had that check before, and the implementation audit of this branch found the others missing
 
 #### Tool calls
 
@@ -241,7 +241,7 @@ pub direction: Option<usize>,      // its place in `Audit.directions`
 ```
 
 - The answer does not say whether it was used: the Work says it. So a restart between the two writes cannot order one repair twice.
-- The store writes its file before its index, and the second write can fail alone. So before a repair is ordered, loopr also looks in the file (`list_by_parent_id_in_file`) for a Work with the same audit and the same `direction`. When there is one that the index does not have, the Plan stalls as `works_only_in_the_file` does today.
+- The store writes its file before its index, and the second write can fail alone. So before a repair is ordered, loopr also looks in the file (`list_by_parent_id_in_file`). When there is a repair of the Plan that the index does not have, the Plan stalls before it orders or asks as `works_only_in_the_file` does today.
 - An answer without a Work is **void** when the open findings or the red checks are not the ones that it names. A new one is asked for then. An answer for a branch that has moved is not looked at, because the next audit begins first.
 
 #### When a repair has failed
@@ -264,7 +264,7 @@ loopr moves the Work of a repair from `Blocked` to `Abandoned` by itself, with t
 | The Implementer asked for help | the Director of the audit knows the findings and the earlier repairs. The running one does not |
 | The running Director asks for help while the repair is the only open Work | the same |
 
-- **A cause that says nothing about the repair gives nothing up, and that is asked first,** before the table. It is read from `Work.blocked_cause`: `Environment`, `LlmError`, `GitError`, `CostCap`, `ModelRefused`, `Crashed`, `Interrupted`, `OperatorAbort`, and an `IntegrationFailed` whose kind is one of git, the disk, the store or a dirty working tree. The Plan goes on or stalls as today, also when it was the last allowed attempt. So such a repair still needs the operator.
+- **A cause that says nothing about the repair gives nothing up, and that is asked first,** before the table. It is read from `Work.blocked_cause`: `Environment`, `LlmError`, `GitError`, `CostCap`, `ModelRefused`, `Crashed`, `Interrupted`, `OperatorAbort`, and an `IntegrationFailed` whose kind is one of git, the disk, the store or a dirty working tree, or is not known. The Plan goes on or stalls as today, also when it was the last allowed attempt. So such a repair still needs the operator.
 - **One function over the records decides it.** It is asked in two places: by the runner before it starts the running Director, for a restart, and by the running Director at the start of each pass, because the runner does not look between passes.
 - The write is awaited, with the reason in the Work, and not sent off like `override_work`, which only logs its reason. The Plan then goes to its audit as after every last Work.
 - **The last row** needs a check of its own where the running Director handles `need_help`, before the stall is saved. It holds only for a `need_help` of the model, while the repair is the only open Work and is `Blocked`. The limits of passes, of time and of the grace period stall the Plan as today.
@@ -274,7 +274,7 @@ loopr moves the Work of a repair from `Blocked` to `Abandoned` by itself, with t
 #### The question to the Director
 
 - **How:** a call of its own from the runner of the audit, with the tool `direct_repair`. It is no new action of the running Director, which only works while the Plan is `Active`.
-- **Who:** the model of `director.model`, Opus 5.6 by default. It has to have a price, as the models of the audit do: the start of the daemon refuses one without, when the audit is on and repairs are allowed.
+- **Who:** the model of `director.model`, Opus 5.6 by default. It has to have a price, as the models of the audit do: the start of the daemon refuses one without.
 - **What it gets:** the plan, the findings of all rounds with their scripts and output, the red checks, what changed between the audits, how each attempt of a repair that was given up has ended, the earlier answers, and how many repairs are left.
   - **What changed** is the diff between the audited commits of each round and the next. So a repair by hand is in it too, as in the trial, where the second repair was one.
   - **A given-up attempt** has its cause, its reason and the issues of its review. The diff of its last Bundle is there when the commit still exists. If not, a line says so.
@@ -289,7 +289,8 @@ loopr moves the Work of a repair from `Blocked` to `Abandoned` by itself, with t
 
 - **`files`:** in `riki` the function was one place and the cause another. A repair may only change files that a Work of the Plan had, and test files. That rule stays, and `files_for` in `audit/fix.rs` already has it. An answer that names another file does not count, and the refusal says so. The Director can then choose `design`. When a finding itself needs a file that no Work had, no repair can be ordered at all. The Plan then stalls before the call, with the reason that it has today.
 - An answer that does not count, or that cannot be read, is asked for again with the reason, 3 calls in all. Then the Plan stalls and says why. A refusal of the model stalls it at once.
-- **The answer is saved before loopr acts on it.** A restart does not ask again.
+- **The answer is saved before loopr acts on it.** A restart does not ask again. When it cannot be saved, or only halfway, the Plan stalls and loopr does not ask again by itself: a restart of the daemon reads what there is.
+- Known limit: a call that the time limit or the end of the daemon cuts off is paid for, and its cost is not in the audit. The calls of the audit itself have the same limit today.
 - **The prompt** is the one of the trial (`prompts/director-system.md` in its evidence folder), without its sentences about tests that are written before the repair. Instead it says that `guidance` names the inputs that the Implementer has to test, the neighbouring ones included.
 - **Money:** a new `ReviewerJob::Direction`. The call counts towards `audit.max-cost-usd`. It is no look at the branch, so it does not count as one where the audit asks who has looked. One that cannot be paid stalls the Plan, and is asked after a higher limit and a revival.
 
@@ -309,7 +310,7 @@ loopr moves the Work of a repair from `Blocked` to `Abandoned` by itself, with t
 #### When something changes in between
 
 - The Director works for minutes. Before its answer is saved, loopr checks under the locks that hold for the order of a repair today that the audit and the tip of the branch are the ones that it saw.
-- If not, the answer is dropped, its cost is kept, and the next step is decided again.
+- If not, the answer is dropped, its cost is kept, and the next step is decided again. The same is checked before each further call, and when no answer counts.
 
 #### The limit
 
@@ -336,7 +337,7 @@ loopr moves the Work of a repair from `Blocked` to `Abandoned` by itself, with t
 
 - A merged repair always moves the branch, so the next audit begins before this table is asked. If somebody has set the branch back, the repair counts as a failed one.
 - A finding that is dismissed after a `design` makes the answer void. What is still open goes to the Director again. When nothing is open, the audit is clean and the Plan completes, as today.
-- **A revival with a red check runs the checks once more, before this table.** Today that happens only where the Plan would stall, and rows 4 and 5 would order or pay for a check that is green by now. After a repair was given up the Plan looks revived too (`begin_audit_if_finished`), so the checks run once more there as well. That costs no model call.
+- **A revival with a red check runs the checks once more, before this table.** Today that happens only where the Plan would stall, and rows 4 and 5 would order or pay for a check that is green by now. It happens at the start of each run of the audit, so also after a repair was given up and after a restart of the daemon: one that ends while the checks run would otherwise lose the revival. That costs no model call.
 
 ### Implementation Plan
 
@@ -497,7 +498,7 @@ Checked before the first call, in a copy of the jail and without the key: the co
 - **The Plan stalled at the end,** as in the run of the day before. Audit 1 had three findings, and two of them blocked. The repair fixed those two and the Reviewer accepted it, but audit 2 blocks it with three new ones. All three are about pushes in `core/src/store.rs`, and in two of them a line of the remote is now lost. That does not count here. It is the case that Part 2 is about.
 - `audit.replacement` was never asked, because Codex answered. So Sonnet 5.6 in that role has only its tries of Phase 0.
 
-Phases 6 to 12 build Part 2.
+Phases 6 to 10 build Part 2.
 
 #### Phase 6: The trial, before any of Part 2 is built
 **Model:** opus
@@ -1017,6 +1018,18 @@ Panel round on the new Part 2 (2026-12-28): 6 must-fix and 7 smaller findings, a
 - The live test was in a crate that cannot reach the order of a repair.
 
 Left as it is: one call can cost more than its reserve (as in today's audit), and the prompt has no cap as a whole.
+
+Implementation audit (2026-12-28). In the panel round Codex ran out of its 10 minutes, and Gemini cited breaks from the notes as if they were code, so that round counts for one reviewer at most. Codex then audited Phases 7 to 9 alone. Seven defects, all fixed, each with a test:
+
+- A model without a price was refused only for the audit and the Director. Now for every role.
+- An answer that was saved halfway was paid for twice.
+- A repair that was saved halfway did not count for `max-repairs` after a dismissal.
+- A restart during the checks after a revival lost the revival.
+- After a dismissal, an answer that did not count was asked for again.
+- A failed merge whose cause was written down halfway could give a repair up.
+- A test waited for a state that a repair now leaves at once.
+
+One finding is left as a known limit: the cost of a call that is cut off, see above.
 
 ## Alternatives Considered
 
