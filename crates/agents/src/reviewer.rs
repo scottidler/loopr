@@ -55,6 +55,7 @@ use crate::reply::{self, Reply, ask_again, cut_off};
 pub mod breaks;
 mod challenge;
 mod citation;
+mod files;
 mod fix;
 mod redact;
 mod syntax;
@@ -62,6 +63,7 @@ mod syntax;
 use breaks::{Breaks, BreaksError};
 use challenge::Challenged;
 use citation::Citable;
+pub use files::read_file_contents;
 
 /// Bytes of combined check output retained as the persisted `CheckRun`
 /// excerpt (a tail; the full output's sha256 is the tamper-evident digest).
@@ -184,16 +186,15 @@ where
     pub store: S,
     pub context: C,
     pub config: ReviewerConfig,
-    /// Target repo path. Used for `git show <head_commit> -- <paths>` (the
-    /// commits live in the shared object DB, reachable from the main repo).
+    /// Target repo path. Used for `git show <head_commit> -- <paths>` and for the files
+    /// of a Bundle without a change (the commits live in the shared object DB, reachable
+    /// from the main repo).
     /// Daemon-constant; cheap to clone on `Deps` construction.
     pub target: PathBuf,
     /// The Bundle's checkout: the Work's warm implementer worktree (lifetime
     /// extended to outlive review so build caches stay warm), or an ephemeral
     /// recreate from the bundle branch on the crash-recovery path. This is
-    /// where executed checks RUN, and (Phase 10 fix) where noop-bundle file
-    /// contents are READ from — previously the noop path incorrectly read
-    /// from `target`. Daemon-supplied.
+    /// where executed checks RUN. Daemon-supplied.
     pub checkout_path: PathBuf,
     /// True when `checkout_path` is an ephemeral recreate (the warm worktree
     /// was missing, e.g. after a crash). Flagged into each persisted
@@ -306,11 +307,9 @@ where
             (truncated, None)
         }
         None => {
-            // Phase 10 fix: read noop-bundle file contents from the Bundle's
-            // CHECKOUT (the worktree where the implementer wrote them), not
-            // from `deps.target` (the main repo, where an uncommitted noop
-            // change does not exist).
-            let files = read_file_contents(&deps.checkout_path, &bundle.paths, deps.config.noop_files_byte_cap).await?;
+            let commit = files::commit_of(&deps.target, bundle).await?;
+            let cap = deps.config.noop_files_byte_cap;
+            let files = read_file_contents(&deps.target, &commit, &bundle.paths, cap).await?;
             (String::new(), Some(files))
         }
     };
@@ -1169,54 +1168,6 @@ pub fn truncate_diff(body: &str, cap: usize) -> String {
         &body[..cut],
         body.len()
     )
-}
-
-// ---------------------------------------------------------------------------
-// File-read helpers (noop bundles)
-// ---------------------------------------------------------------------------
-
-/// Read each path under `target`, applying per-file and aggregate
-/// caps. Aggregate cap is `cap` bytes; per-file cap is
-/// `cap / paths.len().max(1)` with a 2048-byte floor. Missing files
-/// render as `(file not found)`; on an I/O error other than missing,
-/// the entry renders `(read error: ...)` so a single unreadable path
-/// does not fail the whole invocation.
-#[instrument(level = "debug", skip_all, fields(target = %target.display(), path_count = paths.len(), cap), err)]
-pub async fn read_file_contents(
-    target: &Path,
-    paths: &[String],
-    cap: usize,
-) -> Result<Vec<(String, String)>, ReviewerError> {
-    let per_file_cap = (cap / paths.len().max(1)).max(2048);
-    let mut out: Vec<(String, String)> = Vec::with_capacity(paths.len());
-    let mut aggregate: usize = 0;
-    for path in paths {
-        if aggregate >= cap {
-            out.push((
-                path.clone(),
-                "(aggregate cap exhausted before reaching this file)".to_string(),
-            ));
-            continue;
-        }
-        let full = target.join(path);
-        let contents = match tokio::fs::read(&full).await {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                out.push((path.clone(), "(file not found)".to_string()));
-                continue;
-            }
-            Err(e) => {
-                out.push((path.clone(), format!("(read error: {e})")));
-                continue;
-            }
-        };
-        let remaining = cap.saturating_sub(aggregate);
-        let effective_cap = per_file_cap.min(remaining);
-        let rendered = cap_str(&contents, effective_cap);
-        aggregate = aggregate.saturating_add(rendered.len());
-        out.push((path.clone(), rendered));
-    }
-    Ok(out)
 }
 
 /// UTF-8 boundary-safe truncation with an explicit marker. Identical

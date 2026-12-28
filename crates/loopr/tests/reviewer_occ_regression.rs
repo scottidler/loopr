@@ -105,6 +105,12 @@ async fn seed_proposed_bundle(ctx: &Arc<DaemonContext<ScriptedLlm>>) -> (WorkId,
         format!("loopr/wk-{work_id}-1"),
         vec!["noop claim".to_string()],
     );
+    let branch = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&ctx.target)
+        .args(["branch", &bundle.branch_name])
+        .status();
+    assert!(branch.unwrap().success());
     let future = domain::now_millis() + 1_000_000;
     bundle.updated_at = future;
     bundle.created_at = future;

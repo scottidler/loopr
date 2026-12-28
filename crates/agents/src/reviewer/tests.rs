@@ -25,6 +25,7 @@ use crate::config::ReviewerConfig;
 mod cause;
 mod cutoff;
 mod evidence;
+mod unchanged;
 mod weak;
 
 /// An accept that cites the run `triaged_bundle` records for `sample_work`'s
@@ -249,6 +250,9 @@ impl BundleUpdateSink for CollectingSink {
 // Fixture helpers (real git repo tempdir with one commit)
 // ---------------------------------------------------------------------------
 
+/// Of the attempt that has made each Bundle.
+const BRANCH: &str = "loopr/wk-test";
+
 fn init_repo_with_commit() -> (TempDir, PathBuf, String) {
     let dir = TempDir::new().unwrap();
     let path = dir.path().to_path_buf();
@@ -263,6 +267,7 @@ fn init_repo_with_commit() -> (TempDir, PathBuf, String) {
     git(&path, &["add", "-A"]);
     git(&path, &["commit", "-q", "-m", "add src", "--no-gpg-sign"]);
     let sha = git_capture(&path, &["rev-parse", "HEAD"]);
+    git(&path, &["branch", BRANCH]);
     (dir, path, sha)
 }
 
@@ -296,7 +301,7 @@ fn sample_work() -> Work {
 }
 
 fn triaged_bundle(work_id: WorkId, head_commit: Option<&str>, paths: Vec<String>) -> Bundle {
-    let mut b = Bundle::new(work_id, "loopr/wk-test".to_string(), vec!["test claim".to_string()]);
+    let mut b = Bundle::new(work_id, BRANCH.to_string(), vec!["test claim".to_string()]);
     b.paths = paths;
     b.head_commit = head_commit.map(str::to_string);
     b.recorded_runs.runs.push(recorded_run("cargo test", 0));
@@ -518,7 +523,7 @@ async fn change_requested_empty_reasons_is_schema_error() {
 async fn bundle_in_proposed_status_yields_transition_error() {
     let (_dir, repo, sha) = init_repo_with_commit();
     let work = sample_work();
-    let mut bundle = Bundle::new(work.id.clone(), "loopr/wk-test".to_string(), vec!["claim".to_string()]);
+    let mut bundle = Bundle::new(work.id.clone(), BRANCH.to_string(), vec!["claim".to_string()]);
     bundle.paths = vec!["src.rs".to_string()];
     bundle.head_commit = Some(sha);
     bundle.recorded_runs.runs.push(recorded_run("cargo test", 0));
@@ -619,58 +624,6 @@ async fn oversized_diff_gets_truncation_marker_in_prompt() {
     // prompt assembly seam test (Phase 4) since we don't inspect
     // messages here. This test just verifies that truncation doesn't
     // crash the loop.
-}
-
-// ---------------------------------------------------------------------------
-// Noop bundles (file contents branch)
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn noop_bundle_with_readable_files_accepts() {
-    let (_dir, repo, _sha) = init_repo_with_commit();
-    let work = sample_work();
-    // Noop: no head_commit, render file contents instead.
-    let bundle = triaged_bundle(work.id.clone(), None, vec!["README.md".to_string()]);
-    let llm = FakeLlm::new(vec![accept("noop is fine")]);
-    let deps = make_deps(llm, CollectingSink::default(), repo, ReviewerConfig::default());
-    let verdict = run_reviewer(&bundle, &work, &deps).await.unwrap();
-    assert!(matches!(verdict, Verdict::Accept { .. }));
-}
-
-#[tokio::test]
-async fn noop_bundle_with_unmet_ac_requests_changes() {
-    let (_dir, repo, _sha) = init_repo_with_commit();
-    let work = sample_work();
-    let bundle = triaged_bundle(work.id.clone(), None, vec!["README.md".to_string()]);
-    let llm = FakeLlm::new(vec![
-        r#"{"kind":"change_requested","summary":"AC unmet","reasons":[{"severity":"error","file":"README.md","message":"module missing"}]}"#.to_string(),
-    ]);
-    let deps = make_deps(llm, CollectingSink::default(), repo, ReviewerConfig::default());
-    let verdict = run_reviewer(&bundle, &work, &deps).await.unwrap();
-    assert!(matches!(verdict, Verdict::ChangeRequested { .. }));
-}
-
-#[tokio::test]
-async fn noop_bundle_with_many_paths_enforces_aggregate_cap() {
-    use crate::reviewer::read_file_contents;
-    let (_dir, repo, _sha) = init_repo_with_commit();
-    // Create 20 paths each containing 10_000 bytes; aggregate 200 KB.
-    let mut paths = Vec::new();
-    for i in 0..20 {
-        let name = format!("f{i}.txt");
-        std::fs::write(repo.join(&name), "b".repeat(10_000)).unwrap();
-        paths.push(name);
-    }
-    let out = read_file_contents(&repo, &paths, 64 * 1024).await.unwrap();
-    // Aggregate content size must be <= cap (64 KB) plus a small
-    // per-file marker overhead. Add per-file cap floor (2048) times
-    // count as the absolute upper bound, but aggregate should hold.
-    let total: usize = out.iter().map(|(_, c)| c.len()).sum();
-    assert!(
-        total <= 64 * 1024 + paths.len() * 128,
-        "aggregate {total} bytes exceeded cap"
-    );
-    assert_eq!(out.len(), paths.len());
 }
 
 // ---------------------------------------------------------------------------
@@ -879,42 +832,6 @@ async fn spawn_level_check_failure_blocks_without_llm_call() {
     }
     // No Bundle persisted (aborted before the verdict transition).
     assert!(deps.store.persisted.lock().unwrap().is_empty());
-}
-
-/// Break-to-prove the noop-bundle checkout fix: file contents are read from the
-/// CHECKOUT, not from `target`. The marker file exists only in the checkout;
-/// pre-Phase-10 code read from `target` and would render `(file not found)`.
-#[tokio::test]
-async fn noop_bundle_reads_file_contents_from_checkout_not_target() {
-    let (_dir, repo, _sha) = init_repo_with_commit();
-    let checkout = TempDir::new().unwrap();
-    const MARKER: &str = "CHECKOUT_ONLY_CONTENT_9f3a";
-    std::fs::write(checkout.path().join("marker.txt"), format!("{MARKER}\n")).unwrap();
-    // Deliberately do NOT write marker.txt into `repo` (target).
-
-    let work = sample_work();
-    let bundle = triaged_bundle(work.id.clone(), None, vec!["marker.txt".to_string()]);
-
-    let llm = CapturingLlm {
-        captured: Mutex::new(String::new()),
-        response: accept("noop ok"),
-    };
-    // check_commands empty -> checks skipped; this test isolates the noop read.
-    let deps = make_checked_deps(
-        llm,
-        CollectingSink::default(),
-        repo,
-        checkout.path().to_path_buf(),
-        ReviewerConfig::default(),
-        Arc::new(NoopCheckRunner),
-    );
-
-    let _ = run_reviewer(&bundle, &work, &deps).await.unwrap();
-    let sent = deps.llm.captured.lock().unwrap().clone();
-    assert!(
-        sent.contains(MARKER),
-        "reviewer prompt must contain the checkout-only file contents (read from checkout, not target)"
-    );
 }
 
 // ---------------------------------------------------------------------------
