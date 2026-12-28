@@ -1569,3 +1569,25 @@ This is its first half: the test, its free twin, the grader and the rules, all b
   }
 ]
 ```
+
+## Results of Phase 10: The live test
+
+This is the second half of the phase: the two paid parts, on the test and the rules of `5424b219`. The proof in the section above holds for this commit too, because it changes documentation only.
+
+### Design decisions
+
+- I count 5 of 5 in Part A. Every cause says that the function gets one text in which the output of local hooks and git's own lines are mixed. The strict reading gives 1 of 5.
+- The summary of the plan says in plain words that the repairs with an answer did not hold more often.
+
+### Deviations
+
+- The committed commands ran through a script that loads the API key for that process only. The first start had no key and ended before a call.
+
+### Tradeoffs
+
+- What I read in the diffs beyond the rows is in the plan, marked as no result: nobody had asked for it before the run.
+
+### Open questions
+
+- Part B could not tell the groups apart, because every repair held. Is that enough for Scott, or does he want a harder case?
+- "Alternative 8: Only raise `max-rounds`" was turned down because it "buys more tries and no better ones". This run does not support that reason: the tries without an answer were as good.

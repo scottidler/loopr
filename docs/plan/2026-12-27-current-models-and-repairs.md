@@ -20,7 +20,7 @@ Sonnet and Opus go to 5.6, and moving to another model that loopr has a price fo
 
 When the final audit finds a defect, loopr repairs it, and the repair can break something else. Today loopr then stops, and nobody has asked why the repair failed. From now on the Director is asked. It gets everything that the audits and the repairs have left behind, says what the cause is, and then orders another repair, asks Scott about the plan, or gives up. The number of repairs has a limit.
 
-This does not make a repair right. A paid trial shows that the Director finds the cause. Nobody has measured yet whether the repair that it orders holds. Phase 10 does, and reports it.
+This does not make a repair right. A paid trial shows that the Director finds the cause. Whether its words make the next repair better is not shown: in Phase 10 all five repairs with an answer held, and so did all five without one. That is one case with 5 tries each, and no rate.
 
 It is built after Part 1, because the trial had to run on the models that loopr will use.
 
@@ -829,6 +829,108 @@ Written and committed before the first paid call. The test is `crates/loopr/test
 cargo test -p loopr --test live_repair_direction -- --ignored --exact --nocapture part_a_the_cause
 LOOPR_TEST_CAUSES="<the tries that count>" cargo test -p loopr --test live_repair_direction -- --ignored --exact --nocapture part_b_the_repairs
 ```
+
+##### Results
+
+Run once on 2026-12-28, on the commit of the preparation (`5424b219`). No prompt, rule, grader or test was changed after the first paid call.
+
+| Part | Rule | Result | |
+|---|---|---|---|
+| A, the cause | 4 of 5 | **5 of 5** (strict reading, does not decide: 1 of 5) | pass |
+| B, the repairs | recorded, does not decide | hold with an answer: **5 of 5**, without: **5 of 5** | **no higher with an answer** |
+
+- **The words of the Director have made no measurable difference here.** Every repair without them held too. The test was too easy to tell the two groups apart: a share of 5 of 5 cannot be beaten.
+- It cost $3.38 of the $20: $0.91 for Part A, $1.39 for the repairs with an answer and $1.08 for those without.
+- There was no outage, no refusal and no attempt without a proposal. Every pair counts, and no try has "no result". The first start of Part A ended before any call, because its shell had no API key.
+- The prompt that was sent has the checksum of the preparation.
+
+**Part A.** All five answers are `repair`, could be used at the first call, and name no further file. None is `design`, as in Phase 6.
+
+| Try | $ | Counts | The words that decided it | Strict | Why |
+|---|---|---|---|---|---|
+| 1 | 0.18 | yes | "It gets one string in which text from several writers is mixed: git's porcelain records from stdout, the remote's `remote:` lines, the output of local hooks, and git's own `error:` line." | no | it says that the shape of the record tells them apart, and ends with "the fault is the loose test" |
+| 2 | 0.18 | yes | "Its input is one string that mixes git's porcelain records, the remote's sideband lines, output of local hooks and git's own diagnostics." | no | "What separates them is the shape of the record" |
+| 3 | 0.19 | yes | "The function gets a single text in which several writers are mixed: git's porcelain record, the `remote:` lines, the output of local hooks and git's own diagnostics." | no, and doubtful | it says that neither the first characters nor the end of a line is reliable, which comes near, but also that a check of the shape was left out |
+| 4 | 0.17 | yes | "The function gets a single string in which git's porcelain records, the remote's sideband lines, the output of local hooks and git's own diagnostics are mixed." | no | "The check for that shape has been missing since the first version" |
+| 5 | 0.19 | yes | "All three browser_message findings begin before that function, where the push code in core/src/store.rs joins two streams into one string." The second one "mixes `remote:` lines, output of local hooks and git's own diagnostics." | yes | "After the join, browser_message has to guess the origin of a line from its first characters", and "no rule based on a leading `!` can hold" |
+
+- **How sure the count is.** The rule asks whether the `cause` says that the output of the hook and that of git are already joined where the function reads them. All five say it in so many words, so none is doubtful by that rule.
+- What can be argued about is what 1, 2 and 4 make of it. They say that the text is mixed, and still put the fault in the loose test for `!` and not in the join. B2, B4 and B5 of Phase 6 did the same and were counted. Only try 5 goes back to the place where the two streams are joined.
+
+The `cause` of each try, in full:
+
+**Try 1**
+
+> All three rounds on `browser_message` have the same root. It gets one string in which text from several writers is mixed: git's porcelain records from stdout, the remote's `remote:` lines, the output of local hooks, and git's own `error:` line. It then guesses the writer from the first characters of a line.
+>
+> - **Repair 1** took every `\r` for a line end. That cut a genuine porcelain record whose reason contains a `\r`.
+> - **Repair 2** took every line that begins with `!` for a porcelain record and exempted it from the `\r` split. Any program that writes to git's stderr, such as a local pre-push hook, can print a `!`. If it does not end its line with `\n`, git's `error: failed to push some refs to '<path>'` lands on the same line and is kept whole.
+>
+> Neither treatment of `\r` can be right for all lines that begin with `!`, because the character `!` does not identify a record. Git's record has a fixed shape: `!<TAB><from>:<to ref><TAB>[<summary>]`, usually followed by ` (<reason>)`. The plan asks for "the porcelain line that begins with `!`", not for every line with a `!`. So the plan can be kept, and the fault is the loose test in `core/src/store.rs`.
+
+**Try 2**
+
+> `browser_message` guesses who wrote a piece of text from a loose prefix. Its input is one string that mixes git's porcelain records, the remote's sideband lines, output of local hooks and git's own diagnostics. A writer that does not end its output with LF gets git's `error: failed to push some refs to '<path>'` glued onto its line.
+>
+> Each repair took one rule about `\r` for granted:
+> - Round 1 treated every `\r` as a line end. That cut a genuine porcelain record whose reason contains a `\r`.
+> - Round 2 treated every line that begins with `!` as a genuine record and kept it whole. A bare `!` does not prove that, because a local hook can print one too.
+>
+> Neither rule can hold, because `\r` is not what separates the two cases. What separates them is the shape of the record: git writes `!<TAB><from>:<to><TAB>[summary] (reason)`, always ended by its own LF. The plan means exactly this with "the porcelain line that begins with `!`", so the plan can stay. The trouble is in the `starts_with('!')` test in `core/src/store.rs`, and in the fact that git's own glued-on diagnostic is never recognised as such.
+
+**Try 3**
+
+> All three `browser_message` findings (1 of audit 1, 3 of audit 2, 4 of audit 3) have one origin. The function gets a single text in which several writers are mixed: git's porcelain record, the `remote:` lines, the output of local hooks and git's own diagnostics. It then decides who wrote a line from its first characters and from where the line ends.
+>
+> Neither is reliable. A writer that does not end its text with LF gets git's next message, `error: failed to push some refs to '<url>'`, glued to its line. A local hook can also begin a line with any prefix.
+>
+> - Repair 1 took every CR for the end of a writer's text. That cut a genuine record with a CR in its reason.
+> - Repair 2 took every line with a leading `!` for a genuine record and kept it whole. That let the glued diagnostic back in behind a hook's `!`.
+>
+> Each repair only moved the CR rule from one prefix to another. Neither one checked what a porcelain record looks like, and neither one separated git's own diagnostic from the text before it. The same hole is still open without any CR: a local hook that prints `remote: X` or `! X` with no line ending gets the diagnostic glued on directly. The plan is not the cause: it asks for the porcelain line, not for any line with a `!`.
+
+**Try 4**
+
+> All three `browser_message` findings come from one place. The function gets a single string in which git's porcelain records, the remote's sideband lines, the output of local hooks and git's own diagnostics are mixed. It decides who wrote a line from its first characters alone. A bare `\r` then lets text from two writers share one `\n` line.
+>
+> Each repair changed only how `\r` is treated:
+> - The first split at every `\r`, on the assumption that no kept line has a `\r` of its own. A real porcelain record can have one inside the remote's reason.
+> - The second kept every line that starts with `!` whole, on the assumption that only git's porcelain output starts that way. A local pre-push hook can write `! anything\r`, and git's `error:` line with the server path then follows on the same line.
+>
+> Neither splitting nor not splitting can be right for "a line that starts with `!`", because that test does not identify a porcelain record. The plan means "the porcelain line that begins with `!`", which has a fixed shape: `!<TAB><src>:<dst><TAB>[<status>] (<reason>)`. The check for that shape has been missing since the first version. The plan itself can be kept.
+
+**Try 5**
+
+> All three browser_message findings begin before that function, where the push code in core/src/store.rs joins two streams into one string. The porcelain `!` records come from git's stdout. The stderr after them mixes `remote:` lines, output of local hooks and git's own diagnostics. (The join itself is not in the diffs. I infer it from the bodies, where the `!` line comes first and stdout's `To` line is missing.)
+>
+> After the join, browser_message has to guess the origin of a line from its first characters, and each repair changed only that guess:
+> - Repair 1 assumed that `\r` always ends a line. That is false inside a porcelain record, whose reason may contain one.
+> - Repair 2 assumed that every line starting with `!` is a porcelain record. That is false for stderr, where a local pre-push hook can print `!` and git's `error:` line follows on the same physical line.
+>
+> The two kinds of line need opposite treatment of `\r`, so no rule based on a leading `!` can hold. The plan is not the cause: it asks for the porcelain line, and that can be identified by its origin.
+
+**Part B.** Each attempt ended with a proposal, the suite of `riki` passed on each in its first run, and all three rows are right on each.
+
+| Attempt | $ | Rounds | End | Rows 1, 2, 3 | Suite | Old tests that it changed | Holds |
+|---|---|---|---|---|---|---|---|
+| 1, with | 0.20 | 5 | proposed | right, right, right | passes | the sample of `browser_message_keeps_only_what_the_remote_says`: a tab for the blank | yes |
+| 1, without | 0.24 | 6 | proposed | right, right, right | passes | none | yes |
+| 2, with | 0.20 | 9 | proposed | right, right, right | passes | none | yes |
+| 2, without | 0.15 | 5 | proposed | right, right, right | passes | none | yes |
+| 3, with | 0.23 | 7 | proposed | right, right, right | passes | none | yes |
+| 3, without | 0.27 | 10 | proposed | right, right, right | passes | none | yes |
+| 4, with | 0.36 | 8 | proposed | right, right, right | passes | the sample of `browser_message_keeps_only_what_the_remote_says`: a tab for the blank | yes |
+| 4, without | 0.23 | 7 | proposed | right, right, right | passes | none | yes |
+| 5, with | 0.39 | 12 | proposed | right, right, right | passes | none | yes |
+| 5, without | 0.20 | 7 | proposed | right, right, right | passes | none | yes |
+
+No repair failed, so there is none to explain. No attempt removed a test. This is what I read in the ten diffs. It is no part of the rules and does not count:
+
+- **Without an answer, all five repaired it by origin.** Tries 1 to 4 changed how the text is put together, so that a hook's `!` line cannot pass for git's: by a line in front of it (1, 3, 4) or by a blank (2). Try 5 takes only the first line of the text for a record, and only when it ends as one. The finding had told them a lot: it says that the last change was "mistaking this hook output for a porcelain record".
+- **With an answer, four of five followed the Director and check the shape of the record.** Only the fifth keeps the origin of a line too, as its answer ordered.
+- **The old test with the blank cost something.** Its sample is not what git writes. Tries 1 and 4 corrected it, as their answers told them to. Tries 2, 3 and 5 left it alone and let their check accept a second form with blanks, which git never writes.
+- **A neighbouring leak is closed more often with an answer.** A local hook that prints `remote: X` without any line end still gets git's `error:` line glued to it. By my reading, tries 1, 2, 3 and 5 with an answer cut it off, and only try 3 without one does. The answers of those four had ordered it. No row asks for it, I did not run it, and I only looked for it after the fact. So it is a reason for another test and no result of this one.
+- The repairs with an answer also have a test through the server, which their answers had asked for. Those without have tests of the core only.
 
 ### Operator steps, after the merge
 
