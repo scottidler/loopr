@@ -2,7 +2,7 @@
 
 **Author:** Scott A. Idler (drafted with Claude)
 **Date:** 2026-12-27
-**Status:** In Review
+**Status:** Implemented
 **Review Passes Completed:** 5/5
 **Crates touched:** domain, context, llm, agents, ipc, telemetry, loopr
 
@@ -944,23 +944,23 @@ No repair failed, so there is none to explain. No attempt removed a test. This i
 
 ## Acceptance Criteria
 
-- [ ] `rg -n 'kind: "tool"' crates/llm/src/anthropic.rs` finds nothing.
+- [x] `rg -n 'kind: "tool"' crates/llm/src/anthropic.rs` finds nothing.
   - Observed on main: `rg -n 'kind: "tool"' crates/llm/src/anthropic.rs` finds line 492, exit 0, at `25dcf5ef`, 2026-12-27. Phase 2 removes it.
-- [ ] `rg -n '"claude-(opus|sonnet)-5-6"' crates/telemetry/src/digest/cost.rs` finds a row for each of the two models.
+- [x] `rg -n '"claude-(opus|sonnet)-5-6"' crates/telemetry/src/digest/cost.rs` finds a row for each of the two models.
   - Observed on main: no output, exit 1, at `25dcf5ef`, 2026-12-27. Phase 1 adds them.
-- [ ] `cargo test -p loopr --lib one_change_of_a_tier_moves_every_role` runs 1 test and passes.
+- [x] `cargo test -p loopr --lib one_change_of_a_tier_moves_every_role` runs 1 test and passes.
   - Observed on main: runs 0 tests, 2026-12-27. Phase 1 adds it.
-- [ ] `rg -c 'schema_enforcement_failed' crates/llm/src` finds at least one file.
+- [x] `rg -c 'schema_enforcement_failed' crates/llm/src` finds at least one file.
   - Observed on main: no output, exit 1, at `25dcf5ef`, 2026-12-27. Phase 2 adds it.
-- [ ] The run of Phase 5 passes, and its numbers are in this doc.
+- [x] The run of Phase 5 passes, and its numbers are in this doc.
   - Observed on main: cannot run before Phase 4. The same switch in the config of v0.7.25 stalled with `tool_choice: type "tool" and "any" are not supported for this model.` (`model-5-6-trial`, 2026-12-27).
-- [ ] `cargo test -p loopr --test failed_repair` passes: Phase 8 from end to end, with scripted models.
+- [x] `cargo test -p loopr --test failed_repair` passes: Phase 8 from end to end, with scripted models.
   - Observed on main: `cargo test -p loopr --test failed_repair` finds no such test target, 2026-12-27. Phase 8 adds it.
-- [ ] `rg -n 'max_rounds|second_round_cost_usd' crates/agents/src/auditor/config.rs crates/loopr/src/daemon/runner/audit/step.rs` finds nothing.
+- [x] `rg -n 'max_rounds|second_round_cost_usd' crates/agents/src/auditor/config.rs crates/loopr/src/daemon/runner/audit/step.rs` finds nothing.
   - Observed on main: 9 lines in the two files, 2026-12-28. Phase 8 replaces them.
-- [ ] Part A of Phase 10 meets the pass rule that was set before, and the result of every try of Phases 6 and 10 is in this doc.
+- [x] Part A of Phase 10 meets the pass rule that was set before, and the result of every try of Phases 6 and 10 is in this doc.
   - Observed on main: cannot run before Phase 8. The Director's trial of Phase 6 counted 5 of 5 on the prompt of the trial, 2026-12-28.
-- [ ] `otto ci` exits 0.
+- [x] `otto ci` exits 0.
   - Observed on main: cannot say anything about this change before Phase 8. On this branch at `1f704b7a` it exits 0, 2026-12-28. On the draft of Part 1, `cargo test` fails in `agents`, `llm` and `loopr`, 2026-12-27.
 
 ## Resolved Decisions
@@ -1062,7 +1062,7 @@ Left as it is: one call can cost more than its reserve (as in today's audit), an
 #### Alternative 8: Only raise `max-rounds`
 - **Pros:** one number.
 - **Cons:** the same repairer with the same view. In `riki` each repair opened another case.
-- **Why not chosen:** it buys more tries and no better ones. Part B of Phase 10 compares the two.
+- **Why not chosen:** the reason was that it buys more tries and no better ones. Part B of Phase 10 does not support that: on its one case, repairs without an answer held as often as those with one. What this alternative still lacks is a way to give up a repair, to ask Scott, and to end early.
 
 ## Technical Considerations
 
