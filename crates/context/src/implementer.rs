@@ -25,8 +25,8 @@ use crate::loader::PromptLoader;
 use crate::reviewer::build_reviewer_user_ctx;
 use crate::{
     AssembledContext, AuditRequest, Block, BreaksRequest, CARRIED_PATHS_CAP, ContextBuilder, ContextError,
-    DirectorState, FilesRequest, OpinionRequest, PriorWork, PriorWorkSource, PriorWorkState, ResearchQuery,
-    StateSummary,
+    DirectionRequest, DirectorState, FilesRequest, OpinionRequest, PriorWork, PriorWorkSource, PriorWorkState,
+    ResearchQuery, StateSummary,
 };
 
 /// Rough tokens-per-char estimate (English text averages ~4 chars
@@ -279,6 +279,10 @@ impl ContextBuilder for InlineContextBuilder {
 
     fn build_for_files(&self, request: &FilesRequest<'_>) -> Result<AssembledContext, ContextError> {
         self.files_impl(request)
+    }
+
+    fn build_for_direction(&self, request: &DirectionRequest<'_>) -> Result<AssembledContext, ContextError> {
+        self.direction_impl(request)
     }
 
     fn build_for_director(

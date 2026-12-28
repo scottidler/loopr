@@ -589,3 +589,231 @@ None.
 
 ### Tests proven to fail
 None. This phase has only documentation.
+
+## Phase 7: Ask the Director
+
+### Design decisions
+
+- `ask_director` returns the answer and does not write it into the audit: `crates/agents/src/auditor/direction.rs`. The caller has to check first that nothing has changed meanwhile. Only the cost and the end of the call are saved, the cost after every call and before anybody reads the reply.
+- `NoDirection` keeps `OutOfMoney` apart from `Failed`: after a higher limit the same question can be asked, and Phase 8 needs to tell the two apart.
+- `RepairHistory` in `context` is all that Phase 8 has to collect: the earlier audits, each with the change up to the next one, the given-up repairs with the last review of each Bundle, the allowed files and the number of repairs left. The number includes the repair that the answer would order.
+- The allowed files have the form of `Work.files`, so an empty list means every file, as for a Work without files. Test files are always allowed.
+- `ReviewerJob::is_look`: the end of an audit (`round/conclusion.rs`) left out only `Confirmation`, so an answer of the Director would have counted as a reviewer that finished.
+- A finding that an earlier audit had too is shown with its new runs and a reference to its script, and not with the whole script again.
+- The paid question with one tool (`opinion.rs:send`) is shared with the questions about the plan.
+- All that is wrong with an answer is told at once, because there are only 3 calls.
+- `auditor::changes` is public now, so that Phase 8 makes the diffs with the function and the cap of the audit.
+
+### Deviations
+
+- The success criterion wants a refusal for "a file that no Work had". A test file that no Work had is allowed, because the plan says so in the same section.
+- The prompt also says that `design` is right when the cause is in a file that no repair may change. The trial's prompt did not have it. The plan names it as the way out.
+
+### Tradeoffs
+
+- A field of another answer, such as a `question` beside `repair`, is not read and does not make the answer wrong. Refusing it would cost a call, and `answer` says what is meant.
+- When the Director is asked again, it reads what is wrong and not its earlier answer, as with the questions about the plan.
+- The message has no cap as a whole. The plan leaves that open on purpose.
+
+### Open questions
+
+None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the question to the Director counts as a look at the branch",
+    "file": "crates/domain/src/audit.rs",
+    "old": "            Self::Sentences | Self::Branch | Self::Fix => true,\n            Self::Confirmation | Self::Direction => false,",
+    "new": "            Self::Sentences | Self::Branch | Self::Fix | Self::Direction => true,\n            Self::Confirmation => false,",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_question_to_the_director_is_paid_for_and_is_no_look"
+    ]
+  },
+  {
+    "break": "an old row of an audit without directions is refused",
+    "file": "crates/domain/src/audit.rs",
+    "old": "    #[serde(default)]\n    pub directions: Vec<Direction>,",
+    "new": "    pub directions: Vec<Direction>,",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::a_row_with_the_required_fields_alone_loads"
+    ]
+  },
+  {
+    "break": "the answers are not stored under their names",
+    "file": "crates/domain/src/direction.rs",
+    "old": "#[serde(rename_all = \"kebab-case\", deny_unknown_fields)]",
+    "new": "#[serde(deny_unknown_fields)]",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "audit::tests::an_audit_keeps_the_answers_of_the_director"
+    ]
+  },
+  {
+    "break": "the direction of a repair is not stored",
+    "file": "crates/domain/src/work.rs",
+    "old": "    #[serde(default)]\n    pub direction: Option<usize>,",
+    "new": "    #[serde(default, skip_serializing)]\n    pub direction: Option<usize>,",
+    "run": "cargo test -p domain --test work direction",
+    "tests": [
+      "a_work_from_before_the_direction_loads_and_a_repair_keeps_its_own"
+    ]
+  },
+  {
+    "break": "the end of the question counts for the audit",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "filter(|r| r.job.is_look())",
+    "new": "filter(|r| r.job != ReviewerJob::Confirmation)",
+    "run": "cargo test -p agents --lib auditor::round::conclusion",
+    "tests": [
+      "auditor::round::conclusion::tests::an_answer_of_the_director_is_no_look"
+    ]
+  },
+  {
+    "break": "only the last audit is shown",
+    "file": "crates/context/src/director/direction.rs",
+    "old": "                .map(|audit| shown(audit, &audits, request.items))",
+    "new": "                .skip(audits.len() - 1)\n                .map(|audit| shown(audit, &audits, request.items))",
+    "run": "cargo test -p context --lib director::direction",
+    "tests": [
+      "director::direction::tests::it_shows_the_findings_of_all_rounds_and_the_change_between_them"
+    ]
+  },
+  {
+    "break": "a list of files passes for the diff",
+    "file": "crates/context/src/director/direction.rs",
+    "old": "The diff is too long to show here. ",
+    "new": "",
+    "run": "cargo test -p context --lib director::direction",
+    "tests": [
+      "director::direction::tests::a_change_that_is_too_long_is_a_list_of_files"
+    ]
+  },
+  {
+    "break": "the issues of a review are left out",
+    "file": "crates/context/src/director/direction.rs",
+    "old": "    reasons.iter().map(issue).collect()",
+    "new": "    reasons.iter().take(0).map(issue).collect()",
+    "run": "cargo test -p context --lib director::direction",
+    "tests": [
+      "director::direction::tests::a_repair_that_was_given_up_shows_how_each_attempt_ended"
+    ]
+  },
+  {
+    "break": "an overruled finding seems to block",
+    "file": "crates/context/src/director/direction.rs",
+    "old": "    match &finding.dismissed {",
+    "new": "    match &None::<String> {",
+    "run": "cargo test -p context --lib director::direction",
+    "tests": [
+      "director::direction::tests::a_finding_says_why_it_blocks_or_not"
+    ]
+  },
+  {
+    "break": "the question of a design is not shown",
+    "file": "crates/context/src/director/direction.rs",
+    "old": "(\"design\", None, Default::default(), Some(question))",
+    "new": "(\"design\", None, Default::default(), Some(question).filter(|q| q.is_empty()))",
+    "run": "cargo test -p context --lib director::direction",
+    "tests": [
+      "director::direction::tests::a_question_and_the_end_are_among_the_earlier_answers"
+    ]
+  },
+  {
+    "break": "the prompt does not ask for the neighbouring inputs",
+    "file": "crates/context/prompts/agents/director/direction.pmt",
+    "old": ", and the neighbouring ones, which worked before and which this repair could break",
+    "new": "",
+    "run": "cargo test -p context --lib director::direction",
+    "tests": [
+      "director::direction::tests::the_rules_ask_for_the_cause_first_and_for_the_neighbouring_inputs"
+    ]
+  },
+  {
+    "break": "a file that no Work had is allowed",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "        .filter(|file| !is_test_file(file))",
+    "new": "        .filter(|file| is_test_file(file))",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "auditor::direction::tests::each_answer_is_read_and_names_what_was_open",
+      "auditor::direction::tests::an_answer_that_does_not_count_is_asked_for_again_with_the_reason"
+    ]
+  },
+  {
+    "break": "a missing field counts",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "        if text.is_empty() {",
+    "new": "        if text == \"none\" {",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "auditor::direction::tests::an_answer_that_does_not_count_is_asked_for_again_with_the_reason"
+    ]
+  },
+  {
+    "break": "the Director is asked twice at most",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "const TRIES: u32 = 3;",
+    "new": "const TRIES: u32 = 2;",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "auditor::direction::tests::after_the_third_answer_the_caller_gets_the_last_reason"
+    ]
+  },
+  {
+    "break": "the cost of a question is not counted",
+    "file": "crates/agents/src/auditor/opinion.rs",
+    "old": "        audit.reviewer(model, job).spent_micros += price(usage, model);",
+    "new": "        audit.reviewer(model, job).spent_micros += price(usage, model) * 0;",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "auditor::direction::tests::after_the_third_answer_the_caller_gets_the_last_reason",
+      "auditor::direction::tests::a_refusal_or_an_error_of_the_model_is_not_asked_again"
+    ]
+  },
+  {
+    "break": "nobody asks whether the money lasts",
+    "file": "crates/agents/src/auditor/opinion.rs",
+    "old": "    if !can_pay(audit, deps.config.max_spent_micros, reserve) {",
+    "new": "    if !can_pay(audit, u64::MAX, reserve) {",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "auditor::direction::tests::without_the_money_for_it_no_call_is_made"
+    ]
+  },
+  {
+    "break": "a Plan that has left its audit is asked about",
+    "file": "crates/agents/src/auditor/opinion.rs",
+    "old": "        Permit::PlanLeft => return Err(Stop::PlanLeft),",
+    "new": "        Permit::PlanLeft => {}",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "auditor::direction::tests::nobody_is_asked_without_a_permit"
+    ]
+  },
+  {
+    "break": "a diff above the cap is shown whole",
+    "file": "crates/agents/src/auditor/changes.rs",
+    "old": "    if diff.len() <= cap {",
+    "new": "    if diff.len() >= cap {",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "auditor::direction::tests::the_director_reads_the_change_between_the_audits_or_its_files"
+    ]
+  },
+  {
+    "break": "the cost of the Director is shown as that of a reviewer",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "the Director, only asked what follows a failed repair, no look at the code",
+    "new": "sentence by sentence",
+    "run": "cargo test -p loopr --lib summary::audit",
+    "tests": [
+      "summary::audit::tests::a_reviewer_shows_its_job_its_end_and_its_cost"
+    ]
+  }
+]
+```

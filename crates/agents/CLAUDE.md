@@ -176,6 +176,15 @@ For the two that are models of loopr:
 - **An answer counts only with a reason and a quote that code finds in the plan** (`is_quote`): `QUOTE_WORDS` words in a row, or a whole item. The quote of a `no` has to be from the broken item, or from the one that the answer names in `item`. Whether a `no` is wise, no code can tell. Anything else, such as a second answer about the same finding or a reply with two different calls, is asked for once more, and the answers that count are kept.
 - What is open after that has no `Opinion`. Never turn that into a no or a yes here.
 
+## What follows a failed repair
+
+`auditor/direction.rs:ask_director` asks the Director about a finished audit that blocks although a repair was made before. It is no part of a round, and no action of the running Director. Nothing calls it yet.
+
+- The answer is returned and not written into the audit: the caller first checks that nothing has changed meanwhile. What the calls cost is saved after each of them, on the row of `ReviewerJob::Direction`, which is no look (`ReviewerJob::is_look`).
+- **An answer counts only** with a `cause`, with the field that it needs (`guidance` or `question`), and when each of its `files` is a test or a file that a Work of the plan had. Anything else, a reply that cannot be read included, is asked for again with the reason, `TRIES` calls in all. A refusal of the model is final.
+- `NoDirection::OutOfMoney` is apart from `Failed`, because a higher limit can change it.
+- `opinion.rs:send` is one paid question, shared with the questions about the plan.
+
 ## The review of a repair
 
 A Work with `fixes_audit` goes through `run_reviewer` like any other, with two additions that do not depend on the reviewer:

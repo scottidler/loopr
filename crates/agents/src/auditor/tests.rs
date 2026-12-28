@@ -142,6 +142,11 @@ impl Desk {
         }
     }
 
+    /// What the audit had spent at each save.
+    pub(super) fn spent(&self) -> Vec<u64> {
+        self.spent.lock().unwrap().clone()
+    }
+
     /// How many findings the last save had.
     pub(super) fn last_findings(&self) -> usize {
         self.findings.lock().unwrap().last().copied().unwrap_or_default()

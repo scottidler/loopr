@@ -274,6 +274,7 @@ fn reviewer(reviewer: &AuditReviewer) -> String {
         ReviewerJob::Branch => "the whole branch in one go",
         ReviewerJob::Fix => "what changed since the round before",
         ReviewerJob::Confirmation => "only asked whether the plan demands a finding, no look at the code",
+        ReviewerJob::Direction => "the Director, only asked what follows a failed repair, no look at the code",
     };
     let end = match &reviewer.outcome {
         None => "not finished".to_string(),

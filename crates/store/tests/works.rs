@@ -118,6 +118,7 @@ async fn create_same_id_twice_returns_already_exists() {
         plan_requirements: vec![1, 3],
         plan_criteria: vec![2],
         fixes_audit: None,
+        direction: None,
         sorted_paths: vec![],
         unsorted_paths: vec![],
         file_requests: Vec::new(),

@@ -21,7 +21,10 @@ mod reviewer;
 mod text;
 
 pub use auditor::{AuditChanges, AuditJob, AuditRequest};
-pub use director::{AskedFile, FilesRequest, changed_files, file_request, who};
+pub use director::{
+    AskedFile, DirectionRequest, EarlierAudit, FilesRequest, GivenUpRepair, LastBundle, RepairHistory, changed_files,
+    file_request, who,
+};
 pub use history::trim_history;
 pub use opinion::{Claim, OpinionRequest};
 
@@ -365,6 +368,12 @@ pub trait ContextBuilder: Send + Sync {
         ))
     }
 
+    /// Assemble the question to the Director what follows a failed repair. The default
+    /// refuses the call, as above.
+    fn build_for_direction(&self, _request: &DirectionRequest<'_>) -> Result<AssembledContext, ContextError> {
+        Err(ContextError::Assembly("this builder has no audit".to_string()))
+    }
+
     /// Assemble the Director's context for one turn. Message order:
     ///   `[trimmed prior history] + [fresh state summary (current user turn)]`
     ///
@@ -425,6 +434,10 @@ impl<C: ContextBuilder + ?Sized> ContextBuilder for std::sync::Arc<C> {
 
     fn build_for_files(&self, request: &FilesRequest<'_>) -> Result<AssembledContext, ContextError> {
         (**self).build_for_files(request)
+    }
+
+    fn build_for_direction(&self, request: &DirectionRequest<'_>) -> Result<AssembledContext, ContextError> {
+        (**self).build_for_direction(request)
     }
 
     fn build_for_director(

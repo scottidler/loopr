@@ -1,0 +1,170 @@
+# The plan
+
+Loopr put the numbers in brackets in front of the items.
+
+{{plan}}
+
+# What the audits found
+
+A finding has a start command and a script. The script gets the folder of the built checkout as $1, and also starts there. It exits 0 when the sentence holds, 10 when it is broken, and with any other code when it could not tell. Loopr runs it twice on each version of the code.
+{{#each audits}}
+
+## Audit {{round}}, of commit {{commit}}
+{{#unless findings}}
+
+It has no findings.
+{{/unless}}
+{{#each findings}}
+
+### Finding {{number}} of audit {{../round}}
+
+{{status}}
+{{#if sentence_number}}
+
+It is about item [{{sentence_number}}] of the plan:
+
+{{sentence}}
+{{/if}}
+{{#if repeats}}
+
+It is finding {{repeats.finding}} of audit {{repeats.round}}, whose script ran again.
+{{else}}
+
+The defect, in the words of the reviewer:
+
+{{defect}}
+{{/if}}
+{{#if proof}}
+{{#unless repeats}}
+
+The start command:
+
+{{proof.start_command}}
+
+The script:
+
+{{proof.script}}
+
+On the code from before the plan:
+
+{{#each proof.old}}
+{{this}}
+{{/each}}
+{{/unless}}
+
+On the commit of this audit:
+
+{{#each proof.new}}
+{{this}}
+{{/each}}
+{{else}}
+
+It has no script.
+{{/if}}
+{{/each}}
+{{#each red_checks}}
+
+### A configured check is red
+
+{{command}}
+
+It ended with exit {{exit_code}}, and printed:
+
+{{output}}
+{{/each}}
+{{/each}}
+
+# What was changed between the audits
+
+A repair of loopr that was merged is in here, and so is every change that somebody made by hand on the branch.
+{{#each changes}}
+
+## From audit {{from}} to audit {{to}}
+
+{{change}}
+{{else}}
+
+Nothing, because there was only one audit.
+{{/each}}
+{{#if given_up}}
+
+# The repairs that were given up
+
+None of them was merged.
+{{#each given_up}}
+
+## Repair {{id}}, {{ordered}}
+{{#each attempts}}
+
+### {{heading}}
+
+{{reason}}
+{{#if issues}}
+
+The issues of its review:
+
+{{#each issues}}
+- {{this}}
+{{/each}}
+{{/if}}
+{{/each}}
+
+### The code of its last Bundle
+
+{{code}}
+{{/each}}
+{{/if}}
+{{#if directions}}
+
+# Your earlier answers
+{{#each directions}}
+
+## Answer {{number}} on audit {{round}}: `{{answer}}`
+
+The cause:
+
+{{cause}}
+{{#if guidance}}
+
+The guidance:
+
+{{guidance}}
+{{/if}}
+{{#if files}}
+
+More files for the repair:
+
+{{#each files}}
+- {{this}}
+{{/each}}
+{{/if}}
+{{#if question}}
+
+The question:
+
+{{question}}
+{{/if}}
+{{/each}}
+{{/if}}
+
+# The files that a repair may change
+
+{{#if allowed_files}}
+{{#each allowed_files}}
+- {{this}}
+{{/each}}
+- every test file. Do not name one in `files`.
+{{else}}
+Every file.
+{{/if}}
+
+# What is open now
+
+{{#each open_findings}}
+- Finding {{this}} of audit {{../last_round}}. It blocks.
+{{/each}}
+{{#each open_checks}}
+- The configured check `{{this}}` is red.
+{{/each}}
+
+Repairs that are left: {{repairs_left}} of {{max_repairs}}.

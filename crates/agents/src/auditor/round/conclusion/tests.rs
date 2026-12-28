@@ -42,6 +42,16 @@ fn an_audit_that_looked_at_everything_has_no_gap() {
     assert!(full.degraded.is_empty());
 }
 
+/// It says nothing about the branch, so it does not stand in for a reviewer.
+#[test]
+fn an_answer_of_the_director_is_no_look() {
+    let mut asked = audit(&[(Rule, true)], Failed("no key".to_string()));
+    asked.reviewers.retain(|r| r.job == ReviewerJob::Sentences);
+    asked.reviewer("opus", ReviewerJob::Direction).outcome = Some(Finished);
+    let why = conclude(&mut asked, None).unwrap_err();
+    assert!(why.contains("no reviewer finished the final audit"), "{why}");
+}
+
 #[test]
 fn a_gap_outside_of_the_goals_is_named() {
     let mut gap = audit(&[(Rule, true), (Decision, false), (Criterion, false)], OutOfMoney);

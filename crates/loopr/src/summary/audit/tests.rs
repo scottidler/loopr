@@ -341,6 +341,7 @@ fn a_reviewer_shows_its_job_its_end_and_its_cost() {
     let opus = audit.reviewer("claude-opus-4-7", ReviewerJob::Confirmation);
     opus.outcome = Some(ReviewerOutcome::Finished);
     opus.spent_micros = 1_230_000;
+    audit.reviewer("claude-opus-5-6", ReviewerJob::Direction).spent_micros = 100_000;
     audit.sentences[0].looks.clear();
     audit.sentences[0].unseen = Some("the money ran out".to_string());
     let shown = only(audit);
@@ -350,6 +351,8 @@ fn a_reviewer_shows_its_job_its_end_and_its_cost() {
             "codex (the whole branch in one go): FAILED: no login. not priced, 90 input tokens (80 of them cached) and \
              7 output tokens",
             "claude-opus-4-7 (only asked whether the plan demands a finding, no look at the code): finished. $1.23",
+            "claude-opus-5-6 (the Director, only asked what follows a failed repair, no look at the code): not \
+             finished. $0.10",
         ]
     );
     assert_eq!(shown.not_looked_at, ["[3] Never leave a file (the money ran out)"]);

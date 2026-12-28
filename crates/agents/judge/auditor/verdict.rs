@@ -378,6 +378,7 @@ pub fn report(tried: &Try, words: &Words) -> String {
             ReviewerJob::Branch => "the whole branch",
             ReviewerJob::Fix => "the last change",
             ReviewerJob::Confirmation => "questions about findings",
+            ReviewerJob::Direction => "the question what follows a failed repair",
         };
         out.push_str(&format!(
             "{} ({does}): ${:.2}{tokens}\n",

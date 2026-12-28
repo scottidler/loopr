@@ -7,6 +7,9 @@
 //! - [`ask_model`] and [`ask_codex`] ask one of them whether the plan demands what
 //!   another one has found.
 //!
+//! [`ask_director`] asks the Director what follows a repair that failed. That is no part
+//! of a round.
+//!
 //! [`run_round`] calls them in the order that a round has, and [`conclude_round`] says
 //! what their looks are worth.
 //!
@@ -21,6 +24,7 @@
 mod changes;
 mod codex;
 mod config;
+mod direction;
 mod look;
 mod opinion;
 mod report;
@@ -34,8 +38,10 @@ use domain::{Audit, AuditFinding, AuditLook, AuditSentence, ReviewerJob, Reviewe
 use llm::{CallContext, LlmClient};
 use tracing::{info, instrument, warn};
 
+pub use self::changes::changes;
 pub use self::codex::{CODEX, CodexConfig, CodexDeps, ask_codex, codex_is_ready, codex_settings, run_codex};
 pub use self::config::AuditConfig;
+pub use self::direction::{NoDirection, ask_director};
 use self::look::{COMMAND_TIMEOUT, Looked};
 pub use self::opinion::ask_model;
 pub(crate) use self::opinion::is_quote;
