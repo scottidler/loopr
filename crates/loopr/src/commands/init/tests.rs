@@ -271,8 +271,8 @@ fn reviewer_break_limits_are_in_the_template_with_their_defaults() {
 fn the_audit_is_in_the_template_with_its_defaults() {
     let defaults = agents::auditor::AuditConfig::default();
     let lines = format!(
-        "#     max-rounds: {}\n#     time-limit-secs: {}\n",
-        defaults.max_rounds, defaults.time_limit_secs
+        "#     max-repairs: {}\n#     time-limit-secs: {}\n",
+        defaults.max_repairs, defaults.time_limit_secs
     );
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     let lines = format!(
@@ -302,8 +302,8 @@ fn the_audit_is_in_the_template_with_its_defaults() {
     );
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     let lines = format!(
-        "#     max-cost-usd: {}\n#     second-round-cost-usd: {}\n",
-        defaults.max_cost_usd, defaults.second_round_cost_usd
+        "#     max-cost-usd: {}\n#     next-round-cost-usd: {}\n",
+        defaults.max_cost_usd, defaults.next_round_cost_usd
     );
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     assert!(super::CONFIG_TEMPLATE.contains("\n# audit:\n"));

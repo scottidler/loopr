@@ -197,7 +197,8 @@ pub struct Work {
     #[serde(default)]
     pub rule_items: Vec<crate::RuleItems>,
     /// The audit whose blocking findings this Work fixes. `None` on every Work
-    /// of the decomposition. An audit has at most one.
+    /// of the decomposition. An audit can have several: the next one is ordered when the
+    /// one before was given up.
     #[serde(default)]
     pub fixes_audit: Option<crate::AuditId>,
     /// The answer of the Director that ordered this repair, as its place in

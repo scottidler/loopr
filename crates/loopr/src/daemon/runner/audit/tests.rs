@@ -361,6 +361,54 @@ async fn row_3_a_fix_that_is_there_is_built() {
     assert_eq!(left.fixes().await.len(), 1);
 }
 
+/// The store writes its file before its index, and only the second write fails. Another
+/// Work beside the one in the file would be a second repair after the next start.
+#[tokio::test]
+async fn a_repair_that_was_saved_halfway_is_not_ordered_again() {
+    for direction in [None, Some(0)] {
+        let left = Left::new().await;
+        let mut audit = left
+            .audited(1, Some(AuditOutcome::Reviewed), vec![blocking("it deletes")])
+            .await;
+        if direction.is_some() {
+            let mut failed = Work::new(left.plan.id.clone(), "Repair it".to_string());
+            failed.fixes_audit = Some(audit.id.clone());
+            failed.status = WorkStatus::Abandoned;
+            left.ctx.store.works().create(failed).await.unwrap();
+            audit.directions.push(domain::Direction {
+                findings: vec![1],
+                red_checks: Vec::new(),
+                cause: "it was the wrong file".to_string(),
+                answer: domain::DirectionAnswer::Repair {
+                    guidance: "take the other one".to_string(),
+                    files: Vec::new(),
+                },
+            });
+            save(&left.ctx, &mut audit).await.unwrap();
+        }
+        let ordered = left.fixes().await.len();
+        let index = rusqlite::Connection::open(left.dir.path().join(".loopr/taskstore/taskstore.db")).unwrap();
+        index
+            .execute_batch(
+                "CREATE TRIGGER no_works BEFORE INSERT ON records WHEN NEW.collection = 'works' \
+                 BEGIN SELECT RAISE(ABORT, 'no'); END",
+            )
+            .unwrap();
+        let nobody = Unreliable::new(0, false);
+        let ended = left.look_with(&nobody).await;
+        assert!(matches!(ended, Ended::Broke(_)), "{ended:?}");
+        index.execute_batch("DROP TRIGGER no_works").unwrap();
+        let Ended::GaveUp(reason) = left.look_with(&nobody).await else {
+            panic!("it did not stop")
+        };
+        assert!(
+            reason.starts_with("1 Works of the Plan were saved only halfway"),
+            "{reason}"
+        );
+        assert_eq!(left.fixes().await.len(), ordered);
+    }
+}
+
 #[tokio::test]
 async fn row_4_a_finished_audit_completes_without_another() {
     let left = Left::new().await;
@@ -373,9 +421,13 @@ async fn row_4_a_finished_audit_completes_without_another() {
 }
 
 #[tokio::test]
-async fn row_5_the_last_round_stalls_until_its_finding_is_dismissed() {
+async fn row_5_without_a_repair_it_stalls_until_its_finding_is_dismissed() {
     for moved in [false, true] {
-        let left = Left::new().await;
+        let left = Left::with(AuditConfig {
+            max_repairs: 0,
+            ..no_audit()
+        })
+        .await;
         let findings = vec![blocking("it deletes")];
         let mut last = left.audited(2, Some(AuditOutcome::Reviewed), findings).await;
         left.restart().await;

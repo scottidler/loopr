@@ -853,11 +853,10 @@ fn template_names_the_default_and_the_limit_of_max_tokens() {
 fn the_limits_of_the_audit_are_read_and_zero_is_refused() {
     let _g = load_guard();
     let load = |body: &str| Config::load(target_with(body).path()).expect("load").audit;
-    let audit = load("audit:\n  max-rounds: 3\n");
-    assert_eq!((audit.max_rounds, audit.time_limit_secs), (3, 7200));
+    let audit = load("audit:\n  max-repairs: 0\n");
+    assert_eq!((audit.max_repairs, audit.time_limit_secs), (0, 7200));
     audit.validate().expect("legal");
     let keys = [
-        "max-rounds",
         "time-limit-secs",
         "build-timeout-secs",
         "proof-timeout-secs",
@@ -936,9 +935,9 @@ fn the_reviewer_and_the_money_of_the_audit_are_read_and_nonsense_is_refused() {
         ("max-cost-usd: 0", "max-cost-usd"),
         ("max-cost-usd: -1", "max-cost-usd"),
         ("max-cost-usd: .inf", "max-cost-usd"),
-        ("max-cost-usd: 3", "second-round-cost-usd"),
-        ("second-round-cost-usd: -1", "second-round-cost-usd"),
-        ("second-round-cost-usd: .nan", "second-round-cost-usd"),
+        ("max-cost-usd: 3", "next-round-cost-usd"),
+        ("next-round-cost-usd: -1", "next-round-cost-usd"),
+        ("next-round-cost-usd: .nan", "next-round-cost-usd"),
     ] {
         let refused = load(body).expect(body).validate().expect_err(body).to_string();
         assert!(refused.contains(&format!("audit.{key}")), "{refused}");
@@ -995,16 +994,67 @@ fn the_replacement_leaves_at_least_half_for_the_first_reviewer() {
 }
 
 #[test]
-fn the_first_audit_leaves_money_for_the_second() {
+fn the_first_audit_leaves_money_for_the_one_after_a_repair() {
     let audit = agents::auditor::AuditConfig::default();
     assert_eq!(audit.allowance_micros(1, 0), 7_000_000);
     assert_eq!(audit.allowance_micros(2, 6_500_000), 3_500_000);
     assert_eq!(audit.allowance_micros(2, 11_000_000), 0);
-    let only_one = agents::auditor::AuditConfig {
-        max_rounds: 1,
+    let without_repairs = agents::auditor::AuditConfig {
+        max_repairs: 0,
         ..agents::auditor::AuditConfig::default()
     };
-    assert_eq!(only_one.allowance_micros(1, 0), 10_000_000);
+    assert_eq!(without_repairs.allowance_micros(1, 0), 10_000_000);
+}
+
+/// A first audit that spent all that it may leaves the second one $3. That one may spend
+/// them, and the question about it may not.
+#[test]
+fn a_repair_and_its_question_leave_the_money_of_the_next_audit() {
+    let audit = agents::auditor::AuditConfig::default();
+    assert_eq!(audit.allowance_micros(2, 7_000_000), 3_000_000);
+    assert!(audit.next_round_is_paid(7_000_000));
+    assert!(!audit.next_round_is_paid(7_000_001) && !audit.next_round_is_paid(11_000_000));
+    assert_eq!(audit.allowance_with_a_question_micros(4_000_000), 3_000_000);
+    assert_eq!(audit.allowance_with_a_question_micros(8_000_000), 0);
+}
+
+#[test]
+fn the_director_of_the_repairs_needs_a_price() {
+    let audit = agents::auditor::AuditConfig::default();
+    audit.validate_director("claude-opus-5-6").expect("it has a price");
+    let refused = audit.validate_director("claude-unknown-9").expect_err("no price");
+    assert!(refused.to_string().contains("agents.director.model"), "{refused}");
+    for never_asked in [
+        agents::auditor::AuditConfig {
+            enabled: false,
+            ..audit.clone()
+        },
+        agents::auditor::AuditConfig {
+            max_repairs: 0,
+            ..audit.clone()
+        },
+    ] {
+        never_asked
+            .validate_director("claude-unknown-9")
+            .expect("nobody asks it");
+    }
+}
+
+/// In the target's own config they end the start, and the user's file is left out.
+#[test]
+fn the_old_keys_of_the_audit_are_refused_with_the_new_ones() {
+    let _g = load_guard();
+    for (old, new) in [
+        ("max-rounds: 2", "`audit.max-repairs`"),
+        ("second-round-cost-usd: 3", "`audit.next-round-cost-usd`"),
+    ] {
+        let body = format!("audit:\n  {old}\n");
+        let refused = Config::load(target_with(&body).path()).expect_err(old).to_string();
+        assert!(refused.contains(new), "{refused}");
+        let user = target_with(&body);
+        let skipped = Config::read_optional_layer(&user.path().join(super::CONFIG_SUBPATH)).expect_err(old);
+        assert!(skipped.contains(new), "{skipped}");
+    }
 }
 
 /// The six places of the config that name a model.

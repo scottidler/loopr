@@ -177,11 +177,15 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #
 # audit:
 #   When every Work of a Plan has ended, its merged branch is audited before the
-#   Plan is complete. `max-rounds` is the number of audits, with a fix between
-#   two of them. An audit that takes longer than `time-limit-secs` begins again,
-#   at most twice per Plan. 0 is refused at startup:
+#   Plan is complete. What it finds is repaired, and the next audit looks at the
+#   repair. `max-repairs` is the number of repairs per Plan, merged or given up. The
+#   first one is ordered at once. After one that failed, the model of
+#   `agents.director.model` says why, and orders another one, asks you a question
+#   about the plan, or gives up. 0 repairs nothing. An audit that takes longer than
+#   `time-limit-secs` begins again, at most twice per Plan. A limit of 0 seconds is
+#   refused at startup:
 #
-#     max-rounds: 2
+#     max-repairs: 3
 #     time-limit-secs: 7200
 #
 #   Two reviewers compare the branch with the plan. The first one of `reviewers`
@@ -221,8 +225,10 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #     replacement-cost-usd: 2.5
 #
 #   All audits of a Plan together may cost `max-cost-usd`. That counts against
-#   `budgets.per-run-cost-usd` too. The first one leaves `second-round-cost-usd`
-#   of it for the audit after a fix, unless `max-rounds` is 1. Codex is not in it:
+#   `budgets.per-run-cost-usd` too. The question to the Director is
+#   in it. `next-round-cost-usd` has to be left for the audit after a repair: the
+#   first audit leaves it, unless `max-repairs` is 0, and with less than that no
+#   repair is ordered and the Plan stalls. Codex is not in it:
 #   loopr does not know its price. Before each call loopr estimates what it can
 #   cost, and does not make one that could pass a limit. A reply that is much longer
 #   than usual can still pass it, by that one call. When the money ends before every
@@ -230,12 +236,12 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   answered, the Plan stalls and goes on after a higher limit and a revival:
 #
 #     max-cost-usd: 10
-#     second-round-cost-usd: 3
+#     next-round-cost-usd: 3
 #
 #   Every audit also runs `reviewer.check-commands` and
 #   `integrator.validation-commands` on the merged branch, each in a new checkout.
-#   A red one blocks like a finding, and nobody can overrule it. After the last
-#   round, `loopr plan override <plan-id> --to active` runs all of them once more.
+#   A red one blocks like a finding, and nobody can overrule it. When the Plan
+#   has stalled, `loopr plan override <plan-id> --to active` runs all of them once more.
 #   One that cannot run stalls the Plan.
 #
 #   A finding of an audit needs a proof: a script that loopr runs on the code

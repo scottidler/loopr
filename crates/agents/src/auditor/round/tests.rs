@@ -100,11 +100,11 @@ async fn a_question_leaves_the_money_of_the_second_round_and_stalls_without_its_
         max_cost_usd: 11.0,
         ..config.clone()
     };
-    let only_one_round = AuditConfig {
-        max_rounds: 1,
+    let without_repairs = AuditConfig {
+        max_repairs: 0,
         ..config
     };
-    for config in [more, only_one_round] {
+    for config in [more, without_repairs] {
         let (who, why) = asked(&mut room, &config, OPUS, &nearly_all).await;
         assert_eq!((who, why), (vec![SONNET.to_string()], String::new()));
         assert!(room.audit.findings[0].blocking);

@@ -10,8 +10,8 @@ use tokio::sync::Notify;
 
 use context::{AssembledContext, ContextBuilder, ContextError, DirectorState as CtxDirectorState};
 use domain::{
-    Bundle, BundleId, BundleStatus, CheckRun, Guidance, NoteId, OperatorNote, Plan, PlanId, PlanStatus, RetryStart,
-    Review, Verdict, Work, WorkId, WorkStatus, now_millis,
+    Bundle, BundleId, BundleStatus, CheckRun, GivenUp, Guidance, NoteId, OperatorNote, Plan, PlanId, PlanStatus,
+    RetryStart, Review, Verdict, Work, WorkId, WorkStatus, now_millis,
 };
 use llm::{LlmClient, LlmError, Message, ToolCall, ToolSchema as LlmToolSchema, Usage};
 use store::StoreError;
@@ -675,6 +675,9 @@ struct RecordingSpawner {
     ordered_by: Mutex<Vec<PlanId>>,
     override_work_calls: Mutex<Vec<(WorkId, WorkStatus, String)>>,
     assign_work_calls: Mutex<Vec<WorkId>>,
+    given_up: Mutex<Vec<(WorkId, GivenUp)>>,
+    /// What `give_up_repair` answers. `None` stands for `Ok(true)`.
+    gives_up: Mutex<Option<Result<bool, String>>>,
     spawn_reviewer_calls: Mutex<Vec<BundleId>>,
     spawn_integrator_calls: Mutex<Vec<BundleId>>,
     recover_in_progress_calls: Mutex<Vec<(WorkId, String)>>,
@@ -708,6 +711,11 @@ impl WorkSpawner for Arc<RecordingSpawner> {
 
     fn assign_work(&self, work_id: WorkId) {
         self.assign_work_calls.lock().unwrap().push(work_id);
+    }
+
+    async fn give_up_repair(&self, repair: Work, why: GivenUp) -> Result<bool, String> {
+        self.given_up.lock().unwrap().push((repair.id, why));
+        self.gives_up.lock().unwrap().clone().unwrap_or(Ok(true))
     }
 
     fn spawn_reviewer(&self, bundle_id: BundleId) {
@@ -1453,3 +1461,4 @@ mod stall;
 // stuck-state recovery), same reason (keeps this file under the
 // bloat-task cap).
 mod reconcile;
+mod repairs;

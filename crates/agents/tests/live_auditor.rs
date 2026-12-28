@@ -606,7 +606,7 @@ async fn a_try_that_used_up_the_allowance_of_the_product_counts() {
         ..Models::default()
     };
     let mut run = twin.run(3);
-    (run.config.max_cost_usd, run.config.second_round_cost_usd) = (2.3, 0.3);
+    (run.config.max_cost_usd, run.config.next_round_cost_usd) = (2.3, 0.3);
     let outcome = run.measure(models, &twin.budget("20")).await.unwrap();
     assert!(matches!(outcome, Outcome::Pass(_)), "{outcome:?}");
     let tried = run.saved().unwrap().remove(0);

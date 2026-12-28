@@ -53,14 +53,16 @@ pub struct AuditConfig {
     pub sentence_rounds: u32,
     /// What all audits of a Plan may cost together, in U.S. dollars.
     pub max_cost_usd: f64,
-    /// How much of that the first audit leaves for the one after the fix, its questions
-    /// about findings included.
-    pub second_round_cost_usd: f64,
+    /// How much of that has to be there for the audit after a repair, its questions about
+    /// findings included. The first audit leaves it, and so does a question to the
+    /// Director. With less, no repair is ordered.
+    pub next_round_cost_usd: f64,
     /// A diff of the branch with more bytes is replaced by the list of its files.
     pub diff_byte_cap: usize,
-    /// How many audits a Plan gets, unless somebody else moves its branch.
-    /// A blocking finding that is open after the last one stalls the Plan.
-    pub max_rounds: u32,
+    /// How many repairs loopr orders for one Plan, merged or given up. The first one needs
+    /// no question, and the Director orders the others. A blocking finding that is open
+    /// after the last one stalls the Plan.
+    pub max_repairs: u32,
     /// How long one audit may take, in seconds. One that takes longer is ended
     /// and begins again, as after a restart of the daemon.
     pub time_limit_secs: u64,
@@ -86,9 +88,9 @@ impl Default for AuditConfig {
             replacement_cost_usd: 2.5,
             sentence_rounds: 20,
             max_cost_usd: 10.0,
-            second_round_cost_usd: 3.0,
+            next_round_cost_usd: 3.0,
             diff_byte_cap: 100_000,
-            max_rounds: 2,
+            max_repairs: 3,
             time_limit_secs: 7200,
             build_commands: Vec::new(),
             build_timeout_secs: 1800,
@@ -102,7 +104,6 @@ impl AuditConfig {
     /// target that needs a build would pass for one that has none.
     pub fn validate(&self) -> Result<(), ConfigError> {
         for (key, is_zero) in [
-            ("max-rounds", self.max_rounds == 0),
             ("time-limit-secs", self.time_limit_secs == 0),
             ("build-timeout-secs", self.build_timeout_secs == 0),
             ("proof-timeout-secs", self.proof_timeout_secs == 0),
@@ -167,30 +168,51 @@ impl AuditConfig {
         if self.diff_byte_cap < MIN_DIFF_BYTES {
             return refused(format!("diff-byte-cap must be at least {MIN_DIFF_BYTES}"));
         }
-        let (all, second) = (self.max_cost_usd, self.second_round_cost_usd);
+        let (all, next) = (self.max_cost_usd, self.next_round_cost_usd);
         if !(all.is_finite() && all > 0.0) {
             return refused(format!("max-cost-usd must be more than 0, got {all}"));
         }
-        if !(0.0..all).contains(&second) {
+        if !(0.0..all).contains(&next) {
             return refused(format!(
-                "second-round-cost-usd must be from 0 to less than max-cost-usd ({all}), got {second}"
+                "next-round-cost-usd must be from 0 to less than max-cost-usd ({all}), got {next}"
             ));
         }
         Ok(())
     }
 
+    /// The Director can be asked about a failed repair, so its `model` needs a price.
+    pub fn validate_director(&self, model: &str) -> Result<(), ConfigError> {
+        if self.enabled && self.max_repairs > 0 && rate_for(model).is_none() {
+            return Err(ConfigError::Audit(format!(
+                "max-cost-usd could not limit the Director, which is asked about a failed repair: the price of its \
+                 model {model} (agents.director.model) is not known"
+            )));
+        }
+        Ok(())
+    }
+
     /// What the audit of `round` may have spent, in millionths of a dollar, when the
-    /// other audits of the Plan have spent `others`.
+    /// other audits of the Plan have spent `others`. A later one may spend what the first
+    /// one has left.
     pub fn allowance_micros(&self, round: u32, others: u64) -> u64 {
-        let kept = if round == 1 && self.max_rounds > 1 { self.second_round_cost_usd } else { 0.0 };
-        let micros = (self.max_cost_usd - kept) * 1_000_000.0;
-        (micros.round() as u64).saturating_sub(others)
+        let kept = if round == 1 && self.max_repairs > 0 { self.next_round_cost_usd } else { 0.0 };
+        micros(self.max_cost_usd - kept).saturating_sub(others)
+    }
+
+    /// The same after a question to the Director about an audit.
+    pub fn allowance_with_a_question_micros(&self, others: u64) -> u64 {
+        micros(self.max_cost_usd - self.next_round_cost_usd).saturating_sub(others)
+    }
+
+    /// Whether the audit after a repair can be paid, when all audits have spent `spent`.
+    pub fn next_round_is_paid(&self, spent: u64) -> bool {
+        micros(self.max_cost_usd).saturating_sub(spent) >= micros(self.next_round_cost_usd)
     }
 
     /// What the replacement of Codex may spend in one audit in all, in millionths of a
     /// dollar.
     pub fn replacement_cap_micros(&self) -> u64 {
-        (self.replacement_cost_usd * 1_000_000.0).round() as u64
+        micros(self.replacement_cost_usd)
     }
 
     /// The same up to the end of its look, when the audit has `left` without it. The rest
@@ -233,4 +255,9 @@ impl AuditConfig {
             ..ProofConfig::default()
         }
     }
+}
+
+/// In millionths of a dollar.
+fn micros(usd: f64) -> u64 {
+    (usd * 1_000_000.0).round() as u64
 }

@@ -113,3 +113,31 @@ fn require_validation_false_permits_daemon_start_with_no_commands() {
 
     common::stop_daemon_for(target);
 }
+
+/// Without a price, `audit.max-cost-usd` could not limit the questions about a failed
+/// repair.
+#[test]
+fn a_director_without_a_price_refuses_daemon_start() {
+    let td = TempDir::new().unwrap();
+    let target = td.path();
+    init_git_repo(target);
+    let config = |audit: &str| {
+        format!(
+            "integrator:\n  require-validation: false\nagents:\n  director:\n    model: claude-unknown-9\naudit:\n  {audit}\n"
+        )
+    };
+    write_config(target, &config("max-repairs: 1"));
+    let start = || {
+        let mut start = loopr(target);
+        start.args(["-C", target.to_str().unwrap(), "daemon", "start"]);
+        start
+    };
+    let refused = start().assert().failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(stderr.contains("agents.director.model"), "{stderr}");
+
+    // Nobody asks it then.
+    write_config(target, &config("max-repairs: 0"));
+    start().assert().success();
+    common::stop_daemon_for(target);
+}

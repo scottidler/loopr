@@ -5,6 +5,7 @@
 //! matter where a restart cuts in.
 
 mod checks;
+mod direct;
 mod fix;
 mod repeat;
 mod reviewers;
@@ -22,8 +23,8 @@ use tracing::{info, instrument};
 
 use self::fix::fix_for;
 pub(super) use self::reviewers::Auditors;
-use self::step::{Step, next_step};
-use super::Ended;
+use self::step::{Step, next_step, repairs};
+use super::{Ended, saved_halfway};
 use crate::daemon::DaemonContext;
 use crate::daemon::context::{
     PlanSummaryExtras, begin_audit_if_finished, compute_plan_summary_extras, panic_message, start_waiting_works,
@@ -58,7 +59,7 @@ pub(super) enum Seen {
 }
 
 /// Take a Plan whose Works have all ended through its audit, until it is
-/// complete, has a fix to build, or cannot go on.
+/// complete, has a repair to build, or cannot go on.
 #[instrument(name = "daemon.audit", level = "info", skip_all, fields(plan_id = %plan_id))]
 pub(super) async fn audit<L, R>(ctx: &Arc<DaemonContext<L>>, plan_id: &PlanId, reviewers: &R) -> Ended
 where
@@ -95,9 +96,11 @@ where
     R: Reviewers,
 {
     let begun = begin_audit_if_finished(ctx, plan_id).await;
-    // A Plan with an unfinished audit is `Active` only after a revival: loopr leaves
-    // the audit for `Active` with a finished one alone, and a restart leaves the
-    // status as it is.
+    // The Plan was `Active` with all Works ended. After its first audit that has two
+    // reasons: the operator revived it, or a repair was given up. A restart leaves the
+    // status as it is. With an unfinished audit it is always a revival, because loopr
+    // orders a repair, and so leaves the audit for `Active`, only after a finished one.
+    // It is true once per change to `Auditing`, so what it allows cannot loop.
     let is_revived = begun == Ok(true);
     let mut plan = ctx.store.plans().get(plan_id).await.map_err(unreadable)?;
     match plan.status {
@@ -110,7 +113,15 @@ where
     let audits = ctx.store.audits().list_by_plan_id(plan_id).await.map_err(unreadable)?;
     let tip = tip_of(ctx, &plan).await?;
 
-    match next_step(&audits, &works, &tip, ctx.audit_config.max_rounds) {
+    let step = next_step(&audits, &works, &tip, &ctx.audit_config);
+    // Before anything is ordered or paid for a check that can be green by now.
+    if is_revived
+        && step.is_about_a_blocked_audit()
+        && let Some(last) = audits.last().filter(|a| a.red_checks().next().is_some())
+    {
+        return check_again(ctx, last).await;
+    }
+    match step {
         Step::Build => {
             leave(ctx, &mut plan, works, PlanStatus::Active, PlanSummaryExtras::default()).await?;
             start_waiting_works(Arc::clone(ctx), plan_id.clone()).await;
@@ -150,10 +161,16 @@ where
             info!(audit_id = %audit.id, interruptions = ?all, is_revived, "the audit goes on");
             look(ctx, &plan, &works, audit, last, reviewers, cut_short).await
         }
-        Step::Fix(audit) => {
-            let files = git::files_of(&ctx.target, &audit.head_commit).await;
-            let files = files.map_err(|e| format!("the files of the audited commit could not be listed: {e}"))?;
-            let fix = match fix_for(&audit, &plan.goal, &works, &files) {
+        Step::Ask(audit) => {
+            // Without the files for it, no answer could order a repair.
+            if let Err(why) = repair_of(ctx, &plan, &works, &audits, &audit, None).await? {
+                return Ok(Some(Ended::GaveUp(why)));
+            }
+            // Boxed: the future of an audit is near the stack of a worker already.
+            Box::pin(direct::ask(ctx, &plan, &works, &audits, &audit, &tip)).await
+        }
+        Step::Repair { audit, direction } => {
+            let fix = match repair_of(ctx, &plan, &works, &audits, &audit, direction).await? {
                 Ok(fix) => fix,
                 Err(why) => return Ok(Some(Ended::GaveUp(why))),
             };
@@ -164,8 +181,15 @@ where
             if stored.updated_at != audit.updated_at || tip_of(ctx, &plan).await? != tip {
                 return Ok(None);
             }
+            // It was ordered already, and only a part of that was saved.
+            let in_file = ctx.store.works().list_by_parent_id_in_file(plan_id).await;
+            let mut in_file = in_file.map_err(unreadable)?;
+            in_file.retain(|w| w.fixes_audit.as_ref() == Some(&audit.id) && w.direction == direction);
+            if !in_file.is_empty() {
+                return Ok(Some(Ended::GaveUp(saved_halfway(plan_id, in_file.len()))));
+            }
             let id = order_fix(ctx, fix).await?;
-            info!(audit_id = %audit.id, work_id = %id, "the audit has blocking findings; a new Work fixes them");
+            info!(audit_id = %audit.id, work_id = %id, ?direction, "the audit has blocking findings; a new Work repairs them");
             Ok(None)
         }
         Step::Complete => {
@@ -180,17 +204,14 @@ where
             info!(audited_commit = %tip, "the Plan is complete with the commit that was audited");
             Ok(Some(Ended::Done))
         }
-        Step::Stall(reason) => match audits.last() {
-            Some(last) if is_revived && last.red_checks().next().is_some() => check_again(ctx, last).await,
-            _ => Ok(Some(Ended::GaveUp(reason))),
-        },
+        Step::Stall(reason) => Ok(Some(Ended::GaveUp(reason))),
     }
 }
 
 /// Run the configured checks of a finished audit once more, on the same commit: a red one
-/// can have been an accident, and nobody can overrule it. Only a revival by the operator
-/// leads here, and no model is asked. What they say now decides, and the results from
-/// before are kept.
+/// can have been an accident, and nobody can overrule it. A revival by the operator leads
+/// here, and so does a repair that was given up. No model is asked. What they say now
+/// decides, and the results from before are kept.
 async fn check_again<L: LlmClient + Send + Sync + 'static>(
     ctx: &Arc<DaemonContext<L>>,
     audit: &Audit,
@@ -209,7 +230,7 @@ async fn check_again<L: LlmClient + Send + Sync + 'static>(
             let mut audit = ctx.store.audits().get(&audit.id).await.map_err(unreadable)?;
             checks::replace(&mut audit, checks);
             save(ctx, &mut audit).await?;
-            info!(audit_id = %audit.id, red = audit.red_checks().count(), "the configured checks ran again after a revival");
+            info!(audit_id = %audit.id, red = audit.red_checks().count(), "the configured checks ran again");
             return Ok(None);
         }
         Ok(Err(why)) => why,
@@ -351,6 +372,21 @@ where
             "it took longer than `audit.time-limit-secs`, which is {limit}"
         ))),
     }
+}
+
+/// The Work that repairs `audit`, or why no Work can. `audits` are all of the Plan.
+async fn repair_of<L: LlmClient + Send + Sync + 'static>(
+    ctx: &DaemonContext<L>,
+    plan: &Plan,
+    works: &[Work],
+    audits: &[Audit],
+    audit: &Audit,
+    direction: Option<usize>,
+) -> Result<Result<Work, String>, String> {
+    let files = git::files_of(&ctx.target, &audit.head_commit).await;
+    let files = files.map_err(|e| format!("the files of the audited commit could not be listed: {e}"))?;
+    let last = repairs(audits, works).pop();
+    Ok(fix_for(audit, direction, last, &plan.goal, works, &files))
 }
 
 async fn order_fix<L: LlmClient + Send + Sync + 'static>(

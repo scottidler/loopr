@@ -81,13 +81,7 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
                 repeat::run(audit, last, &checkouts).await;
                 save(ctx, audit).await.map_err(stall)?;
             }
-            let audited = AuditedPlan {
-                text: plan.goal.clone(),
-                numbered: numbered_plan(&plan.goal),
-                items: items_of(&plan.goal),
-                given_up: given_up(works),
-                dismissed: dismissed(audit),
-            };
+            let audited = audited_plan(plan, works, audit);
             let deps = RoundDeps {
                 llm: &*ctx.llm,
                 context: &*ctx.context_builder,
@@ -119,6 +113,17 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
         let mut audits = audits.map_err(|e| stall(format!("the earlier audits could not be read: {e}")))?;
         audits.retain(|a| a.id != audit.id);
         Ok(audits)
+    }
+}
+
+/// The plan as everybody sees it who is asked about `audit`.
+pub(super) fn audited_plan(plan: &Plan, works: &[Work], audit: &Audit) -> AuditedPlan {
+    AuditedPlan {
+        text: plan.goal.clone(),
+        numbered: numbered_plan(&plan.goal),
+        items: items_of(&plan.goal),
+        given_up: given_up(works),
+        dismissed: dismissed(audit),
     }
 }
 
@@ -154,9 +159,9 @@ fn given_up(works: &[Work]) -> Vec<String> {
 }
 
 /// What a reviewer may do, from the store and the budget of the run.
-struct Desk<'a, L: LlmClient + Send + Sync + 'static> {
-    ctx: &'a DaemonContext<L>,
-    plan_id: &'a PlanId,
+pub(super) struct Desk<'a, L: LlmClient + Send + Sync + 'static> {
+    pub(super) ctx: &'a DaemonContext<L>,
+    pub(super) plan_id: &'a PlanId,
 }
 
 impl<L: LlmClient + Send + Sync + 'static> AuditDesk for Desk<'_, L> {

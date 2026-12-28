@@ -251,6 +251,27 @@ audit:
   replacement: primary
 ";
 
+/// Keys that are gone: the section, the key, and what does its work now.
+const RETIRED_KEYS: [(&str, &str, &str); 2] = [
+    (
+        "audit",
+        "max-rounds",
+        "`audit.max-repairs`, which counts the repairs and not the audits",
+    ),
+    ("audit", "second-round-cost-usd", "`audit.next-round-cost-usd`"),
+];
+
+/// The error of the parser would say only that the key is unknown.
+fn refuse_retired_keys(config: &serde_yaml::Value) -> Result<(), String> {
+    let used = |section: &str, key: &str| config.get(section).is_some_and(|section| section.get(key).is_some());
+    let lines = RETIRED_KEYS
+        .iter()
+        .filter(|(section, key, _)| used(section, key))
+        .map(|(section, key, now)| format!("`{section}.{key}` is gone. Use {now}"));
+    let lines: Vec<String> = lines.collect();
+    if lines.is_empty() { Ok(()) } else { Err(lines.join(". ")) }
+}
+
 /// Top-level configuration composed from each stage crate's config.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
@@ -354,6 +375,7 @@ impl Config {
         // Generic env layer (overrides both files): LOOPR_<SECTION>__<KEY>.
         apply_env_overrides(&mut merged);
 
+        refuse_retired_keys(&merged).map_err(|e| LooprError::DaemonStartup(format!("config: {e}")))?;
         let mut config: Self = serde_yaml::from_value(merged)
             .map_err(|e| LooprError::DaemonStartup(format!("config deserialize: {e}")))?;
 
@@ -396,6 +418,7 @@ impl Config {
         if value.is_null() {
             return Ok(None);
         }
+        refuse_retired_keys(&value).map_err(|e| format!("not valid for this version: {e}"))?;
         // Validate as a standalone Config (strict) before accepting it.
         serde_yaml::from_value::<Self>(value.clone()).map_err(|e| format!("not valid for this version: {e}"))?;
         Ok(Some(value))

@@ -176,3 +176,107 @@ fn a_work_that_was_stopped_from_outside_gets_no_attempt() {
     unstarted.blocked_cause = Some(FailureCause::DependencyGaveUp);
     assert_eq!(unstarted.no_retry(), Some(NoRetry::DependencyGaveUp));
 }
+
+// ---------- Giving up a repair ----------
+
+const MAX: u32 = 3;
+
+/// The repair of an audit, Blocked after these attempts.
+fn repair(entries: Vec<FailedAttempt>) -> Work {
+    let mut work = after(entries);
+    work.status = WorkStatus::Blocked;
+    work.fixes_audit = Some(crate::id::AuditId::new());
+    work
+}
+
+fn rejected() -> FailedAttempt {
+    failed(FailureCause::ChangesRequested, edited(true))
+}
+
+fn environment() -> FailedAttempt {
+    idle(FailureCause::environment("cargo test"))
+}
+
+#[test]
+fn a_repair_whose_attempts_are_used_up_is_given_up() {
+    assert_eq!(repair(vec![rejected(), rejected()]).given_up(MAX), None);
+    let used_up = repair(vec![rejected(), rejected(), rejected()]);
+    assert_eq!(used_up.given_up(MAX), Some(GivenUp::AttemptsUsedUp(3)));
+    let mut of_the_plan = used_up.clone();
+    of_the_plan.fixes_audit = None;
+    assert_eq!(of_the_plan.given_up(MAX), None, "the operator decides about that one");
+    for status in [WorkStatus::InProgress, WorkStatus::InReview, WorkStatus::Abandoned] {
+        let mut moved_on = used_up.clone();
+        moved_on.status = status;
+        assert_eq!(moved_on.given_up(MAX), None, "{status}");
+    }
+}
+
+#[test]
+fn a_repair_that_failed_twice_the_same_way_is_given_up() {
+    let twice = repair(vec![idle(FailureCause::NoToolUsed), idle(FailureCause::NoToolUsed)]);
+    assert_eq!(twice.given_up(MAX), Some(GivenUp::SameFailure { first: 1, second: 2 }));
+}
+
+#[test]
+fn a_repair_whose_implementer_asked_for_help_is_given_up() {
+    let asked = repair(vec![failed(FailureCause::AskedForHelp, edited(true))]);
+    assert_eq!(asked.given_up(MAX), Some(GivenUp::ImplementerAskedForHelp));
+}
+
+/// Only for the last open Work, and only while nobody works on it.
+#[test]
+fn a_repair_is_given_up_when_the_running_director_asks_for_help() {
+    let blocked = repair(vec![rejected()]);
+    let mut done = Work::new(PlanId::new(), "done".to_string());
+    done.status = WorkStatus::Done;
+    let of = |works: &[Work]| GivenUp::by_the_director(works, "no idea");
+    let (given_up, why) = of(&[done.clone(), blocked.clone()]).unwrap();
+    assert_eq!(given_up.id, blocked.id);
+    assert!(
+        why.to_string().ends_with("the Director asked for help: no idea"),
+        "{why}"
+    );
+
+    let open = Work::new(PlanId::new(), "open".to_string());
+    assert_eq!(of(&[blocked.clone(), open]).map(|(work, _)| work.id), None);
+    let mut running = blocked;
+    running.status = WorkStatus::InProgress;
+    assert_eq!(of(&[done.clone(), running]).map(|(work, _)| work.id), None);
+    assert_eq!(of(&[done, repair(vec![environment()])]).map(|(work, _)| work.id), None);
+}
+
+/// Asked before everything else: two failures of the environment are also the same failure
+/// twice.
+#[test]
+fn a_failure_that_says_nothing_about_the_repair_gives_nothing_up() {
+    let twice = repair(vec![environment(), environment()]);
+    assert_eq!(twice.no_retry(), same(1, 2));
+    assert_eq!(twice.given_up(MAX), None);
+    let on_the_last_attempt = repair(vec![rejected(), rejected(), environment()]);
+    assert_eq!(on_the_last_attempt.given_up(MAX), None);
+
+    let integration = |kind: &str| FailureCause::IntegrationFailed {
+        kind: Some(kind.to_string()),
+        validated: Some(false),
+    };
+    for cause in [
+        FailureCause::LlmError,
+        FailureCause::GitError,
+        FailureCause::CostCap,
+        FailureCause::ModelRefused,
+        FailureCause::Crashed,
+        FailureCause::Interrupted,
+        FailureCause::OperatorAbort,
+        integration("git"),
+        integration("io"),
+        integration("store"),
+        integration("update"),
+        integration("dirty-working-tree"),
+    ] {
+        let last = repair(vec![rejected(), rejected(), idle(cause.clone())]);
+        assert_eq!(last.given_up(MAX), None, "{cause:?}");
+    }
+    let conflict = idle(integration("conflict-structural"));
+    assert!(repair(vec![rejected(), rejected(), conflict]).given_up(MAX).is_some());
+}

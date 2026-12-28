@@ -58,7 +58,7 @@ pub use role::Role;
 pub use rule::{PhaseItem, PlanRule, RuleItems, RuleResult, RuleStatus};
 pub use scope::{scope_allows, scope_names};
 pub use source::{DocSentence, PathUse, SortedPath, SourceDoc, SourcePhase};
-pub use stop::NoRetry;
+pub use stop::{GivenUp, NoRetry};
 pub use tick::{Tick, TickError};
 pub use verdict::{CriterionEvidence, EvidenceSource, ReviewIssue, Severity, Verdict};
 pub use work::{Work, WorkStatus};

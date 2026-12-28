@@ -203,7 +203,12 @@ async fn carry_out<L: LlmClient + Send + Sync + 'static>(
     }
     match job {
         Job::Decompose(plan) => decompose_and_dispatch(ctx, *plan).await,
-        Job::Direct => director::direct(ctx, plan_id).await,
+        Job::Direct => match Box::pin(ctx.give_up_ended_repairs(plan_id)).await {
+            Ok(()) => director::direct(ctx, plan_id).await,
+            Err(e) => Ended::Broke(format!(
+                "the repair of the final audit is over and could not be given up: {e}"
+            )),
+        },
         Job::Audit => audit::audit(ctx, plan_id, &audit::Auditors(ctx)).await,
         Job::Stall(reason) => Ended::GaveUp(reason),
     }
@@ -327,14 +332,17 @@ async fn works_only_in_the_file<L: LlmClient + Send + Sync + 'static>(
 ) -> Option<String> {
     match ctx.store.works().list_by_parent_id_in_file(plan_id).await {
         Ok(works) if works.is_empty() => None,
-        Ok(works) => Some(format!(
-            "{} Works of the Plan were saved only halfway: the store has them in its file and not in its index. A \
-             restart of the daemon reads them again. To go on:\n    loopr daemon stop\n    loopr plan override {plan_id} \
-             --to active",
-            works.len()
-        )),
+        Ok(works) => Some(saved_halfway(plan_id, works.len())),
         Err(e) => Some(format!("the Works of the Plan could not be read: {e}")),
     }
+}
+
+fn saved_halfway(plan_id: &PlanId, works: usize) -> String {
+    format!(
+        "{works} Works of the Plan were saved only halfway: the store has them in its file and not in its index. A \
+         restart of the daemon reads them again. To go on:\n    loopr daemon stop\n    loopr plan override {plan_id} \
+         --to active"
+    )
 }
 
 /// Stall a live Plan. When that cannot be saved, stalling it is the next job,

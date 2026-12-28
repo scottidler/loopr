@@ -12,7 +12,8 @@
 //!
 //! Loop shape (mirrors Implementer's outer-loop + parse-retry sub-loop):
 //! 0. Read the Plan's status, here and again after step 3. On a Plan that is
-//!    not active, the run ends and nothing is carried out.
+//!    not active, the run ends and nothing is carried out. Then the repairs of an
+//!    audit that are over are given up (`Work::given_up`).
 //! 1. Reconcile sweep promotes `Integrated` Works to `Done` and reports
 //!    GoalComplete (`Ok(true)` exits the run).
 //! 2. Build `context::DirectorState` from store snapshots.
@@ -29,7 +30,8 @@
 //! 5. Lifeguard `record_parse_failure` after the sub-loop exhausts its
 //!    requery budget; escalation returns `DirectorError::Lifeguard`.
 //! 6. Execute parsed actions through `WorkSpawner`; `NeedHelp` exits with
-//!    `DirectorError::NeedHelp` and no restart.
+//!    `DirectorError::NeedHelp` and no restart. When the only open Work is the
+//!    repair of an audit, that one is given up instead.
 //! 7. Sleep `poll_interval_secs` (or `idle_interval_secs` when no actions
 //!    were taken), interruptible by `deps.shutdown`.
 //!
@@ -53,7 +55,7 @@ use tokio::sync::Notify;
 use tracing::{debug, info, instrument, warn};
 
 use context::{ContextBuilder, ContextError};
-use domain::{BundleId, BundleStatus, Guidance, NoteId, PlanId, WorkId, WorkStatus};
+use domain::{BundleId, BundleStatus, GivenUp, Guidance, NoteId, PlanId, Work, WorkId, WorkStatus};
 use llm::{FatalReason, LlmClient, LlmError, Message, StageRun};
 use store::StoreError;
 
@@ -334,7 +336,7 @@ pub fn director_accept_bundle<P: WorkSpawner>(plan_id: &PlanId, bundle_id: &Bund
 /// Outcome of a single Director iteration.
 ///
 /// - `GoalDone` — `reconcile_director` reported all works terminal with at
-///   least one Done; the outer loop returns `Ok(())` to the restart
+///   least one Done, or the last open one was given up; the outer loop returns `Ok(())` to the restart
 ///   dispatcher, which propagates it to the daemon as "Plan complete."
 /// - `PlanInactive`: somebody else stalled or ended the Plan. The reply, if
 ///   there was one, is not carried out.
@@ -432,6 +434,15 @@ impl DirectorSession {
         if !plan_is_active(plan_id, &deps.store).await? {
             stage.output("plan_inactive", &true);
             return Ok(DirectorIterOutcome::PlanInactive);
+        }
+
+        // Before the model is asked: it may not order another attempt of such a Work, and
+        // the runner of the Plan does not look between two passes.
+        for work in deps.store.list_works_for_plan(plan_id).await? {
+            if let Some(why) = work.given_up(deps.config.max_work_attempts) {
+                // Boxed, because this future is as large as the stack allows.
+                Box::pin(give_up_repair(deps, work, why)).await?;
+            }
         }
 
         // 1. Reconcile sweep.
@@ -721,6 +732,12 @@ impl DirectorSession {
                         warn!(plan_id = %plan_id, iteration, work_id = %wid, status = ?work.status, attempt_count = work.attempt_count, attempt, "director: the Work is not blocked on that attempt; skipping retry");
                         continue;
                     }
+                    // Its attempt can have ended after this pass had looked for such Works.
+                    if let Some(why) = work.given_up(deps.config.max_work_attempts) {
+                        Box::pin(give_up_repair(deps, work, why)).await?;
+                        took_action = true;
+                        continue;
+                    }
                     if let Some(why) = work.no_retry() {
                         warn!(plan_id = %plan_id, iteration, work_id = %wid, %why, "director: no further attempt; transitioning Plan -> Stalled");
                         let reason = format!("no further attempt of work {wid}: {why}");
@@ -771,6 +788,15 @@ impl DirectorSession {
                     debug!(iteration, summary = %summary, "director done iteration");
                 }
                 DirectorAction::NeedHelp { reason } => {
+                    // The Director of the audit knows the findings and the earlier
+                    // repairs, and this one does not.
+                    let works = deps.store.list_works_for_plan(plan_id).await?;
+                    if let Some((work, why)) = GivenUp::by_the_director(&works, reason)
+                        && Box::pin(give_up_repair(deps, work, why)).await?
+                    {
+                        stage.output("repair_given_up", &true);
+                        return Ok(DirectorIterOutcome::GoalDone);
+                    }
                     // An LLM-emitted need_help used to exit with the Plan
                     // still Active — an invisible stall: the daemon shows
                     // "not running (plan is Active)" while Reviewed bundles
@@ -885,6 +911,24 @@ impl DirectorSession {
 
         Ok(DirectorIterOutcome::Continue { took_action })
     }
+}
+
+/// Give up the repair of an audit. `false` when the Work has moved on meanwhile.
+async fn give_up_repair<L, S, C, P>(
+    deps: &DirectorDeps<L, S, C, P>,
+    repair: Work,
+    why: GivenUp,
+) -> Result<bool, DirectorError>
+where
+    L: LlmClient,
+    S: DirectorStore,
+    C: ContextBuilder,
+    P: WorkSpawner,
+{
+    let work_id = repair.id.clone();
+    info!(work_id = %work_id, %why, "director: loopr gives the repair of the audit up");
+    let saved = deps.spawner.give_up_repair(repair, why).await;
+    saved.map_err(|e| DirectorError::Fsm(format!("the repair {work_id} could not be given up: {e}")))
 }
 
 /// One restart-attempt of the Director loop. Returns `Ok(())` on

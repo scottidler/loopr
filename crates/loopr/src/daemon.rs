@@ -735,6 +735,7 @@ where
     // terminal failure; it is a startup refusal with a named knob.
     config.integrator.validate()?;
     let audit = config.audit.validate();
+    let audit = audit.and_then(|()| config.audit.validate_director(&config.agents.director.model));
     audit.map_err(|e| LooprError::DaemonStartup(e.to_string()))?;
 
     // Before the first subprocess: the name can be one that the rule for

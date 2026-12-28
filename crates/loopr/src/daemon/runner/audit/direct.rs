@@ -1,0 +1,222 @@
+//! What follows a repair that failed: collect what the Director needs to know, ask it, and
+//! save its answer, when the audit and the branch are still the ones that it saw.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use agents::auditor::{AuditDesk, AuditorConfig, AuditorDeps, NoDirection, Permit, ask_director, changes};
+use context::{AuditChanges, EarlierAudit, GivenUpRepair, LastBundle, RepairHistory};
+use domain::{Audit, Plan, Review, Work, WorkStatus};
+use llm::{CallContext, LlmClient};
+use tracing::{info, warn};
+use worktree::newest_bundle;
+
+use super::reviewers::{Desk, audited_plan};
+use super::step::{repairs, why_it_stalls};
+use super::{Ended, save, tip_of, unreadable};
+use crate::daemon::DaemonContext;
+use crate::daemon::git;
+
+/// Ask about `audit`, the last one of `audits`. The next step finds the answer in the
+/// store. `None` when there is a next step.
+pub(super) async fn ask<L: LlmClient + Send + Sync + 'static>(
+    ctx: &Arc<DaemonContext<L>>,
+    plan: &Plan,
+    works: &[Work],
+    audits: &[Audit],
+    seen: &Audit,
+    tip: &str,
+) -> Result<Option<Ended>, String> {
+    let past = Past::collect(ctx, works, audits).await?;
+    let config = &ctx.audit_config;
+    let others = audits.iter().filter(|a| a.id != seen.id).map(Audit::spent_micros).sum();
+    let desk = Desk { ctx, plan_id: &plan.id };
+    let deps = AuditorDeps {
+        llm: &*ctx.llm,
+        context: &*ctx.context_builder,
+        desk: &CostDesk(desk),
+        config: AuditorConfig {
+            model: ctx.director_config.model.clone(),
+            max_rounds: 1,
+            max_time: None,
+            max_spent_micros: config.allowance_with_a_question_micros(others),
+            diff_byte_cap: config.diff_byte_cap,
+        },
+    };
+    let audited = audited_plan(plan, works, seen);
+    let history = past.shown(works, audits, config.max_repairs);
+    let mut audit = seen.clone();
+    let asking = Box::pin(ask_director(&audited, &mut audit, &history, &deps));
+    let asking = CallContext::scope(ctx.director_call(&plan.id), asking);
+    let limit = config.time_limit_secs;
+    let shutdown = ctx.shutdown();
+    let answer = tokio::select! {
+        _ = shutdown.wait() => return Ok(Some(Ended::Done)),
+        answer = tokio::time::timeout(Duration::from_secs(limit), asking) => answer,
+    };
+    let stall = |why: String| Ok(Some(Ended::GaveUp(why_it_stalls(&why, audits, seen, works))));
+    let no_answer = "the Director could not say what follows the repair that failed, and a revival asks it again";
+    let direction = match answer {
+        Ok(Ok(direction)) => direction,
+        // The status of the Plan says what follows.
+        Ok(Err(NoDirection::PlanLeft)) => return Ok(None),
+        Ok(Err(NoDirection::Stopped(why))) => return Ok(Some(Ended::GaveUp(why))),
+        Ok(Err(NoDirection::Failed(why))) => return stall(format!("{no_answer}: {why}")),
+        Ok(Err(NoDirection::OutOfMoney)) => {
+            return stall(format!(
+                "the money does not last to ask the Director what follows the repair that failed: \
+                 `audit.max-cost-usd` is ${}, and `audit.next-round-cost-usd` keeps ${} of it. With a higher \
+                 `audit.max-cost-usd` and a restart of the daemon, a revival goes on",
+                config.max_cost_usd, config.next_round_cost_usd
+            ));
+        }
+        Err(_) => {
+            return stall(format!(
+                "{no_answer}: it took longer than `audit.time-limit-secs`, which is {limit}"
+            ));
+        }
+    };
+
+    let _git = ctx.git_lock.lock().await;
+    let _dismissals = ctx.runners.lock().await;
+    let mut stored = ctx.store.audits().get(&seen.id).await.map_err(unreadable)?;
+    if !is_unchanged(&stored, seen) || tip_of(ctx, plan).await? != tip {
+        warn!(audit_id = %seen.id, "something has changed while the Director was asked; its answer is dropped");
+        return Ok(None);
+    }
+    stored.directions.push(direction);
+    save(ctx, &mut stored).await?;
+    info!(audit_id = %seen.id, number = stored.directions.len(), "the answer of the Director is saved");
+    Ok(None)
+}
+
+/// Whether nobody has changed what the Director saw. What it costs is saved meanwhile.
+fn is_unchanged(stored: &Audit, seen: &Audit) -> bool {
+    let of = |audit: &Audit| (audit.findings.clone(), audit.checks.clone(), audit.directions.clone());
+    of(stored) == of(seen)
+}
+
+/// Saves the cost of the question alone. The operator can dismiss a finding of the audit
+/// meanwhile, and that must not get lost, nor stop the question.
+struct CostDesk<'a, L: LlmClient + Send + Sync + 'static>(Desk<'a, L>);
+
+impl<L: LlmClient + Send + Sync + 'static> AuditDesk for CostDesk<'_, L> {
+    async fn permit(&self) -> Permit {
+        self.0.permit().await
+    }
+
+    async fn save(&self, audit: &mut Audit) -> Result<(), String> {
+        let ctx = self.0.ctx;
+        // `audit.dismiss` holds it too.
+        let _dismissals = ctx.runners.lock().await;
+        let mut stored = ctx.store.audits().get(&audit.id).await.map_err(unreadable)?;
+        stored.reviewers = audit.reviewers.clone();
+        save(ctx, &mut stored).await
+    }
+}
+
+/// What the records and the repository say about the audits and the repairs so far.
+struct Past {
+    /// What changed from each audit to the next one.
+    changes: Vec<AuditChanges>,
+    /// Of each repair that was given up, the oldest first.
+    given_up: Vec<(Vec<Review>, LastBundle)>,
+}
+
+impl Past {
+    async fn collect<L: LlmClient + Send + Sync + 'static>(
+        ctx: &DaemonContext<L>,
+        works: &[Work],
+        audits: &[Audit],
+    ) -> Result<Self, String> {
+        let cap = ctx.audit_config.diff_byte_cap;
+        let mut changes = Vec::new();
+        for pair in audits.windows(2) {
+            let (from, to) = (&pair[0].head_commit, &pair[1].head_commit);
+            let change = between(&ctx.target, Some(from), to, cap).await?;
+            changes.push(change.unwrap_or(AuditChanges::None));
+        }
+        let mut past = Vec::new();
+        for work in given_up(audits, works) {
+            let bundles = ctx
+                .store
+                .bundles()
+                .list_by_work_id(&work.id)
+                .await
+                .map_err(unreadable)?;
+            let mut reviews = Vec::new();
+            for bundle in &bundles {
+                let of_bundle = ctx.store.reviews().list_by_bundle(&bundle.id).await;
+                reviews.extend(Review::last_of(&of_bundle.map_err(unreadable)?).cloned());
+            }
+            let last = match newest_bundle(bundles) {
+                None => LastBundle::None,
+                Some(bundle) => {
+                    let head = bundle.head_commit.as_deref().unwrap_or_default();
+                    let change = between(&ctx.target, bundle.base_commit.as_deref(), head, cap).await?;
+                    change.map_or(LastBundle::Gone, LastBundle::Changes)
+                }
+            };
+            past.push((reviews, last));
+        }
+        Ok(Self {
+            changes,
+            given_up: past,
+        })
+    }
+
+    fn shown<'a>(&'a self, works: &'a [Work], audits: &'a [Audit], max_repairs: u32) -> RepairHistory<'a> {
+        let earlier = audits.iter().zip(&self.changes);
+        let given_up = given_up(audits, works).into_iter().zip(&self.given_up);
+        let ordered = u32::try_from(repairs(audits, works).len()).unwrap_or(u32::MAX);
+        RepairHistory {
+            earlier: earlier
+                .map(|(audit, changes)| EarlierAudit {
+                    audit,
+                    changes: changes.clone(),
+                })
+                .collect(),
+            given_up: given_up
+                .map(|(work, (reviews, last_bundle))| GivenUpRepair {
+                    work,
+                    reviews,
+                    last_bundle: last_bundle.clone(),
+                })
+                .collect(),
+            allowed_files: allowed_files(works),
+            repairs_left: max_repairs.saturating_sub(ordered),
+            max_repairs,
+        }
+    }
+}
+
+fn given_up<'a>(audits: &[Audit], works: &'a [Work]) -> Vec<&'a Work> {
+    let mut given_up = repairs(audits, works);
+    given_up.retain(|w| matches!(w.status, WorkStatus::Abandoned | WorkStatus::Superseded));
+    given_up
+}
+
+/// The files of all Works, or none when one of them may change every file.
+fn allowed_files(works: &[Work]) -> Vec<String> {
+    if works.iter().any(|w| w.files.is_empty()) {
+        return Vec::new();
+    }
+    let all: BTreeSet<&String> = works.iter().flat_map(|w| &w.files).collect();
+    all.into_iter().cloned().collect()
+}
+
+/// `None` when one of the commits does not exist any more.
+async fn between(target: &Path, base: Option<&str>, head: &str, cap: usize) -> Result<Option<AuditChanges>, String> {
+    for commit in base.into_iter().chain([head]) {
+        let exists = git::has_commit(target, commit).await;
+        if !exists.map_err(|e| format!("commit {commit} could not be looked up: {e}"))? {
+            return Ok(None);
+        }
+    }
+    changes(target, base, head, cap).await.map(Some)
+}
+
+#[cfg(test)]
+mod tests;
