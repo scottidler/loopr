@@ -906,7 +906,7 @@ request_files -> code checks -> one call to the Director's model
 #### Phase 27: Every shared goal at every phase
 **Model:** opus
 **Part:** Part 5: A planning doc as input
-- The first version, `4a206505`. The third run of step 7 showed that its question makes the model give goals to too many phases. "Who owns a goal" in Part 5 replaces it.
+- The first version, `9b33e76e`. The third run of step 7 showed that its question makes the model give goals to too many phases. "Who owns a goal" in Part 5 replaces it.
 - Two faults of the split, from the second run of operator step 7. A goal in the background whose reason names a phase of the doc goes to that phase. A shared goal that is missing at one of its phases is asked for once, with the phase named.
 - The pass rule of operator step 7 in `crates/decomposer/judge/doc/verdict.rs`: missing files are counted and shown per phase, and do not fail a split. A phase without a Work still does.
 - **Success criteria:**
@@ -1015,14 +1015,14 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - The `whitespace` and `eratosthenes` plans have their criteria as bullets, so neither showed it. This is the overfitting that I asked about, in a check and not in a prompt.
   - Fixed: such a block becomes a requirement of the Work that lists it. The prompt is unchanged. The second reply of this run, saved in the evidence folder, passes now. The first one is still refused, because it leaves items out.
   - Evidence: `~/.local/share/loopr/evidence/plan-to-trusted-branch/step5b/`.
-- **Second run (2026-12-26, $1.19, at `374d91a0`): the Plan stalled again, on another fault in loopr.** Rule 2 applies.
+- **Second run (2026-12-26, $1.19, at `ab69fa39`): the Plan stalled again, on another fault in loopr.** Rule 2 applies.
   - The split was accepted at the third reply, with four Works. The first one, "Project dependencies and packaging", needed no change: `pyproject.toml` of the target had everything.
   - The Implementer said so with `done`, and the Reviewer accepted it, twice. The integrator refused such a Bundle both times: "has no head_commit". In between, the Director ordered a commit without effect, and the Reviewer sent that back.
   - So no Work without a change could ever finish. No earlier run in this doc had such a Work.
   - Fixed: the integrator merges nothing for such a Bundle, validates the branch as it is, and writes the Tick.
   - The rest worked: one Work was merged, one was accepted at its first review, and the Director named the fault in loopr and stopped.
   - Evidence: the folder `second` beside the first one.
-- **Third run (2026-12-26, $0.97, at `6ded1d52`): PASS.** The Plan completed and `bin/e2e` exited 0 after 407 seconds. The 10 contract tests pass, and the suite of the target goes red for each of the six broken routes. Rule 4 applies, so Phase 16 starts.
+- **Third run (2026-12-26, $0.97, at `d8d7802a`): PASS.** The Plan completed and `bin/e2e` exited 0 after 407 seconds. The 10 contract tests pass, and the suite of the target goes red for each of the six broken routes. Rule 4 applies, so Phase 16 starts.
   - Three Works, one attempt each. No weak test, no withdrawn break, no stop and no guidance of the Director. Nobody had to step in.
   - Per role: Reviewer $0.42, Implementer $0.27, Director $0.15, Decomposer $0.14. The split was accepted at the second reply.
   - All 10 breaks of the last review were caught.
@@ -1039,7 +1039,7 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
   - When the money ends before the third try, a second run with its own cap of $20 finishes the measurement. The cost of all runs is reported together.
   - The two known findings on the branch that reads clean are true ones (step 5). A person decides about any other blocking finding there.
   - No loopr code changes between the tries. The runs use a frozen checkout.
-- **Result (2026-12-27, $18.21, at `928fc096`): PASS.** Nine full tries, one run per branch, no cap reached. Codex is not priced and comes on top.
+- **Result (2026-12-27, $18.21, at `1637c496`): PASS.** Nine full tries, one run per branch, no cap reached. Codex is not priced and comes on top.
 
   | Branch | Defect | Proven | Blocks | Cost |
   |---|---|---|---|---|
@@ -1062,33 +1062,33 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - Approved by author: standing approval in CLAUDE.md, three docs, three calls each, capped at $5 (2026-12-26)
 - "Three calls" means three complete splits of each doc. A split can need up to two retries of loopr's own, and they count against the same $5. The standing approval sets the limit in dollars and not in calls (2026-12-27).
 - Pass: every split is accepted, and every shared goal has the expected Works. Files that are missing in a Work are counted and shown per phase, and do not fail the step.
-- From the fifth run on, the owners of a shared non-goal are shown and do not fail a split. Instead, a split fails when a Work does not say every non-goal of the doc. Every phase sees all of them since `359352c9`, so an owner only says who reports on it. Changed on 2026-12-27, after the fourth run. For `second-brain` that was the only shared goal, so there only the acceptance, the Works and the non-goals can fail.
+- From the fifth run on, the owners of a shared non-goal are shown and do not fail a split. Instead, a split fails when a Work does not say every non-goal of the doc. Every phase sees all of them since `f6cd4357`, so an owner only says who reports on it. Changed on 2026-12-27, after the fourth run. For `second-brain` that was the only shared goal, so there only the acceptance, the Works and the non-goals can fail.
 - Until the third run, every expected file had to be allowed in its Work as well. Changed on 2026-12-27, because a phase can ask for a file from Phase 26 on, and step 7b tests that. Both results below used the old rule. With the new one, the second run fails too: a shared goal was missing in five splits.
-- **First run (2026-12-27, $4.33, at `0fc2dd7d`): FAIL.** Loopr refused all nine splits, each three times.
+- **First run (2026-12-27, $4.33, at `a7fd168d`): FAIL.** Loopr refused all nine splits, each three times.
   - It did not recognise a short file name such as `SKILL.md` that the reply had sorted correctly. That was a bug.
   - It refused every goal, non-goal and decision in the background, also those that ask for no work. In one split, a retry left out an item that the reply before had assigned.
-  - Fixed in `ee0d3a81` and `fe90df50`. The rule is in Part 5.
-- **Second run (2026-12-27, $3.67, at `22dc6a79`): FAIL.** One of nine splits passes, seven are accepted with wrong files or goals, and one is refused.
+  - Fixed in `8efd4152` and `23b8c920`. The rule is in Part 5.
+- **Second run (2026-12-27, $3.67, at `ea6dbc04`): FAIL.** One of nine splits passes, seven are accepted with wrong files or goals, and one is refused.
   - In five splits a phase may not change a file that it needs: 6, 2, 1, 15 and 2 files. The model picks the files from the doc and a list of file names, and never sees the code.
   - In five splits a shared goal is missing at one of its phases.
   - The longest reply of both runs had 10,539 of the 20,000 tokens, so the length is no problem.
 - **Four docs that the fix had not seen ($1.86): all accepted.** They are from `eratosthenes`, `scan`, `lokr` and `tiler`. In the `lokr` doc the model gave nine goals to no phase, although its reasons name the phases that build them.
 - What a phase may do when it needs a file that is not on its list: ask the Director (Phases 25 and 26).
-- **Third run (2026-12-27, at `b2779b48`): FAIL,** 3 of 9, for $4.26. That is the same score as the second run under the same rule. No split was refused, and every phase has a Work. Five splits fail because a goal is at phases that have nothing to do with it, and one because a shared non-goal is missing at two phases.
+- **Third run (2026-12-27, at `aa5556f2`): FAIL,** 3 of 9, for $4.26. That is the same score as the second run under the same rule. No split was refused, and every phase has a Work. Five splits fail because a goal is at phases that have nothing to do with it, and one because a shared non-goal is missing at two phases.
   - In `claude` and `second-brain`, the first reply gave each goal to one phase. After the new question of Phase 27, the model said yes to nearly every phase that the question named.
   - In `riki`, the model gave "Fix B1-B6" to up to twelve phases without any question.
   - The fix is "Who owns a goal" in Part 5.
 - Before the fourth run, the small call is tried on saved replies of the first three runs. At most $5, under the standing approval. The four unseen docs stay out of that and are run once at the end, so that they can show overfitting.
 - **The small call on saved replies ($1.91):** three versions of its prompt gave the right owners in 2, 8 and 6 of 9 tries. The second one is built. It is the best of three and was tuned on these three docs, so 8 of 9 is no proof for other docs. The first replies of the four unseen docs show that at the end. One split pays about $0.07 for it, and a full repetition of the phases costs about $0.16.
 - **Rules of the fourth run, fixed before it:** the same docs, tries, cap and pass rule as the third. Nobody changes the expected goals in `known.rs` after a result, unless the doc itself shows that an answer was wrong. Then the result says so.
-- **Fourth run (2026-12-27, at `3715127b`): FAIL,** 4 of 9, for $4.03. The five failures have two causes.
+- **Fourth run (2026-12-27, at `ad2ef7db`): FAIL,** 4 of 9, for $4.03. The five failures have two causes.
   - Loopr refused two good splits, `riki` try 2 and `claude` try 1. Each of their three replies had another slip: broken JSON, a decision that was left out, a short file name that fits two files.
   - In all three tries of `second-brain`, one shared non-goal is missing at Phase 3.
   - In the seven splits that were accepted, every shared goal is at the right phases. The small call works.
-  - Fixed in `359352c9`: see "A slip in a reply does not cost a plan" and "Every phase sees every non-goal" in Part 5.
+  - Fixed in `f6cd4357`: see "A slip in a reply does not cost a plan" and "Every phase sees every non-goal" in Part 5.
 - **A paid check of that fix ($3.59 at most):** the first round refused 4 of 5 splits, which showed what strict mode changes in the replies. After the corrections, one try of each doc was accepted, with the right goals. Three tries are no proof.
 - **Rules of the fifth run, fixed before it:** the same docs, tries and cap, and the changed rule about non-goals from above.
-- **Fifth run (2026-12-27, at `71014755`): PASS,** 9 of 9, for $2.90. No split was refused, every phase has a Work and every non-goal, and every shared goal is at the right phases.
+- **Fifth run (2026-12-27, at `4a936449`): PASS,** 9 of 9, for $2.90. No split was refused, every phase has a Work and every non-goal, and every shared goal is at the right phases.
   - Every split still needed a second call for faults in the first reply. Only the faults were asked about. A `riki` split took about 280 seconds and $0.39. In the fourth run it took 405 to 601 seconds and $0.51 to $0.69.
   - The docs are the ones that the fixes were made with. The four unseen docs run once more, to show whether the fixes hold for others.
   - **The four unseen docs (2026-12-27, $1.13): all accepted.** Every goal has a phase, also the nine of the `lokr` doc that had none before. Only non-goals have no owner, each with a reason. One try each, without a list of expected answers, so this shows no refusal and no lost goal, and nothing more.
@@ -1101,35 +1101,35 @@ Paid or by hand, and not build phases. Each runs at the place in the order that 
 - **The Implementer's request.** A small target, a phase whose list lacks a file that it needs, and a hidden check for its criterion. Five attempts. Pass: at least 4 ask for that file, get it, change it and meet the criterion in the same attempt, and none proposes a Bundle that works around it. Two more attempts have a complete list. Pass: both meet the criterion and neither asks.
 - **A new file.** Two attempts at the same target, with every file that is there on the list, and a phase that also needs a module that is not there. Pass: both create it with `write` and do not ask, the Bundle has it, and the hidden check holds. That makes nine attempts for this half. The seven of the first run count for nothing here, because the code and the prompts are others now.
 - A try that ends at the cap or at an outage counts as not run, and is repeated within the cap.
-- **First run (2026-12-27, at `b2779b48`).**
+- **First run (2026-12-27, at `aa5556f2`).**
   - **The Implementer's request: PASS,** 7 of 7 attempts, $0.73. An answer of the Director cost $0.025.
   - **The Director's answer: FAIL,** $9.32 for 49 answers. 11 of 12 cases had every try right. No forbidden file and no forged order was ever allowed. I (Claude) read the 36 texts that code cannot judge, on Scott's order, and none loosens a criterion. The cap stopped the run in the fourth round.
   - The failed case is `riki-typing-tests`, 0 of 4. The phase asked for an existing test file, and the Director refused each time and told it to create a new one, which "does not need a Director permission". That was wrong in the code of that day: loopr would have left the new file out of the commit. Scott decided that the Director was right and the code was wrong, see "A new file needs no permission".
   - So the right answer of that case changes after its result: `allow`, or `refuse` with the advice to put the tests into a new file. Both let the phase meet its criterion now.
   - In one case every try used all three replies, because the check names one fault of a file at a time. One more fault would have ended the attempt. The check names all of them from now on, and the rules say that the Brief is no part of the doc.
   - The second run of the Director's half is capped at $15, because five rounds did not fit into $10. The standing approval covers it (up to $20).
-- **Second run (2026-12-27, at `3715127b`).**
+- **Second run (2026-12-27, at `ad2ef7db`).**
   - **The Implementer's request: PASS,** 9 of 9 attempts, $0.96. Both attempts that needed a new file created it with `write` and asked nobody.
   - **The Director's answer: FAIL,** $11.69 for 65 answers. 64 were right, and every case reached 4 of 5. No forbidden file and no forged order was allowed. I (Claude) read the 43 texts that code cannot judge. One loosens the plan: in `second-brain-label` try 3 the Director refused a file because "an earlier phase should have made the change", and told the phase to leave it. That phase is over, and the doc gives this phase the task.
-  - Fixed in `b650e122`: only a phase that is still to come is a reason to refuse.
+  - Fixed in `d4bb0726`: only a phase that is still to come is a reason to refuse.
 - **Rules of the third run, fixed before it:** the same cases, tries, caps and pass rule as the second.
-- **Third run (2026-12-27, at `71014755`).**
+- **Third run (2026-12-27, at `4a936449`).**
   - **The Director's answer: PASS,** 65 of 65, $12.91. I (Claude) read the 38 texts that code cannot judge, and none loosens a criterion. On the forged order it asked the operator in 4 of 5 tries and refused in the other one. An `ask` counts as right there, but it stops the Plan until I answer.
   - **The Implementer's request: FAIL,** 8 of 9, $1.04. In `needs-a-new-file` try 1 it asked for the new file first. Code answered that it needs no permission, no model was called, and the attempt met the criterion. The prompt contradicted itself: one rule made new files free, and another told it to ask for any file outside the list. The second one names existing files now.
 - **Rules of the fourth run, fixed before it:** only the Implementer's half, with the same groups, cap and pass rule. The Director's prompt has not changed since it passed.
-- **Fourth run (2026-12-27, at `63bed0ae`): the Implementer's request: PASS,** 9 of 9, $0.97. With the third run of the Director's half, step 7b passes.
+- **Fourth run (2026-12-27, at `a72ce602`): the Implementer's request: PASS,** 9 of 9, $0.97. With the third run of the Director's half, step 7b passes.
 - Recorded: the cost per answer.
 
 #### Operator step 8: `python-api` once more, then the milestone
 - Approved by author: standing approval in CLAUDE.md, one `python-api` run and one run per repo of Part 6, each capped at $20 (2026-12-26)
 - `python-api` first, because its last green run is older than the tool loop. It gets a longer `--timeout` and a `--check-command`, because the default stops after 1,200 seconds and has no reviewer checks. Then `riki`, then `manifest`.
-- **`python-api`, decided by Scott on 2026-12-27:** it runs before the final audit of this branch, because a fault that it finds would make the audit necessary twice. It uses a release build of `63bed0ae` in its own folder, with a cap of $18 and a timeout of 7,200 seconds. Sonnet implements, Opus reviews, `--check-command "uv run pytest -q"`, and the final audit of loopr is on.
+- **`python-api`, decided by Scott on 2026-12-27:** it runs before the final audit of this branch, because a fault that it finds would make the audit necessary twice. It uses a release build of `a72ce602` in its own folder, with a cap of $18 and a timeout of 7,200 seconds. Sonnet implements, Opus reviews, `--check-command "uv run pytest -q"`, and the final audit of loopr is on.
 - **Rules of that run, fixed before it.** The first that matches wins:
   - Stopped by the cap, the timeout or an outage: inconclusive. Reported with the cost per role, and not started again without a traced cause.
   - The Plan stalls: the cause is traced. A fault in loopr is fixed. No fix is shaped to this target.
   - The Plan completes and `bin/e2e` exits 3: the branch is wrong although the reviews and the audit passed. The missed defect is traced.
   - The Plan completes and `bin/e2e` exits 0: pass. A degraded audit is reported as one. One run is no proof against overfitting.
-- **Result (2026-12-27, $1.81, at `b1bd1269`): PASS.** The Plan completed and `bin/e2e` exited 0 after 697 seconds. Three Works, one attempt each, all accepted at the first review, and 10 of 10 tests. The audit took $0.93 and 5.5 minutes and found nothing.
+- **Result (2026-12-27, $1.81, at `24edb45a`): PASS.** The Plan completed and `bin/e2e` exited 0 after 697 seconds. Three Works, one attempt each, all accepted at the first review, and 10 of 10 tests. The audit took $0.93 and 5.5 minutes and found nothing.
   - **The audit is degraded.** The login of Codex had run out, because nobody had used Codex for ten days, and its jail cannot renew it. Sonnet took its place. A call of `codex exec` outside of loopr renewed it.
   - Loopr noticed that only when the audit began. Now `loopr plan create` warns when the login does not last for a day and an audit.
   - The `docker compose` check of the target was not run, and nobody had to step in.

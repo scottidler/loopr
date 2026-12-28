@@ -324,7 +324,7 @@ None of the bugs had been reproduced before. Each break takes one fix out again.
 
 None of the bugs had been reproduced before. Each break takes one fix out again.
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 3: Apply a break and read the result
 ### Design decisions
@@ -355,7 +355,7 @@ None of the bugs had been reproduced before. Each break takes one fix out again.
 - A break in `Cargo.toml` can make cargo rewrite the tracked `Cargo.lock`. By the plan's rule that blocks the Work, although the reviewer's edit caused it. Should manifests be refused as `file`?
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 4: Ask for the breaks
 ### Design decisions
@@ -382,7 +382,7 @@ None of the bugs had been reproduced before. Each break takes one fix out again.
 - A Bundle that adds only tests for code which no done Work of the Plan touched gets no source, as the plan says. The reviewer then has to guess `old`, and its breaks end as `unclear`.
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 5: Turn a weak test into a change request
 ### Design decisions
@@ -409,7 +409,7 @@ None of the bugs had been reproduced before. Each break takes one fix out again.
 - A stored weak break whose edit fits no longer, and for which the reviewer finds no new one in two tries, becomes `unclear` and stops blocking. This follows the rule for `unclear`. Should a known weak test keep blocking there?
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 2: An attempt owns its Bundle
 
@@ -1014,7 +1014,7 @@ This section holds the fixes of the Part 1 audit. The audit read the code and ra
 - None.
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 7: Show the breaks to me
 ### Design decisions
@@ -1037,7 +1037,7 @@ This section holds the fixes of the Part 1 audit. The audit read the code and ra
 - The summaries of a Plan and of a Work write the text of a model raw. The plan asks nothing about them, and they were not changed.
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 8: The live test of the breaks
 ### Design decisions
@@ -3191,7 +3191,7 @@ By the orchestrator, with these reasons:
 - None.
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 10: Show them to the Director
 ### Design decisions
@@ -3221,7 +3221,7 @@ By the orchestrator, with these reasons:
 - Phase 12 has its place for "No further attempt" in `blocked.rs:section`, which has the whole Work.
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 11: Direct the next attempt
 ### Design decisions
@@ -3254,7 +3254,7 @@ By the orchestrator, with these reasons:
 - Two breaks of the block of Phase 10 name lines that this phase moved: the indentation is in `context/src/lib.rs` now. That block stays as it was written, for its own commit.
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 12: Stop early
 ### Design decisions
@@ -3281,7 +3281,7 @@ By the orchestrator, with these reasons:
 - Phase 15: the points `rounds-2`, `cutoff-2` and `dirty-2` have the new line in their state, which the measurement did not have. A `retry_work` there stalls the Plan, but a test of the Director's own choice has to look at its reply and not at the Plan.
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 13: Open one attempt's log
 ### Design decisions
@@ -3549,7 +3549,7 @@ By the orchestrator, with these reasons:
 - Phases 20 and 21: text of a reviewer in the summary of a Plan can go through `block` or `inline` of `summary/markdown.rs`.
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 15: The live tests of the Director
 ### Design decisions
@@ -3584,7 +3584,7 @@ By the orchestrator, with these reasons:
 - The $20 can be too little for twelve attempts. In the fifth run the second attempt of `wk-u5xuy` cost $2.37 with its review, and twelve of those are $28. The cap then ends the test as an ERROR with the numbers so far. Whether it may run as two tests of $20, one per Work, is not for the test to decide.
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 
 ## Phase 9: Store every failed attempt
@@ -4045,7 +4045,7 @@ The audit of Part 3 changed code of this phase, and Phases 11 to 13 had changed 
 - None.
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 12: Stop early
 
@@ -4434,7 +4434,7 @@ This section holds the fixes of the Part 3 audit. It touches Phases 9 to 12 and 
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 10: Show them to the Director
 
@@ -5816,7 +5816,7 @@ New messages in the conversation, after an order that does not fit:
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 17: Run a proof
 
@@ -6211,7 +6211,7 @@ Both tests also passed with empty caches (`CARGO_HOME` and `UV_CACHE_DIR` set to
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 19: Reviewer 2, and the replacement
 
@@ -6265,7 +6265,7 @@ Both tests also passed with empty caches (`CARGO_HOME` and `UV_CACHE_DIR` set to
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 20: Fix what was found, and audit again
 
@@ -6312,7 +6312,7 @@ Both tests also passed with empty caches (`CARGO_HOME` and `UV_CACHE_DIR` set to
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 21: Show the audit, and its live test
 
@@ -6362,7 +6362,7 @@ Both tests also passed with empty caches (`CARGO_HOME` and `UV_CACHE_DIR` set to
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 22: Read a planning doc
 
@@ -6423,7 +6423,7 @@ Both tests also passed with empty caches (`CARGO_HOME` and `UV_CACHE_DIR` set to
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 23: One Work per phase
 
@@ -6481,7 +6481,7 @@ Both tests also passed with empty caches (`CARGO_HOME` and `UV_CACHE_DIR` set to
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 24: The live test of a planning doc
 
@@ -6526,7 +6526,7 @@ Both tests also passed with empty caches (`CARGO_HOME` and `UV_CACHE_DIR` set to
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 20: Fix what was found, and audit again
 
@@ -8575,7 +8575,7 @@ None.
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 21: Show the audit, and its live test
 
@@ -8599,7 +8599,7 @@ None.
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 19: findings of the implementation audit about the jail and the login
 
@@ -8641,7 +8641,7 @@ The audit of Part 4 had 18 findings. This section has 13, 14, 15 and 18, and the
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 21: findings of the implementation audit about the live test
 
@@ -8677,7 +8677,7 @@ The audit of Part 4 had 18 findings. This section has 13, 14, 15 and 18, and the
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 21: correction of the rule for a full try
 
@@ -8703,7 +8703,7 @@ The audit of Part 4 had 18 findings. This section has 13, 14, 15 and 18, and the
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 19: Reviewer 2, and the replacement
 
@@ -8723,7 +8723,7 @@ Merge of the two branches with audit fixes. Both had rewritten the breaks of thi
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `6efe3dab`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `9ca79c2a`.)
 
 ## Phase 21: Show the audit, and its live test
 
@@ -9887,7 +9887,7 @@ Merge of the two branches with audit fixes. Both had rewritten the breaks of thi
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 24: findings of the implementation audit about the live test
 
@@ -9917,7 +9917,7 @@ Merge of the two branches with audit fixes. Both had rewritten the breaks of thi
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 23: One Work per phase
 
@@ -9954,7 +9954,7 @@ The findings 11 to 14 of the implementation audit of Part 5. All four claims hol
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 23: One Work per phase
 
@@ -9974,7 +9974,7 @@ Merge of the two branches with audit fixes of Part 5. Both had rewritten the bre
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `ffef95b7`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `4bca64b3`.)
 
 ## Phase 23: One Work per phase
 
@@ -10036,7 +10036,7 @@ All nine are accepted at the second call. The answers of earlier replies change 
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `6efe3dab`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `9ca79c2a`.)
 
 ## Phase 24: The live test of a planning doc
 
@@ -10062,7 +10062,7 @@ All nine are accepted at the second call. The answers of earlier replies change 
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `6efe3dab`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `9ca79c2a`.)
 
 ## Phase 25: A list of files that can grow
 
@@ -10390,7 +10390,7 @@ All nine are accepted at the second call. The answers of earlier replies change 
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `6efe3dab`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `9ca79c2a`.)
 
 ## Phase 27: Every shared goal at every phase
 
@@ -10451,7 +10451,7 @@ The replay shows what the product does with the replies today, not what the mode
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `6efe3dab`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `9ca79c2a`.)
 
 ## Phase 28: The live test of the file requests
 
@@ -10514,7 +10514,7 @@ The replay shows what the product does with the replies today, not what the mode
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `6efe3dab`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `9ca79c2a`.)
 
 ## Phase 26: Ask the Director for a file
 
@@ -10540,7 +10540,7 @@ A fix from after Phase 28, before the paid runs. A change of the code makes save
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `6efe3dab`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `9ca79c2a`.)
 
 ## Phase 26: Ask the Director for a file
 
@@ -10585,7 +10585,7 @@ The answer to the first paid run of operator step 7b, see "A new file needs no p
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `6efe3dab`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `9ca79c2a`.)
 
 ## Phase 28: The live test of the file requests
 
@@ -10681,7 +10681,7 @@ Two corrections to the rule for new files, before the second run of operator ste
 
 ### Deviations
 
-- **A folder is no reason to ask the Director about a new file** (`agents/src/implementer/create.rs:why_the_director_decides`). The first version, `0508a0ff`, asked also when a goal, a non-goal or a decision named the file or a folder above it, and when another phase had such a folder on its list. Scott had agreed to two exceptions only: a file that another phase lists, and a protected path. In four docs, 5 of 11 made-up new files would have needed the Director. Now only the name of the file itself on the list of another phase counts.
+- **A folder is no reason to ask the Director about a new file** (`agents/src/implementer/create.rs:why_the_director_decides`). The first version, `73c748bf`, asked also when a goal, a non-goal or a decision named the file or a folder above it, and when another phase had such a folder on its list. Scott had agreed to two exceptions only: a file that another phase lists, and a protected path. In four docs, 5 of 11 made-up new files would have needed the Director. Now only the name of the file itself on the list of another phase counts.
 
 ### Tradeoffs
 
@@ -10693,11 +10693,11 @@ Two corrections to the rule for new files, before the second run of operator ste
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `6efe3dab`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `9ca79c2a`.)
 
 ## Phase 27: Every shared goal at every phase
 
-This replaces the question of `4a206505` about goals that can lack a phase. "Who owns a goal" in Part 5 of the plan is what it builds.
+This replaces the question of `9b33e76e` about goals that can lack a phase. "Who owns a goal" in Part 5 of the plan is what it builds.
 
 ### Design decisions
 
@@ -10762,7 +10762,7 @@ What each version was meant to show, written down before its run:
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `6efe3dab`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `9ca79c2a`.)
 
 ## Phase 23: One Work per phase
 
@@ -10770,7 +10770,7 @@ Corrected breaks, because the new call of Phase 27 took over the question about 
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `6efe3dab`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `9ca79c2a`.)
 
 ## Phase 24: The live test of a planning doc
 
@@ -10778,7 +10778,7 @@ Corrected breaks, because three tests of the offline twin have had another name 
 
 ### Tests proven to fail
 
-(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `6efe3dab`.)
+(An outdated `bite` block stood here. It was removed on 2026-12-27 and is in git history at `9ca79c2a`.)
 
 ## Phase 26: Ask the Director for a file
 
@@ -11201,7 +11201,7 @@ A change of the check of operator step 7, before its fifth run.
 
 ### Design decisions
 
-- **A Work has to say every non-goal of the doc** (`crates/decomposer/judge/doc.rs:untold_non_goals`). Loopr copies them into each brief since `359352c9`. The check finds the non-goals by the heading of the three docs and not with the code of the product, because that code is what it judges.
+- **A Work has to say every non-goal of the doc** (`crates/decomposer/judge/doc.rs:untold_non_goals`). Loopr copies them into each brief since `f6cd4357`. The check finds the non-goals by the heading of the three docs and not with the code of the product, because that code is what it judges.
 
 ### Deviations
 
