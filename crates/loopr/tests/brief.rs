@@ -25,7 +25,7 @@ use loopr::transport::{ClientTimeouts, IpcClient};
 use common::harness::{TestDaemon, spawn_test_daemon};
 use common::retry_order;
 
-const DIRECTOR_MODEL: &str = "claude-opus-4-7";
+const DIRECTOR_MODEL: &str = "claude-opus-5-6";
 const REQUIREMENT: &str = "The number comes from the function in release.py.";
 /// Only in the reviewer's reply, never in the brief: the retry prompt shows the
 /// brief anyway, so brief text there would not prove that the feedback arrived.

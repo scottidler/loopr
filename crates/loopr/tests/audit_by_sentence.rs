@@ -24,7 +24,7 @@ const ALONE: &str = "`audit.reviewers` has no second reviewer, so nobody looked 
 const WHITESPACE: &str = include_str!("../../decomposer/tests/fixtures/whitespace-goal.md");
 
 /// 4,000 output tokens of Opus.
-const CALL_MICROS: u64 = 100_000;
+const CALL_MICROS: u64 = 80_000;
 
 /// A reviewer that runs one command per conversation and then reports.
 #[derive(Clone, Default)]
@@ -58,7 +58,7 @@ impl LlmClient for Model {
         tool: ToolSchema,
         model: Option<&str>,
     ) -> Result<(ToolCall, Usage), LlmError> {
-        assert_eq!((tool.name.as_str(), model), ("answer", Some("claude-sonnet-4-6")));
+        assert_eq!((tool.name.as_str(), model), ("answer", Some("claude-sonnet-5-6")));
         let no = json!({ "finding": 1, "answer": "no", "quote": "build it", "why": "it names no file" });
         let call = ToolCall {
             tool_name: tool.name,
@@ -95,7 +95,7 @@ impl LlmClient for Model {
         };
         let usage = Usage {
             output_tokens: 4_000,
-            model: Some("claude-opus-4-7".to_string()),
+            model: Some("claude-opus-5-6".to_string()),
             ..Usage::default()
         };
         Ok((turn, usage))
@@ -141,7 +141,7 @@ async fn each_goal_has_its_own_audit_and_the_rest_is_in_groups() {
     assert_eq!(audit.spent_micros(), 26 * CALL_MICROS);
 }
 
-/// The last goal leaves two calls, and a reviewer does not begin with that.
+/// The last goal leaves less than a reviewer begins with.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_money_for_the_rest_the_audit_is_degraded() {
     let Some(target) = Target::new(WHITESPACE).await else {
@@ -149,7 +149,7 @@ async fn without_money_for_the_rest_the_audit_is_degraded() {
     };
     let model = Model::default();
     let daemon = target
-        .start(&model, |config| config.audit.max_cost_usd = 3.0 + dollars(22))
+        .start(&model, |config| config.audit.max_cost_usd = 3.0 + dollars(23))
         .await;
     let (_, audit) = target.ends(daemon, PlanStatus::Complete).await;
     assert_eq!(model.asked().len(), 10);
@@ -173,7 +173,7 @@ async fn without_money_for_a_goal_the_plan_stalls_and_goes_on_from_there() {
         return;
     };
     let model = Model::default();
-    let cap = 3.0 + dollars(14);
+    let cap = 3.0 + dollars(15);
     let daemon = target.start(&model, |config| config.audit.max_cost_usd = cap).await;
     let (plan, audit) = target.ends(daemon, PlanStatus::Stalled).await;
     assert_eq!((model.asked().len(), audit.outcome), (6, None));
@@ -185,7 +185,7 @@ async fn without_money_for_a_goal_the_plan_stalls_and_goes_on_from_there() {
         assert!(reason.contains(&rule[..60]), "{rule}: {reason}");
     }
     assert!(
-        reason.contains("has cost $1.20") && reason.contains("raise `audit.max-cost-usd`"),
+        reason.contains("has cost $0.96") && reason.contains("raise `audit.max-cost-usd`"),
         "{reason}"
     );
     assert!(audit.unseen().all(|s| s.unseen.is_some()), "it names every one");

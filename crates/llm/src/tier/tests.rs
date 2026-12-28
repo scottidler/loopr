@@ -3,9 +3,9 @@ use super::*;
 #[test]
 fn tier_names_resolve_to_configured_models() {
     let tiers = ModelTiers::default();
-    assert_eq!(tiers.resolve("primary"), "claude-sonnet-4-6");
-    assert_eq!(tiers.resolve("lightweight"), "claude-haiku-4-5");
-    assert_eq!(tiers.resolve("advisor"), "claude-opus-4-7");
+    assert_eq!(tiers.resolve("primary"), "claude-sonnet-5-6");
+    assert_eq!(tiers.resolve("lightweight"), "claude-haiku-5-5");
+    assert_eq!(tiers.resolve("advisor"), "claude-opus-5-6");
 }
 
 #[test]
@@ -31,15 +31,15 @@ fn partial_table_keeps_defaults_for_unspecified_tiers() {
     // default model, not an error.
     let tiers: ModelTiers = serde_yaml::from_str("primary: only-primary\n").unwrap();
     assert_eq!(tiers.resolve("primary"), "only-primary");
-    assert_eq!(tiers.resolve("advisor"), "claude-opus-4-7");
+    assert_eq!(tiers.resolve("advisor"), "claude-opus-5-6");
 }
 
 #[test]
 fn resolve_checked_accepts_known_tier_names() {
     let tiers = ModelTiers::default();
-    assert_eq!(tiers.resolve_checked("primary").unwrap(), "claude-sonnet-4-6");
-    assert_eq!(tiers.resolve_checked("lightweight").unwrap(), "claude-haiku-4-5");
-    assert_eq!(tiers.resolve_checked("advisor").unwrap(), "claude-opus-4-7");
+    assert_eq!(tiers.resolve_checked("primary").unwrap(), "claude-sonnet-5-6");
+    assert_eq!(tiers.resolve_checked("lightweight").unwrap(), "claude-haiku-5-5");
+    assert_eq!(tiers.resolve_checked("advisor").unwrap(), "claude-opus-5-6");
 }
 
 #[test]
@@ -59,4 +59,16 @@ fn resolve_checked_rejects_an_unknown_tier_name() {
     let err = tiers.resolve_checked("lightwieght").unwrap_err();
     assert_eq!(err.reference, "lightwieght");
     assert!(err.to_string().contains("lightwieght"));
+}
+
+/// The cost cap counts a model without a price as free.
+#[test]
+fn every_default_tier_has_a_price() {
+    let tiers = ModelTiers::default();
+    for model in [tiers.primary, tiers.lightweight, tiers.advisor] {
+        assert!(
+            telemetry::digest::cost::rate_for(&model).is_some(),
+            "no price for {model}"
+        );
+    }
 }

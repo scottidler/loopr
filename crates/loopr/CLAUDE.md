@@ -29,6 +29,12 @@ The driver. Binary crate: daemon process, IPC transport, CLI dispatch, source-gu
 
 This crate orchestrates. It does not implement any pipeline stage. If you catch yourself writing decomposition logic or an agent loop here, move it to the stage crate and call it from the driver.
 
+## Which model a role has
+
+- `Config::load` merges every layer over `ROLE_TIERS`, which names the tier of each role: `llm.model`, the Implementer, the Reviewer, the Director, `audit.reviewers` and `audit.replacement`. So a `models:` block moves every role that no file and no override names a model for.
+- A new role with a model of its own gets a line in `ROLE_TIERS`, and its `Default` reads `ModelTiers::default()`.
+- Never put a tier name into a `Default`: a config that is built without the loader sends it to the API.
+
 ## Instrumentation (client side)
 
 The client-side IPC and CLI bodies open spans so a `loopr <subcommand>` invocation produces a self-describing trace under its own per-process run dir:

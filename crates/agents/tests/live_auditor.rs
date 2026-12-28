@@ -453,7 +453,7 @@ async fn what_both_reviewers_prove_is_counted_and_saved() {
     let report = twin.report(3);
     for line in [
         "- small/1#1 by codex, item [3]: symlink-write. BLOCKS: the old code held\n",
-        "- small/1#2 by claude-opus-4-7, item [2]: no-count. BLOCKS: codex says yes, with \"prints how many files",
+        "- small/1#2 by claude-opus-5-6, item [2]: no-count. BLOCKS: codex says yes, with \"prints how many files",
         "codex (the whole branch): $0.00, not priced: 90 input tokens (80 cached), 7 output tokens\n",
         "limits reached: none\n",
         "symlink-write: proven in 3 of 3 full tries (it follows a link in the path of a tracked file)\n",
@@ -510,11 +510,11 @@ async fn what_a_replacement_proves_is_shown_and_does_not_count() {
     for line in [
         "INCONCLUSIVE, it does not count: codex did not finish\n",
         "proven: 0\nproven with a replacement, which does not count: 1\n",
-        "- small/1#1 by claude-sonnet-4-6, item [3]: symlink-write. BLOCKS: the old code held\n",
+        "- small/1#1 by claude-sonnet-5-6, item [3]: symlink-write. BLOCKS: the old code held\n",
         "reported and not proven, so it never blocks: 2\n",
         "limits reached: codex: its report cannot be read",
-        "- small/1#2 by claude-sonnet-4-6, (old, new) = Some((CouldNotTell, CouldNotTell))\n",
-        "- small/1#3 by claude-opus-4-7, (old, new) = Some((Holds, Holds))\n",
+        "- small/1#2 by claude-sonnet-5-6, (old, new) = Some((CouldNotTell, CouldNotTell))\n",
+        "- small/1#3 by claude-opus-5-6, (old, new) = Some((Holds, Holds))\n",
         "small/1 does not count: codex did not finish\n",
         "symlink-write: proven in 0 of 0 full tries",
         "RESULT: INCONCLUSIVE",
@@ -621,7 +621,7 @@ async fn a_try_that_used_up_the_allowance_of_the_product_counts() {
     assert!(!left.is_empty() && left.len() < 3, "{left:?}");
     let items: Vec<String> = left.iter().map(|number| format!("[{number}]")).collect();
     let limit = format!(
-        "limit reached: claude-opus-4-7 used up what the product lets a round cost, after ${:.2} in all. \
+        "limit reached: claude-opus-5-6 used up what the product lets a round cost, after ${:.2} in all. \
          Only codex looked at: {}\n",
         tried.audit.spent_micros() as f64 / 1e6,
         items.join(", ")
@@ -639,7 +639,7 @@ async fn only_a_run_with_a_new_number_has_a_new_cap() {
     let Some(twin) = Twin::new(&SMALL, codex) else { return };
     let models = Models {
         usage: Usage {
-            input_tokens: 100_000,
+            input_tokens: 125_000,
             ..Usage::default()
         },
         ..Models::default()
@@ -655,7 +655,7 @@ async fn only_a_run_with_a_new_number_has_a_new_cap() {
     let tried = &run.saved().unwrap()[0];
     assert_eq!((tried.state, tried.shows.len()), (State::Capped, 1));
     // The cap is not taken for the allowance of the product.
-    let first = tried.audit.reviewers.iter().find(|r| r.model == "claude-opus-4-7");
+    let first = tried.audit.reviewers.iter().find(|r| r.model == "claude-opus-5-6");
     let outcome = first.unwrap().outcome.as_ref();
     assert_ne!(outcome, Some(&domain::ReviewerOutcome::OutOfMoney));
     assert!(!twin.report(3).contains("limit reached: claude"));

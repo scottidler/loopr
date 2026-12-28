@@ -99,17 +99,6 @@ impl AnthropicClient {
 
         validate_api_base_url(&config.api_base_url)?;
 
-        // Anthropic accepts temperature in [0, 1]; reject an out-of-range
-        // value at construction rather than letting the API 400 every call
-        // (finding 7).
-        if let Some(t) = config.temperature
-            && !(0.0..=1.0).contains(&t)
-        {
-            return Err(LlmError::Fatal {
-                reason: FatalReason::ConfigInvalid(format!("temperature {t} out of range [0, 1]")),
-            });
-        }
-
         let mut headers = HeaderMap::new();
         let mut key_val = HeaderValue::from_str(&api_key).map_err(|e| LlmError::Fatal {
             reason: FatalReason::ConfigInvalid(format!("invalid API key header: {e}")),
@@ -144,8 +133,6 @@ impl AnthropicClient {
 struct AnthropicRequest<'a> {
     model: &'a str,
     max_tokens: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    temperature: Option<f32>,
     #[serde(skip_serializing_if = "Value::is_null")]
     system: Value,
     messages: [AnthropicMessage<'a>; 1],
@@ -268,8 +255,6 @@ struct ToolChoiceWire<'a> {
 struct AnthropicFreeRequest {
     model: String,
     max_tokens: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    temperature: Option<f32>,
     #[serde(skip_serializing_if = "Value::is_null")]
     system: Value,
     messages: Vec<AnthropicFreeMessage>,
@@ -326,7 +311,6 @@ impl LlmClient for AnthropicClient {
             system_preview = %truncate_preview(system),
             user_preview = %truncate_preview(user),
             tool_name = %tool.name,
-            temperature_present = self.config.temperature.is_some(),
             duration_ms = tracing::field::Empty,
             outcome = tracing::field::Empty,
             input_tokens = tracing::field::Empty,
@@ -377,7 +361,6 @@ impl LlmClient for AnthropicClient {
             message_count = messages.len(),
             system_preview = %truncate_preview(system),
             last_user_preview = %last_user_preview,
-            temperature_present = self.config.temperature.is_some(),
             duration_ms = tracing::field::Empty,
             outcome = tracing::field::Empty,
             input_tokens = tracing::field::Empty,
@@ -414,7 +397,6 @@ impl LlmClient for AnthropicClient {
             message_count = messages.len(),
             tool_count = tools.len(),
             system_preview = %truncate_preview(system),
-            temperature_present = self.config.temperature.is_some(),
             duration_ms = tracing::field::Empty,
             outcome = tracing::field::Empty,
             stop_reason = tracing::field::Empty,
@@ -460,7 +442,6 @@ impl AnthropicClient {
         let body = AnthropicFreeRequest {
             model: model.to_string(),
             max_tokens: self.config.max_tokens,
-            temperature: self.config.temperature,
             system: build_system_block(system),
             messages: wire_messages,
         };
@@ -481,7 +462,6 @@ impl AnthropicClient {
         let body = AnthropicRequest {
             model,
             max_tokens: self.config.max_tokens,
-            temperature: self.config.temperature,
             system: build_system_block(system),
             messages: [AnthropicMessage {
                 role: "user",

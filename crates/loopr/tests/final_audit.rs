@@ -472,7 +472,7 @@ async fn a_missing_feature_blocks_after_a_yes_and_not_after_a_no() {
         let ended = case.ends(&daemon, status).await;
         assert_eq!(
             *models.asked.lock().unwrap(),
-            ["claude-sonnet-4-6"],
+            ["claude-sonnet-5-6"],
             "the audit has one reviewer"
         );
         let found = &ended.audits[0].findings[0];
@@ -551,7 +551,7 @@ async fn codex_confirms_what_opus_found_and_both_proofs_go_into_one_work() {
         .iter()
         .map(|f| (f.found_by.as_deref().unwrap(), f.blocking))
         .collect();
-    let opus = "claude-opus-4-7";
+    let opus = "claude-opus-5-6";
     assert_eq!(found, [("codex", true), (opus, true), (opus, true)]);
     assert_eq!(first.findings[1].opinion.as_ref().unwrap().by, "codex");
     assert!(first.degraded.is_empty(), "{:?}", first.degraded);
@@ -909,7 +909,7 @@ async fn a_finding_that_nobody_can_judge_stalls_the_plan() {
     assert!(
         ended
             .reason
-            .contains("- [1] there is no table\nWho was asked:\n- claude-sonnet-4-6: its answers do not count"),
+            .contains("- [1] there is no table\nWho was asked:\n- claude-sonnet-5-6: its answers do not count"),
         "{}",
         ended.reason
     );
@@ -965,7 +965,7 @@ async fn a_question_that_nobody_can_pay_waits_for_a_higher_limit() {
     assert!(
         ended
             .reason
-            .contains("- [1] there is no table\nWho was asked:\n- claude-sonnet-4-6: its money ran out")
+            .contains("- [1] there is no table\nWho was asked:\n- claude-sonnet-5-6: its money ran out")
             && ended
                 .reason
                 .contains("raise `audit.max-cost-usd`, or `audit.replacement-cost-usd`"),

@@ -19,7 +19,6 @@ fn test_config(base_url: String) -> LlmConfig {
     LlmConfig {
         model: "claude-sonnet-4-6".into(),
         max_tokens: 8192,
-        temperature: Some(0.3),
         api_key_env: "ANTHROPIC_API_KEY".into(),
         api_base_url: base_url,
     }
@@ -100,7 +99,6 @@ async fn request_body_shape_matches_messages_api() {
 
     assert_eq!(body["model"], "claude-sonnet-4-6");
     assert_eq!(body["max_tokens"], 8192);
-    assert_eq!(body["temperature"], 0.3);
     // Phase 4: `system` is an array of content blocks carrying
     // `cache_control`, not a bare string.
     let system = body["system"].as_array().expect("system must be an array");
@@ -116,7 +114,7 @@ async fn request_body_shape_matches_messages_api() {
 }
 
 #[tokio::test]
-async fn temperature_omitted_when_config_is_none() {
+async fn no_request_has_a_temperature() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
@@ -126,44 +124,23 @@ async fn temperature_omitted_when_config_is_none() {
         .mount(&server)
         .await;
 
-    let mut cfg = test_config(server.uri());
-    cfg.temperature = None;
-    let client = AnthropicClient::new(cfg, "test-key".into()).unwrap();
+    let client = AnthropicClient::new(test_config(server.uri()), "test-key".into()).unwrap();
     client
         .complete_with_tool("sys", "usr", test_tool(), None)
         .await
         .unwrap();
-
-    let requests = server.received_requests().await.unwrap();
-    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
-    assert!(
-        body.get("temperature").is_none(),
-        "temperature key must be absent when config is None; got {body}"
-    );
-}
-
-#[tokio::test]
-async fn temperature_present_when_config_is_some() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(valid_tool_use_body("submit_decomposition", json!({"works": []}))),
-        )
-        .mount(&server)
+    // The reply fits neither of these two calls. Only what they send counts here.
+    let _ = client.complete_free("sys", &[Message::user("q")], None).await;
+    let _ = client
+        .converse("sys", &[Message::user("q")], &[test_tool()], None)
         .await;
 
-    let mut cfg = test_config(server.uri());
-    cfg.temperature = Some(0.7);
-    let client = AnthropicClient::new(cfg, "test-key".into()).unwrap();
-    client
-        .complete_with_tool("sys", "usr", test_tool(), None)
-        .await
-        .unwrap();
-
     let requests = server.received_requests().await.unwrap();
-    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
-    assert_eq!(body["temperature"], 0.7);
+    assert_eq!(requests.len(), 3);
+    for request in &requests {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert!(body.get("temperature").is_none(), "got {body}");
+    }
 }
 
 #[tokio::test]

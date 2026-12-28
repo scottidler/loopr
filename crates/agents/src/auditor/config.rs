@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use llm::ModelTiers;
 use serde::{Deserialize, Serialize};
 use telemetry::digest::cost::rate_for;
 
@@ -76,11 +77,11 @@ impl Default for AuditConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            reviewers: vec!["claude-opus-4-7".to_string(), CODEX.to_string()],
+            reviewers: vec![ModelTiers::default().advisor, CODEX.to_string()],
             timeout_secs: 1200,
             codex_program: PathBuf::from(CODEX),
             codex_home: None,
-            replacement: "claude-sonnet-4-6".to_string(),
+            replacement: ModelTiers::default().primary,
             replacement_rounds: 60,
             replacement_cost_usd: 2.5,
             sentence_rounds: 20,

@@ -56,7 +56,7 @@ fn config_load_missing_file_returns_default() {
     let _g = load_guard();
     let dir = TempDir::new().expect("tempdir");
     let cfg = Config::load(dir.path()).expect("load");
-    assert_eq!(cfg.llm.model, "claude-sonnet-4-6");
+    assert_eq!(cfg.llm.model, "claude-sonnet-5-6");
     assert_eq!(cfg.llm.api_base_url, "https://api.anthropic.com");
     assert_eq!(cfg.llm.api_key_env, "ANTHROPIC_API_KEY");
 }
@@ -71,7 +71,6 @@ fn config_load_parses_llm_section() {
 llm:
   model: claude-opus-4-1
   max-tokens: 4096
-  temperature: 0.5
   api-key-env: MY_KEY
   api-base-url: https://example.com
 "#;
@@ -80,7 +79,6 @@ llm:
     let cfg = Config::load(dir.path()).expect("load");
     assert_eq!(cfg.llm.model, "claude-opus-4-1");
     assert_eq!(cfg.llm.max_tokens, 4096);
-    assert_eq!(cfg.llm.temperature, Some(0.5));
     assert_eq!(cfg.llm.api_key_env, "MY_KEY");
     assert_eq!(cfg.llm.api_base_url, "https://example.com");
 }
@@ -95,7 +93,6 @@ fn config_load_unknown_field_rejected() {
 llm:
   model: claude-sonnet-4-6
   max-tokens: 8192
-  temperature: 0.3
   api-key-env: ANTHROPIC_API_KEY
   api-base-url: https://api.anthropic.com
   typo-field: nope
@@ -271,9 +268,8 @@ fn model_tiers_default_resolves_role_models_to_concrete_ids() {
     let _g = load_guard();
     let dir = TempDir::new().expect("tempdir");
     let cfg = Config::load(dir.path()).expect("load");
-    // Defaults are already concrete; resolution is a no-op identity.
-    assert_eq!(cfg.llm.model, "claude-sonnet-4-6");
-    assert_eq!(cfg.agents.director.model, "claude-opus-4-7");
+    assert_eq!(cfg.llm.model, "claude-sonnet-5-6");
+    assert_eq!(cfg.agents.director.model, "claude-opus-5-6");
 }
 
 #[test]
@@ -342,8 +338,8 @@ fn model_tiers_unconfigured_implementer_and_reviewer_match_llm_model() {
         cfg.agents.reviewer.model, cfg.llm.model,
         "unconfigured reviewer.model must resolve to the same concrete id as llm.model"
     );
-    assert_eq!(cfg.agents.implementer.model, "claude-sonnet-4-6");
-    assert_eq!(cfg.agents.reviewer.model, "claude-sonnet-4-6");
+    assert_eq!(cfg.agents.implementer.model, "claude-sonnet-5-6");
+    assert_eq!(cfg.agents.reviewer.model, "claude-sonnet-5-6");
 }
 
 #[test]
@@ -363,11 +359,11 @@ agents:
 
     let cfg = Config::load(dir.path()).expect("load");
     assert_eq!(
-        cfg.agents.implementer.model, "claude-sonnet-4-6",
+        cfg.agents.implementer.model, "claude-sonnet-5-6",
         "implementer stays on primary"
     );
     assert_eq!(
-        cfg.agents.reviewer.model, "claude-opus-4-7",
+        cfg.agents.reviewer.model, "claude-opus-5-6",
         "reviewer opted into advisor"
     );
     assert_ne!(cfg.agents.implementer.model, cfg.agents.reviewer.model);
@@ -529,7 +525,7 @@ fn invalid_legacy_xdg_layer_is_skipped_not_fatal() {
 
     let dir = TempDir::new().expect("tempdir");
     let cfg = Config::load(dir.path()).expect("legacy XDG config must be skipped, not fatal");
-    assert_eq!(cfg.llm.model, "claude-sonnet-4-6", "defaults stand after skipping XDG");
+    assert_eq!(cfg.llm.model, "claude-sonnet-5-6", "defaults stand after skipping XDG");
     assert_eq!(cfg.transport.client_request_secs, 10);
 }
 
@@ -925,7 +921,7 @@ fn the_reviewer_and_the_money_of_the_audit_are_read_and_nonsense_is_refused() {
         ("reviewers: [advisor, codex, codex]", "reviewers"),
         ("replacement: claude-unknown-9", "replacement"),
         (
-            "replacement: claude-opus-4-7",
+            "replacement: claude-opus-5-6",
             "replacement: it has to be another model than the first reviewer",
         ),
         ("replacement-rounds: 1", "replacement-rounds"),
@@ -1009,4 +1005,178 @@ fn the_first_audit_leaves_money_for_the_second() {
         ..agents::auditor::AuditConfig::default()
     };
     assert_eq!(only_one.allowance_micros(1, 0), 10_000_000);
+}
+
+/// The six places of the config that name a model.
+fn role_models(cfg: &super::Config) -> [(&'static str, &str); 6] {
+    [
+        ("llm.model", &cfg.llm.model),
+        ("agents.implementer.model", &cfg.agents.implementer.model),
+        ("agents.reviewer.model", &cfg.agents.reviewer.model),
+        ("agents.director.model", &cfg.agents.director.model),
+        ("audit.reviewers", &cfg.audit.reviewers[0]),
+        ("audit.replacement", &cfg.audit.replacement),
+    ]
+}
+
+/// What the six places hold when `primary` and `advisor` are the models of their tiers.
+fn models_of_the_tiers<'a>(primary: &'a str, advisor: &'a str) -> [(&'static str, &'a str); 6] {
+    [
+        ("llm.model", primary),
+        ("agents.implementer.model", primary),
+        ("agents.reviewer.model", primary),
+        ("agents.director.model", advisor),
+        ("audit.reviewers", advisor),
+        ("audit.replacement", primary),
+    ]
+}
+
+const OTHER_TIERS: &str = "models:\n  primary: claude-sonnet-4-6\n  advisor: claude-opus-4-7\n";
+
+#[test]
+fn one_change_of_a_tier_moves_every_role() {
+    let g = load_guard();
+    let moved = models_of_the_tiers("claude-sonnet-4-6", "claude-opus-4-7");
+
+    let cfg = Config::load(target_with(OTHER_TIERS).path()).expect("load");
+    assert_eq!(role_models(&cfg), moved, "in the target's file");
+    assert_eq!(cfg.audit.reviewers[1..], ["codex".to_string()]);
+    cfg.audit.validate().expect("legal");
+
+    write_user_config(&g, OTHER_TIERS);
+    let dir = TempDir::new().expect("tempdir");
+    let cfg = Config::load(dir.path()).expect("load");
+    assert_eq!(role_models(&cfg), moved, "in the user's file");
+}
+
+#[test]
+fn a_role_that_names_a_model_keeps_it() {
+    let g = load_guard();
+    let named = "llm:\n  model: claude-opus-4-8\nagents:\n  director:\n    model: claude-sonnet-4-5\n\
+                 audit:\n  replacement: claude-opus-4-6\n";
+    let mut expected = models_of_the_tiers("claude-sonnet-4-6", "claude-opus-4-7");
+    expected[0].1 = "claude-opus-4-8";
+    expected[3].1 = "claude-sonnet-4-5";
+    expected[5].1 = "claude-opus-4-6";
+
+    write_user_config(&g, named);
+    let cfg = Config::load(target_with(OTHER_TIERS).path()).expect("load");
+    assert_eq!(role_models(&cfg), expected, "in the user's file");
+    std::fs::remove_file(g.xdg_config_path()).expect("remove xdg");
+
+    let cfg = Config::load(target_with(&format!("{OTHER_TIERS}{named}")).path()).expect("load");
+    assert_eq!(role_models(&cfg), expected, "in the target's file");
+
+    let vars = [
+        ("LOOPR_LLM__MODEL", "claude-opus-4-8"),
+        ("LOOPR_AGENTS__DIRECTOR__MODEL", "claude-sonnet-4-5"),
+        ("LOOPR_AUDIT__REPLACEMENT", "claude-opus-4-6"),
+    ];
+    for (var, model) in vars {
+        unsafe { std::env::set_var(var, model) };
+    }
+    let result = Config::load(target_with(OTHER_TIERS).path());
+    for (var, _) in vars {
+        unsafe { std::env::remove_var(var) };
+    }
+    assert_eq!(role_models(&result.expect("load")), expected, "in the environment");
+}
+
+#[test]
+fn without_any_config_the_roles_are_the_same() {
+    let g = load_guard();
+    let dir = TempDir::new().expect("tempdir");
+    let without = Config::load(dir.path()).expect("load without a file");
+    write_user_config(&g, "");
+    let empty = Config::load(target_with("").path()).expect("load empty files");
+
+    let expected = models_of_the_tiers("claude-sonnet-5-6", "claude-opus-5-6");
+    assert_eq!(role_models(&without), expected);
+    assert_eq!(role_models(&empty), expected);
+    assert_eq!(
+        role_models(&super::Config::default()),
+        expected,
+        "built without the loader"
+    );
+}
+
+/// The checks that the daemon runs at its start: the load, then `audit.validate`.
+fn refusal_at_the_start(yml: &str) -> String {
+    match Config::load(target_with(yml).path()) {
+        Err(e) => e.to_string(),
+        Ok(cfg) => cfg.audit.validate().expect_err(yml).to_string(),
+    }
+}
+
+#[test]
+fn a_models_block_with_one_model_for_primary_and_advisor_stops_the_daemon() {
+    let _g = load_guard();
+    let refused = refusal_at_the_start("models:\n  primary: claude-opus-5-6\n");
+    assert!(
+        refused.contains("audit.replacement: it has to be another model than the first reviewer"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_models_block_with_haiku_as_primary_stops_the_daemon() {
+    let _g = load_guard();
+    let refused = refusal_at_the_start("models:\n  primary: claude-haiku-5-5\n");
+    assert!(
+        refused.contains("agents.implementer.model: claude-haiku-5-5 may not write or review code"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_models_block_with_an_unpriced_tier_of_the_audit_stops_the_daemon() {
+    let _g = load_guard();
+    for (tier, key) in [("primary", "audit.replacement"), ("advisor", "audit.reviewers")] {
+        for audit in ["", "audit:\n  enabled: false\n"] {
+            let refused = refusal_at_the_start(&format!("models:\n  {tier}: claude-unknown-9\n{audit}"));
+            let named = format!("{key}: the price of claude-unknown-9 is not known");
+            assert!(refused.contains(&named), "{refused}");
+        }
+    }
+}
+
+#[test]
+fn a_config_with_a_temperature_is_refused_at_load() {
+    let g = load_guard();
+    let body = "llm:\n  temperature: 0.5\n";
+    let named = "unknown field `temperature`";
+
+    let err = Config::load(target_with(body).path()).expect_err("in the target's file");
+    assert!(err.to_string().contains(named), "got: {err}");
+
+    unsafe { std::env::set_var("LOOPR_LLM__TEMPERATURE", "0.5") };
+    let dir = TempDir::new().expect("tempdir");
+    let result = Config::load(dir.path());
+    unsafe { std::env::remove_var("LOOPR_LLM__TEMPERATURE") };
+    let err = result.expect_err("in the environment");
+    assert!(err.to_string().contains(named), "got: {err}");
+
+    // The user's file is shared with other versions, so it is left out with a warning.
+    write_user_config(&g, body);
+    let message = skipped_user_config().expect("skipped").to_string();
+    assert!(message.contains(named), "got: {message}");
+}
+
+#[test]
+fn template_models_block_holds_the_default_tiers_and_no_temperature() {
+    let _g = load_guard();
+    let template = crate::commands::init::CONFIG_TEMPLATE;
+    assert!(!template.contains("temperature"));
+
+    let (_, rest) = template.split_once("# models:\n").expect("a models block");
+    let (block, _) = rest.split_once("# llm:\n").expect("an llm block");
+    let yaml: Vec<&str> = block.lines().filter_map(|line| line.strip_prefix("#     ")).collect();
+    let body = format!("models:\n  {}\n", yaml.join("\n  "));
+    let tiers: llm::ModelTiers = serde_yaml::from_str::<super::Config>(&body).expect("loads").models;
+    let defaults = llm::ModelTiers::default();
+    assert_eq!(yaml.len(), 3, "{body}");
+    assert_eq!(
+        (tiers.primary, tiers.lightweight, tiers.advisor),
+        (defaults.primary, defaults.lightweight, defaults.advisor)
+    );
 }

@@ -54,7 +54,7 @@ use llm::{
     AnthropicClient, FatalReason, LlmClient, LlmConfig, LlmError, Message, ScriptedLlm, ToolCall, ToolSchema, Usage,
 };
 
-use director::{Blocked, Pass, ask, edited};
+use director::{Blocked, DIRECTOR_MODEL, Pass, ask, edited};
 use order::Decision;
 use paid::{Budget, Limits};
 use points::{Condition, NOTE_MARK, POINTS, Point, TRIES, asks_for_help, names_criterion_13, to_read, verdict};
@@ -72,8 +72,6 @@ mod points;
 mod price;
 #[path = "../judge/read.rs"]
 mod read;
-
-const DIRECTOR_MODEL: &str = "claude-opus-4-7";
 
 /// "Up to 100 Director calls capped at $5."
 fn limits(longest_reply: u32) -> Limits {

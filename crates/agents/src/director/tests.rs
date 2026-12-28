@@ -324,7 +324,7 @@ fn director_config_default_values() {
     assert_eq!(cfg.max_restarts, 3);
     assert_eq!(cfg.max_requeries, 3);
     assert_eq!(cfg.max_parse_failures, 3);
-    assert_eq!(cfg.model, "claude-opus-4-7");
+    assert_eq!(cfg.model, "claude-opus-5-6");
     assert_eq!(cfg.token_budget, 100_000);
     assert_eq!(cfg.max_work_attempts, 3);
     assert_eq!(cfg.reconcile_grace_secs, 30);

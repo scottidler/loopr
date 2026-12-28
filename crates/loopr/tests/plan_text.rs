@@ -26,7 +26,7 @@ const WALKER: &str = "Phase 1: The walker";
 const END_TO_END: &str = "Phase 2: End-to-end tests";
 /// Every prompt of an earlier version, without a brief or items.
 const OLD_PROMPT: &str = "OLD PROMPT";
-const DIRECTOR_MODEL: &str = "claude-opus-4-7";
+const DIRECTOR_MODEL: &str = "claude-opus-5-6";
 
 /// The number of the item on a line of the plan.
 fn item_on(line: usize) -> usize {

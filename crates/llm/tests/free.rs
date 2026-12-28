@@ -13,7 +13,6 @@ fn test_config(base_url: String) -> LlmConfig {
     LlmConfig {
         model: "claude-sonnet-4-6".into(),
         max_tokens: 8192,
-        temperature: Some(0.3),
         api_key_env: "ANTHROPIC_API_KEY".into(),
         api_base_url: base_url,
     }
@@ -302,23 +301,6 @@ async fn free_empty_system_omits_system_field() {
         body.get("system").is_none(),
         "empty system must be omitted, got: {body}"
     );
-}
-
-#[tokio::test]
-async fn new_rejects_out_of_range_temperature() {
-    // Phase 6 finding 7: a temperature outside [0, 1] is rejected at
-    // construction instead of 400ing every call.
-    let cfg = LlmConfig {
-        temperature: Some(1.5),
-        ..test_config("https://api.anthropic.com".to_string())
-    };
-    match AnthropicClient::new(cfg, "k".into()) {
-        Ok(_) => panic!("expected ConfigInvalid for out-of-range temperature"),
-        Err(LlmError::Fatal {
-            reason: FatalReason::ConfigInvalid(m),
-        }) => assert!(m.contains("temperature"), "got: {m}"),
-        Err(other) => panic!("expected ConfigInvalid, got {other:?}"),
-    }
 }
 
 #[tokio::test]

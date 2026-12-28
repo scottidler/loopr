@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use llm::ModelTiers;
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::ResultLimits;
@@ -103,7 +104,7 @@ pub struct ImplementerConfig {
     /// concrete model ID at config-load time (fail-closed on an unknown
     /// tier name -- see `llm::ModelTiers::resolve_checked`), so the
     /// implementer loop always sees a concrete id, never a tier name.
-    /// Default is a literal id (`ModelTiers::default().primary`), NOT the
+    /// Default is the id in `ModelTiers::default().primary`, NOT the
     /// bare tier name `"primary"` -- mirrors `DirectorConfig::model`'s
     /// existing literal-default convention below, and matters here
     /// because this crate's own test harnesses build `ImplementerConfig`
@@ -172,7 +173,7 @@ impl Default for ImplementerConfig {
             max_force_propose_file_size_bytes: 10 * 1024 * 1024,
             gpg_sign: false,
             per_work_cost_cap_usd: None,
-            model: "claude-sonnet-4-6".to_string(),
+            model: ModelTiers::default().primary,
             max_result_chars: 50_000,
             max_round_chars: 100_000,
             compact_at_tokens: 150_000,
@@ -253,7 +254,7 @@ impl Default for ReviewerConfig {
             check_commands: Vec::new(),
             breaks_max: 40,
             breaks_timeout_secs: 1800,
-            model: "claude-sonnet-4-6".to_string(),
+            model: ModelTiers::default().primary,
         }
     }
 }
@@ -380,7 +381,7 @@ impl Default for DirectorConfig {
             max_restarts: 3,
             max_requeries: 3,
             max_parse_failures: 3,
-            model: "claude-opus-4-7".to_string(),
+            model: ModelTiers::default().advisor,
             token_budget: 100_000,
             max_work_attempts: 3,
             max_failure_chars: 16_000,

@@ -26,7 +26,7 @@ mod answers;
 mod attempts;
 pub use attempts::rehearse_the_attempts;
 
-/// $0.035 for a call of the Director.
+/// $0.028 for a call of the Director.
 const USAGE: Usage = Usage {
     input_tokens: 5_000,
     output_tokens: 400,
@@ -161,7 +161,7 @@ impl LlmClient for Twin {
     }
 
     fn model(&self) -> &str {
-        "claude-sonnet-4-6"
+        "claude-sonnet-5-6"
     }
 }
 

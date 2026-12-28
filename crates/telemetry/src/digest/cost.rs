@@ -10,9 +10,9 @@
 //! self-evident in the rendered file. An update changes the rates and
 //! [`RATES_AS_OF`].
 
-/// The day the table was last compared with
-/// <https://platform.claude.com/docs/en/about-claude/pricing>.
-pub const RATES_AS_OF: &str = "2026-12-25";
+/// The `data_version` of <https://tatari-tv.github.io/clyde/pricing.json> that the table
+/// was last compared with.
+pub const RATES_AS_OF: &str = "2026-12-22";
 
 /// Per-1M-token rate in U.S. micro-dollars (`u64`). Storing micros
 /// keeps every downstream multiplication / addition in integer space;
@@ -34,6 +34,24 @@ pub struct ModelRate {
 /// Rates as of [`RATES_AS_OF`].
 pub fn rate_for(model: &str) -> Option<ModelRate> {
     match model {
+        "claude-opus-5-6" => Some(ModelRate {
+            input_per_million_micros: 4_000_000,
+            output_per_million_micros: 20_000_000,
+            cache_write_per_million_micros: 5_000_000,
+            cache_read_per_million_micros: 200_000,
+        }),
+        "claude-sonnet-5-6" => Some(ModelRate {
+            input_per_million_micros: 2_000_000,
+            output_per_million_micros: 10_000_000,
+            cache_write_per_million_micros: 2_500_000,
+            cache_read_per_million_micros: 100_000,
+        }),
+        "claude-haiku-5-5" => Some(ModelRate {
+            input_per_million_micros: 100_000,
+            output_per_million_micros: 500_000,
+            cache_write_per_million_micros: 125_000,
+            cache_read_per_million_micros: 10_000,
+        }),
         "claude-opus-4-7" => Some(ModelRate {
             input_per_million_micros: 5_000_000,
             output_per_million_micros: 25_000_000,
@@ -123,6 +141,9 @@ mod tests {
     #[test]
     fn rates_match_the_price_list() {
         for (model, input, output, cache_write, cache_read) in [
+            ("claude-opus-5-6", 4.0, 20.0, 5.0, 0.2),
+            ("claude-sonnet-5-6", 2.0, 10.0, 2.5, 0.1),
+            ("claude-haiku-5-5", 0.1, 0.5, 0.125, 0.01),
             ("claude-opus-4-7", 5.0, 25.0, 6.25, 0.5),
             ("claude-sonnet-4-6", 3.0, 15.0, 3.75, 0.3),
             ("claude-haiku-4-5-20251001", 1.0, 5.0, 1.25, 0.1),

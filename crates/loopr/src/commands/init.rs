@@ -154,11 +154,22 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #
 #     require-validation: false
 #
+# models:
+#   The model behind each tier. Every role that does not name a model itself
+#   takes the one of a tier, so a new model version is a change here and nowhere
+#   else. The audit needs `primary` and `advisor` to differ, Haiku is refused as
+#   `primary`, and a model of the audit without a known price is refused at
+#   startup. The defaults:
+#
+#     primary: claude-sonnet-5-6
+#     lightweight: claude-haiku-5-5
+#     advisor: claude-opus-5-6
+#
 # llm:
 #   `max-tokens` is the longest reply of the model, in output tokens, for
 #   every role. A longer reply is cut off: the complete tool requests of the
 #   implementer still run, and the other roles are asked again. Valid: 1 to
-#   64000, because the default `lightweight` model cannot write a longer
+#   64000, because Haiku 4.5 cannot write a longer
 #   reply. A higher value also means waiting longer for a reply that does not
 #   come. The default:
 #
@@ -183,7 +194,7 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   Plan completes with an audit that says \"skipped\":
 #
 #     enabled: true
-#     reviewers: [claude-opus-4-7, codex]
+#     reviewers: [advisor, codex]
 #     sentence-rounds: 20
 #     diff-byte-cap: 100000
 #
@@ -205,7 +216,7 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   together may cost `replacement-cost-usd` per audit, and its look never more than
 #   half of the money that the audit has left:
 #
-#     replacement: claude-sonnet-4-6
+#     replacement: primary
 #     replacement-rounds: 60
 #     replacement-cost-usd: 2.5
 #

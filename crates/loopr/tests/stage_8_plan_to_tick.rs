@@ -256,7 +256,7 @@ fn _type_sink(_: &TestDaemon<Stage8DirectorAwareLlm>) {}
 use llm::{LlmClient, LlmError, Message, MessageContent, MessageRole, ToolSchema, Turn, Usage, asks};
 
 /// Wraps a `ScriptedLlm` so that Director-routed `complete_free` calls
-/// (model = `Some("claude-opus-4-7")`) emit `accept_bundle` once the
+/// (model = `Some("claude-opus-5-6")`) emit `accept_bundle` once the
 /// prompt's Bundle table contains a `Reviewed` row, and `done` otherwise.
 /// Implementer / Reviewer / decomposer calls forward to the inner stub.
 #[derive(Clone)]
@@ -304,7 +304,7 @@ impl LlmClient for Stage8DirectorAwareLlm {
         messages: &[Message],
         model: Option<&str>,
     ) -> Result<(String, Usage), LlmError> {
-        if model == Some("claude-opus-4-7") {
+        if model == Some("claude-opus-5-6") {
             // Inspect the most recent user turn for a Reviewed bundle id.
             let last_user = messages.iter().rev().find(|m| matches!(m.role, MessageRole::User));
             let user_text = last_user

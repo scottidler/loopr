@@ -155,8 +155,8 @@ pub enum FatalReason {
     /// identical prompt is rerunning-for-its-own-sake, not recovery.
     /// "input not valid JSON" from Anthropic is extraordinarily rare
     /// and more likely a broken proxy than transient model noise.
-    /// If real-world data shows transient JSON malformations at
-    /// temperature 0.3 warrant a blind retry, split this into
+    /// If real-world data shows transient JSON malformations that
+    /// warrant a blind retry, split this into
     /// `SchemaValidation` (Fatal, no tool_use block) and
     /// `SchemaMalformed` (Retryable, unparseable JSON) then.
     SchemaValidation { message: String, usage: Usage },

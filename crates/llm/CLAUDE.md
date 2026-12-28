@@ -12,6 +12,7 @@ The network boundary for LLM API calls. Agnostic of prompt content, tool schemas
 - `CallContext` (whose ids a line carries) and `StageRun` (the two `stage` lines of one run of a pipeline stage)
 - Cost accounting: every call emits `tracing` spans with `input_tokens`, `output_tokens`, `cost_usd`, and the concrete model ID returned by the API
 - Model tier resolution: given a tier name (`primary`, `lightweight`, `advisor`) or a literal model ID, return the concrete model to call
+- The ids of the default tiers stand in `ModelTiers::default()` alone. Every role default reads it, so it is a model id and never a tier name. Each tier needs a price in `telemetry` (`digest/cost.rs`): the cost cap counts a model without one as free
 - Config: `LlmConfig` composed into the top-level `Config` by `loopr`
 
 ## Out of scope

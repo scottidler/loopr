@@ -191,7 +191,7 @@ async fn convergence_retry_exhaustion_stalls_plan_and_skips_on_restart() {
         // bug where the cap doesn't fire.
         let llm = ScriptedLlm::new();
         llm.queue_free_for(
-            "claude-opus-4-7",
+            "claude-opus-5-6",
             Ok(json!([{
                 "action": "retry_work",
                 "work_id": work_id_s,
@@ -409,7 +409,7 @@ async fn build_test_context(target: &Path) -> Arc<DaemonContext<ScriptedLlm>> {
     // case's task is scheduled before teardown — keeps the runtime quiet
     // rather than letting a queue-empty panic surface in the test log.
     llm.queue_free_for(
-        "claude-opus-4-7",
+        "claude-opus-5-6",
         Ok(r#"[{"type":"done","summary":"reconcile-test"}]"#.to_string()),
     );
     build_test_context_with_llm(target, llm).await

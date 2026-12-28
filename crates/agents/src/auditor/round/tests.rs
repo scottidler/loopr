@@ -84,6 +84,7 @@ async fn a_question_leaves_the_money_of_the_second_round_and_stalls_without_its_
     };
     let config = AuditConfig {
         reviewers: vec![OPUS.to_string()],
+        replacement: SONNET.to_string(),
         ..AuditConfig::default()
     };
     let nearly_all = [(OPUS, 6_950_000)];
@@ -117,6 +118,7 @@ async fn an_answer_of_the_replacement_counts_against_its_own_limit() {
     };
     let mut config = AuditConfig {
         reviewers: vec![OPUS.to_string()],
+        replacement: SONNET.to_string(),
         ..AuditConfig::default()
     };
     let spent = [(SONNET, 2_450_000), (OPUS, 1_000_000)];

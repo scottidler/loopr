@@ -18,8 +18,6 @@ use crate::usage::Usage;
 struct ConverseRequest<'a> {
     model: &'a str,
     max_tokens: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    temperature: Option<f32>,
     #[serde(skip_serializing_if = "Value::is_null")]
     system: Value,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -42,7 +40,6 @@ impl AnthropicClient {
         let body = ConverseRequest {
             model,
             max_tokens: self.config.max_tokens,
-            temperature: self.config.temperature,
             system: build_system_block(system),
             tools: tools.iter().map(ToolSchemaWire::from).collect(),
             messages: marked,
