@@ -131,6 +131,8 @@ pub enum ReviewerJob {
     Confirmation,
     /// What happens after a repair that failed. The Director does it.
     Direction,
+    /// Whether the plan still promises the same with a change to its text.
+    Amendment,
 }
 
 impl ReviewerJob {
@@ -138,8 +140,13 @@ impl ReviewerJob {
     pub fn is_look(self) -> bool {
         match self {
             Self::Sentences | Self::Branch | Self::Fix => true,
-            Self::Confirmation | Self::Direction => false,
+            Self::Confirmation | Self::Direction | Self::Amendment => false,
         }
+    }
+
+    /// It answers a question of loopr about the plan. The Director's is none of these.
+    pub fn is_answer(self) -> bool {
+        matches!(self, Self::Confirmation | Self::Amendment)
     }
 
     /// It looked at the code for every goal and non-goal at once.

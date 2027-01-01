@@ -1,0 +1,29 @@
+{{#if intent}}
+{{> intent}}
+{{/if}}
+# The plan, before the change
+
+Loopr put the numbers in brackets in front of the items.
+
+{{plan}}
+# The protected items
+
+Only the author may change what these promise: {{protected}}.
+
+# The change
+
+Every other item stays as it is, word for word.
+{{#each changes}}
+
+## Item [{{item}}]
+
+Its old text:
+
+{{was}}
+Its new text:
+
+{{now}}
+{{/each}}
+# The proof, in the words of the model that wants the change
+
+{{proof}}

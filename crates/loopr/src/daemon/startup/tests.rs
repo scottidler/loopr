@@ -306,7 +306,6 @@ async fn build_ctx(target: &Path) -> Arc<DaemonContext<ScriptedLlm>> {
     let session_id = SessionId::parse("20260531-000000").unwrap();
     let process_id = ProcessId::parse("pc-swp001").unwrap();
     let mut config = crate::config::Config::default();
-    config.audit = crate::config::audit_without_codex();
     config.tools.sandbox = SandboxMode::Off;
     // Phase 12: this fixture is not exercising validation semantics; opt
     // out of the require-validation-by-default startup gate.
@@ -348,7 +347,6 @@ async fn build_context_rejects_negative_per_work_cost_cap() {
     let session_id = SessionId::parse("20260712-000000").unwrap();
     let process_id = ProcessId::parse("pc-negcap").unwrap();
     let mut config = crate::config::Config::default();
-    config.audit = crate::config::audit_without_codex();
     config.tools.sandbox = SandboxMode::Off;
     config.integrator.require_validation = false;
     config.budgets.per_work_cost_usd = Some(-1.0);
@@ -400,7 +398,6 @@ async fn build_context_rejects_nan_per_work_cost_cap() {
     let session_id = SessionId::parse("20260712-000001").unwrap();
     let process_id = ProcessId::parse("pc-nancap").unwrap();
     let mut config = crate::config::Config::default();
-    config.audit = crate::config::audit_without_codex();
     config.tools.sandbox = SandboxMode::Off;
     config.integrator.require_validation = false;
     config.budgets.per_work_cost_usd = Some(f64::NAN);
@@ -487,7 +484,6 @@ async fn refusal(customize: impl FnOnce(&mut crate::config::Config)) -> String {
     std::fs::create_dir(&repo).unwrap();
     seed_repo(&repo);
     let mut config = crate::config::Config::default();
-    config.audit = crate::config::audit_without_codex();
     config.tools.sandbox = SandboxMode::Off;
     config.integrator.require_validation = false;
     customize(&mut config);
@@ -518,4 +514,28 @@ async fn build_context_rejects_a_zero_break_limit() {
 async fn build_context_rejects_a_limit_that_hides_the_failures() {
     let err = refusal(|config| config.agents.director.max_failure_chars = 0).await;
     assert!(err.contains("agents.director config: max-failure-chars"), "{err}");
+}
+
+/// The model that writes a change to the plan would check it.
+#[tokio::test]
+async fn build_context_rejects_changes_to_a_plan_that_nobody_else_checks() {
+    let err = refusal(|config| {
+        config.audit.max_amendments = Some(1);
+        config.agents.director.model = config.audit.replacement.clone();
+    })
+    .await;
+    assert!(err.contains("audit.max-amendments is 1"), "{err}");
+}
+
+/// Whoever applies a change reads it there, and not in the config.
+#[tokio::test]
+async fn the_daemon_has_the_settled_limit_of_changes_to_a_plan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    seed_repo(&repo);
+    let ctx = build_ctx(&repo).await;
+    assert_eq!(crate::config::Config::default().audit.max_amendments, None);
+    let settled = Some(agents::auditor::DEFAULT_MAX_AMENDMENTS);
+    assert_eq!(ctx.audit_config.max_amendments, settled);
 }

@@ -737,6 +737,10 @@ where
     let audit = config.audit.validate();
     audit.map_err(|e| LooprError::DaemonStartup(e.to_string()))?;
     config.validate_prices()?;
+    let amendments = config.amendment_limit()?;
+    if let Some(warning) = &amendments.warning {
+        tracing::warn!("{warning}");
+    }
 
     // Before the first subprocess: the name can be one that the rule for
     // secrets does not know, such as `MY_KEY`.
@@ -842,7 +846,10 @@ where
         integrator_config,
         director_config,
         decomposer_config,
-        config.audit,
+        agents::auditor::AuditConfig {
+            max_amendments: Some(amendments.changes),
+            ..config.audit
+        },
         worktree_cleanup_policy,
         snapshot,
         trace,

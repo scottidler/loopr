@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use domain::{Audit, ReviewerJob};
 use llm::ModelTiers;
 use serde::{Deserialize, Serialize};
 use telemetry::digest::cost::rate_for;
@@ -17,9 +18,16 @@ use crate::proof::ProofConfig;
 /// Below this the list of the changed files does not fit either.
 const MIN_DIFF_BYTES: usize = 1000;
 
-/// How many looks at the whole branch one audit can need: two of Codex, and one of its
-/// replacement.
-const BRANCH_LOOKS: u64 = 3;
+/// How many looks at the whole branch one audit with Codex can need: two of Codex, and one
+/// of the replacement. Without Codex it is that last one.
+const LOOKS_WITH_CODEX: u64 = 3;
+
+/// `audit.max-amendments` when the config does not name it. The trial in
+/// `docs/plan/2026-12-31-plan-intent-and-amendments.md`, Phase 5, decides it.
+pub const DEFAULT_MAX_AMENDMENTS: u32 = 0;
+
+/// The only model whose check of a change was ever measured, in the same trial.
+pub const MEASURED_CHECKER: &str = "claude-sonnet-5-6";
 
 /// The final audit of a Plan (`audit.*`).
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -29,8 +37,8 @@ pub struct AuditConfig {
     /// the record says "skipped".
     pub enabled: bool,
     /// The first one takes the plan sentence by sentence: a tier name or a model id.
-    /// The second one looks at the whole branch, and only `codex` can do that. Without
-    /// it every audit is degraded.
+    /// `codex` can follow it. Then Codex looks at the whole branch instead of
+    /// `replacement`, and checks a change to the plan after it.
     pub reviewers: Vec<String>,
     /// How long one look at the whole branch may take, in seconds. Codex has two of
     /// them, and its replacement one.
@@ -39,15 +47,22 @@ pub struct AuditConfig {
     pub codex_program: PathBuf,
     /// The folder with the login of Codex. Default: `$CODEX_HOME`, or `~/.codex`.
     pub codex_home: Option<PathBuf>,
-    /// The model that looks at the whole branch when Codex cannot, and that says whether
-    /// the plan demands a finding when the other reviewer cannot: a tier name or a
-    /// model id. Another one than the first reviewer.
+    /// The model that looks at the whole branch, unless Codex is switched on and does it.
+    /// It also says whether the plan demands a finding when the other reviewer cannot, and
+    /// checks every change to the plan. A tier name or a model id. Another one than the
+    /// first reviewer.
     pub replacement: String,
     /// How many replies it has.
     pub replacement_rounds: u32,
-    /// What it may cost in one audit, in U.S. dollars, with its answers about findings.
-    /// Its look never gets more than half of what is left for the audit.
+    /// What its look may cost in one audit, in U.S. dollars. It never gets more than half
+    /// of what is left for the audit.
     pub replacement_cost_usd: f64,
+    /// What its answers about findings and its check of a change may cost together in one
+    /// audit, in U.S. dollars. Apart from its look, which could leave nothing for them.
+    pub answers_cost_usd: f64,
+    /// How many changes to the plan loopr applies by itself per Plan. Any other waits for the
+    /// author. `None` is a config that does not say it: see [`DEFAULT_MAX_AMENDMENTS`].
+    pub max_amendments: Option<u32>,
     /// How many replies the first reviewer has for one goal, or for one group of
     /// other sentences. The last one is for its report.
     pub sentence_rounds: u32,
@@ -79,13 +94,15 @@ impl Default for AuditConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            reviewers: vec![ModelTiers::default().advisor, CODEX.to_string()],
+            reviewers: vec![ModelTiers::default().advisor],
             timeout_secs: 1200,
             codex_program: PathBuf::from(CODEX),
             codex_home: None,
             replacement: ModelTiers::default().primary,
             replacement_rounds: 60,
             replacement_cost_usd: 2.5,
+            answers_cost_usd: 1.0,
+            max_amendments: None,
             sentence_rounds: 20,
             max_cost_usd: 10.0,
             next_round_cost_usd: 3.0,
@@ -141,11 +158,15 @@ impl AuditConfig {
                 self.reviewers[0]
             ));
         }
-        if self.has_codex() && self.time_limit_secs < self.timeout_secs.saturating_mul(BRANCH_LOOKS + 1) {
+        let (looks, why) = match self.has_codex() {
+            true => (LOOKS_WITH_CODEX, "Codex can need two tries and then a replacement"),
+            false => (1, "the look at the whole branch can take one"),
+        };
+        if self.time_limit_secs < self.timeout_secs.saturating_mul(looks + 1) {
             return refused(format!(
-                "time-limit-secs must be at least {} times timeout-secs: Codex can need two tries and then a \
-                 replacement, and the first reviewer has to fit in too",
-                BRANCH_LOOKS + 1
+                "time-limit-secs must be at least {} times timeout-secs: {why}, and the first reviewer has to fit in \
+                 too",
+                looks + 1
             ));
         }
         let is_name = self.codex_program.components().count() == 1;
@@ -158,9 +179,13 @@ impl AuditConfig {
         if self.replacement_rounds < 2 {
             return refused("replacement-rounds must be at least 2: one to look and one to report".to_string());
         }
-        let replacement = self.replacement_cost_usd;
-        if !(replacement.is_finite() && replacement > 0.0) {
-            return refused(format!("replacement-cost-usd must be more than 0, got {replacement}"));
+        for (key, usd) in [
+            ("replacement-cost-usd", self.replacement_cost_usd),
+            ("answers-cost-usd", self.answers_cost_usd),
+        ] {
+            if !(usd.is_finite() && usd > 0.0) {
+                return refused(format!("{key} must be more than 0, got {usd}"));
+            }
         }
         if self.sentence_rounds < 2 {
             return refused("sentence-rounds must be at least 2: one to look and one to report".to_string());
@@ -198,16 +223,27 @@ impl AuditConfig {
         micros(self.max_cost_usd).saturating_sub(spent) >= micros(self.next_round_cost_usd)
     }
 
-    /// What the replacement of Codex may spend in one audit in all, in millionths of a
-    /// dollar.
-    pub fn replacement_cap_micros(&self) -> u64 {
-        micros(self.replacement_cost_usd)
+    /// What the look of `replacement` may cost, in millionths of a dollar, when the audit has
+    /// `left` without it. The rest is for the first reviewer.
+    pub fn replacement_micros(&self, left: u64) -> u64 {
+        micros(self.replacement_cost_usd).min(left / 2)
     }
 
-    /// The same up to the end of its look, when the audit has `left` without it. The rest
-    /// is for the first reviewer.
-    pub fn replacement_micros(&self, left: u64) -> u64 {
-        self.replacement_cap_micros().min(left / 2)
+    /// What `audit` may have spent when `model` has answered a question, within `allowance`.
+    /// The answers of `replacement` have a limit of their own.
+    pub(super) fn allowance_of_an_answer(&self, audit: &Audit, model: &str, allowance: u64) -> u64 {
+        if model != self.replacement {
+            return allowance;
+        }
+        let answers = spent_on(audit, model, ReviewerJob::is_answer);
+        allowance.min(audit.spent_micros() - answers + micros(self.answers_cost_usd))
+    }
+
+    /// Who checks a change to the plan, in this order. Every one of them has to agree.
+    pub fn checkers(&self) -> Vec<&str> {
+        let mut checkers = vec![self.replacement.as_str()];
+        checkers.extend(self.has_codex().then_some(CODEX));
+        checkers
     }
 
     pub fn has_codex(&self) -> bool {
@@ -244,6 +280,12 @@ impl AuditConfig {
             ..ProofConfig::default()
         }
     }
+}
+
+/// What `model` has spent on `audit` in these jobs, in millionths of a dollar.
+pub(super) fn spent_on(audit: &Audit, model: &str, is_counted: fn(ReviewerJob) -> bool) -> u64 {
+    let entries = audit.reviewers.iter().filter(|r| r.model == model && is_counted(r.job));
+    entries.map(|r| r.spent_micros).sum()
 }
 
 /// In millionths of a dollar.

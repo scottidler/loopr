@@ -65,29 +65,49 @@ where
 {
     let model = deps.config.model.as_str();
     let assembled = assemble(deps.context, plan, audit, open, false)?;
+    let read = |answer: &Value, audit: &mut Audit| record(answer, plan, audit, open, model);
+    let job = ReviewerJob::Confirmation;
+    let answered = until_it_counts(audit, job, &assembled, &tool(), read, ask_again, deps).await?;
+    Ok(answered.map_or(ReviewerOutcome::OutOfMoney, |()| ReviewerOutcome::Finished))
+}
+
+/// Ask a model until `read` takes its answer, [`TRIES`] times at most. What is wrong with an
+/// answer goes back to it in the words of `ask_again`. `None` when the money ran out.
+pub(super) async fn until_it_counts<T, L, C, D>(
+    audit: &mut Audit,
+    job: ReviewerJob,
+    assembled: &AssembledContext,
+    tool: &ToolSchema,
+    read: impl Fn(&Value, &mut Audit) -> Result<T, String> + Send,
+    ask_again: fn(&str) -> String,
+    deps: &AuditorDeps<'_, L, C, D>,
+) -> Result<Option<T>, Stop>
+where
+    T: Send,
+    L: LlmClient,
+    C: ContextBuilder,
+    D: AuditDesk,
+{
     let mut message = assembled.first_user_text().unwrap_or_default().to_string();
     let mut wrong = String::new();
     for number in 1..=TRIES {
-        let system = &assembled.system_prompt;
-        let Some(sent) = send(audit, ReviewerJob::Confirmation, system, &message, &tool(), deps).await? else {
-            return Ok(ReviewerOutcome::OutOfMoney);
+        let Some(sent) = send(audit, job, &assembled.system_prompt, &message, tool, deps).await? else {
+            return Ok(None);
         };
-        let read = match &sent {
-            Ok(call) => record(&call.input, plan, audit, open, model),
+        let read = match sent {
+            Ok(call) => Ok(read(&call.input, audit)),
             // For example two different answers in one reply.
             Err(LlmError::Fatal {
                 reason: FatalReason::SchemaValidation { message, .. },
-            }) => Err(format!("- {message}")),
-            Err(_) => Ok(()),
+            }) => Ok(Err(format!("- {message}"))),
+            Err(e) => Err(Stop::Failed(format!("the model did not answer: {e}"))),
         };
         deps.desk.save(audit).await.map_err(Stop::Refused)?;
-        if let (Err(e), Ok(())) = (&sent, &read) {
-            return Err(Stop::Failed(format!("the model did not answer: {e}")));
-        }
-        let Err(why) = read else {
-            return Ok(ReviewerOutcome::Finished);
+        let why = match read? {
+            Ok(answer) => return Ok(Some(answer)),
+            Err(why) => why,
         };
-        warn!(number, %why, "auditor: answers do not count");
+        warn!(number, %why, "auditor: the answer does not count");
         message.push_str("\n\n");
         message.push_str(&ask_again(&why));
         wrong = why;

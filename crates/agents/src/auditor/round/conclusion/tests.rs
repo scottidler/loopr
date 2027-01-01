@@ -4,6 +4,12 @@ use super::*;
 use ReviewerOutcome::{CutOff, Failed, Finished, OutOfMoney};
 use SentenceKind::{Criterion, Decision, Requirement, Rule};
 
+/// In a round that follows no change to the plan.
+fn conclude(audit: &mut Audit, last: Option<&Audit>) -> Result<(), String> {
+    let is_later = audit.follows.is_some();
+    super::conclude(audit, last, is_later)
+}
+
 /// One sentence per kind, and whether the first reviewer looked at it. The second one
 /// has nothing to do with it yet.
 fn audit(sentences: &[(SentenceKind, bool)], outcome: ReviewerOutcome) -> Audit {
@@ -149,7 +155,7 @@ fn a_missing_look_at_the_whole_branch_degrades_the_audit() {
         with(&[codex, ("sonnet", OutOfMoney)])[1],
         "sonnet did not finish its look at the whole branch: its money ran out"
     );
-    assert!(with(&[])[0].contains("has no second reviewer"));
+    assert!(with(&[])[0].contains("nobody looked at the branch as a whole"));
 }
 
 #[test]
@@ -228,6 +234,22 @@ fn a_later_round_without_a_look_at_the_change_stalls() {
         why.starts_with("nobody finished the look at the last change") && why.ends_with(":\n- codex: no login"),
         "{why}"
     );
+}
+
+/// The first reviewer has seen every goal, so the first round would be degraded.
+#[test]
+fn after_a_change_to_the_plan_a_missing_look_at_the_branch_stalls() {
+    let mut seen = audit(&[(Rule, true)], Finished);
+    seen.reviewer("codex", ReviewerJob::Branch).outcome = Some(OutOfMoney);
+    assert_eq!(conclude(&mut seen, None), Ok(()));
+    let why = super::conclude(&mut seen, None, true).unwrap_err();
+    assert_eq!(
+        why,
+        "nobody finished the look at the whole branch, and the plan has changed since anybody did:\n\
+         - codex: its money ran out"
+    );
+    seen.reviewer("codex", ReviewerJob::Branch).outcome = Some(Finished);
+    assert_eq!(super::conclude(&mut seen, None, true), Ok(()));
 }
 
 /// Whoever only answers questions has looked at nothing.

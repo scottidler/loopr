@@ -44,10 +44,15 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Round<'_, L, C, D> {
                     break;
                 }
                 go_on(if other == CODEX {
-                    ask_codex(self.plan, audit, &open, self.checkouts, &self.codex()).await
+                    ask_codex(self.plan, audit, &open, self.checkouts, &self.deps.codex()).await
                 } else {
                     // One reply, and no time limit.
-                    let deps = self.deps_of(other, 1, None, self.allowance_of_answer(audit, other));
+                    let deps = self.deps.deps_of(
+                        other,
+                        1,
+                        None,
+                        config.allowance_of_an_answer(audit, other, self.allowance),
+                    );
                     ask_model(self.plan, audit, &open, &deps).await
                 })?;
             }
@@ -88,7 +93,7 @@ pub(super) fn all_are_known(audit: &Audit) -> Result<(), String> {
     let why: Vec<String> = asked().filter_map(not_done).map(|why| format!("- {why}")).collect();
     let money = match asked().any(|r| r.outcome == Some(ReviewerOutcome::OutOfMoney)) {
         true => {
-            ". For the one whose money ran out, raise `audit.max-cost-usd`, or `audit.replacement-cost-usd` for \
+            ". For the one whose money ran out, raise `audit.max-cost-usd`, or `audit.answers-cost-usd` for \
              `audit.replacement`, and restart the daemon before that"
         }
         false => "",

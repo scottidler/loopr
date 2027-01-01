@@ -282,23 +282,27 @@ fn the_audit_is_in_the_template_with_its_defaults() {
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     // The template names tiers, and each tier stands for the default of its role.
     let tiers = llm::ModelTiers::default();
-    assert_eq!(defaults.reviewers[0], tiers.resolve("advisor"));
+    assert_eq!(defaults.reviewers, [tiers.resolve("advisor")]);
     assert_eq!(defaults.replacement, tiers.resolve("primary"));
     let lines = format!(
-        "#     enabled: {}\n#     reviewers: [advisor, {}]\n#     sentence-rounds: {}\n#     diff-byte-cap: {}\n",
-        defaults.enabled, defaults.reviewers[1], defaults.sentence_rounds, defaults.diff_byte_cap
+        "#     enabled: {}\n#     reviewers: [advisor]\n#     sentence-rounds: {}\n#     diff-byte-cap: {}\n",
+        defaults.enabled, defaults.sentence_rounds, defaults.diff_byte_cap
     );
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     let lines = format!(
-        "#     timeout-secs: {}\n#     codex-program: {}\n",
-        defaults.timeout_secs,
-        defaults.codex_program.display()
+        "#     max-amendments: {}\n#     answers-cost-usd: {}\n",
+        agents::auditor::DEFAULT_MAX_AMENDMENTS,
+        defaults.answers_cost_usd
     );
+    assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
+    assert!(super::CONFIG_TEMPLATE.contains(&format!("#   {} was measured", agents::auditor::MEASURED_CHECKER)));
+    let lines = format!("#     codex-program: {}\n", defaults.codex_program.display());
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     assert!(super::CONFIG_TEMPLATE.contains("`codex-home`") && defaults.codex_home.is_none());
     let lines = format!(
-        "#     replacement: primary\n#     replacement-rounds: {}\n#     replacement-cost-usd: {}\n",
-        defaults.replacement_rounds, defaults.replacement_cost_usd
+        "#     replacement: primary\n#     replacement-rounds: {}\n#     replacement-cost-usd: {}\n#     \
+         timeout-secs: {}\n",
+        defaults.replacement_rounds, defaults.replacement_cost_usd, defaults.timeout_secs
     );
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     let lines = format!(

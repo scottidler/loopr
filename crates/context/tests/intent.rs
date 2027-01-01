@@ -1,13 +1,13 @@
 //! Where the Intent of a plan is shown: to the reviewers of the final audit, to the one who
-//! is asked about a finding, and to the Director after a failed repair.
+//! is asked about a finding or about a change to the plan, and to the Director after a failed repair.
 
 #![allow(clippy::unwrap_used)]
 
 use context::{
-    AssembledContext, AuditChanges, AuditJob, AuditRequest, Claim, ContextBuilder, DirectionRequest,
+    AmendmentRequest, AssembledContext, AuditChanges, AuditJob, AuditRequest, Claim, ContextBuilder, DirectionRequest,
     InlineContextBuilder, OpinionRequest, RepairHistory,
 };
-use domain::{Audit, AuditSentence, PlanId, SentenceKind};
+use domain::{Audit, AuditSentence, Change, PlanId, SentenceKind};
 use llm::MessageContent;
 
 const HEADING: &str = "# What this plan is for\n";
@@ -86,6 +86,20 @@ fn messages(intent: &[String]) -> Vec<(&'static str, AssembledContext)> {
     });
     messages.push(("question about a finding", opinion.unwrap()));
 
+    let amendment = builder.build_for_amendment(&AmendmentRequest {
+        plan: "- [1] a list",
+        intent,
+        protected: &[1],
+        changes: &[Change {
+            item: 2,
+            was: "one file".to_string(),
+            now: "two files".to_string(),
+        }],
+        proof: "finding 1",
+        own_shell: false,
+    });
+    messages.push(("question about a change", amendment.unwrap()));
+
     let audit = Audit::new(PlanId::new(), 1, None, "c1".to_string());
     let direction = builder.build_for_direction(&DirectionRequest {
         plan: "- [1] a list",
@@ -112,7 +126,7 @@ fn message(built: &AssembledContext) -> String {
 fn each_message_shows_the_intent_above_the_plan() {
     let block = "# What this plan is for\n\nThe author of the plan wrote this. It says which of its goals matter \
                  more. It is no requirement, and no finding rests on it alone.\n\n\
-                 ```\n- A refused save says why\n- A lost edit is worse\n    than an odd message\n```\n\n# The plan\n";
+                 ```\n- A refused save says why\n- A lost edit is worse\n    than an odd message\n```\n\n# The plan";
     for (name, built) in messages(&intent()) {
         let message = message(&built);
         assert!(message.contains(block), "{name}:\n{message}");
@@ -135,7 +149,7 @@ fn a_plan_without_an_intent_has_no_block() {
     for (name, built) in messages(&[]) {
         let message = message(&built);
         assert!(!message.contains("What this plan is for"), "{name}:\n{message}");
-        let before = &message[..message.find("# The plan\n").unwrap()];
+        let before = &message[..message.find("# The plan").unwrap()];
         assert!(!before.contains("```"), "{name}:\n{message}");
     }
 }

@@ -277,6 +277,10 @@ impl ContextBuilder for InlineContextBuilder {
         self.opinion_impl(request)
     }
 
+    fn build_for_amendment(&self, request: &crate::AmendmentRequest<'_>) -> Result<AssembledContext, ContextError> {
+        self.amendment_impl(request)
+    }
+
     fn build_for_files(&self, request: &FilesRequest<'_>) -> Result<AssembledContext, ContextError> {
         self.files_impl(request)
     }

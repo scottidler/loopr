@@ -893,3 +893,246 @@ Holes of the trial's version that are closed, each with a test:
   }
 ]
 ```
+
+## Phase 5: The check of a change, and Codex as a choice
+### Design decisions
+- `auditor/amendment.rs:ask` gets the checkouts of the audit as a future. The jail of Codex needs them, and a Claude model does not. So in the default nobody builds the merged branch for a question, and with Codex only after a `keeps` of the first one.
+- `all_keep` is the one place that says yes. It asks `AuditConfig::checkers` who has to answer, so an empty list and a missing reviewer are no yes.
+- The cost has a job of its own, `ReviewerJob::Amendment`. With `Confirmation`, an answer about a change would overwrite the outcome of the answers about findings, which `questions.rs` reads.
+- One loop asks a model until its answer counts, and one asks Codex: `opinion.rs:until_it_counts` and `codex/opinion.rs:until_it_counts`. The question about a finding and the one about a change share them, so the tries, the money and the login are handled in one place.
+- `audit.max-amendments` is an `Option`. `Config::amendment_limit` has to know whether the target has named it. The daemon settles it once at its start, and `DaemonContext.audit_config` has the number.
+- `DEFAULT_MAX_AMENDMENTS` is 0 in this commit, as ordered. The commit with the results of the trial settles it.
+- `NotAsked` is for money that does not last for the first question, and for a Codex behind a model that objects. Phase 6 can tell them apart from a doubt: only a `Changes` is one.
+### Deviations
+- `ask` returns `Result<Vec<ReviewerCheck>, AuditorEnd>` and not the bare list. The Plan can leave its audit during the question, and the daemon can refuse a call. Neither is an answer.
+- "The words of both" are the two entries of the list. `AmendmentCheck::Keeps` of Phase 3 has no words.
+- The third row of the table of rounds is `Due::after_a_change`, and nothing but tests calls it. The round after a change exists from Phase 6 on, with `Audit.due`. What that row says about the money of the first reviewer (a look of its own for every goal) is in the criteria of Phase 6.
+- `time-limit-secs` has to be at least twice `timeout-secs` without Codex. The doc asks for a check and names no number. It is the rule of today with one look in the place of three.
+- `config::audit_without_codex`, a helper for tests, is gone: the default is what it made.
+- `docs/roles-and-states.md` and `CONTEXT.md` said that Codex looks at the whole branch. They are not in the doc's list.
+### Tradeoffs
+- The criterion "a test fails if `codex` is started or its login is read" is three tests together. `a_keeps_of_the_replacement_alone_lets_a_change_through` fails when anybody but the Claude model has an entry, and Codex gets its entry before its login is read. `each_goal_has_its_own_audit_and_the_rest_is_in_groups` does the same for the audit of a daemon. `a_plan_whose_audit_can_lose_codex_starts_with_a_warning` has the default reviewers and a login that is missing, which would be a warning if anybody read it.
+- The prompts are the words of Phase 0, byte for byte in the message and in the rules, without the last paragraph for a model of loopr. Better words would have to be measured against the old result.
+- An earlier test of this file pinned that the answers share the limit of the look: `an_answer_of_the_replacement_counts_against_its_own_limit`. It is now `an_answer_of_the_replacement_has_a_limit_of_its_own_beside_its_look`, with the opposite claim.
+### Open questions
+- None.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the message leaves out the new words",
+    "file": "crates/context/src/amendment.rs",
+    "old": "now: Block::fenced(&change.now),",
+    "new": "now: Block::fenced(&change.was),",
+    "run": "cargo test -p context --lib amendment",
+    "tests": [
+      "it_shows_both_texts_of_each_item_and_what_is_protected"
+    ]
+  },
+  {
+    "break": "doubt is a yes",
+    "file": "crates/context/prompts/agents/auditor/promises.pmt",
+    "old": "When you are in doubt, answer `changes`.",
+    "new": "When you are in doubt, answer `keeps`.",
+    "run": "cargo test -p context --lib amendment",
+    "tests": [
+      "the_rules_say_that_doubt_is_no_yes_and_how_a_program_answers"
+    ]
+  },
+  {
+    "break": "nobody can say keeps",
+    "file": "crates/agents/src/auditor/amendment.rs",
+    "old": "        true => AmendmentCheck::Keeps,\n",
+    "new": "        true => AmendmentCheck::NoAnswer { why: String::new() },\n",
+    "run": "cargo test -p agents --lib auditor::amendment",
+    "tests": [
+      "a_keeps_of_the_replacement_alone_lets_a_change_through"
+    ]
+  },
+  {
+    "break": "the numbers of a changes get lost",
+    "file": "crates/agents/src/auditor/amendment.rs",
+    "old": "items: items.into_iter().collect(),",
+    "new": "items: items.into_iter().take(0).collect(),",
+    "run": "cargo test -p agents --lib auditor::amendment",
+    "tests": [
+      "a_changes_has_its_numbers_and_its_words"
+    ]
+  },
+  {
+    "break": "a number that is no protected item is taken",
+    "file": "crates/agents/src/auditor/amendment.rs",
+    "old": "match item.filter(|item| protected.contains(item)) {",
+    "new": "match item.filter(|item| *item < usize::MAX || protected.is_empty()) {",
+    "run": "cargo test -p agents --lib auditor::amendment",
+    "tests": [
+      "an_answer_that_cannot_be_read_is_asked_for_once_more",
+      "without_an_answer_that_counts_nothing_goes_through"
+    ]
+  },
+  {
+    "break": "an empty list is a yes",
+    "file": "crates/agents/src/auditor/amendment.rs",
+    "old": "nobody_objects && config.checkers().into_iter().all(has_answered)",
+    "new": "nobody_objects || config.checkers().into_iter().all(has_answered)",
+    "run": "cargo test -p agents --lib auditor::amendment",
+    "tests": [
+      "an_empty_list_and_a_missing_reviewer_are_no_yes"
+    ]
+  },
+  {
+    "break": "the check spends the money of the next round",
+    "file": "crates/agents/src/auditor/amendment.rs",
+    "old": "config.allowance_with_a_question_micros(others)",
+    "new": "config.allowance_micros(2, others)",
+    "run": "cargo test -p agents --lib auditor::amendment",
+    "tests": [
+      "the_check_has_the_money_for_answers_and_leaves_the_next_round"
+    ]
+  },
+  {
+    "break": "a Plan that has left its audit does not end the question",
+    "file": "crates/agents/src/auditor/amendment.rs",
+    "old": "        AuditorEnd::Ended => Ok(()),\n",
+    "new": "        AuditorEnd::Ended | AuditorEnd::PlanLeft => Ok(()),\n",
+    "run": "cargo test -p agents --lib auditor::amendment",
+    "tests": [
+      "nobody_is_asked_when_the_plan_has_left_its_audit"
+    ]
+  },
+  {
+    "break": "the form of the answer is lost for Codex",
+    "file": "crates/agents/src/auditor/codex/amendment.rs",
+    "old": "let schema = answer_schema().to_string();",
+    "new": "let schema = answer_schema()[\"required\"].to_string();",
+    "run": "cargo test -p agents --lib auditor::codex::amendment",
+    "tests": [
+      "two_keeps_let_a_change_through"
+    ]
+  },
+  {
+    "break": "Codex is asked whatever the first one says",
+    "file": "crates/agents/src/auditor/amendment.rs",
+    "old": "let second = if says_keeps {",
+    "new": "let second = if says_keeps || !checks.is_empty() {",
+    "run": "cargo test -p agents --lib auditor::codex::amendment",
+    "tests": [
+      "one_changes_keeps_a_change_out_with_the_words_of_both"
+    ]
+  },
+  {
+    "break": "a failed Codex counts as a yes",
+    "file": "crates/agents/src/auditor/amendment.rs",
+    "old": "check.unwrap_or_else(|| no_answer(audit, CODEX))",
+    "new": "check.unwrap_or(AmendmentCheck::Keeps)",
+    "run": "cargo test -p agents --lib auditor::codex::amendment",
+    "tests": [
+      "without_an_answer_of_codex_that_counts_a_change_stays_out"
+    ]
+  },
+  {
+    "break": "Codex is not told what is wrong",
+    "file": "crates/agents/src/auditor/codex/opinion.rs",
+    "old": ".then(|| (conversation, ask_again(&why)));",
+    "new": ".then(|| (conversation, ask_again(\"\")));",
+    "run": "cargo test -p agents --lib auditor::codex::amendment",
+    "tests": [
+      "a_wrong_number_goes_back_to_codex"
+    ]
+  },
+  {
+    "break": "its look counts against the limit for answers",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "let answers = spent_on(audit, model, ReviewerJob::is_answer);\n        allowance.min(audit.spent_micros() - answers",
+    "new": "let answers = spent_on(audit, model, ReviewerJob::is_answer);\n        allowance.min(audit.spent_micros() - answers - spent_on(audit, model, ReviewerJob::is_look)",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "an_answer_of_the_replacement_has_a_limit_of_its_own_beside_its_look"
+    ]
+  },
+  {
+    "break": "the check of a change is no answer",
+    "file": "crates/domain/src/audit.rs",
+    "old": "matches!(self, Self::Confirmation | Self::Amendment)",
+    "new": "matches!(self, Self::Confirmation)",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "the_answers_and_the_check_of_a_change_share_their_limit"
+    ]
+  },
+  {
+    "break": "without Codex nobody looks at the branch",
+    "file": "crates/agents/src/auditor/round.rs",
+    "old": "let branch = !branch_was_audited(audit);",
+    "new": "let branch = config.has_codex() && !branch_was_audited(audit);",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "in_the_first_round_the_replacement_looks_at_the_branch_and_each_goal_has_its_look",
+      "after_a_repair_the_replacement_looks_at_the_last_change_and_only_what_was_broken_has_its_look",
+      "after_a_change_to_the_plan_everything_is_due_and_a_missing_look_at_the_branch_stalls"
+    ]
+  },
+  {
+    "break": "after a change the look at the branch may be missing",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "if branch_is_needed && !branch_was_seen {",
+    "new": "if branch_is_needed && is_later && !branch_was_seen {",
+    "run": "cargo test -p agents --lib auditor::round",
+    "tests": [
+      "after_a_change_to_the_plan_a_missing_look_at_the_branch_stalls",
+      "after_a_change_to_the_plan_everything_is_due_and_a_missing_look_at_the_branch_stalls"
+    ]
+  },
+  {
+    "break": "the product switches Codex on",
+    "file": "crates/loopr/src/config.rs",
+    "old": "  reviewers: [advisor]\n",
+    "new": "  reviewers: [advisor, codex]\n",
+    "run": "cargo test -p loopr --lib config::tests",
+    "tests": [
+      "codex_is_off_until_the_config_names_it"
+    ]
+  },
+  {
+    "break": "the Director may check its own change",
+    "file": "crates/loopr/src/config.rs",
+    "old": "if is_the_director && named.is_some_and(|limit| limit > 0) {",
+    "new": "if is_the_director && named.is_some_and(|limit| limit > 1) {",
+    "run": "cargo test -p loopr --lib config::tests",
+    "tests": [
+      "the_limit_of_changes_to_a_plan_needs_another_model_than_the_directors"
+    ]
+  },
+  {
+    "break": "nobody hears of a checker that was not measured",
+    "file": "crates/loopr/src/config.rs",
+    "old": "let is_measured = changes == 0 ||",
+    "new": "let is_measured = changes <= 1 ||",
+    "run": "cargo test -p loopr --lib config::tests",
+    "tests": [
+      "a_checker_that_was_never_measured_brings_a_warning"
+    ]
+  },
+  {
+    "break": "the daemon starts although nobody else checks",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "    let amendments = config.amendment_limit()?;\n",
+    "new": "    let amendments = crate::config::Config::default().amendment_limit()?;\n",
+    "run": "cargo test -p loopr --lib daemon::startup",
+    "tests": [
+      "build_context_rejects_changes_to_a_plan_that_nobody_else_checks"
+    ]
+  },
+  {
+    "break": "the settled limit is not handed on",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "max_amendments: Some(amendments.changes),",
+    "new": "max_amendments: Some(amendments.changes).filter(|n| *n > 99),",
+    "run": "cargo test -p loopr --lib daemon::startup",
+    "tests": [
+      "the_daemon_has_the_settled_limit_of_changes_to_a_plan"
+    ]
+  }
+]
+```

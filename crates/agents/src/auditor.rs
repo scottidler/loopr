@@ -2,13 +2,15 @@
 //!
 //! - [`run_auditor`] goes sentence by sentence: one short conversation per goal and
 //!   non-goal, and one per group of the other sentences.
-//! - [`run_codex`] looks at the whole branch in one go. Codex is a program of its own.
-//! - [`run_branch_auditor`] does the same with a model of loopr, when Codex cannot.
+//! - [`run_branch_auditor`] looks at the whole branch in one go.
+//! - [`run_codex`] does the same in its place, when the user has switched Codex on. That is
+//!   a program of its own.
 //! - [`ask_model`] and [`ask_codex`] ask one of them whether the plan demands what
 //!   another one has found.
 //!
-//! [`ask_director`] asks the Director what follows a repair that failed. That is no part
-//! of a round.
+//! [`ask_director`] asks the Director what follows a repair that failed, and
+//! [`amendment::ask`] asks others about the change to the plan that it can answer with.
+//! Neither is a part of a round.
 //!
 //! [`run_round`] calls them in the order that a round has, and [`conclude_round`] says
 //! what their looks are worth.
@@ -21,6 +23,7 @@
 //! what is left. What a finding or a gap means for the Plan is said here and carried out
 //! in the daemon.
 
+pub mod amendment;
 mod changes;
 mod codex;
 mod config;
@@ -41,7 +44,7 @@ use tracing::{info, instrument, warn};
 
 pub use self::changes::changes;
 pub use self::codex::{CODEX, CodexConfig, CodexDeps, ask_codex, codex_is_ready, codex_settings, run_codex};
-pub use self::config::AuditConfig;
+pub use self::config::{AuditConfig, DEFAULT_MAX_AMENDMENTS, MEASURED_CHECKER};
 pub use self::direction::{NoDirection, ask_director};
 use self::look::{COMMAND_TIMEOUT, Looked};
 pub use self::opinion::ask_model;

@@ -67,7 +67,7 @@ async fn ctx_for_test(target: PathBuf) -> Arc<DaemonContext<AnthropicClient>> {
         integrator::IntegratorConfig::default(),
         DirectorConfig::default(),
         decomposer::DecomposerConfig::default(),
-        crate::config::audit_without_codex(),
+        agents::auditor::AuditConfig::default(),
         AttemptCleanupPolicy::default(),
         snapshot,
         trace,

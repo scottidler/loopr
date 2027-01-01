@@ -58,11 +58,9 @@ async fn a_proven_defect_is_repaired_and_the_second_audit_is_clean() {
         "only one sentence was broken"
     );
     assert_eq!(second.outcome, Some(AuditOutcome::Reviewed));
-    assert!(
-        second.degraded.iter().all(|line| line.starts_with("round 1: ")),
-        "{:?}",
-        second.degraded
-    );
+    let who: Vec<_> = second.reviewers.iter().map(|r| (r.model.as_str(), r.job)).collect();
+    assert_eq!(who, [("claude-sonnet-5-6", Fix), ("claude-opus-5-6", Sentences)]);
+    assert!(second.degraded.is_empty(), "{:?}", second.degraded);
     daemon.stop().await;
 }
 
@@ -192,6 +190,8 @@ async fn both_rounds_are_shown_with_the_same_numbers_everywhere() {
     let checked = |config: &mut Config| {
         config.agents.reviewer.check_commands = vec!["test -e tool.sh".to_string()];
         config.integrator.validation_commands = vec!["grep -q list tool.sh".to_string()];
+        // Its program is missing here, which every audit has to say.
+        config.audit.reviewers.push("codex".to_string());
     };
     let daemon = case.start_with(&models, checked).await;
     let mut started = daemon.ctx.events.subscribe();
@@ -199,7 +199,7 @@ async fn both_rounds_are_shown_with_the_same_numbers_everywhere() {
     let ended = case.ends(&daemon, PlanStatus::Complete).await;
     let (first, fix) = (&ended.audits[0].id, &ended.fixes[0].id);
     let blocked = "BLOCKED by 1 finding. DEGRADED, which is less than a full audit, for 1 reason";
-    let passed = "PASSED. DEGRADED, which is less than a full audit, for 1 reason";
+    let passed = "PASSED. DEGRADED, which is less than a full audit, for 2 reasons";
 
     let shown = case.show(&daemon).await;
     let [last, before] = &shown.audits[..] else {
@@ -564,7 +564,7 @@ async fn a_finding_that_waits_for_an_answer_survives_a_commit() {
 async fn a_question_that_nobody_can_pay_waits_for_a_higher_limit() {
     let Some(case) = Case::new().await else { return };
     let models = Models::new([(own(TABLE), vec![no_table()])]).answering([answer(1, "no", "tool.sh prints a table")]);
-    let limit = |dollars: f64| move |config: &mut Config| config.audit.replacement_cost_usd = dollars;
+    let limit = |dollars: f64| move |config: &mut Config| config.audit.answers_cost_usd = dollars;
     let daemon = case.start_with(&models, limit(0.01)).await;
     let ended = case.ends(&daemon, PlanStatus::Stalled).await;
     assert!(ended.audits[0].outcome.is_none() && models.asked.lock().unwrap().is_empty());
@@ -574,7 +574,7 @@ async fn a_question_that_nobody_can_pay_waits_for_a_higher_limit() {
             .contains("- [1] there is no table\nWho was asked:\n- claude-sonnet-5-6: its money ran out")
             && ended
                 .reason
-                .contains("raise `audit.max-cost-usd`, or `audit.replacement-cost-usd`"),
+                .contains("raise `audit.max-cost-usd`, or `audit.answers-cost-usd`"),
         "{}",
         ended.reason
     );

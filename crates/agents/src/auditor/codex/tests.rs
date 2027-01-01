@@ -56,27 +56,31 @@ found() {
 }
 "#;
 
-/// A bash command with which the stand-in reports `findings`.
-fn say(findings: &Value) -> String {
-    let report = json!({ "findings": findings }).to_string();
-    let text = json!(report).to_string();
+/// A bash command with which the stand-in says `answer` last.
+pub(super) fn say(answer: &Value) -> String {
+    let text = json!(answer.to_string()).to_string();
     format!("printf -v text '%s' '{}'; say \"$text\"\n", &text[1..text.len() - 1])
 }
 
-fn report(findings: Value) -> String {
-    format!("began; ran; {}used 5", say(&findings))
+/// The same with a report of `findings`.
+fn say_found(findings: &Value) -> String {
+    say(&json!({ "findings": findings }))
 }
 
-struct Stage {
-    room: Room,
+fn report(findings: Value) -> String {
+    format!("began; ran; {}used 5", say_found(&findings))
+}
+
+pub(super) struct Stage {
+    pub(super) room: Room,
     /// The folder of Codex on the host, with its login.
-    home: TempDir,
-    config: CodexConfig,
+    pub(super) home: TempDir,
+    pub(super) config: CodexConfig,
 }
 
 impl Stage {
     /// `@HOST@` in the stand-in becomes the path of its folder on the host.
-    async fn new(stand_in: &str) -> Option<Self> {
+    pub(super) async fn new(stand_in: &str) -> Option<Self> {
         let room = Room::new(&[Rule, Decision]).await?;
         let home = TempDir::new().unwrap();
         let stand_in = stand_in.replace("@HOST@", home.path().to_str().unwrap());
@@ -200,8 +204,8 @@ async fn a_proof_that_could_not_tell_goes_back_to_the_same_conversation() {
     };
     let mut better = finding("exit 10");
     better["repairs"] = json!(2);
-    let repaired = format!("{}used 9", say(&json!([better])));
-    let left_out = say(&json!([]));
+    let repaired = format!("{}used 9", say_found(&json!([better])));
+    let left_out = say_found(&json!([]));
     for (answer, last) in [
         (repaired.as_str(), "shown by exit 10"),
         // The first report counts, whatever becomes of the second one.
@@ -342,7 +346,7 @@ async fn a_report_that_cannot_be_read_is_asked_for_once_more() {
         // It has looked before the first one.
         let empty = format!(
             r#"began; if [ -z "$thread" ]; then ran; {first}; else {}; fi"#,
-            say(&json!([])).trim()
+            say_found(&json!([])).trim()
         );
         let Some(mut stage) = Stage::new(&empty).await else {
             return;
@@ -360,7 +364,7 @@ async fn a_report_that_cannot_be_read_is_asked_for_once_more() {
 /// Nobody knows whether it has looked.
 #[tokio::test]
 async fn an_empty_report_without_a_command_is_no_look() {
-    let empty = say(&json!([]));
+    let empty = say_found(&json!([]));
     let Some(mut stage) = Stage::new(&format!("began; {empty}")).await else {
         return;
     };
@@ -630,8 +634,7 @@ fn only_the_server_of_codex_is_allowed() {
 
 /// A bash command with which the stand-in answers.
 fn answers(answers: &Value) -> String {
-    let text = json!(json!({ "answers": answers }).to_string()).to_string();
-    format!("printf -v text '%s' '{}'; say \"$text\"\n", &text[1..text.len() - 1])
+    say(&json!({ "answers": answers }))
 }
 
 impl Stage {

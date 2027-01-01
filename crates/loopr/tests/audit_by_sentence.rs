@@ -1,6 +1,7 @@
-//! The first reviewer of the final audit in a real daemon: which sentences of a plan
-//! it looks at, and what follows when it does not get through all of them. The model
-//! is scripted, and its commands run in the real sandbox.
+//! The final audit in a real daemon, as the default config runs it: no Codex, one look at
+//! the whole branch, and the sentences of the plan one by one. What follows when the first
+//! reviewer does not get through all of them. The model is scripted, and its commands run in
+//! the real sandbox.
 
 #![allow(clippy::unwrap_used)]
 
@@ -10,15 +11,15 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use domain::{AuditOutcome, PlanStatus, ProofVerdict, ReviewerOutcome, Role, SentenceKind, TargetKind};
-use llm::{LlmClient, LlmError, Message, MessageContent, ToolCall, ToolSchema, Turn, Usage, asks};
+use domain::{AuditOutcome, PlanStatus, ProofVerdict, ReviewerJob, ReviewerOutcome, Role, SentenceKind, TargetKind};
+use llm::{FatalReason, LlmClient, LlmError, Message, MessageContent, ToolCall, ToolSchema, Turn, Usage, asks};
 use loopr::config::Config;
 use serde_json::{Value, json};
 
 use common::audited::{Target, wait_until};
 
-/// Every audit here has one reviewer, and says so.
-const ALONE: &str = "`audit.reviewers` has no second reviewer, so nobody looked at the branch as a whole";
+/// What an audit says when the look at the whole branch failed.
+const NO_BRANCH: &str = "claude-sonnet-5-6 did not finish its look at the whole branch: ";
 
 /// The plan of the fourth `whitespace` run.
 const WHITESPACE: &str = include_str!("../../decomposer/tests/fixtures/whitespace-goal.md");
@@ -35,6 +36,10 @@ struct Model {
     findings: Vec<Value>,
     /// It never reports.
     is_lost: bool,
+    /// The conversations about the whole branch. They cost nothing here.
+    branch_looks: Arc<Mutex<u32>>,
+    /// Nobody can look at the whole branch.
+    is_half: bool,
     /// No answer from here on.
     is_silent: Arc<AtomicBool>,
 }
@@ -46,6 +51,23 @@ impl Model {
 
     fn calls(&self) -> u32 {
         *self.calls.lock().unwrap()
+    }
+
+    fn look_at_the_branch(&self, is_first: bool, message: &str) -> Result<(Turn, Usage), LlmError> {
+        assert!(message.contains("# The change\n"), "the whole branch: {message}");
+        if self.is_half {
+            return Err(LlmError::Fatal {
+                reason: FatalReason::Auth("no key".to_string()),
+            });
+        }
+        if is_first {
+            *self.branch_looks.lock().unwrap() += 1;
+        }
+        let turn = match is_first || self.is_lost {
+            true => asks([("bash", json!({ "version": "new", "command": "true" }))]),
+            false => asks([("report", json!({ "findings": [] }))]),
+        };
+        Ok((turn, Usage::default()))
     }
 }
 
@@ -76,8 +98,13 @@ impl LlmClient for Model {
         _: &str,
         messages: &[Message],
         _: &[ToolSchema],
-        _: Option<&str>,
+        model: Option<&str>,
     ) -> Result<(Turn, Usage), LlmError> {
+        if let [MessageContent::Text { text }] = &messages[0].content[..] {
+            assert_eq!(model, Some("claude-sonnet-5-6"));
+            return self.look_at_the_branch(messages.len() == 1, text);
+        }
+        assert_eq!(model, Some("claude-opus-5-6"));
         *self.calls.lock().unwrap() += 1;
         if self.is_silent.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
@@ -134,10 +161,21 @@ async fn each_goal_has_its_own_audit_and_the_rest_is_in_groups() {
 
     assert_eq!(audit.outcome, Some(AuditOutcome::Reviewed));
     assert_eq!((audit.sentences.len(), audit.unseen().count()), (22, 0));
-    assert!(audit.sentences.iter().all(|s| s.looks.len() == 1 && s.unseen.is_none()));
-    assert_eq!(audit.degraded, [ALONE]);
+    assert!(audit.sentences.iter().all(|s| s.looks.len() == 2 && s.unseen.is_none()));
+    assert!(audit.degraded.is_empty(), "a full audit: {:?}", audit.degraded);
     assert!(audit.findings.is_empty());
-    assert_eq!(audit.reviewers[0].outcome, Some(ReviewerOutcome::Finished));
+    // Somebody has looked at the whole branch first, and Codex was never asked.
+    let finished = Some(ReviewerOutcome::Finished);
+    let who: Vec<_> = audit.reviewers.iter().map(|r| (r.model.as_str(), r.job)).collect();
+    assert_eq!(
+        who,
+        [
+            ("claude-sonnet-5-6", ReviewerJob::Branch),
+            ("claude-opus-5-6", ReviewerJob::Sentences)
+        ]
+    );
+    assert!(audit.reviewers.iter().all(|r| r.outcome == finished));
+    assert_eq!(*model.branch_looks.lock().unwrap(), 1);
     assert_eq!(audit.spent_micros(), 26 * CALL_MICROS);
 }
 
@@ -153,11 +191,30 @@ async fn without_money_for_the_rest_the_audit_is_degraded() {
         .await;
     let (_, audit) = target.ends(daemon, PlanStatus::Complete).await;
     assert_eq!(model.asked().len(), 10);
-    assert_eq!(audit.reviewers[0].outcome, Some(ReviewerOutcome::OutOfMoney));
+    assert_eq!(audit.reviewers[1].outcome, Some(ReviewerOutcome::OutOfMoney));
+    assert_eq!(audit.unseen().count(), 0);
+    let [line] = &audit.degraded[..] else {
+        panic!("{:?}", audit.degraded)
+    };
+    assert!(line.starts_with("only the look at the whole branch covers [") && line.matches('[').count() == 12);
+
+    // Without that look, nobody has seen them.
+    let Some(target) = Target::new(WHITESPACE).await else {
+        return;
+    };
+    let model = Model {
+        is_half: true,
+        ..Model::default()
+    };
+    let daemon = target
+        .start(&model, |config| config.audit.max_cost_usd = 3.0 + dollars(23))
+        .await;
+    let (_, audit) = target.ends(daemon, PlanStatus::Complete).await;
     let unseen: Vec<_> = audit.unseen().collect();
     assert_eq!(unseen.len(), 12);
     assert!(unseen.iter().all(|s| s.kind != SentenceKind::Rule));
-    assert_eq!((audit.degraded.len(), audit.degraded[0].as_str()), (13, ALONE));
+    assert_eq!(audit.degraded.len(), 13);
+    assert!(audit.degraded[0].starts_with(NO_BRANCH), "{}", audit.degraded[0]);
     for (line, sentence) in audit.degraded[1..].iter().zip(unseen) {
         assert!(
             line.starts_with(&format!("nobody looked at [{}] ", sentence.number)),
@@ -172,7 +229,10 @@ async fn without_money_for_a_goal_the_plan_stalls_and_goes_on_from_there() {
     let Some(target) = Target::new(WHITESPACE).await else {
         return;
     };
-    let model = Model::default();
+    let model = Model {
+        is_half: true,
+        ..Model::default()
+    };
     let cap = 3.0 + dollars(15);
     let daemon = target.start(&model, |config| config.audit.max_cost_usd = cap).await;
     let (plan, audit) = target.ends(daemon, PlanStatus::Stalled).await;
@@ -201,19 +261,23 @@ async fn without_money_for_a_goal_the_plan_stalls_and_goes_on_from_there() {
     assert_eq!(model.asked().len(), 13);
     assert_eq!(audit.spent_micros(), 26 * CALL_MICROS);
     assert!(audit.interruptions.is_empty());
-    assert_eq!(audit.degraded, [ALONE]);
+    assert!(audit.degraded.len() == 1 && audit.degraded[0].starts_with(NO_BRANCH));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_look_that_was_cut_off_says_so_and_no_report_is_no_look() {
     let goal = "## Goals\n- a list\n- a table\n";
     let Some(target) = Target::new(goal).await else { return };
-    let two_rounds = |config: &mut Config| config.audit.sentence_rounds = 2;
+    let two_rounds = |config: &mut Config| {
+        config.audit.sentence_rounds = 2;
+        config.audit.replacement_rounds = 2;
+    };
     let model = Model::default();
     let daemon = target.start(&model, two_rounds).await;
     let (_, audit) = target.ends(daemon, PlanStatus::Complete).await;
     for sentence in &audit.sentences {
-        assert_eq!(sentence.looks[0].cut_off.as_deref(), Some("it used all its 2 rounds"));
+        let own = sentence.looks.iter().find(|look| look.job == ReviewerJob::Sentences);
+        assert_eq!(own.unwrap().cut_off.as_deref(), Some("it used all its 2 rounds"));
     }
 
     let Some(target) = Target::new(goal).await else { return };
@@ -274,7 +338,7 @@ async fn a_restart_goes_on_with_the_sentences_that_are_left() {
             .list_by_plan_id(&target.plan_id)
             .await
             .unwrap();
-        let is_seen = audits.iter().flat_map(|a| &a.sentences).any(|s| !s.looks.is_empty());
+        let is_seen = audits.iter().flat_map(|a| &a.sentences).any(|s| s.was_audited_alone());
         // Meanwhile it can only be in the second one.
         is_seen && {
             model.is_silent.store(true, Ordering::SeqCst);
@@ -290,6 +354,7 @@ async fn a_restart_goes_on_with_the_sentences_that_are_left() {
     let asked = model.asked();
     assert!(asked[before..].iter().all(|own| !own.contains("a list")), "{asked:?}");
     assert!(audit.interruptions.len() <= 1 && audit.unseen().count() == 0);
+    assert_eq!(*model.branch_looks.lock().unwrap(), 1, "that look had finished");
     assert!(audit.spent_micros() >= 4 * CALL_MICROS, "what was spent before is lost");
 }
 

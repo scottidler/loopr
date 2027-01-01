@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use agents::auditor::{AuditConfig, codex_is_ready};
+use agents::auditor::{AuditConfig, CODEX, codex_is_ready};
 use agents::proof::Version;
 use llm::{AnthropicClient, LlmClient, LlmConfig, Usage};
 use serde_json::{Value, json};
@@ -93,6 +93,13 @@ fn folder(variable: &str, below_home: &str) -> PathBuf {
     }
 }
 
+/// The measurement is about Opus and Codex together, and Codex is off by default.
+fn with_codex() -> AuditConfig {
+    let mut config = AuditConfig::default();
+    config.reviewers.push(CODEX.to_string());
+    config
+}
+
 fn recorded(branch: &'static Branch, results: PathBuf, tries: u32, config: AuditConfig) -> Run<'static> {
     Run {
         branch,
@@ -134,7 +141,7 @@ async fn live_audit_of_a_recorded_branch() {
     let api_key = std::env::var("ANTHROPIC_API_KEY").expect("ANTHROPIC_API_KEY must be set for this test");
     let name = std::env::var("LOOPR_AUDIT_BRANCH").expect("LOOPR_AUDIT_BRANCH says which branch");
     let branch = branch(&name).expect("LOOPR_AUDIT_BRANCH is whitespace, api-a or api-b");
-    let run = recorded(branch, results(), tries(), AuditConfig::default());
+    let run = recorded(branch, results(), tries(), with_codex());
     // Otherwise its replacement would do its part, and nobody would have asked for that.
     codex_is_ready(&run.config.codex_config(), Duration::ZERO).expect("nothing was paid for: Codex is not ready");
     let config = LlmConfig::default();
@@ -153,7 +160,7 @@ async fn live_audit_of_a_recorded_branch() {
 #[ignore = "free, but builds the recorded branches of this machine and reads the login of Codex"]
 async fn everything_is_ready() {
     let mut missing = Vec::new();
-    let config = AuditConfig::default();
+    let config = with_codex();
     if let Err(why) = codex_is_ready(&config.codex_config(), Duration::ZERO) {
         missing.push(format!("Codex: {why}"));
     }
@@ -262,9 +269,7 @@ async fn rehearsal_with_recorded_findings() {
 #[ignore = "free: prints the saved results of the paid runs on this machine"]
 fn the_results_so_far() {
     for branch in chosen() {
-        let (text, _) = recorded(branch, results(), tries(), AuditConfig::default())
-            .summary()
-            .unwrap();
+        let (text, _) = recorded(branch, results(), tries(), with_codex()).summary().unwrap();
         println!("{text}");
     }
 }

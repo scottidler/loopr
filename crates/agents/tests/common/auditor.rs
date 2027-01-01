@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use agents::auditor::AuditConfig;
+use agents::auditor::{AuditConfig, CODEX};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use llm::{LlmClient, LlmError, Message, MessageContent, ToolCall, ToolSchema, Turn, Usage, asks};
@@ -150,7 +150,10 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":90,"cached_input_tokens
     }
 
     pub fn config(&self) -> AuditConfig {
+        let mut reviewers = AuditConfig::default().reviewers;
+        reviewers.push(CODEX.to_string());
         AuditConfig {
+            reviewers,
             codex_program: self.0.path().join("codex"),
             codex_home: Some(self.0.path().to_path_buf()),
             ..AuditConfig::default()

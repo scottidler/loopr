@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use agents::AgentsConfig;
-use agents::auditor::{AuditConfig, CODEX};
+use agents::auditor::{AuditConfig, CODEX, DEFAULT_MAX_AMENDMENTS, MEASURED_CHECKER};
 use llm::{LlmConfig, ModelTiers};
 use telemetry::digest::cost::rate_for;
 use tools::ToolsConfig;
@@ -107,15 +107,6 @@ impl IntegratorSection {
             );
         }
         Ok(())
-    }
-}
-
-/// Codex would run for real, with the login of whoever runs the tests.
-#[cfg(test)]
-pub(crate) fn audit_without_codex() -> AuditConfig {
-    AuditConfig {
-        reviewers: vec![ModelTiers::default().advisor],
-        ..AuditConfig::default()
     }
 }
 
@@ -248,7 +239,7 @@ agents:
   reviewer: { model: primary }
   director: { model: advisor }
 audit:
-  reviewers: [advisor, codex]
+  reviewers: [advisor]
   replacement: primary
 ";
 
@@ -485,6 +476,50 @@ impl Config {
         }
         Ok(())
     }
+
+    /// The model that checks a change to the plan may not be the Director's, which writes it.
+    /// A target that has both on one model, and has never named the limit, still starts.
+    /// Asked here because `AuditConfig` does not know the Director, and after the tiers are
+    /// resolved.
+    pub fn amendment_limit(&self) -> Result<AmendmentLimit, LooprError> {
+        let (named, checker) = (self.audit.max_amendments, &self.audit.replacement);
+        let changes = named.unwrap_or(DEFAULT_MAX_AMENDMENTS);
+        let is_the_director = *checker == self.agents.director.model;
+        if is_the_director && named.is_some_and(|limit| limit > 0) {
+            return Err(LooprError::DaemonStartup(format!(
+                "audit.max-amendments is {changes}, but `audit.replacement` and `agents.director.model` are both \
+                 {checker}, so the model that writes a change to the plan would check it. Give one of them another \
+                 model, or set audit.max-amendments: 0"
+            )));
+        }
+        if is_the_director && named.is_none() {
+            return Ok(AmendmentLimit {
+                changes: 0,
+                warning: Some(format!(
+                    "`audit.replacement` and `agents.director.model` are both {checker}, so nobody else could check a \
+                     change to the plan. audit.max-amendments is 0: every change waits for the author"
+                )),
+            });
+        }
+        let is_measured = changes == 0 || checker == MEASURED_CHECKER;
+        Ok(AmendmentLimit {
+            changes,
+            warning: (!is_measured).then(|| {
+                format!(
+                    "audit.max-amendments is {changes}, and {checker} checks the changes to the plan. Only \
+                     {MEASURED_CHECKER} was ever measured at that"
+                )
+            }),
+        })
+    }
+}
+
+/// How many changes to the plan loopr may apply by itself, and what the operator has to know
+/// about that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AmendmentLimit {
+    pub changes: u32,
+    pub warning: Option<String>,
 }
 
 /// Haiku never writes or reviews code (CLAUDE.md, working rule 4). Takes the

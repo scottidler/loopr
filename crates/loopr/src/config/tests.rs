@@ -926,6 +926,8 @@ fn the_reviewer_and_the_money_of_the_audit_are_read_and_nonsense_is_refused() {
         ("replacement-rounds: 1", "replacement-rounds"),
         ("replacement-cost-usd: 0", "replacement-cost-usd"),
         ("replacement-cost-usd: .nan", "replacement-cost-usd"),
+        ("answers-cost-usd: 0", "answers-cost-usd"),
+        ("answers-cost-usd: .inf", "answers-cost-usd"),
         ("codex-program: bin/codex", "codex-program"),
         ("codex-program: \"\"", "codex-program"),
         ("codex-home: ~/.codex", "codex-home"),
@@ -960,7 +962,14 @@ fn the_time_limit_has_room_for_both_reviewers() {
         refused.contains("audit.time-limit-secs must be at least 4 times timeout-secs"),
         "{refused}"
     );
-    audit(60, &both[..1]).validate().expect("without codex");
+
+    // One look of the replacement, and the first reviewer.
+    audit(2400, &both[..1]).validate().expect("without codex");
+    let refused = audit(2399, &both[..1]).validate().expect_err("too short").to_string();
+    assert!(
+        refused.contains("audit.time-limit-secs must be at least 2 times timeout-secs"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -1035,6 +1044,72 @@ fn the_old_keys_of_the_audit_are_refused_with_the_new_ones() {
     }
 }
 
+/// loopr works without a second vendor. The one place that the product reads is this one:
+/// `AuditConfig::default()` lies below `ROLE_TIERS`.
+#[test]
+fn codex_is_off_until_the_config_names_it() {
+    let _g = load_guard();
+    let tiers = llm::ModelTiers::default();
+    for body in ["", "audit: {}\n", "models:\n  lightweight: claude-haiku-5-5\n"] {
+        let cfg = Config::load(target_with(body).path()).expect("load");
+        assert_eq!(cfg.audit.reviewers, [tiers.advisor.as_str()], "{body}");
+        cfg.audit.validate().expect("legal");
+    }
+    assert_eq!(agents::auditor::AuditConfig::default().reviewers, [tiers.advisor]);
+    let cfg = Config::load(target_with("audit:\n  reviewers: [advisor, codex]\n").path()).expect("load");
+    assert!(cfg.audit.has_codex());
+}
+
+/// The model that writes a change does not check it.
+#[test]
+fn the_limit_of_changes_to_a_plan_needs_another_model_than_the_directors() {
+    let _g = load_guard();
+    let limit = |audit: &str, director: &str| {
+        let body = format!("audit:\n  replacement: primary\n{audit}agents:\n  director:\n    model: {director}\n");
+        Config::load(target_with(&body).path()).expect("load").amendment_limit()
+    };
+    let named = |limit: u32| format!("  max-amendments: {limit}\n");
+
+    let refused = limit(&named(1), "primary").expect_err("nobody else checks").to_string();
+    for words in [
+        "audit.max-amendments is 1",
+        "`audit.replacement`",
+        "`agents.director.model`",
+        "claude-sonnet-5-6",
+    ] {
+        assert!(refused.contains(words), "{words}: {refused}");
+    }
+    let unnamed = limit("", "primary").expect("a target of today still starts");
+    assert_eq!(unnamed.changes, 0);
+    assert!(unnamed.warning.expect("a warning").contains("nobody else could check"));
+    let no_change = limit(&named(0), "primary").expect("nobody has to check");
+    assert_eq!((no_change.changes, no_change.warning), (0, None));
+
+    let apart = limit("", "advisor").expect("the default");
+    assert_eq!(
+        (apart.changes, apart.warning),
+        (agents::auditor::DEFAULT_MAX_AMENDMENTS, None)
+    );
+    let apart = limit(&named(2), "advisor").expect("two models");
+    assert_eq!((apart.changes, apart.warning), (2, None));
+}
+
+#[test]
+fn a_checker_that_was_never_measured_brings_a_warning() {
+    let _g = load_guard();
+    let limit = |changes: u32| {
+        let body = format!("audit:\n  replacement: claude-sonnet-4-6\n  max-amendments: {changes}\n");
+        let cfg = Config::load(target_with(&body).path()).expect("load");
+        cfg.amendment_limit().expect("another model than the Director")
+    };
+    let warning = limit(1).warning.expect("a warning");
+    assert!(
+        warning.contains("claude-sonnet-4-6 checks") && warning.contains(agents::auditor::MEASURED_CHECKER),
+        "{warning}"
+    );
+    assert_eq!(limit(0).warning, None, "then nobody is asked");
+}
+
 /// The six places of the config that name a model.
 fn role_models(cfg: &super::Config) -> [(&'static str, &str); 6] {
     [
@@ -1068,7 +1143,7 @@ fn one_change_of_a_tier_moves_every_role() {
 
     let cfg = Config::load(target_with(OTHER_TIERS).path()).expect("load");
     assert_eq!(role_models(&cfg), moved, "in the target's file");
-    assert_eq!(cfg.audit.reviewers[1..], ["codex".to_string()]);
+    assert!(!cfg.audit.has_codex(), "a `models:` block switches nothing on");
     cfg.audit.validate().expect("legal");
 
     write_user_config(&g, OTHER_TIERS);

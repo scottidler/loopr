@@ -2,13 +2,14 @@
 
 use std::time::Instant;
 
-use context::ContextBuilder;
+use context::{AssembledContext, ContextBuilder};
 use domain::{Audit, ReviewerJob, ReviewerOutcome};
 use serde_json::Value;
 use tracing::{info, instrument, warn};
 
 use super::super::opinion::{ANSWERS, TRIES, answer_schema, ask_again, assemble, record};
 use super::super::{AuditDesk, AuditedPlan, AuditorEnd, Stop, end};
+use super::program::report_schema;
 use super::{CODEX, Codex, CodexDeps, Fault, as_one_question, begin};
 use crate::proof::Checkouts;
 
@@ -42,16 +43,34 @@ where
 impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
     async fn answer(&self, audit: &mut Audit, open: &[usize]) -> Result<ReviewerOutcome, Stop> {
         let assembled = assemble(self.deps.context, self.plan, audit, open, true)?;
+        let schema = report_schema(answer_schema(), ANSWERS);
+        let read = |answers: &Value, audit: &mut Audit| record(answers, self.plan, audit, open, CODEX);
+        self.until_it_counts(audit, assembled, &schema, read, ask_again).await?;
+        Ok(ReviewerOutcome::Finished)
+    }
+
+    /// As [`until_it_counts`] of a model: ask until `read` takes the answer, which is `null`
+    /// when it is no JSON.
+    ///
+    /// [`until_it_counts`]: super::super::opinion::until_it_counts
+    pub(super) async fn until_it_counts<T: Send>(
+        &self,
+        audit: &mut Audit,
+        assembled: AssembledContext,
+        schema: &str,
+        read: impl Fn(&Value, &mut Audit) -> Result<T, String> + Send,
+        ask_again: fn(&str) -> String,
+    ) -> Result<T, Stop> {
         let first = as_one_question(assembled);
         let mut faults: Vec<String> = Vec::new();
         let mut next = None;
         for number in 1..=TRIES {
-            info!(number, "codex: a question about findings begins");
+            info!(number, "codex: a question begins");
             self.permitted().await?;
             let begun = Instant::now();
             let (conversation, question) = match next.take() {
                 Some((conversation, question)) => (Ok(conversation), question),
-                None => (self.begin(audit, answer_schema(), ANSWERS), first.clone()),
+                None => (self.begin(audit, schema), first.clone()),
             };
             let asked = match conversation {
                 Ok(mut conversation) => {
@@ -63,13 +82,14 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
             };
             let why = match asked {
                 Ok((conversation, answer)) => {
-                    // Not JSON is a list that is missing.
-                    let answers = answer.said.unwrap_or(Value::Null);
-                    let read = record(&answers, self.plan, audit, open, CODEX);
+                    let read = read(&answer.said.unwrap_or(Value::Null), audit);
                     self.deps.desk.save(audit).await.map_err(Stop::Refused)?;
-                    let Err(why) = read else {
-                        info!(seconds = begun.elapsed().as_secs(), "codex: answered");
-                        return Ok(ReviewerOutcome::Finished);
+                    let why = match read {
+                        Ok(answer) => {
+                            info!(seconds = begun.elapsed().as_secs(), "codex: answered");
+                            return Ok(answer);
+                        }
+                        Err(why) => why,
                     };
                     next = conversation.thread.is_some().then(|| (conversation, ask_again(&why)));
                     format!("its answers do not count:\n{why}")

@@ -6,6 +6,7 @@
 //! same conversation. Everything that comes out of the jail goes through [`Login`] before
 //! anybody sees it: JSON after it was decoded, and everything else as it is.
 
+mod amendment;
 mod events;
 mod login;
 mod opinion;
@@ -24,6 +25,7 @@ use serde_json::Value;
 use tools::jail::{SecretFile, Session};
 use tracing::{debug, info, instrument, warn};
 
+pub(super) use self::amendment::check_with_codex;
 use self::events::Event;
 use self::login::Login;
 pub use self::opinion::ask_codex;
@@ -228,6 +230,7 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
             ))
             .map_err(|e| Stop::Failed(format!("the prompt of codex: {e}")))?;
         let first = as_one_question(assembled);
+        let schema = program::report_schema(finding_schema(), "findings");
 
         let mut faults = Vec::new();
         let mut next: Option<(Conversation<'_>, String)> = None;
@@ -237,7 +240,7 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
             let begun = Instant::now();
             let (conversation, question) = match next.take() {
                 Some((conversation, question)) => (Ok(conversation), question),
-                None => (self.begin(audit, finding_schema(), "findings"), first.clone()),
+                None => (self.begin(audit, &schema), first.clone()),
             };
             let asked = match conversation {
                 Ok(mut conversation) => {
@@ -280,8 +283,8 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
     }
 
     /// Start the jail with everything that Codex needs. A missing piece is final.
-    /// The answer is an object with the list `list`, whose entries have the form `entry`.
-    fn begin(&self, audit: &Audit, entry: Value, list: &str) -> Result<Conversation<'_>, Fault> {
+    /// `schema` is the form of its answer.
+    fn begin(&self, audit: &Audit, schema: &str) -> Result<Conversation<'_>, Fault> {
         let config = &self.deps.config;
         let Needed {
             program,
@@ -301,13 +304,12 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
         jail.set("CODEX_HOME", CODEX_HOME);
         jail.set("HTTPS_PROXY", "http://127.0.0.1:3128");
         jail.set("NO_PROXY", "127.0.0.1,localhost");
-        let schema = program::report_schema(entry, list);
         let secret = SecretFile {
             inside: "/work/codex-home/auth.json",
             content: &login.file,
         };
         let session = jail
-            .start(SERVE, &[&settings, &schema, program::PROGRAM], secret)
+            .start(SERVE, &[&settings, schema, program::PROGRAM], secret)
             .map_err(failed)?;
         info!(program = %program.host.display(), settings = settings.lines().next(), "codex: started");
         Ok(Conversation {

@@ -61,8 +61,9 @@ impl Target {
         let mut config = Config::default();
         config.tools.sandbox = SandboxMode::Off;
         config.integrator.require_validation = false;
-        // Codex would run for real, with the login of whoever runs the tests.
-        config.audit.reviewers = vec!["claude-opus-5-6".to_string()];
+        // A test that switches Codex on by mistake finds neither the program nor the login of
+        // whoever runs it.
+        config.audit.codex_program = self.dir.path().join("no-codex");
         config.audit.codex_home = Some(self.dir.path().join("no-login"));
         customize(&mut config);
         config.audit.validate().unwrap();

@@ -10,9 +10,9 @@ const QUOTE_CHARS: usize = 160;
 
 /// Say of each sentence why nobody looked at it, and mark an audit that is worth less
 /// than a full one. The error is the reason why the Plan cannot complete with it: no
-/// reviewer finished, or nobody looked at a goal, at a non-goal, at anything at all, or
-/// to the end at the last change. `last` is the round before.
-pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>) -> Result<(), String> {
+/// reviewer finished, or nobody looked at a goal, at a non-goal, at anything at all, or,
+/// when `branch_is_needed`, to the end at everything at once. `last` is the round before.
+pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>, branch_is_needed: bool) -> Result<(), String> {
     audit.degraded.clear();
     let what = at_once(audit);
     let looks = || audit.reviewers.iter().filter(|r| r.job.is_look());
@@ -22,7 +22,7 @@ pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>) -> Result<(), St
     let not_finished: Vec<String> = looks().filter_map(not_done).collect();
     let is_finished = |r: &AuditReviewer| r.outcome == Some(ReviewerOutcome::Finished);
     let somebody_finished = looks().any(is_finished);
-    let change_was_seen = looks().any(|r| r.job.is_at_once() && is_finished(r));
+    let branch_was_seen = looks().any(|r| r.job.is_at_once() && is_finished(r));
     // An audit that goes on with another model has an entry for each.
     let first = audit.reviewers.iter().rfind(|r| r.job == ReviewerJob::Sentences);
     let why = first
@@ -76,9 +76,13 @@ pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>) -> Result<(), St
             not_finished.join("\n- ")
         ));
     }
-    if is_later && !change_was_seen {
+    if branch_is_needed && !branch_was_seen {
+        let why = match is_later {
+            true => "which can have broken something that worked",
+            false => "and the plan has changed since anybody did",
+        };
         return Err(format!(
-            "nobody finished the look at the last change, which can have broken something that worked:\n- {}",
+            "nobody finished the look at {what}, {why}:\n- {}",
             not_finished.join("\n- ")
         ));
     }
@@ -144,7 +148,7 @@ pub(super) fn not_done(reviewer: &AuditReviewer) -> Option<String> {
 fn without_a_full_look(audit: &Audit, what: &str) -> Vec<String> {
     let branch = || audit.reviewers.iter().filter(|r| r.job.is_at_once());
     if branch().next().is_none() {
-        return vec!["`audit.reviewers` has no second reviewer, so nobody looked at the branch as a whole".to_string()];
+        return vec!["nobody looked at the branch as a whole".to_string()];
     }
     let replacement = branch().find(|r| r.outcome == Some(ReviewerOutcome::Finished));
     let missing = branch().filter_map(|r| {

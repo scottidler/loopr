@@ -213,8 +213,9 @@ They run when every Work of a Plan has ended and compare the merged
 branch with the plan. Not a variant of `Role`.
 
 - Who looks: one model goes through the plan sentence by sentence, and
-  Codex looks at the whole branch in one go. Another model takes the
-  place of Codex when it cannot run, and the audit is then degraded.
+  another one looks at the whole branch in one go. The user can switch on
+  Codex for the second look. When Codex cannot run then, the other model
+  takes its place, and the audit is degraded.
 - What comes out: a saved `Audit`. A finding needs a proof, a script that
   loopr runs on the code from before the Plan and on the merged branch.
 - FSM edges it authorizes: **none.** The Reactor reads the `Audit` and

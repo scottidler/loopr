@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 
+use agents::auditor::{AuditConfig, CODEX};
 use agents::{DirectorConfig, ImplementerConfig, ReviewerConfig};
 use context::InlineContextBuilder;
 use ipc::{
@@ -71,7 +72,7 @@ async fn stub_ctx() -> (TempDir, Arc<DaemonContext<AnthropicClient>>) {
         integrator::IntegratorConfig::default(),
         DirectorConfig::default(),
         decomposer::DecomposerConfig::default(),
-        crate::config::audit_without_codex(),
+        AuditConfig::default(),
         AttemptCleanupPolicy::default(),
         snapshot,
         trace,
@@ -342,15 +343,16 @@ async fn plan_create_persists_and_returns_plan() {
 #[tokio::test]
 async fn a_plan_whose_audit_can_lose_codex_starts_with_a_warning() {
     for (enabled, reviewers, warned) in [
-        (true, vec!["codex"], true),
-        (false, vec!["codex"], false),
-        (true, vec!["advisor"], false),
+        (true, vec![CODEX.to_string()], true),
+        (false, vec![CODEX.to_string()], false),
+        // Nobody reads the login that is missing here.
+        (true, AuditConfig::default().reviewers, false),
     ] {
         let (_td, mut ctx) = stub_ctx().await;
         let empty = TempDir::new().unwrap();
         let audit = &mut Arc::get_mut(&mut ctx).unwrap().audit_config;
         audit.enabled = enabled;
-        audit.reviewers = reviewers.iter().map(|name| name.to_string()).collect();
+        audit.reviewers = reviewers;
         audit.codex_program = "/bin/true".into();
         audit.codex_home = Some(empty.path().to_path_buf());
         let req = DaemonRequest {
@@ -510,7 +512,7 @@ where
         integrator::IntegratorConfig::default(),
         DirectorConfig::default(),
         decomposer::DecomposerConfig::default(),
-        crate::config::audit_without_codex(),
+        AuditConfig::default(),
         AttemptCleanupPolicy::default(),
         snapshot,
         trace,

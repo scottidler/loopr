@@ -156,8 +156,8 @@ Every `git` command starts through `tools::env::scrubbed`: a hook of the target 
 `auditor.rs` has three. `run_round` (`auditor/round.rs`) says who runs, in which order and for how much money, and `conclude_round` what blocks and what the looks are worth. The daemon and the live test both call these two. The daemon says with `AuditDesk` whether one may go on, and saves the audit after every model call and at every end. `AuditConfig` has the limits.
 
 - `run_auditor`: one conversation per goal and non-goal, and one per group of up to five others of one kind. It looks at the sentences in `Audit.sentences` that have no look of `ReviewerJob::Sentences` yet. A look at the whole branch does not count for it.
-- `run_codex`: the whole branch in one go, by the program of Codex. See the next section.
-- `run_branch_auditor`: the same with a model of loopr, for when Codex cannot. It shares the loop in `look.rs` with the first one, and has a limit on time too.
+- `run_codex`: the whole branch in one go, by the program of Codex, only when `audit.reviewers` has `codex`. See "Codex in the final audit".
+- `run_branch_auditor`: the same with a model of loopr, `audit.replacement`. That is the default, and with Codex switched on it is for when Codex cannot. It shares the loop in `look.rs` with the first one, and has a limit on time too.
 - **What a look at the whole branch covers** (`Audit::branch_was_seen`): every sentence, when it finished. When it was cut off, only the ones that it reported on.
 
 For the two that are models of loopr:
@@ -190,6 +190,17 @@ For the two that are models of loopr:
 - Only a Plan from a planning doc takes changes (`AuditedPlan.from_doc`). For a goal, the tool has no `changes` and no `proof`, and the description of `question` says so, because the system prompt is the same for both.
 - `NoDirection::OutOfMoney` is apart from `Failed`, because a higher limit can change it.
 - `opinion.rs:send` is one paid question, shared with the questions about the plan.
+
+## Does a change to the plan keep its promises
+
+`auditor/amendment.rs:ask`. Nothing calls it but tests until a change can be applied. It is no part of a round.
+
+- **Who:** `audit.replacement`, and then Codex, when `audit.reviewers` has it and the first one said `keeps`. One after the other, because both write their costs into the same audit. Neither sees the other's answer, and nobody takes the place of one that does not answer. `checkouts` is a future, because only the jail of Codex needs them.
+- **`all_keep` is the one place that says yes:** a `keeps` of everybody that `AuditConfig::checkers` names, and no other answer in the list. An empty list is no yes.
+- **An answer counts as a whole or not at all** (`read`): one number that is no protected item makes it unreadable. It is asked for once more, in the loops that the question about a finding has (`until_it_counts`, one for a model and one for Codex). After that it is `NoAnswer`, which is no doubt about a promise. Never turn it into `Changes` or `Keeps`. `NotAsked` is for money that does not last for the first question, and for a Codex behind a model that objects.
+- This crate does not read a plan: the caller gives the numbers of all protected items (`decomposer::amendment::protected`) and the changes with their old words (`apply`).
+- **Money:** the check and the answers about findings share `audit.answers-cost-usd` (`AuditConfig::allowance_of_an_answer`), and the check leaves `next-round-cost-usd` like a question to the Director. `ReviewerJob::Amendment` has its cost.
+- The prompts are `promises.pmt` and `amended.pmt`, in the words of the paid trials in `docs/plan/2026-12-31-plan-intent-and-amendments.md`. A changed word makes their result void.
 
 ## The review of a repair
 

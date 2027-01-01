@@ -2,8 +2,9 @@
 //! order and for how much money, who is asked about a finding, and what all of that is
 //! worth.
 //!
-//! Codex comes first, because it costs nothing of the audit's money: when it fails,
-//! that is known before the first reviewer has spent any.
+//! The look at everything at once comes first. It is the one of `audit.replacement`, or of
+//! Codex when the config has it. Codex costs nothing of the audit's money, so when it
+//! fails, that is known before the first reviewer has spent any.
 
 mod conclusion;
 mod questions;
@@ -16,6 +17,7 @@ use domain::{Audit, AuditFinding, ReviewerJob, ReviewerOutcome};
 use llm::LlmClient;
 use tracing::warn;
 
+use super::config::spent_on;
 use super::{
     AuditConfig, AuditDesk, AuditedPlan, AuditorConfig, AuditorDeps, AuditorEnd, CODEX, CodexDeps, may_begin,
     run_auditor, run_branch_auditor, run_codex,
@@ -30,6 +32,37 @@ pub struct RoundDeps<'a, L, C, D> {
     pub config: &'a AuditConfig,
 }
 
+impl<L, C, D> RoundDeps<'_, L, C, D> {
+    pub(super) fn codex(&self) -> CodexDeps<'_, C, D> {
+        CodexDeps {
+            context: self.context,
+            desk: self.desk,
+            config: self.config.codex_config(),
+        }
+    }
+
+    pub(super) fn deps_of(
+        &self,
+        model: &str,
+        max_rounds: u32,
+        max_time: Option<Duration>,
+        max_spent_micros: u64,
+    ) -> AuditorDeps<'_, L, C, D> {
+        AuditorDeps {
+            llm: self.llm,
+            context: self.context,
+            desk: self.desk,
+            config: AuditorConfig {
+                model: model.to_string(),
+                max_rounds,
+                max_time,
+                max_spent_micros,
+                diff_byte_cap: self.config.diff_byte_cap,
+            },
+        }
+    }
+}
+
 /// What is left to look at when a round begins or goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Due {
@@ -39,6 +72,8 @@ pub struct Due {
     sentences: bool,
     /// The first of these looks can be paid for.
     looks_begin: bool,
+    /// Without the look at everything at once, the Plan cannot complete.
+    branch_is_needed: bool,
 }
 
 impl Due {
@@ -46,14 +81,23 @@ impl Due {
     /// dollar.
     pub fn of(audit: &Audit, config: &AuditConfig, others: u64) -> Self {
         let allowance = config.allowance_micros(audit.round, others);
-        // After a repair somebody has to look at it, also without a second reviewer.
-        let branch = (config.has_codex() || audit.follows.is_some()) && !branch_was_audited(audit);
+        let branch = !branch_was_audited(audit);
         // A reviewer that was cut short after its last look has nothing left to do.
         let sentences = audit.sentences.iter().any(|s| audit.needs_own_look(s));
         Self {
             branch,
             sentences,
             looks_begin: branch || (sentences && may_begin(audit, allowance)),
+            branch_is_needed: audit.follows.is_some(),
+        }
+    }
+
+    /// The same for the round after a change to the plan. Nobody knows what the new words
+    /// touch, so somebody has to compare the whole branch with them.
+    pub fn after_a_change(audit: &Audit, config: &AuditConfig, others: u64) -> Self {
+        Self {
+            branch_is_needed: true,
+            ..Self::of(audit, config, others)
         }
     }
 
@@ -118,7 +162,7 @@ pub fn conclude_round(
         });
     }
     audit.findings.iter_mut().for_each(AuditFinding::judge);
-    conclusion::conclude(audit, last).map_err(Shortfall::Looks)?;
+    conclusion::conclude(audit, last, due.branch_is_needed).map_err(Shortfall::Looks)?;
     questions::all_are_known(audit).map_err(Shortfall::Answers)
 }
 
@@ -148,19 +192,18 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Round<'_, L, C, D> {
 
     async fn audit_sentences(&self, audit: &mut Audit) -> Result<(), AuditorEnd> {
         let config = self.deps.config;
-        let deps = self.deps_of(&config.reviewers[0], config.sentence_rounds, None, self.allowance);
+        let deps = self
+            .deps
+            .deps_of(&config.reviewers[0], config.sentence_rounds, None, self.allowance);
         go_on(run_auditor(self.target, self.plan, audit, self.checkouts, &deps).await)
     }
 
-    /// Codex, or its replacement when Codex cannot. Without Codex in the config, the
-    /// first reviewer. The audit says whether one of them has finished.
+    /// `audit.replacement`. With Codex in the config, Codex, and then the other one only
+    /// when Codex cannot. The audit says whether one of them has finished.
     async fn audit_branch(&self, audit: &mut Audit) -> Result<(), AuditorEnd> {
         let config = self.deps.config;
         let job = audit.job_at_once();
-        let model = match config.has_codex() {
-            true => config.replacement.as_str(),
-            false => config.reviewers[0].as_str(),
-        };
+        let model = config.replacement.as_str();
         // After a restart, the replacement goes on, and Codex does not fail once more.
         // One that has ended without a result is no reason to skip Codex: the operator
         // may have repaired it before the revival.
@@ -168,7 +211,7 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Round<'_, L, C, D> {
         let codex_failed = branch.clone().any(|r| r.model == CODEX && r.outcome.is_some());
         let is_replaced = codex_failed && branch.any(|r| r.model != CODEX && r.outcome.is_none());
         if config.has_codex() && !is_replaced {
-            let deps = self.codex();
+            let deps = self.deps.codex();
             go_on(run_codex(self.target, self.plan, audit, self.checkouts, &deps).await)?;
             if branch_was_audited(audit) {
                 return Ok(());
@@ -177,49 +220,13 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Round<'_, L, C, D> {
             self.deps.desk.save(audit).await.map_err(AuditorEnd::Stopped)?;
             warn!(audit_id = %audit.id, model, "codex could not audit the branch; the replacement does it");
         }
-        let others = audit.spent_micros() - spent_by(audit, model);
+        let others = audit.spent_micros() - spent_on(audit, model, ReviewerJob::is_at_once);
         let share = config.replacement_micros(self.allowance.saturating_sub(others));
         let time = Duration::from_secs(config.timeout_secs);
-        let deps = self.deps_of(model, config.replacement_rounds, Some(time), others + share);
+        let deps = self
+            .deps
+            .deps_of(model, config.replacement_rounds, Some(time), others + share);
         go_on(run_branch_auditor(self.target, self.plan, audit, self.checkouts, &deps).await)
-    }
-
-    /// What the audit may have spent when `model` has answered a question.
-    fn allowance_of_answer(&self, audit: &Audit, model: &str) -> u64 {
-        if model != self.deps.config.replacement {
-            return self.allowance;
-        }
-        let others = audit.spent_micros() - spent_by(audit, model);
-        self.allowance.min(others + self.deps.config.replacement_cap_micros())
-    }
-
-    fn codex(&self) -> CodexDeps<'_, C, D> {
-        CodexDeps {
-            context: self.deps.context,
-            desk: self.deps.desk,
-            config: self.deps.config.codex_config(),
-        }
-    }
-
-    fn deps_of(
-        &self,
-        model: &str,
-        max_rounds: u32,
-        max_time: Option<Duration>,
-        max_spent_micros: u64,
-    ) -> AuditorDeps<'_, L, C, D> {
-        AuditorDeps {
-            llm: self.deps.llm,
-            context: self.deps.context,
-            desk: self.deps.desk,
-            config: AuditorConfig {
-                model: model.to_string(),
-                max_rounds,
-                max_time,
-                max_spent_micros,
-                diff_byte_cap: self.deps.config.diff_byte_cap,
-            },
-        }
     }
 }
 
@@ -228,12 +235,6 @@ fn go_on(end: AuditorEnd) -> Result<(), AuditorEnd> {
         AuditorEnd::Ended => Ok(()),
         end => Err(end),
     }
-}
-
-/// What `model` has spent on this audit in all its jobs.
-fn spent_by(audit: &Audit, model: &str) -> u64 {
-    let entries = audit.reviewers.iter().filter(|r| r.model == model);
-    entries.map(|r| r.spent_micros).sum()
 }
 
 /// Somebody has finished the look at everything at once.

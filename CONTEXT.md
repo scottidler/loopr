@@ -66,7 +66,7 @@ An LLM agent in `crates/agents`, one per live Plan, that decides what the daemon
 _Avoid_: Supervisor, Lifeguard, Witness, Watchdog.
 
 **Auditor**:
-The LLM agents in `crates/agents` that compare a Plan's merged branch with the plan, after its last Work and before the Plan is `Complete`. One model looks at the plan sentence by sentence, and Codex looks at the whole branch. Another model takes the place of Codex when it cannot run. A finding needs a proof, which loopr runs. Not a variant of `domain::Role`, and authorizes no FSM edges: the daemon acts on the saved `Audit`.
+The LLM agents in `crates/agents` that compare a Plan's merged branch with the plan, after its last Work and before the Plan is `Complete`. One model looks at the plan sentence by sentence, and another one at the whole branch. The user can switch on Codex for the second look. A finding needs a proof, which loopr runs. Not a variant of `domain::Role`, and authorizes no FSM edges: the daemon acts on the saved `Audit`.
 _Avoid_: Reviewer (that one judges a single Bundle).
 
 ### Operating concepts

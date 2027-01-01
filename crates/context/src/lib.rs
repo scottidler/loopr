@@ -9,6 +9,7 @@
 //! them. Tools are not described here. `agents` sends their schemas with each
 //! call of the implementer.
 
+mod amendment;
 mod auditor;
 mod breaks;
 pub mod cut;
@@ -20,6 +21,7 @@ mod opinion;
 mod reviewer;
 mod text;
 
+pub use amendment::AmendmentRequest;
 pub use auditor::{AuditChanges, AuditJob, AuditRequest};
 pub use director::{
     AskedFile, DirectionRequest, EarlierAudit, FilesRequest, GivenUpRepair, LastBundle, RepairHistory, changed_files,
@@ -374,6 +376,12 @@ pub trait ContextBuilder: Send + Sync {
         Err(ContextError::Assembly("this builder has no audit".to_string()))
     }
 
+    /// Assemble the question whether a plan still promises the same with a change to its
+    /// text. The default refuses the call, as above.
+    fn build_for_amendment(&self, _request: &AmendmentRequest<'_>) -> Result<AssembledContext, ContextError> {
+        Err(ContextError::Assembly("this builder has no audit".to_string()))
+    }
+
     /// Assemble the question to the Director whether a phase gets the files that it asks
     /// for. The default refuses the call, as above.
     fn build_for_files(&self, _request: &FilesRequest<'_>) -> Result<AssembledContext, ContextError> {
@@ -444,6 +452,10 @@ impl<C: ContextBuilder + ?Sized> ContextBuilder for std::sync::Arc<C> {
 
     fn build_for_opinion(&self, request: &OpinionRequest<'_>) -> Result<AssembledContext, ContextError> {
         (**self).build_for_opinion(request)
+    }
+
+    fn build_for_amendment(&self, request: &AmendmentRequest<'_>) -> Result<AssembledContext, ContextError> {
+        (**self).build_for_amendment(request)
     }
 
     fn build_for_files(&self, request: &FilesRequest<'_>) -> Result<AssembledContext, ContextError> {

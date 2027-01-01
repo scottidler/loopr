@@ -191,38 +191,57 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   Two reviewers compare the branch with the plan. The first one of `reviewers`
 #   is a model, a tier name or a model id, and Haiku is refused. It looks at one
 #   goal or non-goal at a time, then at the decisions and the acceptance criteria
-#   in groups, and has `sentence-rounds` replies each time. The second one, `codex`,
-#   looks at the whole branch in one go. Without it every audit is marked as
-#   degraded. A diff of more than `diff-byte-cap` bytes is replaced by the list of
-#   the changed files. With `enabled: false` nobody looks at the branch, and the
-#   Plan completes with an audit that says \"skipped\":
+#   in groups, and has `sentence-rounds` replies each time. A diff of more than
+#   `diff-byte-cap` bytes is replaced by the list of the changed files. With
+#   `enabled: false` nobody looks at the branch, and the Plan completes with an
+#   audit that says \"skipped\":
 #
 #     enabled: true
-#     reviewers: [advisor, codex]
+#     reviewers: [advisor]
 #     sentence-rounds: 20
 #     diff-byte-cap: 100000
 #
-#   Codex runs with your login in a sandbox, without the part of the login that
-#   can renew it, and it reaches only chatgpt.com. Its commands can read the rest
-#   of the login. It needs the programs `codex` and `socat`. `codex-program` is a
-#   name in PATH or an absolute path. `codex-home` is the folder with the login, as
-#   an absolute path; without it, $CODEX_HOME or ~/.codex counts. One try takes at
-#   most `timeout-secs`, and a try that fails gets a second one. `time-limit-secs`
-#   has to be at least 4 times as long:
-#
-#     timeout-secs: 1200
-#     codex-program: codex
-#
-#   When Codex is missing, fails twice or takes too long, the model `replacement`
-#   looks at the whole branch in its place, and the audit is degraded. It also
-#   answers for a reviewer that cannot say whether the plan demands what the other
-#   one has found, so it has to be another model than the first of `reviewers`. Both
-#   together may cost `replacement-cost-usd` per audit, and its look never more than
-#   half of the money that the audit has left:
+#   The second one is the model `replacement`. It looks at the whole branch in one
+#   go, and after a repair at the last change. Its look takes at most
+#   `timeout-secs` and `replacement-rounds` replies, and costs at most
+#   `replacement-cost-usd` per audit and never more than half of the money that the
+#   audit has left. It also answers for a reviewer that cannot say whether the plan
+#   demands what the other one has found, so it has to be another model than the
+#   first of `reviewers`. `time-limit-secs` has to be at least 2 times as long as
+#   `timeout-secs`:
 #
 #     replacement: primary
 #     replacement-rounds: 60
 #     replacement-cost-usd: 2.5
+#     timeout-secs: 1200
+#
+#   After a repair that failed, the model of `agents.director.model` can find that
+#   the plan itself is the cause, and write new text for some of its items. What
+#   the plan promises is yours: no agent changes its Intent, a goal, a non-goal, a
+#   decision or a criterion. Of the other changes, loopr may apply `max-amendments`
+#   per Plan by itself, when `replacement` has said that every promise still
+#   holds. So that one has to be another model than the Director's, and only
+#   claude-sonnet-5-6 was measured at it. With 0, every change waits for you. What
+#   `replacement` says about findings and about changes may cost
+#   `answers-cost-usd` per audit, apart from its look:
+#
+#     max-amendments: 0
+#     answers-cost-usd: 1
+#
+#   loopr needs no other vendor. Codex is an extra: with
+#   `reviewers: [advisor, codex]` it looks at the whole branch in the place of
+#   `replacement`, and says too whether a change to the plan keeps its promises. In
+#   a trial it found one defect that neither Claude model found. Codex runs with your
+#   login in a sandbox, without the part of the login that can renew it, and it
+#   reaches only chatgpt.com. Its commands can read the rest of the login. It needs
+#   the programs `codex` and `socat`. `codex-program` is a name in PATH or an
+#   absolute path. `codex-home` is the folder with the login, as an absolute path;
+#   without it, $CODEX_HOME or ~/.codex counts. One try takes at most
+#   `timeout-secs`, and a try that fails gets a second one. `time-limit-secs` has
+#   to be at least 4 times as long then. When Codex is missing, fails twice or takes
+#   too long, `replacement` looks in its place, and the audit is degraded:
+#
+#     codex-program: codex
 #
 #   All audits of a Plan together may cost `max-cost-usd`. That counts against
 #   `budgets.per-run-cost-usd` too. The question to the Director is
