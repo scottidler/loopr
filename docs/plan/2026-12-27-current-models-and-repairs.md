@@ -943,6 +943,22 @@ No repair failed, so there is none to explain. No attempt removed a test. This i
 4. To go back to v0.7.25, take the `models:` block out of `dotfiles` first.
 5. One full run on a repo that is not `riki`, capped at $20, with the final audit on. Record whether a repair happened, whether the next audit found something that the repair broke, and what the Director said. A run without a failed repair says nothing about Part 2.
 
+#### The whole repair loop with paid models
+
+- Approved by author: standing approval in CLAUDE.md, one revival of the stalled `riki` Plan, capped at $20 (2026-12-31)
+- **What runs:** the stalled Plan `pl-v5yd7`, in a copy of `~/.local/share/loopr/evidence/riki-run-5-6-20261228`, with the installed release that has both parts. The original folder stays as it is. Audit 2 blocks that Plan with findings 4, 5 and 6, and one of its three repairs is used.
+- **Before the first paid call:** in the jail and without a key, the config loads, the six roles resolve to the 5.6 models, and the binary is the release. `python-api` has passed on the same binary.
+- **Limits:** the run stops at $19 or after 6 hours. `audit.max-cost-usd` stays at $10. Nobody steps in.
+- **Rules, fixed before the run.** It passes when all of these hold:
+  - loopr asks the Director by itself, and `loopr show` has the answer with its cause.
+  - After an answer `repair`, the order of the next repair has the cause and the guidance. That repair is then merged, and the next audit runs, or it is given up, and the Director is asked again or the limit ends the loop.
+  - No question is paid for twice.
+  - No call ends with a 400.
+  - The Plan ends as `complete` or `stalled`, and the reason of a stall is true.
+- **Inconclusive, and no pass:** the first answer is `design` or `give-up`, so no further repair was ordered. Or the cap, the time or an outage ended the run.
+- Recorded, and decides nothing: whether each repair holds, what each audit finds, and the cost per role. It is one case and no rate.
+- The result goes here, whichever way it went. A fault in loopr gets a planning doc before a fix.
+
 ## Acceptance Criteria
 
 - [x] `rg -n 'kind: "tool"' crates/llm/src/anthropic.rs` finds nothing.
