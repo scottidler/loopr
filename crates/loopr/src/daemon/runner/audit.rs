@@ -140,7 +140,9 @@ where
             Ok(Some(Ended::Done))
         }
         Step::Begin { round } => {
-            let audit = begin(ctx, &plan, &audits, round, tip).await?;
+            let Some(audit) = begin(ctx, &plan, &audits, round, tip).await? else {
+                return Ok(None);
+            };
             look(ctx, &plan, &works, audit, audits.last(), reviewers, cut_short).await
         }
         Step::BeginAgain(mut audit) => {
@@ -323,14 +325,24 @@ async fn check_again<L: LlmClient + Send + Sync + 'static>(
 }
 
 /// Save a new audit of `tip`. After a round that reviewers have finished, it only looks
-/// at what can have changed, unless the plan has new words since.
+/// at what can have changed, unless the plan has new words since. `None` when a finding of the
+/// last round was dismissed since `earlier` was read: the next step is decided anew.
 async fn begin<L: LlmClient + Send + Sync + 'static>(
     ctx: &DaemonContext<L>,
     plan: &Plan,
     earlier: &[Audit],
     round: u32,
     tip: String,
-) -> Result<Audit, String> {
+) -> Result<Option<Audit>, String> {
+    // `audit.dismiss` holds it too, and takes only the last audit. So a dismissal is there before
+    // this round, or it is refused.
+    let _dismissals = ctx.runners.lock().await;
+    if let Some(last) = earlier.last() {
+        let now = ctx.store.audits().get(&last.id).await.map_err(unreadable)?;
+        if now.updated_at != last.updated_at {
+            return Ok(None);
+        }
+    }
     let mut audit = Audit::new(plan.id.clone(), round, plan.base_commit.clone(), tip);
     let last = earlier.last().filter(|a| a.outcome == Some(AuditOutcome::Reviewed));
     audit.follows = last.map(|a| a.head_commit.clone());
@@ -341,7 +353,7 @@ async fn begin<L: LlmClient + Send + Sync + 'static>(
         false => AuditDue::All,
     });
     ctx.store.audits().create(audit.clone()).await.map_err(unsaved)?;
-    Ok(audit)
+    Ok(Some(audit))
 }
 
 /// Run the reviewers on `audit`, which is saved, and save what they found. The

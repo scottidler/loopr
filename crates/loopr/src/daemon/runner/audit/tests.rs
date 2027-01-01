@@ -371,6 +371,32 @@ async fn a_finding_that_is_dismissed_meanwhile_gets_no_criterion() {
     assert_eq!(criteria.len(), 2);
 }
 
+/// The branch has moved, so another round begins. Its reviewers read the findings of the one
+/// before, and a dismissal that was taken has to be there by then.
+#[tokio::test]
+async fn a_dismissal_that_is_taken_is_in_the_round_that_begins() {
+    let left = Left::new().await;
+    let mut first = left
+        .audited(1, Some(AuditOutcome::Reviewed), vec![blocking("it deletes")])
+        .await;
+    another_commit(left.dir.path());
+    let dismissing = left.ctx.runners.lock().await;
+    let reviewers = Unreliable::new(0, false);
+    let mut looking = Box::pin(left.look_with(&reviewers));
+    let waits = tokio::time::timeout(Duration::from_millis(300), &mut looking).await;
+    assert!(waits.is_err(), "the round began during a dismissal: {waits:?}");
+    assert_eq!(left.audits().await.len(), 1, "the round began during a dismissal");
+    first.findings[0].dismissed = Some("not demanded".to_string());
+    let version = first.updated_at;
+    left.ctx.store.audits().update(first, version).await.unwrap();
+    drop(dismissing);
+    assert_eq!(looking.await, Ended::Done);
+    assert_eq!(left.plan().await.status, PlanStatus::Complete);
+    // The dismissal was the last thing that blocked, and the audit is switched off.
+    let audits = left.audits().await;
+    assert_eq!((audits.len(), audits[1].outcome), (2, Some(AuditOutcome::Skipped)));
+}
+
 /// The step is decided, and then it waits for a merge. Meanwhile the operator stalls the Plan,
 /// and can give it new words and revive it.
 #[tokio::test]

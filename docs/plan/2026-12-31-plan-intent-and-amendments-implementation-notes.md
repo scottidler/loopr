@@ -1343,6 +1343,9 @@ Finding 3 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a fai
 - `decomposer::amendment::goals` gives the items with the row `Goal`, and `repeat.rs:sentences` adds the ones that the audit does not have, as `SentenceKind::Rule`. So `conclude_round` asks for a look of its own at each.
 - Only in the round after a change. What binds in a first round stays what `section_of` knows: to widen it is another decision, for every Plan.
 - It costs nothing on the ten docs in `tests/fixtures`: in the seven that can be changed, both know the same goals. A promise under another name, such as "Constraints", is protected and is no goal, so it is not added.
+### After the focused review of Phase 6: a dismissal beside the next round
+Finding 4 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a failing test first. The race is older than this branch: `begin` has never held the lock of `audit.dismiss`, and the findings were taken over the same way at `f62aabbe`.
+- The next round is saved under `DaemonContext::runners`, after the last audit was read again: `crates/loopr/src/daemon/runner/audit.rs:begin`. When it has changed, the step is decided anew. The round itself reads the findings of the one before after that, so nothing else had to change.
 ### Tests proven to fail
 
 ```bite
@@ -1919,6 +1922,16 @@ Finding 3 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a fai
     "run": "cargo test -p loopr --lib repeat::tests",
     "tests": [
       "after_a_change_every_goal_that_the_guard_knows_is_due"
+    ]
+  },
+  {
+    "break": "a round begins beside a dismissal",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "    let _dismissals = ctx.runners.lock().await;\n    if let Some(last) = earlier.last() {",
+    "new": "    if let Some(last) = earlier.last().filter(|_| false) {",
+    "run": "cargo test -p loopr --lib runner::audit",
+    "tests": [
+      "a_dismissal_that_is_taken_is_in_the_round_that_begins"
     ]
   }
 ]
