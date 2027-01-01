@@ -16,11 +16,11 @@ What the live test of Phase 8 has shown, and what it has not: loopr has checked 
 
 ## Intent
 
-- I hand loopr a good plan, and a plan can still be wrong in one place. Today that one place costs the whole run: I edit the doc and every phase is built again.
-- A stall with the exact change and its proof is worth more than a stall with a question. I can say yes to a change. A question I have to answer by writing the change myself.
-- What a plan promises is mine. No agent changes it, and no agent decides that a change does not touch it when that is in doubt. A change that reaches me too often is the cheaper mistake.
-- Keeping finished work matters more than a clean history of the branch.
-- loopr gets from a plan to a trusted branch without me. What the plan promises is the one thing that it brings to me. Everything else it settles alone, and shows me afterwards.
+- **Problem:** I hand loopr a good plan, and it can still be wrong in one place. Today that costs the whole run: I edit the doc and every phase is built again.
+- **Outcome:** loopr gets from a plan to a trusted branch without me. When a promise of the plan has to change, it brings me the exact change and its proof.
+- **Affected:** me, loopr, and the repos it builds.
+- **Matters most:** what a plan promises is mine, and that wins over finishing without me. When in doubt, loopr asks me.
+- **Does not matter:** a clean branch history. Keeping finished work wins over it.
 
 ## Problem Statement
 
