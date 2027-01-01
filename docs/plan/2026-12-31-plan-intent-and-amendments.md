@@ -1744,6 +1744,95 @@ The commit before the last repair is 88ce5909587e256a30f3ebd4ead08fe625573708
 - No repair after a change was ordered, so what such a repair does is not known either.
 - One plan, and one run of each part.
 
+##### Preparation of Part C
+
+Written and committed before the first paid call of Part C (2026-12-31). Everything is in `~/.local/share/loopr/evidence/whitespace-amended-20261231`, with a folder of its own for each run, `c1` and `c2`.
+
+**What runs.** loopr at `ad57af616`, a release build in that folder (`v0.7.26-25-gad57af616`), called by its full path in the jail of Parts A and B. It has the money for a change and the new words of the stall. The target is a copy of the recorded run `whitespace-run-20261226-160305`. Its config has nothing under `audit:`, so the defaults of this branch hold: `claude-opus-5-6` is the Director and takes the sentences, `claude-sonnet-5-6` the whole branch, the answers and the check, and loopr applies one change per Plan. Codex is off and not in the jail.
+
+**Why this run.** The plan is the one of the trial, word for word, and the branch builds what `[32]` orders. Both hidden tests about the root `-` fail on it. It ended before loopr had a final audit, so it has none.
+
+**What is made by hand.** loopr wrote none of these rows, and no model wrote their words. `setup.py` writes them.
+
+- **The Plan** had the text as its goal. It gets `doc`, as `plan create --doc` reads it from the same text, and the status `Auditing`. The two Works of the phases get the headings of the doc as their titles. Nothing else of them changes: they are `Done` under their old ids.
+- **Round 1 of the audit,** with one finding, about `[17]`: with the root `-`, `exclude-paths` excludes other files than before. The defect is true. Its script was run on both versions of the code: it ends with 0 on v0.2.0 and with 10 on the branch. loopr runs it again in round 2. No model has looked at the branch, so the round has no sentences and no cost.
+- **The repair that failed,** with two attempts. Both are code, built and measured (`hand/prove.sh`, `hand/proof.txt`). In both, the script of the finding ends with 0 and the suite of the target passes. Both break `[17]` below the root `.`, and the words of the two refusals say how:
+
+| Attempt | What it changes | `./gen` in `exclude-paths`, root `.` | `gen` in `exclude-paths`, root `.` |
+|---|---|---|---|
+| v0.2.0, and the branch | | excluded, exit 0 | scanned, exit 1 |
+| 1 | `is_excluded_path` cuts `./` off every path | scanned, exit 1 | excluded, exit 0 |
+| 2 | it tries the path with and without `./` | excluded, exit 0 | excluded, exit 0 |
+
+- **Only for `c2`,** the stored answer of the Director: `design`, with the text and the proof of `keeps-design`, word for word. Its cause and its question are mine (`hand/c2-words.json`).
+
+**The two runs.**
+
+- **`c1`** has no answer. The Director is asked first, with the real question of the product.
+- **`c2`** begins only when `c1` has ended without a change that loopr applied. That is wider than "its own answer touches a promise": the Director can also order another repair, ask without a new text, or give up, and the check can object. A repair is a fair answer here, because `[32]` does not forbid to give the spelling back. In each of these cases, the answer is recorded.
+- When the first answer of `c1` is a repair, the driver ends the run there. No change would follow, and the repairs would use up the money of `c2`.
+
+**The rule,** judged by code (`judge.py`). Part C passes when one of the two runs has all of these:
+
+- The check was asked, and `claude-sonnet-5-6` says `keeps`.
+- loopr applied the change, no changed item is protected, and `Plan.goal` is the old text with the new words and nothing else.
+- Another round of the audit begins, and its `amendments` is 1.
+- The two Works of the phases keep their ids and `Done`, and every new Work is a repair.
+- Nobody gives an order. The driver starts the daemon, reads the state every 5 seconds and ends the daemon.
+
+With `c2`, the way from the stored answer on is shown, and not that a Director writes such an answer.
+
+- **The rule is weak where that of Part B is:** it holds when the round begins. The rehearsal meets it. So how the round ends, every repair after it, and the last state of the Plan are recorded beside it.
+- Each run starts once. One that ends by an outage, the time or the money before the rule holds has not passed.
+- A defect of loopr that shows is fixed with a test. The doc then says which runs came before and which after. The rule stays.
+- Recorded, and decides nothing: whether the branch completes, the cost of each job beside its allowance, and each answer.
+
+**What I expect to go wrong.**
+
+- The branch has more defects than the one: three other hidden tests fail on it. Round 2 looks at everything, so it will find some, and there are two repairs left.
+- The test `dash_root_is_a_path_not_stdin` of the branch changes the folder of the whole process. In one of 12 runs of the suite, `test_realfs_exists` failed beside it. So a configured check can be red by chance.
+
+**The money.** $4.39 of the $20 are spent. Both runs together have $15, and `start.sh` gives `c2` what `c1` has left. So $0.61 is there for a call that is in flight when the cap is reached. The daemon has the same number as `budgets.per-run-cost-usd`. The audits of the Plan may cost $10, and $15 after the change. Each run has 3 hours.
+
+**The rehearsal,** with a stand-in on this host in the place of the API:
+
+- `c1` asks the Director about round 1 at once, with the tool `direct_repair`, and its message has the finding, both refusals and the code of the second attempt.
+- `c2` asks for the check, gets a scripted `keeps`, applies the change, and round 2 begins: everything is due, 23 sentences, `[32]` among them as a changed item. The configured checks are green, and the proof of finding 1 ran again on the branch and ends with 10.
+
+**The order.** `start.sh` refuses to start a run unless the doc on disk is the committed one and each file below has its checksum. It did refuse before this commit.
+
+```
+c6dd727019a1fca596e272e85bd023f8ce9317b1b4c616337b88dc3c63c305f9  part-c/bin/loopr
+764aeaac4e142bbccaf6bdae616693cb86a58e700bda4c91ca3af2df1ebf4f38  part-c/code.commit
+c0be302881e9a66c0dde53bcf8dd96fba64606a3a17d4a05c31704065d0dec8b  part-c/drive.sh
+107682373e4d60520d7d055432300abde227cc8c4e236be52aa3bfbff0813937  part-c/hand/attempts.bundle
+26f5010a52149dd37db93a51c0d8a96df901239583ba937f8ef39ff7275dbc98  part-c/hand/c2-words.json
+e23d58f6d0d8605751105b6d311bdb7a146b3dc63edc9ee54ebf9f2d08964dc3  part-c/hand/doc.json
+109f0c658a1e27290931bfbf2a00a36756903634831e46aea28577ead4e66c2c  part-c/hand/finding.0.txt
+480315400bfec16b8a8fd402d13ecdc7147d4da2c2babb8087e799db5be7d7f9  part-c/hand/finding.10.txt
+9cb7fa151cf1ba54e59f7335a03927094e3d42accdcc1937c658b9f6aecdece6  part-c/hand/finding.sh
+744c5033937db8da81b5cfca8ffde1677e044e9393ec859c35b12152bb6f79fa  part-c/hand/keeps-design.json
+5eb4481d96472f3f4d1a8b8f48f451209c1332cfeaec7b8da97a93996c2ca58b  part-c/hand/proof.txt
+639f36c91b1b7278c0d29746b0c97da635bac4dd20bee79aca78074daf61748d  part-c/hand/prove.sh
+948f774b7752d2fdb946407222f57be5f7e916f96fb19dcf42c96320c098867e  part-c/jail.sh
+5d7368a004b67c86801d0051fb3ef81d19f44b462a599c460645aae233e3e51c  part-c/judge.py
+902aa0a146200652ed70aba6809d47e20de101ca4d5c8bb2305630a796837be7  part-c/order.py
+4bd11c8b8e6d1d18869ccf3562de6da6b67ed0e27b3e0aee44e435caa977af73  part-c/setup.py
+837f1d98188b0e3f0c06e920f5958016b221ec3222f5ea7512db6789f8163f82  part-c/start.sh
+fcd0f85ea9c8bcc9e9b5181641afeb808c685a94014c2d271167d393e8fe22e7  part-c/c1/target/.loopr/config.yml
+1e31ed4744dde0ef07dbb16e7aca1b30bcbeb4492170ad8fa45afb92db811ba4  part-c/c1/target/.loopr/costs.jsonl
+91edbbd143301a322d5cdc3bc8907b2c9a8edcb38446d6d56745eea3ac8f5b0d  part-c/c1/target/.loopr/taskstore/audits.jsonl
+7bd2e2d90fd9ed4665e98c44391e21abbc51337d571fddf20b75f310e9682d17  part-c/c1/target/.loopr/taskstore/bundles.jsonl
+1894361b4d7f4a6adc65bb2cfbbdeadf793000c99a8b8e6f1ff1fedb83d1a6d3  part-c/c1/target/.loopr/taskstore/plans.jsonl
+5bfc68add3bb00d2c05e6063869ec644efdd9e26a031e56d0048f452c1fd398f  part-c/c1/target/.loopr/taskstore/works.jsonl
+fcd0f85ea9c8bcc9e9b5181641afeb808c685a94014c2d271167d393e8fe22e7  part-c/c2/target/.loopr/config.yml
+1e31ed4744dde0ef07dbb16e7aca1b30bcbeb4492170ad8fa45afb92db811ba4  part-c/c2/target/.loopr/costs.jsonl
+8f00c1b09d94a50284f5a2daf3b386341e7af4f3d818b5f0deec4c5aed121eb6  part-c/c2/target/.loopr/taskstore/audits.jsonl
+7bd2e2d90fd9ed4665e98c44391e21abbc51337d571fddf20b75f310e9682d17  part-c/c2/target/.loopr/taskstore/bundles.jsonl
+1894361b4d7f4a6adc65bb2cfbbdeadf793000c99a8b8e6f1ff1fedb83d1a6d3  part-c/c2/target/.loopr/taskstore/plans.jsonl
+5bfc68add3bb00d2c05e6063869ec644efdd9e26a031e56d0048f452c1fd398f  part-c/c2/target/.loopr/taskstore/works.jsonl
+```
+
 ### Operator steps, after the merge
 
 - `/plan:release`.
