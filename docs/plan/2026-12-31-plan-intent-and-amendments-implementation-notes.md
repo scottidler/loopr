@@ -1350,6 +1350,11 @@ Finding 4 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a fai
 Findings 7 and 8 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, each with a failing test first.
 - An earlier round says that a change has closed a finding only when a change between the two rounds names its item: `crates/loopr/src/summary/audit.rs:in_the_next_round`. It was read off the number of changes and off the missing repetition, and a round that has just begun has none.
 - On a Plan that has ended, no change waits: `crates/domain/src/plan.rs:standing_of`. That is `Complete` as well as `Abandoned` and `Superseded`. The doc promised it for an abandoned Plan, and only the command held to it.
+### After the focused review of Phase 6: three tests that showed less than their names
+All in `crates/loopr/tests/amendment.rs`. None of them had hidden a defect.
+- The three changes that `apply` refuses have three faults now, and the stall has the last one alone. They were the same change three times.
+- The change of the author comes before the dismissal, and both go through their commands. The test wrote the change into the store after the dismissal.
+- The round that a restart goes on with has its finished look at the branch and its look at the first goal, and the test counts the conversations that are left. It was an empty round before.
 ### Tests proven to fail
 
 ```bite
@@ -1649,8 +1654,8 @@ Findings 7 and 8 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, eac
   {
     "break": "nobody says why a finding was not looked for again",
     "file": "crates/loopr/src/summary/audit.rs",
-    "old": "let is_closed = next.amendments > audit.amendments",
-    "new": "let is_closed = next.amendments > 99 + audit.amendments",
+    "old": "let is_closed = is_changed && finding.proof.is_some()",
+    "new": "let is_closed = false && is_changed && finding.proof.is_some()",
     "run": "cargo test -p loopr --lib summary::audit",
     "tests": [
       "a_finding_that_a_change_of_the_plan_has_closed_says_so"
@@ -1956,6 +1961,26 @@ Findings 7 and 8 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, eac
     "run": "cargo test -p domain --lib amendment",
     "tests": [
       "a_change_waits_only_while_everything_is_as_it_was"
+    ]
+  },
+  {
+    "break": "the stall has the first fault of the Director's changes",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "                wrong = why;",
+    "new": "                if wrong.is_empty() {\n                    wrong = why;\n                }",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "a_change_that_the_plan_cannot_take_goes_back_to_the_director"
+    ]
+  },
+  {
+    "break": "a round that goes on forgets who has looked",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "if audit.sentences.is_empty() {",
+    "new": "if audit.sentences.len() < 99 {",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "a_restart_goes_on_with_all_that_is_due_and_with_the_proofs_of_the_round_before"
     ]
   }
 ]

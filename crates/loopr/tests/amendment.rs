@@ -564,11 +564,22 @@ async fn a_change_that_the_plan_cannot_take_goes_back_to_the_director() {
     let Some((case, _)) = after_a_failed_repair(vec![misses(TASK, "table")]).await else {
         return;
     };
-    let models = Models::default().directing([two_items.clone(), two_items.clone(), two_items]);
+    // A fault of its own each time.
+    let models = Models::default().directing([
+        two_items,
+        design(TASK, "**Goal:** print no table"),
+        design(TASK, "Print no table\n==="),
+    ]);
     let daemon = case.start_with(&models, limit(1)).await;
     let ended = case.ends(&daemon, PlanStatus::Stalled).await;
     models.assert_used_up();
-    assert!(ended.reason.contains(fault), "{}", ended.reason);
+    let told = models.directed.lock().unwrap()[2].clone();
+    assert!(told.contains("[9] would be something else"), "{told}");
+    let last = "the plan cannot take `changes`: The new text of [9] underlines a line";
+    assert!(ended.reason.contains(last), "{}", ended.reason);
+    for earlier in ["The plan would have", "[9] would be something else"] {
+        assert!(!ended.reason.contains(earlier), "{earlier}: {}", ended.reason);
+    }
     assert!(plan_of(&case, &daemon).await.amendments.is_empty());
     daemon.stop().await;
 }
@@ -769,7 +780,8 @@ async fn a_change_is_dropped_when_its_finding_is_dismissed_during_the_check() {
     daemon.stop().await;
 }
 
-/// The audit that allows completion is about the old words.
+/// The change comes first, with both commands of the author. After the dismissal the audit
+/// allows completion, and it is about the old words.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_change_of_the_author_and_then_a_dismissal_lead_to_another_round() {
     let Some((case, audit)) = after_a_failed_repair(vec![misses(GOAL, "table")]).await else {
@@ -779,14 +791,16 @@ async fn a_change_of_the_author_and_then_a_dismissal_lead_to_another_round() {
     let models = Models::default().directing([give_up]);
     let daemon = case.start_with(&models, limit(1)).await;
     case.ends(&daemon, PlanStatus::Stalled).await;
+    let doc = DOC.replace(
+        "| call | prints |\n|---|---|\n| tool.sh | a list and a table |",
+        NEW_DESIGN,
+    );
+    let params = json!({ "plan": case.plan_id().to_string(), "accept": null, "doc": doc, "reason": "one column" });
+    let answer = case.ask(&daemon, MethodName::PlanAmend, params).await.unwrap();
+    let said: PlanAmendResult = serde_json::from_value(answer).unwrap();
+    assert_eq!((said.items, said.changed), (vec![DESIGN], true));
     case.dismiss(&daemon, &audit, 1).await;
-    daemon.stop().await;
-    leave(&case, |plan| {
-        change_the_text(plan, DESIGN, NEW_DESIGN, AppliedBy::Author)
-    })
-    .await;
-    case.target.revive().await;
-    let daemon = case.start_with(&models, limit(1)).await;
+    case.revive(&daemon).await;
     let ended = case.ends(&daemon, PlanStatus::Complete).await;
     let [_, second] = &ended.audits[..] else {
         panic!("{:?}", ended.audits)
@@ -820,6 +834,25 @@ async fn a_restart_goes_on_with_all_that_is_due_and_with_the_proofs_of_the_round
     second.follows = Some(first.head_commit.clone());
     second.due = Some(AuditDue::All);
     second.amendments = 1;
+    let new_doc = DOC.replace(
+        "| call | prints |\n|---|---|\n| tool.sh | a list and a table |",
+        NEW_DESIGN,
+    );
+    second.sentences = decomposer::amended_sentences(&new_doc, &[], &[DESIGN]);
+    let look = |model: &str, job| AuditLook {
+        model: model.to_string(),
+        job,
+        cut_off: None,
+    };
+    for sentence in &mut second.sentences {
+        sentence.looks = vec![look("claude-sonnet-5-6", ReviewerJob::Branch)];
+        sentence.was_broken = [GOAL, DESIGN].contains(&sentence.number);
+    }
+    assert_eq!(second.sentences[0].number, GOAL);
+    second.sentences[0]
+        .looks
+        .push(look("claude-opus-5-6", ReviewerJob::Sentences));
+    second.reviewer("claude-sonnet-5-6", ReviewerJob::Branch).outcome = Some(ReviewerOutcome::Finished);
     save(&case, &[&first, &second], &[given_up(&first)]).await;
     leave(&case, |plan| {
         change_the_text(plan, DESIGN, NEW_DESIGN, AppliedBy::Loopr)
@@ -830,6 +863,17 @@ async fn a_restart_goes_on_with_all_that_is_due_and_with_the_proofs_of_the_round
     let daemon = case.start_with(&models, limit(1)).await;
     let ended = case.ends(&daemon, PlanStatus::Stalled).await;
     models.assert_used_up();
+    // Nobody looks again at what was seen: one conversation for each sentence that was left.
+    let shown = models.shown.lock().unwrap().clone();
+    assert!(
+        shown.iter().all(|first| first.contains("\n## [")),
+        "the branch was looked at again"
+    );
+    assert!(
+        shown.iter().all(|first| !first.contains("\n## [1]")),
+        "the first goal was looked at again"
+    );
+    assert_eq!(shown.len(), 3, "{shown:#?}");
 
     let [_, second] = &ended.audits[..] else {
         panic!("{:?}", ended.audits)
