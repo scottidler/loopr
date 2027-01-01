@@ -30,6 +30,7 @@ mod opinion;
 mod report;
 mod round;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -106,6 +107,8 @@ pub struct AuditedPlan {
     pub numbered: String,
     /// The text of each item. `[N]` is `items[N - 1]`.
     pub items: Vec<String>,
+    /// The numbers of the items of the Intent. No finding rests on one.
+    pub intent_items: BTreeSet<usize>,
     /// The titles of the Works that were given up.
     pub given_up: Vec<String>,
     /// The findings that the operator has overruled, one line each.

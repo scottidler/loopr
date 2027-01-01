@@ -215,6 +215,8 @@ impl Asked<'_> {
             text: self.phase.doc.clone(),
             numbered: self.phase.numbered.clone(),
             items: self.phase.sentences.iter().map(|s| s.text.clone()).collect(),
+            // Only a quote is looked up here, and no finding is read.
+            intent_items: Default::default(),
             given_up: Vec::new(),
             dismissed: Vec::new(),
         };

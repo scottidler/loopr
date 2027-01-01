@@ -32,6 +32,10 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 - `propose_bundle` returns `ActionResult::Error`, and `force_propose` escalates, when HEAD's tree equals the base's tree.
 - Paths come from git with `-z`, so they are raw. Never compare a path against git output that was read without it.
 
+## No finding on the Intent
+
+`auditor/report.rs:read_report` refuses a finding whose sentence is in `AuditedPlan.intent_items`, as it refuses a number that the plan does not have, and the reviewer is told. Whoever builds an `AuditedPlan` that a finding is read against fills the numbers from `decomposer::intent_of`: this crate does not read the plan itself.
+
 ## What the Reviewer is shown
 
 - `reviewer/syntax.rs` adds the config files that the Bundle broke: those of its paths that do not parse in the head commit, and are new or did parse in the base (`tools::syntax`). The section "Config files that do not parse" is absent without one, and a git that fails leaves it out with a warning.

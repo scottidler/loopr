@@ -1,12 +1,15 @@
 //! Which items of the plan bind, by the heading or lead-in above them: goals and
-//! non-goals, decisions, and the acceptance criteria of the whole plan.
+//! non-goals, decisions, and the acceptance criteria of the whole plan. What stands
+//! under an Intent heading says what the plan is for, and never binds.
 
 use crate::copy::{headings_below_title, path};
-use crate::items::PlanItem;
+use crate::doc::names_a_plan;
+use crate::items::{ItemKind, PlanItem};
 
 const GOAL_WORDS: &[&str] = &["goal", "goals", "nongoal", "nongoals"];
 const DECISION_WORDS: &[&str] = &["decision", "decisions"];
 const CRITERION_WORDS: &[&str] = &["criterion", "criteria"];
+const INTENT_WORD: &str = "intent";
 
 /// Any other word can turn the meaning around: "Alternatives to this decision",
 /// "Open decisions". Such a heading does not count.
@@ -92,14 +95,55 @@ pub(crate) fn section_named(heading: &str) -> Option<Section> {
     }
 }
 
+/// "Intent", "The Intent of this plan": that word, and otherwise only qualifiers.
+pub(crate) fn is_intent_heading(heading: &str) -> bool {
+    let words = words(heading);
+    let is_known = |word: &String| {
+        word == INTENT_WORD || QUALIFIERS.contains(&word.as_str()) || word.chars().all(|c| c.is_ascii_digit())
+    };
+    words.iter().any(|w| w == INTENT_WORD) && words.iter().all(is_known)
+}
+
+/// "Intent and Goals": such a heading does not say which of both its items are.
+pub(crate) fn is_mixed_intent(heading: &str) -> bool {
+    let words = words(heading);
+    let names_another = words.iter().any(|word| {
+        [GOAL_WORDS, DECISION_WORDS, CRITERION_WORDS]
+            .iter()
+            .any(|known| known.contains(&word.as_str()))
+    });
+    names_another && words.iter().any(|w| w == INTENT_WORD)
+}
+
+/// Whether `item` stands under an Intent heading, or is an Intent heading without a text.
+/// As in [`section_of`], the innermost lead-in or heading that says something decides: goals
+/// under an Intent are goals. A heading of the implementation plan ends the Intent too, also
+/// when it stands one level too deep: the tasks under it are to be built.
+pub(crate) fn is_intent(item: &PlanItem, items: &[PlanItem]) -> bool {
+    if item.context.iter().any(|text| section_named(text).is_some()) {
+        return false;
+    }
+    let own = (item.kind == ItemKind::Heading).then_some(item.text.as_str());
+    let above = headings_below_title(item, items).iter().map(|h| h.text.as_str());
+    let innermost_first = own.into_iter().chain(above.rev());
+    let says = |heading: &str| {
+        if is_intent_heading(heading) {
+            Some(true)
+        } else {
+            (section_named(heading).is_some() || names_a_plan(heading)).then_some(false)
+        }
+    };
+    innermost_first.filter_map(says).next().unwrap_or(false)
+}
+
 /// The section of `item`, with its name and what stands below that: the
 /// innermost heading or lead-in decides. The title of the plan does not count. At the
 /// head of the plan, with nothing above it, "**Goal:** ..." says it itself. What was
-/// observed binds nobody, wherever it stands, and neither does an alternative under
-/// "Resolved Decisions".
+/// observed binds nobody, wherever it stands, and neither does what is under an Intent
+/// heading, or an alternative under "Resolved Decisions".
 pub(crate) fn section_of(item: &PlanItem, items: &[PlanItem]) -> Option<(Section, String)> {
     let headings = headings_below_title(item, items);
-    if is_observed(item) {
+    if is_observed(item) || is_intent(item, items) {
         return None;
     }
     let depth = headings.len();

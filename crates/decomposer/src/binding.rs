@@ -4,7 +4,7 @@ use domain::{AuditSentence, DocSentence, SentenceKind, Work};
 
 use crate::copy::{headings_below_title, path};
 use crate::items::{PlanItem, number_items, plan_items};
-use crate::section::{Section, is_beyond_a_work, is_observed, section_of};
+use crate::section::{Section, is_beyond_a_work, is_intent, is_observed, section_of};
 
 /// The plan with `[N]` in front of each item, the numbers of [`binding_sentences`].
 pub fn numbered_plan(plan: &str) -> String {
@@ -15,7 +15,7 @@ pub fn numbered_plan(plan: &str) -> String {
 /// criteria, each in the order of the plan. The form of an item does not matter: a
 /// table is one. `works` are those of the Plan.
 ///
-/// - What was observed is left out, also under the goals.
+/// - What was observed is left out, also under the goals, and so is the Intent.
 /// - A criterion that no Work owns and that no branch can show is left out, such as
 ///   "After the install, ...".
 /// - In a plan without goals and non-goals, the items that the Works own come
@@ -35,8 +35,9 @@ pub fn binding_sentences(plan: &str, works: &[Work]) -> Vec<AuditSentence> {
 
     let mut sentences = Vec::new();
     let mut others = Vec::new();
-    let says_something = items.iter().any(|item| !is_observed(item));
-    for item in items.iter().filter(|item| !says_something || !is_observed(item)) {
+    let binds_nobody = |item: &PlanItem| is_observed(item) || is_intent(item, &items);
+    let says_something = !items.iter().all(binds_nobody);
+    for item in items.iter().filter(|item| !says_something || !binds_nobody(item)) {
         match section_of(item, &items) {
             Some((Section::AcceptanceCriteria, _)) if !is_owned(item) && is_beyond_a_work(item) => {}
             Some((section, heading)) => {

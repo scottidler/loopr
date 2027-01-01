@@ -5,12 +5,14 @@ use std::collections::BTreeMap;
 use crate::copy::headings_below_title;
 use crate::items::{ItemKind, PlanItem};
 use crate::label::label_value;
-use crate::section::{Section, first_word, is_an_alternative, is_observed, section_named, section_of};
+use crate::section::{Section, first_word, is_an_alternative, is_intent, is_observed, section_named, section_of};
 
 use super::heading::{Mark, mark_of};
 use super::{Place, PlanDoc, wording};
 
 const OBSERVED: &str = "it says what was observed, and nothing has to be built for it";
+
+const INTENT: &str = "it says what the plan is for, and nothing has to be built for it";
 
 const ABOUT_THE_DOC: &[&str] = &[
     "author",
@@ -54,7 +56,7 @@ const ABOUT_THE_DOC: &[&str] = &[
 
 impl PlanDoc {
     /// The items that no Work gets, with the reason: the operator steps, the notes of
-    /// the phases, what was observed, alternatives, references and the head of the doc.
+    /// the phases, what was observed, the Intent, alternatives, references and the head of the doc.
     pub(crate) fn background(&self) -> BTreeMap<usize, String> {
         let mut background = BTreeMap::new();
         for step in &self.operator_steps {
@@ -97,6 +99,8 @@ impl PlanDoc {
         let under = |is_meant: fn(&str) -> bool| above().any(|text| is_meant(text));
         if is_observed(item) {
             Some(OBSERVED)
+        } else if is_intent(item, &self.items) {
+            Some(INTENT)
         } else if matches!(
             section_of(item, &self.items),
             Some((Section::Rules | Section::Decisions, _))

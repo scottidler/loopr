@@ -1,6 +1,6 @@
 //! Which headings begin a phase or an operator step.
 
-use crate::section::{first_word, is_an_alternative, section_named, words};
+use crate::section::{first_word, is_an_alternative, is_intent_heading, section_named, words};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Mark {
@@ -33,15 +33,20 @@ const PLAN_WORDS: &[&str] = &["implementation", "phases"];
 /// "Implementation Plan" can stand one level too deep, under the goals.
 pub(super) fn holds_no_phases<'a>(headings: impl DoubleEndedIterator<Item = &'a str>) -> bool {
     let says = |heading: &str| {
-        let words = words(heading);
-        if first_word(heading).is_some_and(|w| WITHOUT_PHASES.contains(&w.as_str())) || section_named(heading).is_some()
+        if first_word(heading).is_some_and(|w| WITHOUT_PHASES.contains(&w.as_str()))
+            || section_named(heading).is_some()
+            || is_intent_heading(heading)
         {
             return Some(true);
         }
-        let names_a_plan = words.iter().any(|w| PLAN_WORDS.contains(&w.as_str()));
-        names_a_plan.then_some(false)
+        names_a_plan(heading).then_some(false)
     };
     headings.rev().find_map(says).unwrap_or(false)
+}
+
+/// "Implementation Plan", "Phases".
+pub(crate) fn names_a_plan(heading: &str) -> bool {
+    words(heading).iter().any(|w| PLAN_WORDS.contains(&w.as_str()))
 }
 
 /// Whether what stands under this heading was only considered, or is told somewhere else.

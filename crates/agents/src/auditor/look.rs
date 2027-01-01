@@ -266,7 +266,7 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
         input: &Value,
         talk: &mut Talk<'_>,
     ) -> Result<Result<Ran, ResultText>, Stop> {
-        let report = match read_report(input, self.plan.items.len(), self.job) {
+        let report = match read_report(input, self.plan.items.len(), &self.plan.intent_items, self.job) {
             Ok(report) => report,
             Err(wrong) => {
                 warn!(%wrong, "auditor: the report cannot be read; the reviewer is told");

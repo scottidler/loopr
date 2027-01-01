@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use crate::items::{Heading, ItemKind, PlanItem};
 use crate::owners::{OwnedItems, one_line};
-use crate::section::{is_non_goal, section_named};
+use crate::section::{is_intent_heading, is_non_goal, section_named};
 use crate::tool::DecomposeChild;
 
 /// Both agents' prompts name this heading in the rule for what binds.
@@ -160,12 +160,14 @@ fn parent_at(depth: usize, item: &PlanItem, items: &[PlanItem]) -> Option<usize>
 
 /// The headings of `item` without the title of the plan. A heading of level 1
 /// is the title only when every item is under it, and it does not name goals,
-/// non-goals, decisions or acceptance criteria: without "Non-Goals" its items say the opposite.
+/// non-goals, decisions, acceptance criteria or the intent: without "Non-Goals" its items say
+/// the opposite.
 pub(crate) fn headings_below_title<'a>(item: &'a PlanItem, items: &[PlanItem]) -> &'a [Heading] {
     match item.headings.split_first() {
         Some((first, rest))
             if first.level == 1
                 && section_named(&first.text).is_none()
+                && !is_intent_heading(&first.text)
                 && items.iter().all(|i| i.headings.first() == Some(first)) =>
         {
             rest

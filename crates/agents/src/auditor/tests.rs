@@ -229,6 +229,7 @@ impl Room {
             text: "- sentence 1".to_string(),
             numbered: "- [1] sentence 1".to_string(),
             items: (1..=9).map(|number| format!("sentence {number}")).collect(),
+            intent_items: Default::default(),
             given_up: Vec::new(),
             dismissed: Vec::new(),
         }

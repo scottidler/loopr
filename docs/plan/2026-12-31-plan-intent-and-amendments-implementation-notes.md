@@ -48,3 +48,163 @@ None. The phase changes only files under `docs/`.
 - "use the review-panel for the check, then continue the build". The doc is changed for it before Phase 1: Phase 5 is built, and it has a trial of its own with a corrected `keeps-riki`.
 - "it would be nice if it worked somewhat well without having to do it. and that was an OPTIONAL setting the user could opt into". So Claude alone is the default for the check and for the final audit, and `codex` and `gemini` are switched on in `audit.reviewers`.
 - The two open questions about `apply` and `protected` are settled in the doc: the words of a criterion can change when only its observation is under it, and a label at the head of the doc is protected. A new text that begins with the mark of a bullet is refused.
+
+## Phase 1: Read the Intent
+### Design decisions
+- No `Section::Intent` variant: `crates/decomposer/src/section.rs:is_intent` beside `section_of`, which gives an Intent item no section. An Intent has no `SentenceKind`, so a variant would have to be excluded again at every match.
+- The innermost heading or lead-in decides, as everywhere in `section.rs`: `section.rs:is_intent`. Goals or decisions nested under an Intent are goals and decisions, so nothing that binds is dropped without a word.
+- A heading of the implementation plan below an Intent ends it: `section.rs:is_intent`, `doc/heading.rs:names_a_plan`. Without it, the tasks under a plan heading that stands one level too deep would bind nobody.
+- A "Phase N" heading under an Intent is only talked about, as under goals: `doc/heading.rs:holds_no_phases`.
+- A level-1 Intent heading is not taken for the title of the doc: `copy.rs:headings_below_title`.
+- An Intent heading without a text binds nobody and is not in `intent_of`: `intent.rs:intent_of`.
+- `AuditedPlan.intent_items` holds numbers: `agents/src/auditor.rs`. Phase 2 adds the texts as `AuditedPlan.intent`.
+
+### Deviations
+- The doc refuses "a heading" with `intent` and a goal, decision or criterion word. The title and the heading of a phase are left out (`doc.rs:intent_faults`): "Check the intent against the goals" names work, and a title names a topic. Neither is a section.
+- The doc says `doc_sentences` gives an Intent item "no requirement". `doc_sentences` lists every item and has only `is_rule`, which is false for an Intent item. The item stays in the list, because the list is the whole doc.
+- `sentences_named` is unchanged: it gives any item by its number. No new finding can name an Intent item.
+- The risk row about wording rules needed no change of a rule: `read_doc` accepts both Intents as they are, the one of Phase 0 (items 123 to 126) and the one of this doc, and none of their items binds.
+
+### Tradeoffs
+- The test of "a doc without an Intent reads as before" holds the numbers that the code of `565ed43f` read on the three docs of `tests/fixtures/doc`, against comparing two runs of the new code: only recorded numbers can show a change. Beside it, `read_doc`, `binding_sentences` and `doc_sentences` were dumped before and after on 93 docs of this repo and its evidence; the one file that differed was this planning doc, which was edited between the two runs.
+
+### Open questions
+- A plan from a goal in one line is not covered: its items go to a model, which can give one under an Intent heading to a Work. The doc gives such a Plan no sections.
+- A phase under an Intent heading is passed over without a word, as one under a goals heading is today. Should `read_doc` refuse it?
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "every item counts as Intent unless a heading says otherwise",
+    "file": "crates/decomposer/src/section.rs",
+    "old": ".next().unwrap_or(false)",
+    "new": ".next().unwrap_or(true)",
+    "run": "cargo test -p decomposer --lib intent",
+    "tests": [
+      "a_doc_without_an_intent_reads_as_before_item_for_item"
+    ]
+  },
+  {
+    "break": "code puts no Intent item into the background",
+    "file": "crates/decomposer/src/doc/background.rs",
+    "old": "Some(INTENT)",
+    "new": "None",
+    "run": "cargo test -p decomposer --lib intent",
+    "tests": [
+      "an_intent_item_is_in_no_open_item_and_in_no_work"
+    ]
+  },
+  {
+    "break": "the final audit binds the Intent",
+    "file": "crates/decomposer/src/binding.rs",
+    "old": "is_observed(item) || is_intent(item, &items)",
+    "new": "is_observed(item)",
+    "run": "cargo test -p decomposer --lib intent",
+    "tests": [
+      "no_intent_item_is_in_binding_sentences_or_is_a_rule"
+    ]
+  },
+  {
+    "break": "an Intent heading beside a mixed one is accepted",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "&& is_mixed_intent(&heading.text)",
+    "new": "&& false",
+    "run": "cargo test -p decomposer --lib intent",
+    "tests": [
+      "intent_and_goals_is_refused_with_a_sentence_that_names_the_heading"
+    ]
+  },
+  {
+    "break": "the title and a phase heading count as a shared heading",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "Some(heading) != title && mark_of(&heading.text).is_none() && ",
+    "new": "",
+    "run": "cargo test -p decomposer --lib intent",
+    "tests": [
+      "a_title_or_a_phase_with_both_words_is_accepted"
+    ]
+  },
+  {
+    "break": "an Intent inside a phase is accepted",
+    "file": "crates/decomposer/src/doc.rs",
+    "old": "phase.filter(|_| is_intent_heading(&heading.text))",
+    "new": "phase.filter(|_| false)",
+    "run": "cargo test -p decomposer --lib intent",
+    "tests": [
+      "an_intent_inside_a_phase_is_refused"
+    ]
+  },
+  {
+    "break": "a heading of the implementation plan does not end the Intent",
+    "file": "crates/decomposer/src/section.rs",
+    "old": "section_named(heading).is_some() || names_a_plan(heading)",
+    "new": "section_named(heading).is_some()",
+    "run": "cargo test -p decomposer --lib intent",
+    "tests": [
+      "goals_under_an_intent_are_goals_and_the_plan_under_it_is_to_be_built"
+    ]
+  },
+  {
+    "break": "any heading with the word intent is an Intent heading",
+    "file": "crates/decomposer/src/section.rs",
+    "old": "word == INTENT_WORD || QUALIFIERS",
+    "new": "!word.is_empty() || QUALIFIERS",
+    "run": "cargo test -p decomposer --lib intent",
+    "tests": [
+      "the_word_stands_alone_or_with_known_words"
+    ]
+  },
+  {
+    "break": "intent_of loses the first item",
+    "file": "crates/decomposer/src/intent.rs",
+    "old": "filter(is_meant).cloned()",
+    "new": "filter(is_meant).skip(1).cloned()",
+    "run": "cargo test -p decomposer --lib intent",
+    "tests": [
+      "intent_of_has_the_items_under_the_heading_with_their_numbers"
+    ]
+  },
+  {
+    "break": "a level-1 Intent heading is taken for the title",
+    "file": "crates/decomposer/src/copy.rs",
+    "old": "&& !is_intent_heading(&first.text)",
+    "new": "&& true",
+    "run": "cargo test -p decomposer --lib intent",
+    "tests": [
+      "a_title_and_an_empty_heading_are_no_items_of_the_intent"
+    ]
+  },
+  {
+    "break": "a phase under an Intent is built",
+    "file": "crates/decomposer/src/doc/heading.rs",
+    "old": "|| is_intent_heading(heading)",
+    "new": "|| false",
+    "run": "cargo test -p decomposer --lib intent",
+    "tests": [
+      "a_phase_under_an_intent_is_only_talked_about"
+    ]
+  },
+  {
+    "break": "the report reader takes a finding on the Intent",
+    "file": "crates/agents/src/auditor/report.rs",
+    "old": "if intent.contains(&read.sentence) {",
+    "new": "if intent.contains(&0) {",
+    "run": "cargo test -p agents --lib intent",
+    "tests": [
+      "a_finding_on_an_intent_item_is_refused"
+    ]
+  },
+  {
+    "break": "the daemon gives the reader no Intent numbers",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "intent_of(&plan.goal).into_iter().map(|item| item.number).collect(),",
+    "new": "intent_of(\"\").into_iter().map(|item| item.number).collect(),",
+    "run": "cargo test -p loopr --lib the_audited_plan",
+    "tests": [
+      "the_audited_plan_has_the_numbers_of_its_intent"
+    ]
+  }
+]
+```

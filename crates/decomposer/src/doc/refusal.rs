@@ -47,6 +47,14 @@ pub enum Refusal {
         "Open Questions is not empty ({count} left): {first:?}. Answer each one under Resolved Decisions, and write \"None.\""
     )]
     OpenQuestions { count: usize, first: String },
+    #[error(
+        "The heading {heading:?} names the intent and also goals, decisions or criteria. Give the Intent and them a heading each"
+    )]
+    MixedIntent { heading: String },
+    #[error(
+        "{phase:?} has the heading {heading:?}. An Intent is about the whole doc, and under a phase its items would be tasks. Move it out of the phases"
+    )]
+    IntentInPhase { phase: String, heading: String },
     #[error("The status of the doc is {status:?}. Write a new doc for what is still to be built")]
     Finished { status: String },
 }

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeSet;
+
 use domain::{Proof, ProofRun};
 
 use super::*;
@@ -9,8 +11,23 @@ fn finding(sentence: usize) -> Value {
 }
 
 #[test]
+fn a_finding_on_an_intent_item_is_refused() {
+    let input = json!({ "findings": [finding(1), finding(2), finding(3)] });
+    let intent = BTreeSet::from([2]);
+    let read = super::read_report(&input, 3, &intent, ReviewerJob::Sentences).unwrap();
+    let kept: Vec<usize> = read.findings.iter().map(|f| f.sentence).collect();
+    assert_eq!(kept, [1, 3]);
+    assert_eq!(read.wrong.len(), 1);
+    let wrong = &read.wrong[0];
+    assert!(
+        wrong.starts_with("finding 2 names item 2, which is in the Intent"),
+        "{wrong}"
+    );
+}
+
+#[test]
 fn what_cannot_be_read_takes_nothing_else_with_it() {
-    let read_report = |input: &Value, items| super::read_report(input, items, ReviewerJob::Sentences);
+    let read_report = |input: &Value, items| super::read_report(input, items, &BTreeSet::new(), ReviewerJob::Sentences);
     assert!(read_report(&json!({ "findings": [] }), 3).unwrap().is_empty());
     let read = read_report(&json!({ "findings": [finding(1), finding(3)] }), 3).unwrap();
     assert!(read.wrong.is_empty());
@@ -61,7 +78,12 @@ fn the_files_of_a_finding_are_named_as_in_the_repository() {
     let files = |files: Value| {
         let mut finding = finding(1);
         finding["files"] = files;
-        let read = read_report(&json!({ "findings": [finding] }), 3, ReviewerJob::Sentences);
+        let read = read_report(
+            &json!({ "findings": [finding] }),
+            3,
+            &BTreeSet::new(),
+            ReviewerJob::Sentences,
+        );
         read.map(|read| read.findings.first().map(|f| f.files.clone()))
     };
     let named = json!([
@@ -83,7 +105,7 @@ fn the_files_of_a_finding_are_named_as_in_the_repository() {
 fn a_look_at_the_whole_branch_may_report_more() {
     let read = |count| {
         let input = json!({ "findings": vec![finding(1); count] });
-        read_report(&input, 3, ReviewerJob::Branch).map(|read| read.findings.len())
+        read_report(&input, 3, &BTreeSet::new(), ReviewerJob::Branch).map(|read| read.findings.len())
     };
     assert_eq!(read(20), Ok(20));
     assert!(read(21).unwrap_err().contains("at most 20 are read"));

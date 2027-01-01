@@ -3,6 +3,8 @@
 //! A finding is in the audit as soon as its proof has run. From there on it keeps its
 //! number, and no later report of the reviewer takes a proven defect back.
 
+use std::collections::BTreeSet;
+
 use context::dynamic_fence;
 use domain::{Audit, AuditFinding, ProofRuns, ProofVerdict, ReviewerJob};
 use llm::ToolSchema;
@@ -127,8 +129,14 @@ impl Report {
     }
 }
 
-/// The error is what is wrong with all of it.
-pub(super) fn read_report(input: &Value, item_count: usize, job: ReviewerJob) -> Result<Report, String> {
+/// The error is what is wrong with all of it. The items of the plan go from 1 to `item_count`,
+/// and `intent` has the ones that no finding rests on.
+pub(super) fn read_report(
+    input: &Value,
+    item_count: usize,
+    intent: &BTreeSet<usize>,
+    job: ReviewerJob,
+) -> Result<Report, String> {
     let findings = input["findings"].as_array().ok_or("`findings` is not a list")?;
     let max_findings = max_findings(job);
     if findings.len() > max_findings {
@@ -151,6 +159,13 @@ pub(super) fn read_report(input: &Value, item_count: usize, job: ReviewerJob) ->
             let got = read.sentence;
             return Err(format!(
                 "finding {number} names item {got}, and the items of the plan go from 1 to {item_count}"
+            ));
+        }
+        if intent.contains(&read.sentence) {
+            let got = read.sentence;
+            return Err(format!(
+                "finding {number} names item {got}, which is in the Intent of the plan. The Intent says what the plan \
+                 is for and is no requirement: name the item that is broken"
             ));
         }
         read.files = read.files.iter().filter_map(|file| in_repo(file)).collect();

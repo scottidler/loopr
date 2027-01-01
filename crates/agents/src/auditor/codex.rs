@@ -342,7 +342,7 @@ impl<C: ContextBuilder, D: AuditDesk> Codex<'_, C, D> {
 
     fn parse(&self, answer: &Answer) -> Result<Report, String> {
         let report = answer.said.as_ref().ok_or("it is not a JSON object")?;
-        read_report(report, self.plan.items.len(), self.job)
+        read_report(report, self.plan.items.len(), &self.plan.intent_items, self.job)
     }
 
     /// Run the proofs, and give back once what could not be read and what could not tell.

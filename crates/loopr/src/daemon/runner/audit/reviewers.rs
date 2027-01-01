@@ -8,7 +8,7 @@ use agents::auditor::{
     AuditDesk, AuditedPlan, AuditorEnd, Due, Permit, RoundDeps, Shortfall, conclude_round, run_round,
 };
 use agents::proof::{Checkouts, Version};
-use decomposer::{numbered_plan, plan_items};
+use decomposer::{intent_of, numbered_plan, plan_items};
 use domain::{Audit, Plan, PlanId, PlanStatus, Work, WorkStatus};
 use llm::{CallContext, LlmClient};
 
@@ -122,6 +122,7 @@ pub fn audited_plan(plan: &Plan, works: &[Work], audit: &Audit) -> AuditedPlan {
         text: plan.goal.clone(),
         numbered: numbered_plan(&plan.goal),
         items: items_of(&plan.goal),
+        intent_items: intent_of(&plan.goal).into_iter().map(|item| item.number).collect(),
         given_up: given_up(works),
         dismissed: dismissed(audit),
     }

@@ -25,6 +25,7 @@ fn plan() -> AuditedPlan {
             "It never writes **outside** of\nits `own` folder".to_string(),
             "a table".to_string(),
         ],
+        intent_items: Default::default(),
         given_up: Vec::new(),
         dismissed: Vec::new(),
     }

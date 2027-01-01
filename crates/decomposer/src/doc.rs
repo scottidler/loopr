@@ -19,13 +19,13 @@ use std::ops::Range;
 use crate::items::{Heading, ItemKind, PlanItem, plan_headings, plan_items};
 use crate::label::{is_about_the_phase, is_short_note, label_value, values_of};
 use crate::owners::{is_metadata, is_success_criterion, names_criteria, one_line};
-use crate::section::{is_observed, words};
+use crate::section::{is_intent_heading, is_mixed_intent, is_observed, words};
 
 use domain::{SourceDoc, SourcePhase};
 use heading::{Mark, holds_no_phases, is_not_chosen, mark_of, names_several_phases, names_the_steps};
 use step::{Draft, Milestone, is_marked_for_a_person, model_is_a_person, place_of};
 
-pub(crate) use heading::split_id;
+pub(crate) use heading::{names_a_plan, split_id};
 pub use refusal::{Refusal, Refused};
 
 /// A planning doc that can be built phase by phase.
@@ -132,6 +132,8 @@ pub fn read_doc(doc: &str, target: &str) -> Result<PlanDoc, Refused> {
     let mut drafts = Vec::new();
     let mut milestones = Vec::new();
     let mut phases: Vec<DocPhase> = Vec::new();
+    // The headings and lines of each phase, also of one that a person does.
+    let mut phase_sections: Vec<&Section> = Vec::new();
     for section in &sections {
         let own = owned(section);
         let has_nested = |is_kind: fn(&Mark) -> bool| {
@@ -161,6 +163,7 @@ pub fn read_doc(doc: &str, target: &str) -> Result<PlanDoc, Refused> {
                 if !has_tasks && has_nested(|m| matches!(m, Mark::Phase(_))) {
                     continue;
                 }
+                phase_sections.push(section);
                 // What stands in a fence is an example. It says nothing about the phase.
                 let said = own.iter().filter(|i| i.kind != ItemKind::Fence);
                 let model = said.flat_map(|i| values_of(&i.text, &["model"])).next();
@@ -207,6 +210,7 @@ pub fn read_doc(doc: &str, target: &str) -> Result<PlanDoc, Refused> {
         line: p.line,
     }));
     refusals.extend(merged_phases(&headings, title, &items, &sections));
+    refusals.extend(intent_faults(&headings, title, &phase_sections));
     if phases.is_empty() {
         refusals.insert(0, Refusal::NoPhase);
     }
@@ -507,6 +511,27 @@ fn merged_phases(
         if has_criterion {
             faults.push(Refusal::SeveralPhases {
                 heading: heading.text.clone(),
+            });
+        }
+    }
+    faults
+}
+
+/// An Intent that shares a heading with what binds, or that stands inside a phase. The
+/// heading of a phase names what to build, so it is not one that is shared.
+fn intent_faults(headings: &[(usize, Heading)], title: Option<&Heading>, phases: &[&Section]) -> Vec<Refusal> {
+    let mut faults = Vec::new();
+    for (line, heading) in headings {
+        if Some(heading) != title && mark_of(&heading.text).is_none() && is_mixed_intent(&heading.text) {
+            faults.push(Refusal::MixedIntent {
+                heading: one_line(&heading.text),
+            });
+        }
+        let phase = phases.iter().find(|phase| phase.lines.contains(line));
+        if let Some(phase) = phase.filter(|_| is_intent_heading(&heading.text)) {
+            faults.push(Refusal::IntentInPhase {
+                phase: phase.heading.clone(),
+                heading: one_line(&heading.text),
             });
         }
     }
