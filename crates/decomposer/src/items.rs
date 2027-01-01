@@ -7,6 +7,8 @@
 use std::iter::successors;
 use std::ops::RangeInclusive;
 
+use domain::entry_mark;
+
 use crate::label::label_value;
 use crate::section::is_observation;
 
@@ -203,7 +205,7 @@ impl<'a> Opening<'a> {
 
 /// Whether `text` begins with the mark of a bullet or of a numbered entry.
 pub(crate) fn begins_with_a_mark(text: &str) -> bool {
-    read_entry(text.trim_start()).is_some()
+    entry_mark(text.trim_start()).is_some()
 }
 
 /// Whether the last line of a fenced block ends it. An open one would take in what follows.
@@ -463,19 +465,9 @@ struct Entry<'a> {
 }
 
 fn read_entry(content: &str) -> Option<Entry<'_>> {
-    let digits = content.len() - content.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    let mark_end = digits + 1;
-    let mark = content[digits..].chars().next()?;
-    let number = match (digits, mark) {
-        (0, '-' | '*' | '+') => None,
-        (1..=9, '.' | ')') => Some(content[..digits].parse().ok()?),
-        _ => return None,
-    };
-    let after = &content[mark_end..];
-    let text = after.trim_start();
-    if !after.is_empty() && text.len() == after.len() {
-        return None;
-    }
+    let mark = entry_mark(content)?;
+    let number = mark[..mark.len() - 1].parse().ok();
+    let text = content[mark.len()..].trim_start();
     let text_start = content.len() - text.len();
     let words = strip_checkbox(text);
     let has_label = number.is_some() && !words.is_empty();

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use domain::{AuditCheck, AuditFinding, AuditOutcome, CheckKind, PlanId, RedCheck, WorkStatus};
+use domain::{AuditCheck, AuditFinding, AuditOutcome, CheckKind, PlanId, ProposedChange, RedCheck, WorkStatus};
 
 use super::*;
 
@@ -161,17 +161,27 @@ fn a_dismissed_finding_is_not_open() {
 fn row_1_a_question_or_the_end_stalls_with_its_words() {
     let question = DirectionAnswer::Design {
         question: "Whose words win?".to_string(),
+        changes: Vec::new(),
+        proof: String::new(),
     };
+    // Nothing applies a change yet, so it stalls the Plan like any other question.
+    let with_a_change = DirectionAnswer::Design {
+        question: "Whose words win?".to_string(),
+        changes: vec![ProposedChange {
+            item: 2,
+            text: "the words of the remote win".to_string(),
+        }],
+        proof: "finding 1".to_string(),
+    };
+    let its_words = "the Director says that the plan is the cause. Why the last repair has failed:\n    \
+                     the streams are joined\n    before the function reads them\nIts question to you:\n    Whose words win?\n";
     let more = AuditConfig {
         max_repairs: 9,
         ..AuditConfig::default()
     };
     for (answer, words) in [
-        (
-            question,
-            "the Director says that the plan is the cause. Why the last repair has failed:\n    \
-             the streams are joined\n    before the function reads them\nIts question to you:\n    Whose words win?\n",
-        ),
+        (question, its_words),
+        (with_a_change, its_words),
         (
             DirectionAnswer::GiveUp,
             "the Director has given up. Why the last repair has failed:\n    \

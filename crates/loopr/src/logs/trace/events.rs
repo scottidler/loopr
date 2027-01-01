@@ -132,6 +132,16 @@ pub(super) fn answers(data: &Value) -> Vec<String> {
                 lines.push(format!("  {label}: {}", text_of(&answer[key])));
             }
         }
+        for change in answer["changes"].as_array().into_iter().flatten() {
+            lines.push(format!(
+                "  new text of [{}]: {}",
+                change["item"],
+                text_of(&change["text"])
+            ));
+        }
+        if !answer["proof"].is_null() {
+            lines.push(format!("  proof: {}", text_of(&answer["proof"])));
+        }
     }
     lines
 }

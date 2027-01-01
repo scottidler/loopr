@@ -186,6 +186,8 @@ For the two that are models of loopr:
 
 - The answer is returned and not written into the audit: the caller first checks that nothing has changed meanwhile. What the calls cost is saved after each of them, on the row of `ReviewerJob::Direction`, which is no look (`ReviewerJob::is_look`).
 - **An answer counts only** with a `cause`, with the field that it needs (`guidance` or `question`), and when each of its `files` is a test or a file that a Work of the plan had. Anything else, a reply that cannot be read included, is asked for again with the reason, `TRIES` calls in all. A refusal of the model is final.
+- **A `design` can have `changes`,** the new text of items of the plan, and then a `proof`. The reader refuses a number that the plan does not have, one item twice, an empty text, changes without a proof, and a text that begins with what the numbered plan shows in front of the words: `[N]` or a mark (`domain::entry_mark`). Whether `decomposer::amendment::apply` takes the change is not asked here, because this crate does not read a plan.
+- Only a Plan from a planning doc takes changes (`AuditedPlan.from_doc`). For a goal, the tool has no `changes` and no `proof`, and the description of `question` says so, because the system prompt is the same for both.
 - `NoDirection::OutOfMoney` is apart from `Failed`, because a higher limit can change it.
 - `opinion.rs:send` is one paid question, shared with the questions about the plan.
 

@@ -412,7 +412,8 @@ fn the_stages_that_change_the_answers_of_the_director_show_them() {
     let audit = json!({ "verdict": "BLOCKED by 1 finding", "directions": [
         { "number": 1, "decided": "one more repair", "cause": "it writes\nwhere it stands",
           "guidance": "Keep the list.", "work": "wk-second" },
-        { "number": 2, "decided": "no repair", "cause": "the plan", "question": "May it?" },
+        { "number": 2, "decided": "no repair", "cause": "the plan", "question": "May it?",
+          "changes": [{ "item": 2, "text": "It may\nwrite" }, { "item": 7, "text": "No" }], "proof": "finding 1" },
     ] });
     let ended = |stage: &str| {
         let data = json!({ "event": "output", "stage": stage, "outcome": "ok", "error": null,
@@ -421,7 +422,9 @@ fn the_stages_that_change_the_answers_of_the_director_show_them() {
     };
     let under = "          answer 1: one more repair, by the Work wk-second\n          \
                  \x20 cause: it writes where it stands\n          \x20 guidance: Keep the list.\n          \
-                 answer 2: no repair\n          \x20 cause: the plan\n          \x20 question: May it?\n";
+                 answer 2: no repair\n          \x20 cause: the plan\n          \x20 question: May it?\n          \
+                 \x20 new text of [2]: It may write\n          \x20 new text of [7]: No\n          \
+                 \x20 proof: finding 1\n";
     for stage in ["direct-repair", "order-repair"] {
         let shown = ended(stage);
         assert!(shown.ends_with(under), "{shown}");

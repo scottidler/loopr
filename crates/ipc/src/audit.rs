@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use domain::{AuditCheck, AuditId, WorkId};
+use domain::{AuditCheck, AuditId, ProposedChange, WorkId};
 
 /// One round of the final audit of a Plan. An empty list is left out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +77,12 @@ pub struct ShownDirection {
     /// What the operator has to answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    /// The new text that it gives items of the plan, whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<ProposedChange>,
+    /// What shows that the plan as it is cannot hold, whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<String>,
     /// The repair that was ordered from this answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<WorkId>,

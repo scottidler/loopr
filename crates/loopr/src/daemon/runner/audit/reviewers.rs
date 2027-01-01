@@ -125,6 +125,7 @@ pub fn audited_plan(plan: &Plan, works: &[Work], audit: &Audit) -> AuditedPlan {
         items: items_of(&plan.goal),
         intent_items: intent.iter().map(|item| item.number).collect(),
         intent: intent.into_iter().map(|item| item.text).collect(),
+        from_doc: plan.doc.is_some(),
         given_up: given_up(works),
         dismissed: dismissed(audit),
     }

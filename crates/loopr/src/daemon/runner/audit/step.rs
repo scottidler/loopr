@@ -105,7 +105,7 @@ fn waiting_answer<'a>(audit: &'a Audit, works: &[Work]) -> Option<(usize, &'a Di
 fn words_of_an_end(direction: &Direction) -> Option<String> {
     let (says, question) = match &direction.answer {
         DirectionAnswer::Repair { .. } => return None,
-        DirectionAnswer::Design { question } => ("the Director says that the plan is the cause", Some(question)),
+        DirectionAnswer::Design { question, .. } => ("the Director says that the plan is the cause", Some(question)),
         DirectionAnswer::GiveUp => ("the Director has given up", None),
     };
     let mut words = format!(

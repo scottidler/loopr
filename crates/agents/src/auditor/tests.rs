@@ -231,6 +231,7 @@ impl Room {
             items: (1..=9).map(|number| format!("sentence {number}")).collect(),
             intent: vec!["it is short".to_string()],
             intent_items: Default::default(),
+            from_doc: true,
             given_up: Vec::new(),
             dismissed: Vec::new(),
         }

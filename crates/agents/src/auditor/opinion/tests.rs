@@ -27,6 +27,7 @@ fn plan() -> AuditedPlan {
         ],
         intent: vec!["it is short".to_string()],
         intent_items: Default::default(),
+        from_doc: false,
         given_up: Vec::new(),
         dismissed: Vec::new(),
     }

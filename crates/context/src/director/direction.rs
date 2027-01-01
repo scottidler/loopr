@@ -155,6 +155,14 @@ struct DirectionCtx<'a> {
     guidance: Option<Block>,
     files: &'a [String],
     question: Option<Block>,
+    changes: Vec<ChangeCtx>,
+    proof: Option<Block>,
+}
+
+#[derive(Serialize)]
+struct ChangeCtx {
+    item: usize,
+    text: Block,
 }
 
 impl InlineContextBuilder {
@@ -209,7 +217,7 @@ impl InlineContextBuilder {
         };
         let system_prompt = self
             .loader
-            .render("agents/director/direction.pmt", &serde_json::json!({}))?;
+            .render("agents/director/answer.pmt", &serde_json::json!({}))?;
         let message = self.loader.render("agents/director/history.pmt", &message)?;
         let token_estimate = (system_prompt.len() + message.len()) / CHARS_PER_TOKEN;
         tracing::Span::current().record("token_estimate", token_estimate);
@@ -394,20 +402,40 @@ fn issue(issue: &ReviewIssue) -> Block {
 fn directions(audit: &Audit) -> impl Iterator<Item = DirectionCtx<'_>> {
     let numbered = (1..).zip(&audit.directions);
     numbered.map(|(number, Direction { cause, answer, .. })| {
-        let (name, guidance, files, question) = match answer {
-            DirectionAnswer::Repair { guidance, files } => ("repair", Some(guidance), files.as_slice(), None),
-            DirectionAnswer::Design { question } => ("design", None, Default::default(), Some(question)),
-            DirectionAnswer::GiveUp => ("give-up", None, Default::default(), None),
-        };
-        DirectionCtx {
+        let mut shown = DirectionCtx {
             number,
             round: audit.round,
-            answer: name,
+            answer: "give-up",
             cause: fenced(cause),
-            guidance: guidance.map(|text| fenced(text)),
-            files,
-            question: question.map(|text| fenced(text)),
+            guidance: None,
+            files: &[],
+            question: None,
+            changes: Vec::new(),
+            proof: None,
+        };
+        match answer {
+            DirectionAnswer::Repair { guidance, files } => {
+                shown.answer = "repair";
+                shown.guidance = Some(fenced(guidance));
+                shown.files = files;
+            }
+            DirectionAnswer::Design {
+                question,
+                changes,
+                proof,
+            } => {
+                shown.answer = "design";
+                shown.question = Some(fenced(question));
+                let changes = changes.iter().map(|change| ChangeCtx {
+                    item: change.item,
+                    text: fenced(&change.text),
+                });
+                shown.changes = changes.collect();
+                shown.proof = (!proof.is_empty()).then(|| fenced(proof));
+            }
+            DirectionAnswer::GiveUp => {}
         }
+        shown
     })
 }
 

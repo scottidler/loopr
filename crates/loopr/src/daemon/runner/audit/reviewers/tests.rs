@@ -38,3 +38,19 @@ fn the_audited_plan_has_the_words_of_its_intent() {
     let plan = Plan::new("## Goals\n- a list\n".to_string());
     assert!(audited_plan(&plan, &[], &audit).intent.is_empty());
 }
+
+/// The Director can change the text of a planning doc alone.
+#[test]
+fn the_audited_plan_says_whether_it_is_a_planning_doc() {
+    let mut plan = Plan::new("## Goals\n- a list\n".to_string());
+    let audit = Audit::new(plan.id.clone(), 1, None, "head".to_string());
+    assert!(!audited_plan(&plan, &[], &audit).from_doc);
+    plan.doc = Some(domain::SourceDoc {
+        title: "Tool".to_string(),
+        repo: "tool".to_string(),
+        phases: Vec::new(),
+        steps_before: Vec::new(),
+        steps_after: Vec::new(),
+    });
+    assert!(audited_plan(&plan, &[], &audit).from_doc);
+}

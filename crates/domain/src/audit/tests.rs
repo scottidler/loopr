@@ -159,6 +159,8 @@ fn an_audit_keeps_the_answers_of_the_director() {
         },
         DirectionAnswer::Design {
             question: "which one?".to_string(),
+            changes: Vec::new(),
+            proof: String::new(),
         },
         DirectionAnswer::GiveUp,
     ];

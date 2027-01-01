@@ -218,6 +218,7 @@ impl Asked<'_> {
             // Only a quote is looked up here, and no finding is read.
             intent: Vec::new(),
             intent_items: Default::default(),
+            from_doc: true,
             given_up: Vec::new(),
             dismissed: Vec::new(),
         };

@@ -44,3 +44,41 @@ fn an_answer_is_about_the_findings_that_were_open_then() {
     audit.findings[0].dismissed = Some("the plan allows it".to_string());
     assert!(!direction.is_about_what_is_open(&audit));
 }
+
+/// The recorded answer about the third audit of `riki`, from before an answer had changes.
+#[test]
+fn a_question_from_before_the_changes_is_read_and_stays_as_it_was() {
+    let stored = include_str!("../../tests/fixtures/riki-design-direction.json");
+    let direction: Direction = serde_json::from_str(stored).unwrap();
+    assert_eq!(direction.findings, [7, 8, 9]);
+    let DirectionAnswer::Design {
+        question,
+        changes,
+        proof,
+    } = &direction.answer
+    else {
+        panic!("{direction:?}")
+    };
+    assert!(question.ends_with("Do you choose A, B or C?"), "{question}");
+    assert_eq!((changes.as_slice(), proof.as_str()), (&[][..], ""));
+    let row: serde_json::Value = serde_json::from_str(stored).unwrap();
+    assert_eq!(serde_json::to_value(&direction).unwrap(), row);
+}
+
+#[test]
+fn an_answer_keeps_its_changes_and_its_proof() {
+    let answer = DirectionAnswer::Design {
+        question: "which one?".to_string(),
+        changes: vec![ProposedChange {
+            item: 22,
+            text: "Show one line".to_string(),
+        }],
+        proof: "finding 7".to_string(),
+    };
+    let row = serde_json::to_value(&answer).unwrap();
+    let expected = serde_json::json!({ "design": {
+        "question": "which one?", "changes": [{ "item": 22, "text": "Show one line" }], "proof": "finding 7",
+    } });
+    assert_eq!(row, expected);
+    assert_eq!(serde_json::from_value::<DirectionAnswer>(row).unwrap(), answer);
+}

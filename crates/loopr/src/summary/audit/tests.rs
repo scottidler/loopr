@@ -1,6 +1,6 @@
 use domain::{
-    AuditCheck, AuditId, AuditLook, Direction, DirectionAnswer, Opinion, Proof, ProofRun, SentenceKind, TokenCount,
-    WorkId,
+    AuditCheck, AuditId, AuditLook, Direction, DirectionAnswer, Opinion, Proof, ProofRun, ProposedChange, SentenceKind,
+    TokenCount, WorkId,
 };
 
 use super::*;
@@ -459,6 +459,8 @@ fn repair_answer() -> DirectionAnswer {
 fn design_answer() -> DirectionAnswer {
     DirectionAnswer::Design {
         question: "May the tool write a cache?".to_string(),
+        changes: Vec::new(),
+        proof: String::new(),
     }
 }
 
@@ -505,6 +507,43 @@ fn an_audit_shows_both_of_its_repairs_and_what_the_director_said() {
         out.contains("The question of the Director to you:\n\n```\nMay the tool write a cache?\n```\n"),
         "{out}"
     );
+}
+
+/// Somebody decides about these words, so none of them is cut.
+#[test]
+fn a_new_text_for_the_plan_is_shown_whole_with_its_proof() {
+    let long = format!("| a |\n|---|\n| {} |", "x".repeat(3 * TEXT_CHARS));
+    let proof = format!("finding 1\n## No heading {}", "y".repeat(3 * TEXT_CHARS));
+    let mut audit = audit("ad-one", 1, vec![finding("it leaves a file", HOLDS, BROKEN)]);
+    let answer = DirectionAnswer::Design {
+        question: "May the tool write a cache?".to_string(),
+        changes: [(3, "It may\u{1b}[2J write"), (27, long.as_str())]
+            .map(|(item, text)| ProposedChange {
+                item,
+                text: text.to_string(),
+            })
+            .to_vec(),
+        proof: proof.clone(),
+    };
+    audit.directions = vec![answer_of(&audit, "the plan asks for two things", answer)];
+    let all = shown(std::slice::from_ref(&audit), &[]);
+    let design = &all[0].directions[0];
+    assert_eq!(
+        design.decided,
+        "no repair: the Director says that the plan is the cause, asks you the question below, and gives the plan a \
+         new text"
+    );
+    let changes: Vec<_> = design.changes.iter().map(|c| (c.item, c.text.as_str())).collect();
+    assert_eq!(changes, [(3, "It may\\u{1b}[2J write"), (27, long.as_str())]);
+    assert_eq!(design.proof.as_ref(), Some(&proof));
+    let out = section(&all);
+    for part in [
+        "The new text that it gives item [3] of the plan:\n\n```\nIt may\\u{1b}[2J write\n```\n".to_string(),
+        format!("The new text that it gives item [27] of the plan:\n\n```\n{long}\n```\n"),
+        format!("Its proof that the plan cannot stay as it is:\n\n```\n{proof}\n```\n"),
+    ] {
+        assert!(out.contains(&part), "{part}\n---\n{out}");
+    }
 }
 
 #[test]

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::amendment::ProposedChange;
 use crate::audit::{Audit, AuditCheck, CheckKind};
 use crate::work::Work;
 
@@ -69,8 +70,18 @@ pub enum DirectionAnswer {
         /// What it may change beside the files of the last repair.
         files: Vec<String>,
     },
-    /// The plan itself is the cause, and the operator has to answer this.
-    Design { question: String },
+    /// The plan itself is the cause.
+    Design {
+        /// What has to be decided.
+        question: String,
+        /// The new text of items of the plan. Empty in an answer from before them, and when
+        /// no new text of the items that are there removes the cause.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changes: Vec<ProposedChange>,
+        /// What shows that the plan as it is cannot hold. Empty without a change.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        proof: String,
+    },
     /// No repair and no question would help.
     GiveUp,
 }

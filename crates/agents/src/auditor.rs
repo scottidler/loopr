@@ -111,6 +111,8 @@ pub struct AuditedPlan {
     pub intent: Vec<String>,
     /// The numbers of the items of the Intent. No finding rests on one.
     pub intent_items: BTreeSet<usize>,
+    /// Whether it is a planning doc. Only the text of one can be changed.
+    pub from_doc: bool,
     /// The titles of the Works that were given up.
     pub given_up: Vec<String>,
     /// The findings that the operator has overruled, one line each.

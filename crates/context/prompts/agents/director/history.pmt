@@ -147,6 +147,18 @@ The question:
 
 {{question}}
 {{/if}}
+{{#each changes}}
+
+Your new text of item [{{item}}] of the plan:
+
+{{text}}
+{{/each}}
+{{#if proof}}
+
+Your proof:
+
+{{proof}}
+{{/if}}
 {{/each}}
 {{/if}}
 

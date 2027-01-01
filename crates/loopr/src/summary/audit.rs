@@ -9,7 +9,7 @@ use context::cut::cut;
 use context::{lines, one_line};
 use domain::{
     Audit, AuditFinding, AuditOutcome, AuditReviewer, AuditSentence, Direction, DirectionAnswer, ProofRuns,
-    ProofVerdict, ReviewerJob, ReviewerOutcome, Work, WorkId, repairs,
+    ProofVerdict, ProposedChange, ReviewerJob, ReviewerOutcome, Work, WorkId, repairs,
 };
 use ipc::{ShownAudit, ShownDirection, ShownFinding, ShownProof};
 
@@ -132,20 +132,46 @@ fn shown_one(audit: &Audit, earlier: &[Audit], later: &[Audit], works: &[Work]) 
 /// An answer of the Director in words for a person. `work` is the repair that came of it,
 /// and `stands` whether it can still lead to something.
 fn answered(number: usize, direction: &Direction, work: Option<&Work>, stands: bool) -> ShownDirection {
-    let (decided, guidance, files, question) = match &direction.answer {
-        DirectionAnswer::Repair { guidance, files } => ("one more repair", Some(guidance), files.as_slice(), None),
-        DirectionAnswer::Design { question } => (
-            "no repair: the Director says that the plan is the cause, and asks you the question below",
-            None,
-            Default::default(),
-            Some(question),
-        ),
-        DirectionAnswer::GiveUp => (
-            "no repair: the Director gives up, because it sees none that would help",
-            None,
-            Default::default(),
-            None,
-        ),
+    let several = |words: &String| Some(several_lines(words, TEXT_CHARS));
+    // Somebody decides about these words, so nothing of them may be missing.
+    let whole = |words: &str| lines(words).collect::<Vec<_>>().join("\n");
+    let mut shown = ShownDirection {
+        number,
+        decided: String::new(),
+        cause: several_lines(&direction.cause, TEXT_CHARS),
+        guidance: None,
+        files: Vec::new(),
+        question: None,
+        changes: Vec::new(),
+        proof: None,
+        work: work.map(|w| w.id.clone()),
+    };
+    let decided = match &direction.answer {
+        DirectionAnswer::Repair { guidance, files } => {
+            shown.guidance = several(guidance);
+            shown.files = files.iter().map(|file| one_line(file)).collect();
+            "one more repair"
+        }
+        DirectionAnswer::Design {
+            question,
+            changes,
+            proof,
+        } => {
+            shown.question = several(question);
+            let changes = changes.iter().map(|change| ProposedChange {
+                item: change.item,
+                text: whole(&change.text),
+            });
+            shown.changes = changes.collect();
+            shown.proof = (!proof.is_empty()).then(|| whole(proof));
+            if shown.changes.is_empty() {
+                "no repair: the Director says that the plan is the cause, and asks you the question below"
+            } else {
+                "no repair: the Director says that the plan is the cause, asks you the question below, and gives the \
+                 plan a new text"
+            }
+        }
+        DirectionAnswer::GiveUp => "no repair: the Director gives up, because it sees none that would help",
     };
     let became = match (&direction.answer, work, stands) {
         (DirectionAnswer::Repair { .. }, None, true) => ". No Work has been ordered from it yet",
@@ -157,15 +183,8 @@ fn answered(number: usize, direction: &Direction, work: Option<&Work>, stands: b
         }
         _ => "",
     };
-    ShownDirection {
-        number,
-        decided: format!("{decided}{became}"),
-        cause: several_lines(&direction.cause, TEXT_CHARS),
-        guidance: guidance.map(|words| several_lines(words, TEXT_CHARS)),
-        files: files.iter().map(|file| one_line(file)).collect(),
-        question: question.map(|words| several_lines(words, TEXT_CHARS)),
-        work: work.map(|w| w.id.clone()),
-    }
+    shown.decided = format!("{decided}{became}");
+    shown
 }
 
 enum Kind {
@@ -477,6 +496,17 @@ fn directions(s: &mut String, directions: &[ShownDirection]) {
         }
         if let Some(question) = &direction.question {
             let _ = writeln!(s, "The question of the Director to you:\n\n{}", block(question));
+        }
+        for change in &direction.changes {
+            let text = block(&change.text);
+            let _ = writeln!(
+                s,
+                "The new text that it gives item [{}] of the plan:\n\n{text}",
+                change.item
+            );
+        }
+        if let Some(proof) = &direction.proof {
+            let _ = writeln!(s, "Its proof that the plan cannot stay as it is:\n\n{}", block(proof));
         }
     }
 }

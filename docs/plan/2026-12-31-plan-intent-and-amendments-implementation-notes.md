@@ -686,3 +686,210 @@ Holes of the trial's version that are closed, each with a test:
   }
 ]
 ```
+
+## Phase 4: The Director writes the change
+### Design decisions
+- What a mark is stands in one place, `crates/domain/src/amendment.rs:entry_mark`. The reader of a plan in `decomposer` (`items.rs:read_entry`) and the reader of the answer in `agents` both ask it, because `agents` does not depend on `decomposer`.
+- The reader refuses what the numbered plan shows in front of the words, in any part: `[22]`, `-`, `2.` or `[22] -`: `crates/agents/src/auditor/direction.rs:mark_of`. The refusal names exactly what it found, says to leave it out and to begin with the words, and that loopr keeps the number and the mark itself. `apply` would take a text that begins with `[22]`.
+- `AuditedPlan.from_doc` says whether the plan takes changes. It is `Plan.doc.is_some()`.
+- For a goal, the tool has no `proof` either, and the description of `question` says that there is no `changes`. The system prompt asks for `changes` whatever the plan is, and keeping its text was the rule. Without a word about it, the Director of such a Plan would be told of a field that it does not have.
+- A `design` without changes drops its `proof`, and its stored form is the one of today. Empty `changes` and an empty `proof` are not written.
+- The new texts and the proof are shown whole in `loopr show`, `summary.md` and the trace, without the limit of 2,000 characters that other texts have: `crates/loopr/src/summary/audit.rs:answered`. Somebody decides about these words, and a table of a plan can be longer.
+- The new prompt file is `agents/director/answer.pmt`, with the pair for `direction.pmt`. A diff against the frozen prompt of the trial shows the two named sentences and nothing else.
+### Deviations
+- `agents/director/history.pmt` shows the changes and the proof of an earlier `design`. The doc does not name it. The Director is asked again when its answer is void, and its old `question` can speak of a change that it would not see. The file keeps its name, because Phase 2 of this branch made it and no release has it. Without a change, the message has the same bytes.
+- A text that begins with its number in brackets is refused. The doc speaks of the two marks only.
+### Tradeoffs
+- The stall still has the cause and the question alone, and not the changes. The doc puts them into the stall in Phase 6, with `was` and the reason why the change waits. Until then `loopr show` and the summary have them.
+- `ShownDirection.changes` has the number and the new text, without `was`: `summary/audit.rs` gets the audits and the Works and not the plan. `ShownPlan` gets the amendments with `was` in Phase 6.
+- The fixture is the recorded answer alone, and not the whole row of the audit, which has 74 KB of scripts and output that say nothing about the answer.
+### Open questions
+- `apply` inside the three tries would be better, and it is cheap. Today a change to a parent with bullets, to a heading, to a paragraph above a list, a table that becomes two items, or an open fence counts as an answer, and Phase 6 would stall the Plan with the fault although the Director could correct it in the next try. `loopr` can give `ask_director` a function for it, in the place of `AuditedPlan.from_doc`, so that `agents` needs no new dependency. `Fault` has a sentence for each case already. Phase 6 still has to ask `apply` again when it applies the change.
+- The prompt does not say that a paragraph right above a list cannot be changed, which Phase 3 refuses. Its words were not to be changed any further.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "an answer without changes cannot be read",
+    "file": "crates/domain/src/direction.rs",
+    "old": "#[serde(default, skip_serializing_if = \"Vec::is_empty\")]",
+    "new": "#[serde(skip_serializing_if = \"Vec::is_empty\")]",
+    "run": "cargo test -p domain --lib direction",
+    "tests": [
+      "a_question_from_before_the_changes_is_read_and_stays_as_it_was"
+    ]
+  },
+  {
+    "break": "the proof is not stored",
+    "file": "crates/domain/src/direction.rs",
+    "old": "#[serde(default, skip_serializing_if = \"String::is_empty\")]",
+    "new": "#[serde(skip)]",
+    "run": "cargo test -p domain --lib direction",
+    "tests": [
+      "an_answer_keeps_its_changes_and_its_proof"
+    ]
+  },
+  {
+    "break": "a mark needs no blank behind it",
+    "file": "crates/domain/src/amendment.rs",
+    "old": "(rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some(mark)",
+    "new": "(rest.is_empty() || !rest.is_empty()).then_some(mark)",
+    "run": "cargo test -p domain --lib amendment",
+    "tests": [
+      "only_a_mark_with_a_blank_behind_it_begins_an_entry"
+    ]
+  },
+  {
+    "break": "a number that the plan does not have is taken",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "if !(1..=items.len()).contains(item) {",
+    "new": "if items.is_empty() {",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "a_change_that_cannot_be_one_is_asked_for_again_with_the_reason"
+    ]
+  },
+  {
+    "break": "one item can get two texts",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "if !named.insert(*item) && twice.insert(*item) {",
+    "new": "if !named.insert(*item) && !twice.insert(*item) {",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "a_change_that_cannot_be_one_is_asked_for_again_with_the_reason"
+    ]
+  },
+  {
+    "break": "an empty text is taken",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "} else if text.is_empty() {",
+    "new": "} else if text.len() == usize::MAX {",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "a_change_that_cannot_be_one_is_asked_for_again_with_the_reason"
+    ]
+  },
+  {
+    "break": "changes need no proof",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "Ok(changes) if changes.is_empty() => String::new(),",
+    "new": "Ok(_) => String::new(),",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "a_change_that_cannot_be_one_is_asked_for_again_with_the_reason",
+      "each_answer_is_read_and_names_what_was_open"
+    ]
+  },
+  {
+    "break": "a mark in front of the words is taken",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "(!mark.is_empty()).then_some(mark)",
+    "new": "(!mark.is_empty()).then_some(mark).filter(|_| false)",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "a_change_that_cannot_be_one_is_asked_for_again_with_the_reason"
+    ]
+  },
+  {
+    "break": "a link is read as the number of the item",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "numbered.filter(|rest| rest.starts_with(char::is_whitespace))",
+    "new": "numbered.filter(|rest| !rest.is_empty())",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "each_answer_is_read_and_names_what_was_open"
+    ]
+  },
+  {
+    "break": "every plan takes changes",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "tool(plan.from_doc)",
+    "new": "tool(true)",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "only_for_a_planning_doc_the_tool_takes_changes"
+    ]
+  },
+  {
+    "break": "the changes for a goal are read",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "if plan.from_doc { &input[\"changes\"] } else { &Value::Null }",
+    "new": "if !plan.numbered.is_empty() { &input[\"changes\"] } else { &Value::Null }",
+    "run": "cargo test -p agents --lib auditor::direction",
+    "tests": [
+      "only_for_a_planning_doc_the_tool_takes_changes"
+    ]
+  },
+  {
+    "break": "no Plan is from a planning doc",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "from_doc: plan.doc.is_some(),",
+    "new": "from_doc: false,",
+    "run": "cargo test -p loopr --lib runner::audit::reviewers",
+    "tests": [
+      "the_audited_plan_says_whether_it_is_a_planning_doc"
+    ]
+  },
+  {
+    "break": "the prompt loses what becomes of a change",
+    "file": "crates/context/prompts/agents/director/answer.pmt",
+    "old": "A change which touches no promise is checked and applied, and any other waits for the operator.",
+    "new": "The work stops until the plan is changed.",
+    "run": "cargo test -p context --lib director::direction",
+    "tests": [
+      "the_rules_ask_for_the_cause_first_and_for_the_neighbouring_inputs"
+    ]
+  },
+  {
+    "break": "the Director does not see its earlier changes",
+    "file": "crates/context/src/director/direction.rs",
+    "old": "shown.changes = changes.collect();",
+    "new": "shown.changes = changes.take(0).collect();",
+    "run": "cargo test -p context --lib director::direction",
+    "tests": [
+      "a_question_and_the_end_are_among_the_earlier_answers"
+    ]
+  },
+  {
+    "break": "a copy of the old prompt is not reported",
+    "file": "crates/context/src/loader.rs",
+    "old": "(\"agents/director/direction.pmt\", Some(\"agents/director/answer.pmt\"))",
+    "new": "(\"agents/director/direction.pmt\", Some(\"agents/director/gone.pmt\"))",
+    "run": "cargo test -p context --lib loader",
+    "tests": [
+      "retired_prompt_is_reported_and_not_read"
+    ]
+  },
+  {
+    "break": "a long new text is cut",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "text: whole(&change.text),",
+    "new": "text: several_lines(&change.text, TEXT_CHARS),",
+    "run": "cargo test -p loopr --lib summary::audit",
+    "tests": [
+      "a_new_text_for_the_plan_is_shown_whole_with_its_proof"
+    ]
+  },
+  {
+    "break": "the trace leaves out the new texts",
+    "file": "crates/loopr/src/logs/trace/events.rs",
+    "old": "answer[\"changes\"].as_array()",
+    "new": "answer[\"change\"].as_array()",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": [
+      "the_stages_that_change_the_answers_of_the_director_show_them"
+    ]
+  },
+  {
+    "break": "the wire drops the new texts",
+    "file": "crates/ipc/src/audit.rs",
+    "old": "    pub changes: Vec<ProposedChange>,",
+    "new": "    #[serde(skip)]\n    pub changes: Vec<ProposedChange>,",
+    "run": "cargo test -p ipc --lib",
+    "tests": [
+      "record_result_plan_roundtrip"
+    ]
+  }
+]
+```

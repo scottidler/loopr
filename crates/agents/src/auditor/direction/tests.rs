@@ -29,13 +29,14 @@ const RICH: u64 = 10_000_000;
 struct Model {
     replies: Mutex<VecDeque<Result<Value, LlmError>>>,
     asked: Mutex<Vec<String>>,
+    tools: Mutex<Vec<ToolSchema>>,
 }
 
 impl Model {
     fn new(replies: impl IntoIterator<Item = Result<Value, LlmError>>) -> Self {
         Self {
             replies: Mutex::new(replies.into_iter().collect()),
-            asked: Mutex::default(),
+            ..Self::default()
         }
     }
 
@@ -66,7 +67,8 @@ impl LlmClient for Model {
         );
         self.asked.lock().unwrap().push(user.to_string());
         let input = self.replies.lock().unwrap().pop_front().expect("one call too many")?;
-        let tool_name = tool.name;
+        let tool_name = tool.name.clone();
+        self.tools.lock().unwrap().push(tool);
         Ok((ToolCall { tool_name, input }, usage()))
     }
 
@@ -97,6 +99,17 @@ async fn asked_with(
     desk: &Desk,
     max_spent_micros: u64,
 ) -> Result<Direction, NoDirection> {
+    asked_about(&Room::plan(), audit, history, model, desk, max_spent_micros).await
+}
+
+async fn asked_about(
+    plan: &AuditedPlan,
+    audit: &mut Audit,
+    history: &RepairHistory<'_>,
+    model: &Model,
+    desk: &Desk,
+    max_spent_micros: u64,
+) -> Result<Direction, NoDirection> {
     let deps = AuditorDeps {
         llm: model,
         context: &InlineContextBuilder::new(),
@@ -109,7 +122,7 @@ async fn asked_with(
             diff_byte_cap: 1000,
         },
     };
-    let direction = ask_director(&Room::plan(), audit, history, &deps).await;
+    let direction = ask_director(plan, audit, history, &deps).await;
     assert!(model.replies.lock().unwrap().is_empty(), "replies are left");
     assert!(audit.directions.is_empty(), "the caller saves the answer");
     direction
@@ -135,6 +148,12 @@ fn repair(files: Value) -> Value {
     json!({ "cause": " two lines are one ", "answer": "repair", "guidance": "test both ends", "files": files })
 }
 
+/// The plan of `Room` has nine items.
+fn design(changes: Value) -> Value {
+    json!({ "cause": "two lines are one", "answer": "design", "question": "may it?", "changes": changes,
+            "proof": "finding 2" })
+}
+
 fn unreadable(message: &str) -> LlmError {
     LlmError::Fatal {
         reason: FatalReason::SchemaValidation {
@@ -152,7 +171,9 @@ async fn each_answer_is_read_and_names_what_was_open() {
     };
     let mut without_files = repair(Value::Null);
     without_files.as_object_mut().unwrap().remove("files");
-    let design = json!({ "cause": "two lines are one", "answer": "design", "question": "Which text may pass?" });
+    // A proof without a change is a field that is not read.
+    let question = json!({ "cause": "two lines are one", "answer": "design", "question": "Which text may pass?",
+                           "changes": [], "proof": "finding 2" });
     for (reply, answer) in [
         (repair(json!([])), as_repair(&[])),
         (repair(Value::Null), as_repair(&[])),
@@ -162,9 +183,24 @@ async fn each_answer_is_read_and_names_what_was_open() {
             as_repair(&["src/git.rs", "web/a.js", "core/tests/push.rs"]),
         ),
         (
-            design,
+            question,
             DirectionAnswer::Design {
                 question: "Which text may pass?".to_string(),
+                changes: Vec::new(),
+                proof: String::new(),
+            },
+        ),
+        (
+            design(json!([{ "item": 9, "text": " **a** text\n" }, { "item": 1, "text": "[1](a.md) is a link" }])),
+            DirectionAnswer::Design {
+                question: "may it?".to_string(),
+                changes: [(9, "**a** text"), (1, "[1](a.md) is a link")]
+                    .map(|(item, text)| ProposedChange {
+                        item,
+                        text: text.to_string(),
+                    })
+                    .to_vec(),
+                proof: "finding 2".to_string(),
             },
         ),
         (
@@ -360,4 +396,82 @@ async fn the_director_reads_the_intent_of_the_plan() {
         told.contains("# What this plan is for") && told.contains("- it is short"),
         "{told}"
     );
+}
+
+/// Each of these is asked for again, and the next reply counts.
+#[tokio::test]
+async fn a_change_that_cannot_be_one_is_asked_for_again_with_the_reason() {
+    let one = |item: i64, text: &str| json!([{ "item": item, "text": text }]);
+    let mut without_proof = design(one(2, "it"));
+    without_proof["proof"] = json!(" ");
+    let leave_out = |item: usize, mark: &str| {
+        format!(
+            "- the new text of [{item}] begins with `{mark}`. Leave that out and begin with the words: loopr keeps the \
+             number and the mark that the item has in the plan\n\n"
+        )
+    };
+    let no_list = "- `changes` is not a list of entries with `item`, a number, and `text`\n\n";
+    for (wrong, why) in [
+        (design(one(10, "it")), "- the plan has no item [10]\n\n".to_string()),
+        (design(one(0, "it")), "- the plan has no item [0]\n\n".to_string()),
+        (
+            design(json!([{ "item": 2, "text": "it" }, { "item": 3, "text": "it" }, { "item": 2, "text": "other" }])),
+            "- `changes` names [2] twice: give it one new text\n\n".to_string(),
+        ),
+        (
+            design(one(2, " \n")),
+            "- the new text of [2] is empty, and no change can remove an item\n\n".to_string(),
+        ),
+        (
+            without_proof,
+            "- `proof` is missing, and `changes` need it\n\n".to_string(),
+        ),
+        (design(one(2, "- it")), leave_out(2, "-")),
+        (design(one(2, "2. it")), leave_out(2, "2.")),
+        (design(one(2, "[2] it")), leave_out(2, "[2]")),
+        (design(one(2, "[2] - **it**")), leave_out(2, "[2] -")),
+        (design(one(-1, "it")), no_list.to_string()),
+        (design(json!("it")), no_list.to_string()),
+        (design(json!([{ "item": 2 }])), no_list.to_string()),
+        (
+            design(json!([{ "item": 10, "text": "it" }, { "item": 3, "text": "" }])),
+            "- the plan has no item [10]\n- the new text of [3] is empty, and no change can remove an item\n\n"
+                .to_string(),
+        ),
+    ] {
+        let (direction, _, model) = asked([Ok(wrong), Ok(design(one(2, "it")))], RICH).await;
+        let DirectionAnswer::Design { changes, .. } = direction.unwrap().answer else {
+            panic!("{why}")
+        };
+        assert_eq!((changes.len(), changes[0].item, changes[0].text.as_str()), (1, 2, "it"));
+        let [first, again] = model.asked().try_into().unwrap();
+        let told = again.strip_prefix(&first).unwrap();
+        assert!(
+            told.starts_with(&format!("\n\nYour answer does not count:\n\n{why}")),
+            "{why}: {told}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_for_a_planning_doc_the_tool_takes_changes() {
+    for from_doc in [true, false] {
+        let plan = AuditedPlan {
+            from_doc,
+            ..Room::plan()
+        };
+        let model = Model::new([Ok(design(json!([{ "item": 2, "text": "it" }])))]);
+        let (mut audit, history) = (second_audit(), RepairHistory::default());
+        let direction = asked_about(&plan, &mut audit, &history, &model, &Desk::new([]), RICH).await;
+        let DirectionAnswer::Design { changes, proof, .. } = direction.unwrap().answer else {
+            panic!("no design")
+        };
+        assert_eq!((changes.is_empty(), proof.is_empty()), (!from_doc, !from_doc));
+        let tools = model.tools.lock().unwrap();
+        let fields = &tools[0].input_schema["properties"];
+        assert_eq!(fields.get("changes").is_some(), from_doc, "{fields}");
+        assert_eq!(fields.get("proof").is_some(), from_doc, "{fields}");
+        let question = fields["question"]["description"].as_str().unwrap();
+        assert_eq!(question.contains("there is no `changes`"), !from_doc, "{question}");
+    }
 }

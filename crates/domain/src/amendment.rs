@@ -14,6 +14,18 @@ pub struct ProposedChange {
     pub text: String,
 }
 
+/// The mark that `line` begins with, without the blank behind it: of a bullet, such as "-", or
+/// of a numbered entry, such as "3.".
+pub fn entry_mark(line: &str) -> Option<&str> {
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    match (digits, line[digits..].chars().next()?) {
+        (0, '-' | '*' | '+') | (1..=9, '.' | ')') => {}
+        _ => return None,
+    }
+    let (mark, rest) = line.split_at(digits + 1);
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some(mark)
+}
+
 /// The words of one item before and after a change. Both are the text of the item as the plan
 /// is read, so a numbered entry has its number in them. Code copies `was` from the plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

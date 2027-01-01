@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use domain::Plan;
+use domain::{Plan, ProposedChange};
 
 use crate::audit::{ShownAudit, ShownDirection, ShownFinding, ShownProof};
 use crate::envelope::{DaemonEvent, DaemonRequest, DaemonResponse};
@@ -652,6 +652,8 @@ fn record_result_plan_roundtrip() {
                 guidance: Some("do this".to_string()),
                 files: vec!["other.sh".to_string()],
                 question: None,
+                changes: Vec::new(),
+                proof: None,
                 work: Some("wk-two".parse().unwrap()),
             },
             ShownDirection {
@@ -661,6 +663,11 @@ fn record_result_plan_roundtrip() {
                 guidance: None,
                 files: Vec::new(),
                 question: Some("May it?".to_string()),
+                changes: vec![ProposedChange {
+                    item: 2,
+                    text: "It may".to_string(),
+                }],
+                proof: Some("finding 1".to_string()),
                 work: None,
             },
         ],

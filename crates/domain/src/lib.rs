@@ -33,7 +33,9 @@ mod tick;
 mod verdict;
 mod work;
 
-pub use amendment::{AmendedBy, Amendment, AmendmentCheck, AppliedBy, Change, ProposedChange, ReviewerCheck};
+pub use amendment::{
+    AmendedBy, Amendment, AmendmentCheck, AppliedBy, Change, ProposedChange, ReviewerCheck, entry_mark,
+};
 pub use attempt::{
     ChangedFile, ChangedFiles, FailedAttempt, FileState, Guidance, RetryStart, UnfinishedAttempt, UnfinishedChanges,
 };

@@ -95,3 +95,22 @@ fn a_field_that_nobody_knows_is_refused() {
     row["undone"] = json!(true);
     assert!(serde_json::from_value::<Amendment>(row).is_err());
 }
+
+#[test]
+fn only_a_mark_with_a_blank_behind_it_begins_an_entry() {
+    for (line, mark) in [
+        ("- it", Some("-")),
+        ("*\tit", Some("*")),
+        ("+", Some("+")),
+        ("2. it", Some("2.")),
+        ("13) it", Some("13)")),
+        ("**Bold** words", None),
+        ("-c color.remote=false", None),
+        ("2.5 is a number", None),
+        ("502 is a code", None),
+        ("1234567890. it", None),
+        ("", None),
+    ] {
+        assert_eq!(entry_mark(line), mark, "{line}");
+    }
+}
