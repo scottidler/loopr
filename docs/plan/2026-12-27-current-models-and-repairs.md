@@ -176,8 +176,8 @@ audit:
 | Decomposer, owners of the goals | no second call. The first owners stand, and a goal without an answer is left to the audit, as in the table above |
 | Implementer | the attempt ends with `ModelRefused`, as today |
 | Implementer, summary | goes on without a summary, as after every failed one |
-| Reviewer | the review fails with the reason |
-| Auditor | the reviewer counts as one that could not look, and the next one is asked, as today |
+| Reviewer | the review fails with the reason. When only rules of the plan are still open, the accept stands and the rules stay without a test, because a rule never blocks |
+| Auditor | the reviewer counts as one that could not look, and the next one is asked, as today. One run asks nobody twice about the same finding |
 | Director | the Plan stalls with the reason. It does not start again: today it would, up to `max-restarts`, and pay for the same refusal each time |
 | Director, answer about files | the Implementer's attempt ends with an error, as after every failed call of this kind |
 
@@ -1030,6 +1030,16 @@ Implementation audit (2026-12-28). In the panel round Codex ran out of its 10 mi
 - A test waited for a state that a repair now leaves at once.
 
 One finding is left as a known limit: the cost of a call that is cut off, see above.
+
+Codex reviewed Phases 1 to 4 alone on 2026-12-31. It had six findings, and each was checked in the code. Five were defects, all fixed, each with a test:
+
+- The dated id of a model (`claude-sonnet-4-6-20260115`) had no price, so its calls counted as free for the run and for the Work.
+- The price table accepted ids that do not exist, such as `claude-haiku-4-50`.
+- A mapping in the environment (`LOOPR_AGENTS__IMPLEMENTER`) took the tier away from its role.
+- A reviewer that refused a question about a finding was asked, and paid, twice in one run.
+- Thinking stayed behind tool input that is not an object. loopr sends that input back as an empty one, so the thinking no longer fits.
+
+The sixth was this doc: it said that a review fails after every refusal. The code lets the accept stand when only rules are open, and that is meant.
 
 ## Alternatives Considered
 
