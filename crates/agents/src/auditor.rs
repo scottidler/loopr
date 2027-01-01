@@ -45,7 +45,7 @@ use tracing::{info, instrument, warn};
 pub use self::changes::changes;
 pub use self::codex::{CODEX, CodexConfig, CodexDeps, ask_codex, codex_is_ready, codex_settings, run_codex};
 pub use self::config::{AuditConfig, DEFAULT_MAX_AMENDMENTS, MEASURED_CHECKER};
-pub use self::direction::{NoDirection, ask_director};
+pub use self::direction::{NoDirection, TryChange, ask_director};
 use self::look::{COMMAND_TIMEOUT, Looked};
 pub use self::opinion::ask_model;
 pub(crate) use self::opinion::is_quote;
@@ -114,8 +114,6 @@ pub struct AuditedPlan {
     pub intent: Vec<String>,
     /// The numbers of the items of the Intent. No finding rests on one.
     pub intent_items: BTreeSet<usize>,
-    /// Whether it is a planning doc. Only the text of one can be changed.
-    pub from_doc: bool,
     /// The titles of the Works that were given up.
     pub given_up: Vec<String>,
     /// The findings that the operator has overruled, one line each.
@@ -405,7 +403,7 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Auditor<'_, L, C, D> {
 }
 
 /// The places of the sentences that still need a look of their own, in their order. A
-/// goal or non-goal is alone, up to [`GROUP`] others of one kind are together. A look
+/// goal, a non-goal or a changed item is alone, up to [`GROUP`] others of one kind are together. A look
 /// at everything at once does not count: this reviewer is there for what that misses.
 fn groups(audit: &Audit) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
@@ -415,7 +413,8 @@ fn groups(audit: &Audit) -> Vec<Vec<usize>> {
         }
         let fits = |group: &&mut Vec<usize>| {
             let same_kind = audit.sentences[group[0]].kind == sentence.kind;
-            same_kind && sentence.kind != SentenceKind::Rule && group.len() < GROUP
+            let goes_alone = matches!(sentence.kind, SentenceKind::Rule | SentenceKind::Amended);
+            same_kind && !goes_alone && group.len() < GROUP
         };
         match groups.last_mut().filter(fits) {
             Some(group) => group.push(at),

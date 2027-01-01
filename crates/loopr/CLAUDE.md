@@ -101,13 +101,14 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 
 `daemon/runner/audit.rs`, a job of the runner. A Plan is complete only after it.
 
-- `audit/step.rs:next_step` decides from the audits, the Works, the config and the tip of the Plan's branch alone, and each step is saved before the next one. So a restart and a revival need no case of their own:
+- `audit/step.rs:next_step` decides from the Plan, its audits, its Works, the config and the tip of the Plan's branch alone, and each step is saved before the next one. So a restart and a revival need no case of their own:
 
   | What was saved last | Next |
   |---|---|
   | an open Work | the Plan is `Active` again, and the Work starts |
   | nothing | round 1 |
   | an unfinished audit | the same round goes on with the sentences that nobody has looked at. When the branch has moved, everything is looked at again. The findings keep their numbers and dismissals, and their proofs run again (`Audit::go_on_at`, `repeat::run_due`) |
+  | a finished one, and the plan has an applied change that is newer than its round (`Audit.amendments`) | another round. This row stands before completion: that audit is about the old words |
   | a finished one that allows the tip (`Audit::allows_completion_at`) | `Complete` |
   | any other finished one, but the branch has moved, for example by a merged repair | another round, and no Work from the old commit |
   | something that blocks | the first line of the next table that fits |
@@ -116,7 +117,12 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 
   | Records | Next |
   |---|---|
-  | the answer that waits is `design` or `give-up` | the Plan stalls with its words |
+  | the answer that waits is `design` with changes, and `apply` finds a fault | the Plan stalls with the question, the changes and the fault |
+  | a changed item is protected | the amendment is saved as waiting, and the Plan stalls |
+  | `audit.max-amendments` changes were applied by loopr already, or it is 0 | the same |
+  | a reviewer of the check says `changes`, or gives no answer that counts | the same, with the words of all |
+  | everybody who was asked says `keeps` | the amendment is applied, and the next step is decided anew |
+  | the answer that waits is any other `design` or `give-up` | the Plan stalls with its words |
   | `audit.max-repairs` are ordered, merged or given up | the Plan stalls |
   | less than `audit.next-round-cost-usd` is left | the Plan stalls |
   | the answer that waits is `repair` | the Work that it orders |
@@ -126,6 +132,13 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
   When a finding needs a file that no Work had, the Plan stalls instead of a repair, and before a question. A red check makes all configured checks run once more before this table, once per run of the audit (`audit.rs:check_again`): after a revival, a repair that was given up, and a restart of the daemon. A repair that the store has only in its file stalls the Plan before a repair and before a question (`repairs_saved_halfway`).
 - **Giving up a repair:** `Work::given_up` in `domain` says when, and `DaemonContext::give_up_repair` writes `Blocked -> Abandoned` with the reason in `failure_reason`. It is asked by the runner before it starts the Director, by the running Director at the start of each pass, before it orders a retry, and when its model asks for help while the repair is the only open Work (`GivenUp::by_the_director`). A failure that is not about the attempt (`FailureCause::is_about_the_attempt`) gives nothing up, and that is asked first: two failures of the environment are also the same failure twice. No audit follows, because the branch is the same.
 - **The question to the Director** (`audit/direct.rs`) gets what changed between the audited commits, so repairs by hand are in it, and how each given-up repair ended. Its cost is saved beside a dismissal that comes meanwhile (`CostDesk`). The answer is saved only when the findings, the checks and the tip are still the ones that it saw, under both locks. Otherwise it is dropped, and the next step is decided anew.
+- **A change to the plan** (`audit/amend.rs`), for a Plan from a planning doc. `step.rs:with_a_change` decides in the order of the table, so nobody is asked about a change that waits for the author anyway.
+  - `ask_director` gets `reviewers.rs:try_change`, so a change that `apply` refuses goes back to the Director. `apply` is asked again in the step and again under the locks.
+  - One write of the Plan has the new text, `Plan.doc` and the entry in `Plan.amendments`, under `git_lock` and `runners`, and only when the findings, the checks, the answers, the tip and the number of applied changes are the ones that were read (`direct.rs:is_as_seen`) and the Plan is still `Auditing`. Otherwise the answer is dropped. No lock is held while anybody is asked.
+  - One entry per answer. A revival finds it and stalls with the same words. One that waits only because an answer or the money was missing is checked again, and its entry gets the new answers. So is one that only the limit has stopped, when the limit is higher now. `check` stalls the Plan itself after such an answer: the next step would ask again at once.
+  - `Plan::standing_of` says what became of an entry. Ask it before you apply one that waits.
+- **The round after a change** (`audit/repeat.rs:changed_items`, `Due::after_a_change`) has everything due, `Audit.due` says so after a restart too, and each changed item is a sentence. The proof of a finding about a changed item does not run again, and its dismissal does not carry over. What needs a look of its own there is in `agents/CLAUDE.md`.
+- When a repair after a change was given up and its review had asked for tests back, the stall names the tests and the change (`step.rs:tests_of_the_old_words`). No repair removes a test, so the operator has to.
 - **The order of the repairs** is that of their audits and answers (`domain::repairs`). The store lists Works by their last change.
 
 - `Auditing -> Complete` is written in one place, the step `Complete`. Never add a second one. The tip is read once more and the status is written under `DaemonContext::git_lock`, because another Plan can merge into the same branch. A commit by hand in that instant is not seen: the audit names the commit that it looked at.
@@ -136,7 +149,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - **The order:** the look at everything at once, then the first reviewer with the sentences. `audit.replacement` has that look, and with `codex` in `audit.reviewers` Codex, and then the replacement only when Codex failed. Codex costs nothing of the audit's money, so its failure is known before anybody spends some. A restart runs nobody again that has finished, and goes on with a replacement that has begun. After a stall, Codex gets another chance.
 - **A round:** the configured checks (`audit/checks.rs`), then the stored proofs of the round before (`audit/repeat.rs`), then the look at everything at once, the question about its findings, the first reviewer, and the question about the findings of that one.
 - **Configured checks** are those of the reviews and those after a merge, each run as it runs there (`CheckKind`), in a new checkout per command. The same command in both lists runs twice, because only one of them has a shell. Stored results count for the same commit and the same commands (`checks::are_current`), and `Audit.earlier_checks` has the replaced ones. A red one blocks. `audit.rs:check_again` runs all of them again without a model, after a revival or after a repair that was given up, and an audit that passes only then is degraded. A red one that is taken out of the config does not block any more, and a line of `degraded` names it with its exit code. One that cannot run, twice, stalls the Plan with the audit unfinished, because no Work could repair it.
-- **A later round** (`Audit.follows`, set in `audit.rs:begin` after a round with the outcome `Reviewed`) repeats all stored proofs on the new code, gives each broken sentence a look of its own, and has one reviewer look at the change since. When nobody finishes that look, the Plan stalls. In the first round it is a line in `degraded`. `Due` (`agents`) says which of the two holds. A finding that is taken over has the audit and the number of the one that it repeats (`repeats`, `repeats_finding`). The lines of `degraded` of the earlier rounds are taken over.
+- **A later round** (`Audit.follows` and `Audit.due`, set in `audit.rs:begin` after a round with the outcome `Reviewed`) repeats all stored proofs on the new code, gives each broken sentence a look of its own, and has one reviewer look at the change since. When nobody finishes that look, the Plan stalls. In the first round it is a line in `degraded`. `Due` (`agents`) says which of the two holds. A finding that is taken over has the audit and the number of the one that it repeats (`repeats`, `repeats_finding`). The lines of `degraded` of the earlier rounds are taken over.
 - **Whether a finding blocks** (`AuditFinding::judge`) can need the word of another reviewer (`agents::auditor`, `round/questions.rs`): the other one, then the replacement, and never the one that found it. So `audit.replacement` has to be another model than the first reviewer. When nobody gives an answer that counts, the Plan stalls and names the finding. It is never dropped and never taken for confirmed.
 - **The Work of the repair** (`audit/fix.rs`): one at a time per audit. One that the Director orders begins with its cause and guidance, and also has the files of the last repair and the ones that the answer names. Its files are those of the Works that own the broken sentences, the ones that a finding names and a Work had, and the tests. For a red check, and a sentence without an owner, the files of all Works. Its criteria name the proofs, and the review runs those that they name (`daemon/context/proofs.rs`).
 - **`audit.dismiss`** (`transport/handler/dismiss.rs`) writes only the last audit of a Plan, and an unfinished one only while the Plan has no runner. A dismissed finding stays dismissed in later rounds, and the reviewers are told about it.
@@ -145,7 +158,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - **Never start the real Codex in a test.** One that switches it on uses a stand-in with `codex-program` and `codex-home`.
 - **The config** is `agents::auditor::AuditConfig`, because the live test of the reviewers needs the same limits.
 - **Money:** `AuditConfig::allowance_micros`. `audit.max-cost-usd` is for all audits of the Plan, and the first round leaves `next-round-cost-usd` of it, unless `max-repairs` is 0. A later round may spend all that is left. A question to the Director may use only what is above `next-round-cost-usd` (`allowance_with_a_question_micros`). The start of the daemon refuses every role whose model has no price (`Config::validate_prices`, and `AuditConfig::validate` for those of the audit). The look of `audit.replacement` gets `replacement-cost-usd`, and never more than half of what the audit has left (`replacement_micros`). Its answers about findings and its check of a change have `answers-cost-usd` together, so that a look at full price leaves them something. What the first reviewer answers has the same limit as its looks. One that cannot be paid stalls the Plan, and is asked after a higher limit and a revival. Only what the rows of the store say counts.
-- **`audit.max-amendments`** is how many changes to a plan loopr may apply by itself, 1 without the key. `Config::amendment_limit` settles it at the start of the daemon, because `AuditConfig` does not know the Director: with the Director's model as `audit.replacement`, a named value above 0 is refused, and without the key it is 0 with a warning. `DaemonContext.audit_config` has the settled number. Nothing applies a change yet.
+- **`audit.max-amendments`** is how many changes to a plan loopr may apply by itself, 1 without the key. `Config::amendment_limit` settles it at the start of the daemon, because `AuditConfig` does not know the Director: with the Director's model as `audit.replacement`, a named value above 0 is refused, and without the key it is 0 with a warning. `DaemonContext.audit_config` has the settled number. It counts what loopr has applied, per Plan. What the author applies never counts.
 - `Seen::Stall` is how the reviewers stall the Plan, and `Seen::PlanLeft` says that somebody else took it out of its audit. Neither is an interruption.
 - `audit.enabled: false` writes `Skipped` and counts no interruption. It is the only way to that outcome. An audit that has a finding already, and a round after one that is blocked, run all the same (`audit.rs:is_skipped`).
 - A merged branch that loopr cannot build stalls the Plan: no finding could be proven.
@@ -173,7 +186,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - **A degraded audit is called that in its verdict,** and the verdict stands in every place that shows the audit, also in `plan.terminal` as `final_audit`. It says "it cannot be read" when the store cannot give the audits: `null` is only for a Plan without one.
 - Text of a model, a script or the target goes through `text` or `several_lines` there, which also cut it. `output::for_a_terminal` escapes what JSON leaves in it.
 - `runner/audit.rs:save` writes the summary of the Plan anew after each change of an audit. The events are `audit.started`, `audit.ended` and `audit.dismissed`.
-- **The Director's answers** are `ShownAudit.directions`, the oldest first, each with the cause, what it decided and the Work that came of it (`Work.fixes_audit` and `Work.direction`). An answer without a Work says so, and whether it still counts. A `design` with changes shows the new text of each item and the proof, and the summary cuts neither: somebody decides about these words. Only `size.rs` shortens them, visibly, in an answer that would not fit. Nothing applies a change yet, so it stalls the Plan as one without does. `repaired_by` has all repairs of the audit, in the order of `domain::repairs`.
+- **The Director's answers** are `ShownAudit.directions`, the oldest first, each with the cause, what it decided and the Work that came of it (`Work.fixes_audit` and `Work.direction`). An answer without a Work says so, and whether it still counts. A `design` with changes shows the new text of each item and the proof, and the summary cuts neither: somebody decides about these words. Only `size.rs` shortens them, visibly, in an answer that would not fit. What became of the change is in `ShownPlan.amendments`. `repaired_by` has all repairs of the audit, in the order of `domain::repairs`.
 - **The trace:** the stage `direct-repair` is the question to the Director, and `order-repair` a repair that an answer has ordered. Both end with the shown audit, and their lines have its answers under them. The model call is a line of its own with the name `direct_repair` and its cost. The stage `audit` has the shown audit as its output. Each configured check on the merged branch writes a `check` line with the role `auditor`, the ones of the integrator too.
 - `UNTESTED` in the summary of a Bundle is about the tests of that Bundle, and says so. It is no finding of the audit.
 - `Work.fixes_audit` is shown on both sides: the Work names the audit, and the audit names the Work.
@@ -306,6 +319,14 @@ The newest Bundle (highest attempt number in `branch_name`):
 ## What a person sees of the Intent
 
 `summary.md` of the Plan has a section "Intent" above the planning doc and the goals, fenced (`summary/markdown.rs:intent`), and `loopr show <plan-id>` has `intent` before the Plan (`ipc::ShownPlan`). Both read the items from `Plan.goal` with `size::intent_texts`: nothing is stored. Without an Intent there is neither. `size::why_too_big` counts the items a second time, because the answer has them twice.
+
+## What a person sees of a change to the plan
+
+`summary/amendment.rs:shown` makes `ipc::ShownAmendment` out of `Plan.amendments`, the newest first: the old and the new words, who wrote it, whether it is applied, waits or is void, and what each reviewer said. `loopr show <plan-id>`, the summary of the Plan under its Intent, and the stage `amend-plan` in the trace show it, and the stall takes its reasons from the same file. Only `loopr show` and the trace know the tip of the branch, so a summary can say "waits" after a repair by hand.
+
+- The events are `plan.amendment.waiting` and `plan.amendment.applied`.
+- **A copy of the words in a record stays as it was.** Where the summary of the Plan or `loopr show <plan-id>` prints one as the plan (background, goals and their items), `summary/amendment.rs:current` gives the words of today and a mark. The summary of a Work and an audit show what was said then.
+- `size.rs:fit` leaves out every change but the newest before it cuts a text.
 
 ## What a person sees of the attempts
 

@@ -46,11 +46,18 @@ pub struct Audit {
     /// complete with it.
     #[serde(default)]
     pub degraded: Vec<String>,
-    /// The commit that the round before looked at. This round then has less to do: the
-    /// proofs of that round again, the sentences that were broken, and what changed
-    /// since. `None` for a look at everything.
+    /// The commit that the round before looked at. The proofs of that round run again in
+    /// this one. What else is due is in [`Self::due`].
     #[serde(default)]
     pub follows: Option<String>,
+    /// What is due, written when the round begins. `None` on a row from before this field:
+    /// ask [`Self::due`].
+    #[serde(default)]
+    pub due: Option<AuditDue>,
+    /// How many changes to the plan were applied when this round began. It looks at that
+    /// text.
+    #[serde(default)]
+    pub amendments: usize,
     /// The configured checks on `head_commit`. Each one ran to its end: one that could
     /// not run stalls the Plan and leaves the audit unfinished.
     #[serde(default)]
@@ -64,6 +71,17 @@ pub struct Audit {
     /// `Work.direction` is a place in it.
     #[serde(default)]
     pub directions: Vec<Direction>,
+}
+
+/// What a round of the final audit has to look at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuditDue {
+    /// Every sentence, and the whole branch: the first round, and the one after a change to
+    /// the plan.
+    All,
+    /// The sentences that were broken, and what changed since.
+    Broken,
 }
 
 /// One configured check on the merged branch. Nobody can dismiss a red one.
@@ -219,6 +237,9 @@ pub enum SentenceKind {
     Criterion,
     /// Any other item, in a plan without goals and non-goals.
     Requirement,
+    /// An item that got new words since the round before, whatever it is, unless it is a
+    /// `Rule`. The Plan cannot complete before somebody has looked at it by itself.
+    Amended,
 }
 
 /// A reviewer looked at a sentence.
@@ -422,6 +443,8 @@ impl Audit {
             sentences: Vec::new(),
             degraded: Vec::new(),
             follows: None,
+            due: None,
+            amendments: 0,
             checks: Vec::new(),
             earlier_checks: Vec::new(),
             directions: Vec::new(),
@@ -464,18 +487,28 @@ impl Audit {
         &mut self.reviewers[at]
     }
 
+    /// What this round has to look at. Before the field, a round that followed another one
+    /// was always about what was broken.
+    pub fn due(&self) -> AuditDue {
+        let before_the_field = match self.follows {
+            Some(_) => AuditDue::Broken,
+            None => AuditDue::All,
+        };
+        self.due.unwrap_or(before_the_field)
+    }
+
     /// The job of whoever looks at everything at once in this round.
     pub fn job_at_once(&self) -> ReviewerJob {
-        match self.follows {
-            Some(_) => ReviewerJob::Fix,
-            None => ReviewerJob::Branch,
+        match self.due() {
+            AuditDue::Broken => ReviewerJob::Fix,
+            AuditDue::All => ReviewerJob::Branch,
         }
     }
 
     /// Whether `sentence` still needs a look of its own in this round. A look at
     /// everything at once does not count.
     pub fn needs_own_look(&self, sentence: &AuditSentence) -> bool {
-        let is_due = self.follows.is_none() || sentence.was_broken;
+        let is_due = self.due() == AuditDue::All || sentence.was_broken;
         is_due && !sentence.was_audited_alone()
     }
 

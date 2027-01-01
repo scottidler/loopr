@@ -8,8 +8,9 @@ use agents::auditor::{
     AuditDesk, AuditedPlan, AuditorEnd, Due, Permit, RoundDeps, Shortfall, conclude_round, run_round,
 };
 use agents::proof::{Checkouts, Version};
+use decomposer::amendment::apply;
 use decomposer::{intent_of, numbered_plan, plan_items};
-use domain::{Audit, Plan, PlanId, PlanStatus, Work, WorkStatus};
+use domain::{Audit, Plan, PlanId, PlanStatus, ProposedChange, Work, WorkStatus};
 use llm::{CallContext, LlmClient};
 
 use super::{Reviewers, Seen, checks, repeat, save};
@@ -35,8 +36,9 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
         let config = &ctx.audit_config;
         let earlier = self.earlier(audit).await?;
         let last = earlier.last();
+        let changed = repeat::changed_items(audit, plan, &earlier);
         if audit.sentences.is_empty() {
-            audit.sentences = repeat::sentences(audit, plan, works, last);
+            audit.sentences = repeat::sentences(audit, plan, works, last, &changed);
         }
         // Written anew when it ends: the reason can be another one now.
         audit.sentences.iter_mut().for_each(|s| s.unseen = None);
@@ -60,8 +62,11 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
         }
 
         let others = earlier.iter().map(Audit::spent_micros).sum();
-        let due = Due::of(audit, config, others);
-        let repeat_is_due = repeat::is_due(audit, last);
+        let due = match changed.is_empty() {
+            true => Due::of(audit, config, others),
+            false => Due::after_a_change(audit, config, others),
+        };
+        let repeat_is_due = repeat::is_due(audit, last, &changed);
         let has_moved = repeat::has_moved(audit);
         if due.is_open(audit) || repeat_is_due || has_moved {
             let checkouts = Checkouts::make(&ctx.target, audit, config.proof_config())
@@ -78,7 +83,7 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
                 save(ctx, audit).await.map_err(stall)?;
             }
             if let Some(last) = last.filter(|_| repeat_is_due) {
-                repeat::run(audit, last, &checkouts).await;
+                repeat::run(audit, last, &changed, &checkouts).await;
                 save(ctx, audit).await.map_err(stall)?;
             }
             let audited = audited_plan(plan, works, audit);
@@ -125,10 +130,18 @@ pub fn audited_plan(plan: &Plan, works: &[Work], audit: &Audit) -> AuditedPlan {
         items: items_of(&plan.goal),
         intent_items: intent.iter().map(|item| item.number).collect(),
         intent: intent.into_iter().map(|item| item.text).collect(),
-        from_doc: plan.doc.is_some(),
         given_up: given_up(works),
         dismissed: dismissed(audit),
     }
+}
+
+/// Whether `plan` takes a change, for the Director. `None` when nobody can change its text.
+pub fn try_change(plan: &Plan) -> Option<impl Fn(&[ProposedChange]) -> Result<(), String> + Sync + '_> {
+    let doc = plan.doc.as_ref()?;
+    Some(move |changes: &[ProposedChange]| {
+        let applied = apply(&plan.goal, &doc.repo, changes);
+        applied.map(drop).map_err(|fault| fault.to_string())
+    })
 }
 
 /// The text of each item of the plan. Words that make no item are one.

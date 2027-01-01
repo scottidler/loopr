@@ -11,6 +11,8 @@ use strum::Display;
 
 use derive::{Fsm, Record};
 
+use crate::amendment::{Amendment, AmendmentStanding};
+use crate::audit::Audit;
 use crate::background::BackgroundItem;
 use crate::id::{PlanId, now_millis};
 use crate::{FsmError, Role, Transition};
@@ -130,6 +132,10 @@ pub struct Plan {
     /// goal, and on rows from before the field.
     #[serde(default)]
     pub unproven_owners: Option<String>,
+    /// The changes to `goal`, the oldest first. Nothing is taken out. The text of every
+    /// applied one is in `goal`.
+    #[serde(default)]
+    pub amendments: Vec<Amendment>,
 }
 
 impl Plan {
@@ -152,7 +158,42 @@ impl Plan {
             base_commit: None,
             doc: None,
             unproven_owners: None,
+            amendments: Vec::new(),
         }
+    }
+
+    /// The changes that are in `goal`, in the order in which they were applied: one that waits
+    /// is void as soon as another one is applied.
+    pub fn applied_amendments(&self) -> impl Iterator<Item = &Amendment> {
+        self.amendments.iter().filter(|a| a.applied_at.is_some())
+    }
+
+    /// What became of `amendment`, one of this Plan. `audits` are all of the Plan, the first
+    /// round first, and `tip` is the last commit of its branch. Without it, nobody asks
+    /// whether the branch has moved.
+    pub fn standing_of(&self, amendment: &Amendment, audits: &[Audit], tip: Option<&str>) -> AmendmentStanding {
+        if amendment.applied_at.is_some() {
+            return AmendmentStanding::Applied;
+        }
+        let void = AmendmentStanding::Void;
+        if self.applied_amendments().count() != amendment.after {
+            return void("the text of the plan was changed after it was written");
+        }
+        let last = audits.last().filter(|last| Some(&last.id) == amendment.audit.as_ref());
+        let Some(last) = last else {
+            return void("another round of the audit has begun");
+        };
+        if tip.is_some() && tip != amendment.tip.as_deref() {
+            return void("the branch has changed");
+        }
+        let answer = last.directions.last();
+        if last.directions.len().checked_sub(1) != amendment.direction {
+            return void("the Director has answered again");
+        }
+        if !answer.is_some_and(|answer| answer.is_about_what_is_open(last)) {
+            return void("what it is about is not open any more");
+        }
+        AmendmentStanding::Waiting
     }
 
     /// Read current status. The field is `pub`; this method exists for

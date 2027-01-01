@@ -114,3 +114,78 @@ fn only_a_mark_with_a_blank_behind_it_begins_an_entry() {
         assert_eq!(entry_mark(line), mark, "{line}");
     }
 }
+
+/// A Plan with a waiting amendment from the only answer about its last audit.
+fn plan_that_waits() -> (crate::Plan, crate::Audit) {
+    let mut plan = crate::Plan::new("a plan".to_string());
+    let mut audit = crate::Audit::new(plan.id.clone(), 1, None, "c1".to_string());
+    audit.findings = vec![crate::AuditFinding {
+        blocking: true,
+        ..Default::default()
+    }];
+    audit.directions = vec![crate::Direction {
+        findings: vec![1],
+        red_checks: Vec::new(),
+        cause: "it".to_string(),
+        answer: crate::DirectionAnswer::GiveUp,
+    }];
+    plan.amendments = vec![Amendment {
+        audit: Some(audit.id.clone()),
+        direction: Some(0),
+        tip: Some("c1".to_string()),
+        after: 0,
+        ..waiting()
+    }];
+    (plan, audit)
+}
+
+/// Each of these ends the time in which it can be applied.
+#[test]
+fn a_change_waits_only_while_everything_is_as_it_was() {
+    use AmendmentStanding::{Applied, Void, Waiting};
+    let (plan, audit) = plan_that_waits();
+    let standing = |plan: &crate::Plan, audits: &[crate::Audit], tip: Option<&str>| {
+        plan.standing_of(&plan.amendments[0], audits, tip)
+    };
+    let one = std::slice::from_ref(&audit);
+    assert_eq!(standing(&plan, one, Some("c1")), Waiting);
+    assert_eq!(standing(&plan, one, None), Waiting);
+    assert_eq!(standing(&plan, one, Some("c2")), Void("the branch has changed"));
+    assert_eq!(standing(&plan, &[], None), Void("another round of the audit has begun"));
+
+    let newer = crate::Audit::new(plan.id.clone(), 2, None, "c1".to_string());
+    let both = [audit.clone(), newer];
+    assert_eq!(
+        standing(&plan, &both, None),
+        Void("another round of the audit has begun")
+    );
+    let mut dismissed = audit.clone();
+    dismissed.findings[0].dismissed = Some("no".to_string());
+    assert_eq!(
+        standing(&plan, &[dismissed], None),
+        Void("what it is about is not open any more")
+    );
+    let mut again = audit.clone();
+    again.directions.push(audit.directions[0].clone());
+    assert_eq!(standing(&plan, &[again], None), Void("the Director has answered again"));
+
+    let mut changed = plan.clone();
+    changed.amendments.push(Amendment {
+        applied_at: Some(1),
+        ..plan.amendments[0].clone()
+    });
+    assert_eq!(
+        standing(&changed, one, None),
+        Void("the text of the plan was changed after it was written")
+    );
+    assert_eq!(changed.standing_of(&changed.amendments[1], &both, Some("c9")), Applied);
+    assert_eq!(changed.applied_amendments().count(), 1);
+}
+
+#[test]
+fn a_plan_from_before_the_changes_reads_as_one_without() {
+    let mut row = serde_json::to_value(plan_that_waits().0).unwrap();
+    row.as_object_mut().unwrap().remove("amendments").unwrap();
+    let plan: crate::Plan = serde_json::from_value(row).unwrap();
+    assert!(plan.amendments.is_empty());
+}

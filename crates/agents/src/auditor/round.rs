@@ -72,8 +72,9 @@ pub struct Due {
     sentences: bool,
     /// The first of these looks can be paid for.
     looks_begin: bool,
-    /// Without the look at everything at once, the Plan cannot complete.
-    branch_is_needed: bool,
+    /// The plan has got new words since the round before. Then the looks that the Plan
+    /// cannot complete without are more: see [`conclude_round`].
+    after_a_change: bool,
 }
 
 impl Due {
@@ -88,15 +89,16 @@ impl Due {
             branch,
             sentences,
             looks_begin: branch || (sentences && may_begin(audit, allowance)),
-            branch_is_needed: audit.follows.is_some(),
+            after_a_change: false,
         }
     }
 
     /// The same for the round after a change to the plan. Nobody knows what the new words
-    /// touch, so somebody has to compare the whole branch with them.
+    /// touch, so somebody has to compare the whole branch with them, and every goal,
+    /// non-goal and changed item needs a look of its own.
     pub fn after_a_change(audit: &Audit, config: &AuditConfig, others: u64) -> Self {
         Self {
-            branch_is_needed: true,
+            after_a_change: true,
             ..Self::of(audit, config, others)
         }
     }
@@ -162,7 +164,7 @@ pub fn conclude_round(
         });
     }
     audit.findings.iter_mut().for_each(AuditFinding::judge);
-    conclusion::conclude(audit, last, due.branch_is_needed).map_err(Shortfall::Looks)?;
+    conclusion::conclude(audit, last, due.after_a_change).map_err(Shortfall::Looks)?;
     questions::all_are_known(audit).map_err(Shortfall::Answers)
 }
 

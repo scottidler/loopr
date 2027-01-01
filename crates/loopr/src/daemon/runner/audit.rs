@@ -4,6 +4,7 @@
 //! branch, and every step saves what it did before the next one. So it does not
 //! matter where a restart cuts in.
 
+mod amend;
 mod checks;
 mod direct;
 mod fix;
@@ -17,15 +18,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agents::auditor::AuditConfig;
-use domain::{Audit, AuditOutcome, Plan, PlanId, PlanStatus, Role, Work, WorkId, repairs};
+use domain::{Audit, AuditDue, AuditOutcome, Plan, PlanId, PlanStatus, Role, Work, WorkId, repairs};
 use llm::{LlmClient, StageRun};
 use store::StoreError;
 use tracing::{info, instrument};
 
+use self::amend::Decided;
 pub use self::direct::{Past, question_config};
 use self::fix::fix_for;
 pub(super) use self::reviewers::Auditors;
-pub use self::reviewers::audited_plan;
+pub use self::reviewers::{audited_plan, try_change};
 use self::step::{Step, next_step};
 use super::{Ended, saved_halfway};
 use crate::daemon::DaemonContext;
@@ -120,7 +122,7 @@ where
     let audits = ctx.store.audits().list_by_plan_id(plan_id).await.map_err(unreadable)?;
     let tip = tip_of(ctx, &plan).await?;
 
-    let step = next_step(&audits, &works, &tip, &ctx.audit_config);
+    let step = next_step(&plan, &audits, &works, &tip, &ctx.audit_config);
     // Before anything is ordered or paid for a check that can be green by now. Once per run
     // of the audit, and not only when it was revived: the daemon can end meanwhile, and then
     // nothing says that the operator had asked for it.
@@ -181,6 +183,26 @@ where
             }
             // Boxed: the future of an audit is near the stack of a worker already.
             Box::pin(direct::ask(ctx, &plan, &works, &audits, &audit, &tip)).await
+        }
+        Step::Amend {
+            audit,
+            amendment,
+            waits,
+        } => {
+            let decided = Decided {
+                ctx,
+                plan: &plan,
+                works: &works,
+                audits: &audits,
+                audit: &audit,
+                tip: &tip,
+            };
+            // Boxed: see above.
+            if waits {
+                Box::pin(decided.wait(amendment)).await
+            } else {
+                Box::pin(decided.check(amendment)).await
+            }
         }
         Step::Repair { audit, direction } => {
             let fix = match repair_of(&ctx.target, &plan, &works, &audits, &audit, direction).await? {
@@ -268,7 +290,7 @@ async fn check_again<L: LlmClient + Send + Sync + 'static>(
 }
 
 /// Save a new audit of `tip`. After a round that reviewers have finished, it only looks
-/// at what can have changed.
+/// at what can have changed, unless the plan has new words since.
 async fn begin<L: LlmClient + Send + Sync + 'static>(
     ctx: &DaemonContext<L>,
     plan: &Plan,
@@ -279,6 +301,12 @@ async fn begin<L: LlmClient + Send + Sync + 'static>(
     let mut audit = Audit::new(plan.id.clone(), round, plan.base_commit.clone(), tip);
     let last = earlier.last().filter(|a| a.outcome == Some(AuditOutcome::Reviewed));
     audit.follows = last.map(|a| a.head_commit.clone());
+    audit.amendments = plan.applied_amendments().count();
+    let is_after_a_change = !repeat::changed_items(&audit, plan, earlier).is_empty();
+    audit.due = Some(match audit.follows.is_some() && !is_after_a_change {
+        true => AuditDue::Broken,
+        false => AuditDue::All,
+    });
     ctx.store.audits().create(audit.clone()).await.map_err(unsaved)?;
     Ok(audit)
 }
@@ -442,7 +470,10 @@ async fn order_fix<L: LlmClient + Send + Sync + 'static>(
 }
 
 /// The last commit of the Plan's branch.
-async fn tip_of<L: LlmClient + Send + Sync + 'static>(ctx: &DaemonContext<L>, plan: &Plan) -> Result<String, String> {
+pub(crate) async fn tip_of<L: LlmClient + Send + Sync + 'static>(
+    ctx: &DaemonContext<L>,
+    plan: &Plan,
+) -> Result<String, String> {
     let branch = integrator::branch_of(plan, &ctx.target, &ctx.integrator_config)
         .await
         .map_err(|e| format!("the branch of the Plan could not be told: {e}"))?;

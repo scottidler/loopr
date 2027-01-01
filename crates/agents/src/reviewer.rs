@@ -64,6 +64,7 @@ use breaks::{Breaks, BreaksError};
 use challenge::Challenged;
 use citation::Citable;
 pub use files::read_file_contents;
+pub use fix::tests_asked_back;
 
 /// Bytes of combined check output retained as the persisted `CheckRun`
 /// excerpt (a tail; the full output's sha256 is the tamper-evident digest).

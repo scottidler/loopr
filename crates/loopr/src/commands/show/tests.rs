@@ -61,6 +61,7 @@ fn a_plan() -> RecordResult {
     RecordResult::Plan(ipc::ShownPlan {
         left_out: None,
         audits: Vec::new(),
+        amendments: Vec::new(),
         intent: Vec::new(),
         plan: domain::Plan::new("goal".to_string()),
     })

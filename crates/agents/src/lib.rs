@@ -43,7 +43,7 @@ pub use reviewer::breaks;
 pub use reviewer::{
     ParseError as ReviewerParseError, REJECTION_REASONS_CAP, ReviewerDeps, ReviewerError, VERIFICATION_CAP, git_show,
     parse_verdict, read_file_contents, render_issue_summary, render_review_feedback, run_reviewer, strip_commit_header,
-    truncate_diff,
+    tests_asked_back, truncate_diff,
 };
 pub use shutdown::Shutdown;
 // `BundleUpdateSink` / `BundleUpdateError` were relocated to `store` per

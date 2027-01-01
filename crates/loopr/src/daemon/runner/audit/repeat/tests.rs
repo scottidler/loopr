@@ -1,4 +1,4 @@
-use domain::{AuditFinding, AuditOutcome, PlanId, Proof};
+use domain::{AmendedBy, AppliedBy, Change, PlanId, Proof};
 
 use super::*;
 
@@ -29,7 +29,7 @@ fn rounds(findings: Vec<AuditFinding>) -> (Audit, Audit) {
 }
 
 fn shown(audit: &Audit, last: &Audit) -> Vec<(usize, bool)> {
-    let sentences = sentences(audit, &Plan::new(PLAN.to_string()), &[], Some(last));
+    let sentences = sentences(audit, &Plan::new(PLAN.to_string()), &[], Some(last), &[]);
     sentences.iter().map(|s| (s.number, s.was_broken)).collect()
 }
 
@@ -47,13 +47,103 @@ fn a_later_round_has_the_goals_and_what_was_broken() {
 #[test]
 fn the_findings_are_taken_over_once() {
     let (last, mut next) = rounds(vec![finding(1, true)]);
-    assert!(is_due(&next, Some(&last)));
+    assert!(is_due(&next, Some(&last), &[]));
     next.findings = vec![finding(1, true)];
-    assert!(is_due(&next, Some(&last)), "that one is new");
+    assert!(is_due(&next, Some(&last), &[]), "that one is new");
     next.findings[0].repeats = Some(last.id.clone());
-    assert!(!is_due(&next, Some(&last)));
+    assert!(!is_due(&next, Some(&last), &[]));
 
     let (mut last, next) = rounds(vec![finding(1, true)]);
     last.findings[0].proof = None;
-    assert!(!is_due(&next, Some(&last)) && !is_due(&next, None));
+    assert!(!is_due(&next, Some(&last), &[]) && !is_due(&next, None, &[]));
+}
+
+// ---------- After a change to the plan ----------
+
+/// The Plan with one applied amendment per entry, each with new words for these items.
+fn amended(amendments: &[&[usize]]) -> Plan {
+    let mut plan = Plan::new(PLAN.to_string());
+    let all = amendments.iter().map(|items| Amendment {
+        changes: items
+            .iter()
+            .map(|item| Change {
+                item: *item,
+                was: "old".to_string(),
+                now: "new".to_string(),
+            })
+            .collect(),
+        proof: String::new(),
+        by: AmendedBy::Director,
+        audit: None,
+        direction: None,
+        tip: None,
+        after: 0,
+        protected: Vec::new(),
+        checks: Vec::new(),
+        applied_at: Some(1),
+        applied_by: Some(AppliedBy::Loopr),
+    });
+    plan.amendments = all.collect();
+    plan
+}
+
+/// Finding 1 is about a goal, finding 2 about the step that changed, finding 3 about it too
+/// and dismissed.
+fn after_a_change() -> (Plan, Audit, Audit) {
+    let mut dismissed = finding(3, true);
+    dismissed.dismissed = Some("the old words allow it".to_string());
+    let (last, mut next) = rounds(vec![finding(1, true), finding(3, true), dismissed]);
+    next.due = Some(AuditDue::All);
+    next.amendments = 1;
+    (amended(&[&[3]]), last, next)
+}
+
+#[test]
+fn only_what_changed_since_the_last_look_is_a_changed_item() {
+    let plan = amended(&[&[4, 1], &[3], &[2]]);
+    let (mut last, mut next) = rounds(Vec::new());
+    last.amendments = 1;
+    next.amendments = 2;
+    let of = |next: &Audit, earlier: &[Audit]| changed_items(next, &plan, earlier);
+    assert_eq!(of(&next, std::slice::from_ref(&last)), [3], "the third one came later");
+    assert_eq!(of(&next, &[]), [1, 3, 4]);
+    // A round that looked at nothing has not seen the change before it.
+    let mut skipped = last.clone();
+    skipped.outcome = Some(AuditOutcome::Skipped);
+    skipped.amendments = 2;
+    assert_eq!(of(&next, &[last.clone(), skipped]), [3]);
+    next.amendments = 1;
+    assert!(of(&next, &[last]).is_empty());
+}
+
+#[test]
+fn after_a_change_everything_that_binds_is_due_and_the_changed_item_too() {
+    use SentenceKind::{Amended, Decision, Rule};
+    let (plan, last, next) = after_a_change();
+    let all = sentences(&next, &plan, &[], Some(&last), &[3]);
+    let found: Vec<_> = all.iter().map(|s| (s.number, s.kind, s.was_broken)).collect();
+    let expected = [
+        (1, Rule, true),
+        (2, Rule, false),
+        (3, Amended, true),
+        (4, Decision, false),
+    ];
+    assert_eq!(found, expected);
+    assert!(all.iter().all(|s| next.needs_own_look(s)));
+}
+
+/// The finding about the changed item is closed, and so is its dismissal.
+#[test]
+fn the_proof_of_a_finding_about_a_changed_item_is_not_taken_over() {
+    let (_, last, next) = after_a_change();
+    let taken: Vec<bool> = last.findings.iter().map(|f| is_taken_over(f, &[3])).collect();
+    assert_eq!(taken, [true, false, false]);
+    assert!(is_due(&next, Some(&last), &[3]));
+    assert!(!is_due(&next, Some(&last), &[1, 3]), "nothing is left to run");
+    let mut of_nothing = finding(3, true);
+    of_nothing.sentence = None;
+    assert!(
+        is_taken_over(&of_nothing, &[3]),
+        "an old row does not say what it is about"
+    );
 }

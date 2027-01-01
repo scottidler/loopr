@@ -6,7 +6,7 @@
 
 mod protected;
 
-use domain::{Change, ProposedChange};
+use domain::{Change, ProposedChange, SourceDoc};
 
 use crate::copy::parent_at;
 use crate::doc::{PlanDoc, Refused};
@@ -22,6 +22,9 @@ pub struct Applied {
     pub text: String,
     /// In the order of the plan.
     pub changes: Vec<Change>,
+    /// What a Plan keeps of the doc beside its text, such as the titles of the operator
+    /// steps, read from the new text.
+    pub doc: SourceDoc,
 }
 
 /// Why a change cannot be made. Nothing was changed then.
@@ -109,7 +112,11 @@ pub fn apply(plan: &str, repo: &str, changes: &[ProposedChange]) -> Result<Appli
     let after = Reading::of(&text, repo).map_err(Fault::NewUnreadable)?;
     differs_only_in(&done, &before, &after)?;
     tracing::debug!(changes = done.len(), "decomposer: amendment applied");
-    Ok(Applied { text, changes: done })
+    Ok(Applied {
+        doc: after.doc.source(repo),
+        text,
+        changes: done,
+    })
 }
 
 /// The changes that make `new` out of `old`, both planning docs for `repo`, for [`apply`].

@@ -218,6 +218,9 @@ branch with the plan. Not a variant of `Role`.
   takes its place, and the audit is degraded.
 - What comes out: a saved `Audit`. A finding needs a proof, a script that
   loopr runs on the code from before the Plan and on the merged branch.
+- One of them also checks the new words that the Director can give an item
+  of a planning doc: whether the plan still keeps its promises. Loopr
+  applies them only when everybody who was asked says so.
 - FSM edges it authorizes: **none.** The Reactor reads the `Audit` and
   completes the Plan, orders a Work that repairs it, or stalls the Plan.
 - With `audit.enabled: false` nobody looks, and the record says so.

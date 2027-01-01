@@ -231,7 +231,6 @@ impl Room {
             items: (1..=9).map(|number| format!("sentence {number}")).collect(),
             intent: vec!["it is short".to_string()],
             intent_items: Default::default(),
-            from_doc: true,
             given_up: Vec::new(),
             dismissed: Vec::new(),
         }
@@ -294,7 +293,7 @@ impl Room {
     }
 }
 
-use SentenceKind::{Criterion, Decision, Rule};
+use SentenceKind::{Amended, Criterion, Decision, Rule};
 pub(super) const BROKEN: (ProofVerdict, ProofVerdict) = (ProofVerdict::Holds, ProofVerdict::Broken);
 
 #[test]
@@ -312,6 +311,8 @@ fn rules_are_alone_and_others_are_in_groups_of_one_kind() {
         });
     }
     assert_eq!(groups(&audit), [vec![1], vec![2, 4, 5, 6, 7], vec![8], vec![10]]);
+    audit.sentences = sentences(&[Amended; 2]);
+    assert_eq!(groups(&audit), [[0], [1]], "a changed item is alone too");
 }
 
 #[tokio::test]

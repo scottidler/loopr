@@ -606,3 +606,37 @@ fn an_audit_without_an_answer_says_nothing_about_the_director() {
                [wk-first](../../works/wk-first/summary.md).\n\n### Blocks\n";
     assert!(out.contains(one), "{out}");
 }
+
+/// The plan got new words for the item, so nobody looks for the old defect any more.
+#[test]
+fn a_finding_that_a_change_of_the_plan_has_closed_says_so() {
+    let mut first = audit("ad-one", 1, vec![finding("it leaves a file", HOLDS, BROKEN)]);
+    let design = DirectionAnswer::Design {
+        question: "May it?".to_string(),
+        changes: vec![ProposedChange {
+            item: 2,
+            text: "It may".to_string(),
+        }],
+        proof: "finding 1".to_string(),
+    };
+    first.directions = vec![answer_of(&first, "why", design)];
+    let mut next = audit("ad-two", 2, Vec::new());
+    next.follows = Some(first.head_commit.clone());
+    let of = |next: &Audit| {
+        let all = shown(&[first.clone(), next.clone()], &[]);
+        (all[1].blocking[0].why.clone(), all[1].directions[0].decided.clone())
+    };
+    let (why, decided) = of(&next);
+    assert!(!why.contains("other words"), "{why}");
+    assert!(decided.ends_with("it does not count any more"), "{decided}");
+    next.amendments = 1;
+    let (why, decided) = of(&next);
+    assert!(
+        why.ends_with(
+            ". The plan has other words for its item since, so its proof did not run again in round 2. The \
+                           item needs a look of its own there"
+        ),
+        "{why}"
+    );
+    assert!(decided.ends_with(". The plan has other words since"), "{decided}");
+}

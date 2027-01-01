@@ -46,7 +46,7 @@ What an agent finds in that doc:
 
 Written as end-state assertions. A change that weakens one of these needs a design doc that says so.
 
-- **Input is a good plan.** Loopr executes plans. Writing the plan (chat, interview, PRD) is upstream and not loopr's job. See `adr/0001-v5-executes-plans-does-not-coalesce-them.md`.
+- **Input is a good plan.** Loopr executes plans. Writing the plan (chat, interview, PRD) is upstream and not loopr's job. On proof, loopr can change the words of an item of a plan that promises nothing. Only the author changes the Intent, a goal, a non-goal, a decision or a criterion. See `adr/0001-v5-executes-plans-does-not-coalesce-them.md`.
 - **State lives in the store.** The FSM and TaskStore hold the truth. No agent's memory does. Each attempt starts from a fresh context (the Ralph Wiggum loop) and reads what it needs.
 - **Rust enforces, the LLM proposes.** Illegal transitions, out-of-scope writes and unmet dependencies are rejected in code. A prompt that asks nicely is not enforcement.
 - **Executed proof gates acceptance.** Reviewer checks and integration validation run as subprocesses. The LLM never overrides an exit code. A check that could not run is not a pass.

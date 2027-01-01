@@ -230,6 +230,7 @@ async fn create_same_id_twice_returns_already_exists() {
         base_commit: None,
         doc: None,
         unproven_owners: None,
+        amendments: Vec::new(),
     };
     store.plans().create(p1).await.expect("first create");
     let err = store.plans().create(p2).await.expect_err("second should reject");

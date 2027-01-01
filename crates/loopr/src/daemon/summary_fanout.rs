@@ -27,8 +27,8 @@ use std::sync::Arc;
 
 use agents::{AttemptStore, AttemptStoreError, DirectorStore};
 use domain::{
-    Audit, Bundle, BundleId, CheckRun, CheckRunId, FileRequest, NoteId, OperatorNote, Plan, PlanId, PlanStatus, Review,
-    ReviewId, Role, TargetKind, Work, WorkId, WorkStatus,
+    Amendment, Audit, Bundle, BundleId, CheckRun, CheckRunId, FileRequest, NoteId, OperatorNote, Plan, PlanId,
+    PlanStatus, Review, ReviewId, Role, TargetKind, Work, WorkId, WorkStatus,
 };
 use ipc::{DaemonEvent, ShownAudit, ShownFinding};
 use store::{
@@ -203,6 +203,25 @@ impl<S> SummaryFanout<S> {
         let (plan, children) = self.plan_with_children(plan_id).await?;
         let audits = self.write_plan(&plan, &children).await.ok()?;
         summary::audit::shown(&audits, &children).into_iter().next()
+    }
+
+    /// Say on the bus that a change to the text of `plan` waits for the author, or that it is
+    /// applied. The status of the Plan stays, so no other event tells it.
+    pub(crate) fn emit_amendment_event(&self, plan_id: &PlanId, amendment: &Amendment) {
+        let event = match amendment.applied_at {
+            Some(_) => "plan.amendment.applied",
+            None => "plan.amendment.waiting",
+        };
+        self.emit(
+            event,
+            serde_json::json!({
+                "plan_id": plan_id.to_string(),
+                "items": amendment.items(),
+                "by": amendment.by,
+                "applied_by": amendment.applied_by,
+                "protected": amendment.protected,
+            }),
+        );
     }
 
     /// Put `audit` on the `DaemonEvent` bus: a line for `loopr watch`, without the

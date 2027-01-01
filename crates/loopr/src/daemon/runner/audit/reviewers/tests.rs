@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use super::*;
 
 #[test]
@@ -39,18 +41,20 @@ fn the_audited_plan_has_the_words_of_its_intent() {
     assert!(audited_plan(&plan, &[], &audit).intent.is_empty());
 }
 
-/// The Director can change the text of a planning doc alone.
+/// The Director can change the text of a planning doc alone, and reads why one does not fit.
 #[test]
-fn the_audited_plan_says_whether_it_is_a_planning_doc() {
-    let mut plan = Plan::new("## Goals\n- a list\n".to_string());
-    let audit = Audit::new(plan.id.clone(), 1, None, "head".to_string());
-    assert!(!audited_plan(&plan, &[], &audit).from_doc);
-    plan.doc = Some(domain::SourceDoc {
-        title: "Tool".to_string(),
-        repo: "tool".to_string(),
-        phases: Vec::new(),
-        steps_before: Vec::new(),
-        steps_after: Vec::new(),
-    });
-    assert!(audited_plan(&plan, &[], &audit).from_doc);
+fn only_a_planning_doc_takes_a_change() {
+    let doc = "# Tool\n\n## Goals\n- a list\n\n## Implementation Plan\n\n### Phase 1: Build\n- Write `a`\n\
+               - **Success criteria:** `cat a` prints it\n";
+    let mut plan = Plan::new(doc.to_string());
+    assert!(try_change(&plan).is_none());
+    plan.doc = Some(decomposer::read_doc(doc, "tool").unwrap().source("tool"));
+    let try_change = try_change(&plan).unwrap();
+    let change = |item, text: &str| ProposedChange {
+        item,
+        text: text.to_string(),
+    };
+    assert_eq!(try_change(&[change(2, "Write `b`")]), Ok(()));
+    let fault = try_change(&[change(9, "Write `b`")]).unwrap_err();
+    assert_eq!(fault, "The plan has no item [9]");
 }

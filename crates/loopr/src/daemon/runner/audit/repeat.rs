@@ -1,21 +1,45 @@
 //! What a round of the audit takes over from the one before: its sentences that were
 //! broken, and all its findings with their proofs, which run again without a model. They
 //! also run again in the same round, when the branch has moved.
+//!
+//! After a change to the plan, every sentence is due again. A finding about a changed item is
+//! closed by the change: it is about words that are gone.
+
+use std::collections::BTreeSet;
 
 use agents::proof::{Checkouts, Version};
-use decomposer::{binding_sentences, sentences_named};
-use domain::{Audit, AuditSentence, Plan, SentenceKind, Work};
+use decomposer::{amended_sentences, sentences_named};
+use domain::{Amendment, Audit, AuditDue, AuditFinding, AuditOutcome, AuditSentence, Plan, SentenceKind, Work};
 use tracing::info;
+
+/// The items that got new words since reviewers have last finished a round, among the changes
+/// that `audit` knows. `earlier` are the audits before it.
+pub(super) fn changed_items(audit: &Audit, plan: &Plan, earlier: &[Audit]) -> Vec<usize> {
+    let reviewed = earlier.iter().rfind(|a| a.outcome == Some(AuditOutcome::Reviewed));
+    let seen = reviewed.map_or(0, |a| a.amendments);
+    let since = plan.applied_amendments().take(audit.amendments).skip(seen);
+    let items: BTreeSet<usize> = since.flat_map(Amendment::items).collect();
+    items.into_iter().collect()
+}
 
 /// What `audit` has to look at. After an earlier round that is every goal and non-goal,
 /// for the look at the last change, and each sentence that was broken, for a look of
-/// its own.
-pub(super) fn sentences(audit: &Audit, plan: &Plan, works: &[Work], last: Option<&Audit>) -> Vec<AuditSentence> {
-    let mut all = binding_sentences(&plan.goal, works);
+/// its own. When the plan was changed at `changed` since, it is everything that binds, each
+/// changed item and each sentence that was broken.
+pub(super) fn sentences(
+    audit: &Audit,
+    plan: &Plan,
+    works: &[Work],
+    last: Option<&Audit>,
+    changed: &[usize],
+) -> Vec<AuditSentence> {
+    let mut all = amended_sentences(&plan.goal, works, changed);
     let Some(last) = last.filter(|_| audit.follows.is_some()) else {
         return all;
     };
-    all.retain(|s| matches!(s.kind, SentenceKind::Rule | SentenceKind::Requirement));
+    if audit.due() == AuditDue::Broken {
+        all.retain(|s| matches!(s.kind, SentenceKind::Rule | SentenceKind::Requirement));
+    }
     let broken: Vec<usize> = last.open_findings().filter_map(|f| f.sentence).collect();
     let others = sentences_named(&plan.goal, &broken);
     let others = others
@@ -29,19 +53,27 @@ pub(super) fn sentences(audit: &Audit, plan: &Plan, works: &[Work], last: Option
     all
 }
 
+/// Whether `finding` of the round before is taken over. Not one without a proof: nothing can
+/// say whether it is still there, and it never blocks. And not one about an item at `changed`,
+/// also when it was dismissed: the operator has overruled it for the words that he read.
+fn is_taken_over(finding: &AuditFinding, changed: &[usize]) -> bool {
+    finding.proof.is_some() && finding.sentence.is_none_or(|item| !changed.contains(&item))
+}
+
 /// Whether the findings of `last` still have to be taken over. They come all at once.
-pub(super) fn is_due(audit: &Audit, last: Option<&Audit>) -> bool {
-    let has_proofs = last.is_some_and(|last| last.findings.iter().any(|f| f.proof.is_some()));
+pub(super) fn is_due(audit: &Audit, last: Option<&Audit>, changed: &[usize]) -> bool {
+    let has_proofs = last.is_some_and(|last| last.findings.iter().any(|f| is_taken_over(f, changed)));
     audit.follows.is_some() && has_proofs && audit.findings.iter().all(|f| f.repeats.is_none())
 }
 
-/// Run every proof of `last` on the new code. The old code is the same as before, so
-/// its runs stay. A finding without a proof is not taken over: nothing can say whether
-/// it is still there, and it never blocks.
-pub(super) async fn run(audit: &mut Audit, last: &Audit, checkouts: &Checkouts) {
+/// Run the proofs of `last` on the new code. The old code is the same as before, so
+/// its runs stay.
+pub(super) async fn run(audit: &mut Audit, last: &Audit, changed: &[usize], checkouts: &Checkouts) {
     let mut repeated = Vec::new();
     for (number, finding) in (1..).zip(&last.findings) {
-        let Some(proof) = &finding.proof else { continue };
+        let Some(proof) = finding.proof.as_ref().filter(|_| is_taken_over(finding, changed)) else {
+            continue;
+        };
         let mut finding = finding.clone();
         let mut proof = proof.clone();
         proof.new = checkouts
@@ -58,6 +90,7 @@ pub(super) async fn run(audit: &mut Audit, last: &Audit, checkouts: &Checkouts) 
     info!(
         audit_id = %audit.id,
         proofs = repeated.len(),
+        changed_items = ?changed,
         still_blocking = repeated.iter().filter(|f| f.blocking && f.dismissed.is_none()).count(),
         "audit: the proofs of the round before ran again"
     );

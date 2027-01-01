@@ -19,7 +19,7 @@ mod section;
 mod tool;
 mod tree;
 
-pub use binding::{binding_sentences, doc_sentences, numbered_plan, sentences_named};
+pub use binding::{amended_sentences, binding_sentences, doc_sentences, numbered_plan, sentences_named};
 pub use config::DecomposerConfig;
 pub use decompose::{Decomposition, decompose};
 pub use doc::{DocPhase, OperatorStep, Place, PlanDoc, Refusal, Refused, read_doc};

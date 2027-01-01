@@ -43,7 +43,7 @@ It replaces `docs/plan/2026-12-26-tests-that-can-fail.md` and `docs/plan/2026-12
 
 Excluded:
 
-- Changing the plan, the criteria or the Brief of a Work. Only I change the plan. Two exceptions for the allowed files, both in a Plan from a doc (Part 5): the Implementer may create a new file, and the Director may add an existing one. Each is stored with its reason. No file is ever taken off a list.
+- Changing the plan, the criteria or the Brief of a Work. Only I change the plan. Two exceptions for the allowed files, both in a Plan from a doc (Part 5): the Implementer may create a new file, and the Director may add an existing one. Each is stored with its reason. No file is ever taken off a list. Since 2026-12-31 this holds for the criteria and for the Brief: loopr can change an item of a planning doc that promises nothing, when everybody who checks it agrees. See [2026-12-31-plan-intent-and-amendments.md](2026-12-31-plan-intent-and-amendments.md).
 - Proof that nothing is missing. Part 4 finds some of it, and says what it looked at.
 - Tests that the Bundle did not add, coverage numbers, and generated mutants for a whole file.
 - Merging to `main`. I do that.
@@ -377,6 +377,8 @@ Checked against the logs: it stops `wk-g1le4`, `wk-o30nz` and `wk-ipkza` before 
 - The `plan.stalled` event gets the reason.
 
 ### Part 4: A final audit of the merged branch, with two reviewers
+
+Codex as the second reviewer is a choice of the user since 2026-12-31, and no default: see [2026-12-31-plan-intent-and-amendments.md](2026-12-31-plan-intent-and-amendments.md).
 
 #### What is wrong today
 

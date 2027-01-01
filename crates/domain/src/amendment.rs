@@ -52,6 +52,16 @@ pub enum AppliedBy {
     Author,
 }
 
+/// What became of an amendment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmendmentStanding {
+    /// Its words are in the plan.
+    Applied,
+    Waiting,
+    /// Nobody can apply it any more, for this reason.
+    Void(&'static str),
+}
+
 /// What one reviewer says about a change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,6 +113,25 @@ pub struct Amendment {
     /// Both are `None` while it waits.
     pub applied_at: Option<i64>,
     pub applied_by: Option<AppliedBy>,
+}
+
+impl Amendment {
+    /// Whether it came from this answer of the Director.
+    pub fn is_from(&self, audit: &AuditId, direction: usize) -> bool {
+        self.audit.as_ref() == Some(audit) && self.direction == Some(direction)
+    }
+
+    /// The numbers of the changed items.
+    pub fn items(&self) -> Vec<usize> {
+        self.changes.iter().map(|change| change.item).collect()
+    }
+
+    /// A reviewer has said that a promise does not hold with it. That is settled until the
+    /// author has answered. Anything else can be asked again.
+    pub fn has_an_objection(&self) -> bool {
+        let objects = |check: &ReviewerCheck| matches!(check.check, AmendmentCheck::Changes { .. });
+        self.checks.iter().any(objects)
+    }
 }
 
 #[cfg(test)]

@@ -683,6 +683,7 @@ fn record_result_plan_roundtrip() {
     let before = RecordResult::Plan(ShownPlan {
         left_out: None,
         audits: vec![audit.clone()],
+        amendments: Vec::new(),
         intent: Vec::new(),
         plan: plan.clone(),
     });
@@ -708,6 +709,7 @@ fn the_intent_of_a_shown_plan_stands_above_its_goals() {
     let shown = |intent: &[&str]| {
         let plan = RecordResult::Plan(ShownPlan {
             audits: Vec::new(),
+            amendments: Vec::new(),
             intent: intent.iter().map(ToString::to_string).collect(),
             plan: domain::Plan::new("the goals".to_string()),
             left_out: None,

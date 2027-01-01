@@ -439,6 +439,14 @@ first. While it runs, `loopr watch` prints `audit.started`, `audit.ended` and
 audits cannot be read. In the trace,
 an audit is the stage `audit`, and its calls and checks have the role `auditor`.
 
+**Did loopr change the plan, and who agreed?**
+
+The same `summary.md` has "Changes to the plan", with the old and the new words, who
+made each change, whether it is applied, waits or is void, and what each reviewer of it
+said. `loopr show <plan-id>` has the same as `amendments`. While it happens, `loopr
+watch` prints `plan.amendment.waiting` and `plan.amendment.applied`. In the trace, it is
+the stage `amend-plan`, and the question is a call with the name `check_change`.
+
 **What was the terminal state and attempt count for every Work in this run?**
 
 ```

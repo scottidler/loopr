@@ -104,6 +104,14 @@ pub struct Models {
     pub meanwhile: Arc<Mutex<Option<Meanwhile>>>,
     /// The running Director asks for help with these words when a Work is Blocked.
     pub needs_help: Arc<Mutex<Option<String>>>,
+    /// What whoever checks a change to the plan says.
+    pub checks: Arc<Mutex<VecDeque<Value>>>,
+    /// What it was told, once per call.
+    pub checked: Arc<Mutex<Vec<String>>>,
+    /// Happens while it thinks about the first change.
+    pub during_the_check: Arc<Mutex<Option<Meanwhile>>>,
+    /// Output tokens of the report of whoever looks at everything at once.
+    pub report_tokens: Arc<Mutex<u64>>,
     /// How often the Director has accepted a Bundle.
     pub accepted: Arc<Mutex<u32>>,
     /// The first message of each conversation of an auditor.
@@ -138,6 +146,11 @@ impl Models {
         self
     }
 
+    pub fn checking(self, checks: impl IntoIterator<Item = Value>) -> Self {
+        self.checks.lock().unwrap().extend(checks);
+        self
+    }
+
     /// How often the Director was asked what follows a failed repair.
     pub fn questions(&self) -> usize {
         self.directed.lock().unwrap().len()
@@ -149,6 +162,7 @@ impl Models {
         assert!(self.repairs.lock().unwrap().is_empty(), "a repair was not asked for");
         let left = self.directions.lock().unwrap().len();
         assert_eq!(left, 0, "an answer of the Director was not asked for");
+        assert!(self.checks.lock().unwrap().is_empty(), "a check was not asked for");
     }
 
     fn look(&self, first: &str) -> Vec<Value> {
@@ -225,6 +239,20 @@ impl LlmClient for Models {
             };
             return Ok((call, usage));
         }
+        if tool.name == "check_change" {
+            assert_eq!(CallContext::current().role.as_deref(), Some("auditor"));
+            assert_eq!(model, Some("claude-sonnet-5-6"));
+            self.checked.lock().unwrap().push(message.to_string());
+            if let Some(happens) = self.during_the_check.lock().unwrap().take() {
+                happens();
+            }
+            let input = self.checks.lock().unwrap().pop_front();
+            let call = ToolCall {
+                tool_name: tool.name,
+                input: input.expect("one check too many"),
+            };
+            return Ok((call, Usage::default()));
+        }
         assert_eq!(tool.name, "answer");
         self.asked.lock().unwrap().push(model.unwrap().to_string());
         let input = self.answers.lock().unwrap().pop_front().expect("one question too many");
@@ -256,7 +284,14 @@ impl LlmClient for Models {
                 self.shown.lock().unwrap().push(texts(&messages[0]));
                 asks([("bash", json!({ "version": "new", "command": "cat tool.sh" }))])
             } else {
-                asks([("report", json!({ "findings": self.look(&texts(&messages[0])) }))])
+                let first = texts(&messages[0]);
+                let report = asks([("report", json!({ "findings": self.look(&first) }))]);
+                let is_about_sentences = first.contains("\n## [");
+                let usage = Usage {
+                    output_tokens: if is_about_sentences { 0 } else { *self.report_tokens.lock().unwrap() },
+                    ..Usage::default()
+                };
+                return Ok((report, usage));
             }
         } else {
             drop(self.gate.read().await);
@@ -303,6 +338,18 @@ pub struct Case {
 
 impl Case {
     pub async fn new() -> Option<Self> {
+        let work = |file: &str, owns: &[usize]| {
+            let mut work = Work::new(PlanId::new(), format!("Build {file}"));
+            work.files = vec![file.to_string()];
+            work.plan_requirements = owns.to_vec();
+            work
+        };
+        let works = vec![work("tool.sh", &[LIST, TABLE, NO_FILE]), work("other.txt", &[])];
+        Self::of(Plan::new(PLAN.to_string()), works).await
+    }
+
+    /// The same after this Plan, whose `works` are all done.
+    pub async fn of(mut plan: Plan, works: Vec<Work>) -> Option<Self> {
         if !tools::jail::required_by_a_test() {
             return None;
         }
@@ -318,7 +365,6 @@ impl Case {
             git(repo, &["commit", "-q", "-m", "tool"]);
             git(repo, &["rev-parse", "HEAD"])
         };
-        let mut plan = Plan::new(PLAN.to_string());
         let branch = own_plan_branch(&plan.id);
         plan.base_commit = Some(commit(BEFORE));
         git(repo, &["checkout", "-q", "-b", &branch]);
@@ -327,15 +373,10 @@ impl Case {
         plan.branch = Some(branch.clone());
         plan.status = PlanStatus::Auditing;
         let plan_id = plan.id.clone();
-        let work = |file: &str, owns: &[usize]| {
-            let mut work = Work::new(plan_id.clone(), format!("Build {file}"));
-            work.status = WorkStatus::Done;
-            work.files = vec![file.to_string()];
-            work.plan_requirements = owns.to_vec();
-            work
-        };
         let store = Store::open(repo).await.unwrap();
-        for work in [work("tool.sh", &[LIST, TABLE, NO_FILE]), work("other.txt", &[])] {
+        for mut work in works {
+            work.parent_id = plan_id.clone();
+            work.status = WorkStatus::Done;
             store.works().create(work).await.unwrap();
         }
         store.plans().create(plan).await.unwrap();

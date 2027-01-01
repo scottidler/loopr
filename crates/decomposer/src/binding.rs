@@ -58,6 +58,8 @@ pub fn binding_sentences(plan: &str, works: &[Work]) -> Vec<AuditSentence> {
             SentenceKind::Rule | SentenceKind::Requirement => 0,
             SentenceKind::Decision => 1,
             SentenceKind::Criterion => 2,
+            // `amended_sentences` puts them in their place.
+            SentenceKind::Amended => 3,
         };
         (first, s.number)
     });
@@ -79,6 +81,32 @@ pub fn sentences_named(plan: &str, numbers: &[usize]) -> Vec<AuditSentence> {
         None => sentence(item.number, SentenceKind::Requirement, place(item, &items), &item.text),
     });
     sentences.collect()
+}
+
+/// What the round after a change to `plan` compares with the branch: [`binding_sentences`] of
+/// the new text, and every item at `changed` besides, as [`SentenceKind::Amended`]. They come
+/// right after the goals, because the Plan cannot complete without a look at each of them.
+///
+/// The Intent and what was observed stay out, also when the author has changed them: they
+/// bind nobody, and no branch can break them.
+pub fn amended_sentences(plan: &str, works: &[Work], changed: &[usize]) -> Vec<AuditSentence> {
+    let items = plan_items(plan);
+    let binds_nobody = |number: usize| {
+        let item = items.iter().find(|item| item.number == number);
+        item.is_some_and(|item| is_observed(item) || is_intent(item, &items))
+    };
+    let changed: Vec<usize> = changed.iter().copied().filter(|n| !binds_nobody(*n)).collect();
+    let mut sentences = binding_sentences(plan, works);
+    let mut amended = sentences_named(plan, &changed);
+    amended.retain(|s| s.kind != SentenceKind::Rule);
+    amended.iter_mut().for_each(|s| s.kind = SentenceKind::Amended);
+    sentences.retain(|s| amended.iter().all(|known| known.number != s.number));
+    let after_the_goals = sentences
+        .iter()
+        .take_while(|s| matches!(s.kind, SentenceKind::Rule | SentenceKind::Requirement))
+        .count();
+    sentences.splice(after_the_goals..after_the_goals, amended);
+    sentences
 }
 
 /// Every item of `doc`, with the numbers of [`numbered_plan`].

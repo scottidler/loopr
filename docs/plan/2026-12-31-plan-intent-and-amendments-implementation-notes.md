@@ -1149,3 +1149,430 @@ Holes of the trial's version that are closed, each with a test:
   }
 ]
 ```
+
+## Phase 6: Apply the change and go on
+### Design decisions
+- `next_step` gets the Plan and decides every row by itself, `apply` and `protected` included, because both are pure: `crates/loopr/src/daemon/runner/audit/step.rs:with_a_change`. The daemon only asks the reviewers and writes (`audit/amend.rs`). So a restart between two writes needs no case of its own.
+- One step, `Step::Amend`, with `waits`. A change that waits is saved first, and the next step finds it and stalls with the words of a revival.
+- After a check without a full yes, `amend.rs:check` stalls the Plan itself. The next step would ask for a missing answer again at once, and that is for a revival.
+- The answer is turned into a text three times: in the tries of the Director (`reviewers.rs:try_change`), when the step is decided, and under both locks. In the step also for an amendment that is saved already: a newer loopr can read a plan in another way, and then the Plan stalls with the fault and does not pay for a check each time.
+- The write also needs a Plan that is still `Auditing`. An operator who stalls or abandons the Plan during the check gets no new text. After a revival it is checked again.
+- `Applied.doc` is the `SourceDoc` of the new text, so the words of a step in `Plan.doc` cannot stay behind the text. `decomposer` has read it anyway.
+- `Audit.due` is an `Option` in the record, and `Audit::due()` reads an old row from `follows`. Nobody reads the field itself.
+- "Since the last look" is since the last round with the outcome `Reviewed` (`repeat.rs:changed_items`). A skipped round has seen no change.
+- A changed item is a sentence of its own kind, `SentenceKind::Amended`, unless it is a goal or a non-goal. It comes right after the goals and has a conversation of its own, because the money can end in between.
+- `summary/amendment.rs` has the words for the state of a change. The stall, the summary, `loopr show` and the trace take them from there.
+### Deviations
+- The type of `Audit.due` is `AuditDue` and not `Due`. `agents::auditor::Due` is there already and means what is left to do in a round.
+- A change that only the limit has stopped is looked at again when the limit is higher. The doc names only a missing answer and missing money as such an exception. `audit.max-repairs` works the same way today, and the stall would say something false otherwise.
+- "Every item whose finding the change has closed" is the same set as the changed items: a change closes the findings about the items that it names, and no others. So there is no second list.
+- The Intent and observations do not become sentences when the author changes them. They bind nobody, and a finding on the Intent is refused.
+- A finding that a change has closed says so in the earlier round of `loopr show` and the summary. The doc does not ask for it. Without it, a blocking finding just ends there.
+- `loopr show <plan-id>` has the background items with the words of today, with the mark "changed since the build". The records keep the old ones.
+- The telemetry cookbook and `docs/roles-and-states.md` have lines about the new events and about the check. They are not in the doc's list.
+### Tradeoffs
+- The commands `plan amend --accept` and `--doc` stand in the stall before Phase 7 adds them. The order of the two phases is the doc's, and both are in one release.
+- The names of the tests that a review asked back are read out of the reason of the failed attempt (`agents::tests_asked_back`), with the words in one place in `reviewer/fix.rs`. A field in the record would be cleaner, and would be one more field for one line of a stall.
+- The summary does not know the tip of the branch, so after a repair by hand it can say that a change waits until something else is written. `loopr show` and the trace know it.
+- After a change, a round with `audit.enabled: false` can still be `SKIPPED`, when nothing blocks any more. The switch is the user's, and the record says it.
+### Open questions
+- After a change, the Director of a later question sees the findings of the earlier rounds beside the new text, and nothing in its message says that the plan was changed in between, but for its own earlier answer. The prompt was measured, so I did not touch it. Does it need a line?
+- No test has Codex switched on in the whole way through a daemon. `agents` tests the check with Codex, and the whole way runs with the default.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a row from before the field always has everything due",
+    "file": "crates/domain/src/audit.rs",
+    "old": "Some(_) => AuditDue::Broken,",
+    "new": "Some(_) => AuditDue::All,",
+    "run": "cargo test -p domain --lib audit",
+    "tests": [
+      "what_is_due_is_stored_apart_from_the_commit_before"
+    ]
+  },
+  {
+    "break": "a change waits although the branch has moved",
+    "file": "crates/domain/src/plan.rs",
+    "old": "if tip.is_some() && tip != amendment.tip.as_deref() {",
+    "new": "if false {",
+    "run": "cargo test -p domain --lib amendment",
+    "tests": [
+      "a_change_waits_only_while_everything_is_as_it_was"
+    ]
+  },
+  {
+    "break": "an old row of a Plan cannot be read",
+    "file": "crates/domain/src/plan.rs",
+    "old": "    #[serde(default)]\n    pub amendments: Vec<Amendment>,",
+    "new": "    pub amendments: Vec<Amendment>,",
+    "run": "cargo test -p domain --lib amendment",
+    "tests": [
+      "a_plan_from_before_the_changes_reads_as_one_without"
+    ]
+  },
+  {
+    "break": "a changed item keeps the kind that it had",
+    "file": "crates/decomposer/src/binding.rs",
+    "old": "amended.iter_mut().for_each(|s| s.kind = SentenceKind::Amended);",
+    "new": "amended.iter_mut().for_each(|s| s.unseen = None);",
+    "run": "cargo test -p decomposer --lib binding",
+    "tests": [
+      "a_changed_item_binds_whatever_it_is"
+    ]
+  },
+  {
+    "break": "an Intent is no promise of the author",
+    "file": "crates/decomposer/src/section.rs",
+    "old": "    words.iter().any(|w| w == INTENT_WORD) && words.iter().all(is_known)",
+    "new": "    words.iter().any(|w| w == INTENT_WORD) && words.iter().all(is_known) && words.len() > 1",
+    "run": "cargo test -p decomposer --lib intent",
+    "tests": [
+      "the_intent_of_the_template_is_read_binds_nobody_and_is_the_authors"
+    ]
+  },
+  {
+    "break": "the titles of the steps are those of the old text",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "doc: after.doc.source(repo),",
+    "new": "doc: before.doc.source(repo),",
+    "run": "cargo test -p decomposer --lib amendment",
+    "tests": [
+      "the_new_doc_has_the_new_words_of_an_operator_step"
+    ]
+  },
+  {
+    "break": "nobody asks whether the plan takes a change",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "    if !changes.is_empty() {\n        try_change",
+    "new": "    if changes.len() > 99 {\n        try_change",
+    "run": "cargo test -p agents --lib auditor",
+    "tests": [
+      "a_change_that_the_plan_cannot_take_is_asked_for_again"
+    ]
+  },
+  {
+    "break": "after a change the look at the whole branch is enough",
+    "file": "crates/agents/src/auditor/round/conclusion.rs",
+    "old": "if after_a_change && !only_at_once.is_empty() {",
+    "new": "if false && !only_at_once.is_empty() {",
+    "run": "cargo test -p agents --lib auditor",
+    "tests": [
+      "after_a_change_each_goal_and_each_changed_item_needs_a_look_of_its_own",
+      "the_round_after_a_change_is_worth_as_much_as_a_first_one"
+    ]
+  },
+  {
+    "break": "the changed items share a conversation",
+    "file": "crates/agents/src/auditor.rs",
+    "old": "let goes_alone = matches!(sentence.kind, SentenceKind::Rule | SentenceKind::Amended);",
+    "new": "let goes_alone = matches!(sentence.kind, SentenceKind::Rule);",
+    "run": "cargo test -p agents --lib auditor",
+    "tests": [
+      "rules_are_alone_and_others_are_in_groups_of_one_kind"
+    ]
+  },
+  {
+    "break": "the names of the tests are not found again",
+    "file": "crates/agents/src/reviewer/fix.rs",
+    "old": "let after = reason.split(GONE[0]).skip(1);",
+    "new": "let after = reason.split(GONE[0]).skip(2);",
+    "run": "cargo test -p agents --lib reviewer::fix",
+    "tests": [
+      "the_tests_are_read_from_the_words_of_the_issues"
+    ]
+  },
+  {
+    "break": "row 1: the fault is not said",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "        indented(proof),\n        indented(fault)",
+    "new": "        indented(proof),\n        indented(proof)",
+    "run": "cargo test -p loopr --lib step::tests",
+    "tests": [
+      "change_row_1_one_that_the_plan_cannot_take_stalls_with_the_fault"
+    ]
+  },
+  {
+    "break": "row 2: a protected item does not wait",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "let waits = !amendment.protected.is_empty() || none_is_left",
+    "new": "let waits = none_is_left",
+    "run": "cargo test -p loopr --lib step::tests",
+    "tests": [
+      "change_row_2_one_of_a_protected_item_is_saved_and_waits"
+    ]
+  },
+  {
+    "break": "row 3: the limit does not count",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "by_loopr.count() >= config.max_amendments.unwrap_or_default() as usize;",
+    "new": "by_loopr.count() > 99 + config.max_amendments.unwrap_or_default() as usize;",
+    "run": "cargo test -p loopr --lib step::tests",
+    "tests": [
+      "change_row_3_without_a_change_that_is_left_it_waits"
+    ]
+  },
+  {
+    "break": "row 4: an objection is asked for again",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "|| none_is_left || amendment.has_an_objection();",
+    "new": "|| none_is_left;",
+    "run": "cargo test -p loopr --lib step::tests",
+    "tests": [
+      "change_row_4_an_objection_stays_and_a_missing_answer_is_asked_for_again"
+    ]
+  },
+  {
+    "break": "row 5: every change waits",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "let none_is_left = by_loopr",
+    "new": "let none_is_left = config.max_repairs > 0 || by_loopr",
+    "run": "cargo test -p loopr --lib step::tests",
+    "tests": [
+      "change_row_5_one_that_nobody_has_to_decide_about_is_checked"
+    ]
+  },
+  {
+    "break": "an answer without a change is taken for one",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "    if changes.is_empty() {\n        return None;\n    }\n    // Also when",
+    "new": "    // Also when",
+    "run": "cargo test -p loopr --lib step::tests",
+    "tests": [
+      "an_answer_without_a_change_is_a_question_also_for_a_doc"
+    ]
+  },
+  {
+    "break": "the plan can complete on an audit of the old words",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "if plan.applied_amendments().count() > last.amendments {",
+    "new": "if false {",
+    "run": "cargo test -p loopr --lib step::tests",
+    "tests": [
+      "after_a_change_of_the_plan_comes_another_round_before_anything_else"
+    ]
+  },
+  {
+    "break": "the stall does not name the tests",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "if !is_given_up || tests.is_empty() || changes.is_empty() {",
+    "new": "if is_given_up || tests.is_empty() || changes.is_empty() {",
+    "run": "cargo test -p loopr --lib step::tests",
+    "tests": [
+      "the_stall_names_a_test_that_can_hold_the_code_to_the_old_words"
+    ]
+  },
+  {
+    "break": "every change since the start counts as new",
+    "file": "crates/loopr/src/daemon/runner/audit/repeat.rs",
+    "old": "let seen = reviewed.map_or(0, |a| a.amendments);",
+    "new": "let seen = reviewed.map_or(0, |_| 0);",
+    "run": "cargo test -p loopr --lib repeat::tests",
+    "tests": [
+      "only_what_changed_since_the_last_look_is_a_changed_item"
+    ]
+  },
+  {
+    "break": "after a change only the goals and what was broken are due",
+    "file": "crates/loopr/src/daemon/runner/audit/repeat.rs",
+    "old": "if audit.due() == AuditDue::Broken {",
+    "new": "if audit.follows.is_some() {",
+    "run": "cargo test -p loopr --lib repeat::tests",
+    "tests": [
+      "after_a_change_everything_that_binds_is_due_and_the_changed_item_too"
+    ]
+  },
+  {
+    "break": "a finding about a changed item is taken over",
+    "file": "crates/loopr/src/daemon/runner/audit/repeat.rs",
+    "old": "finding.proof.is_some() && finding.sentence.is_none_or(|item| !changed.contains(&item))",
+    "new": "finding.proof.is_some() && finding.sentence.is_none_or(|item| item < 99 || !changed.contains(&item))",
+    "run": "cargo test -p loopr --lib repeat::tests",
+    "tests": [
+      "the_proof_of_a_finding_about_a_changed_item_is_not_taken_over"
+    ]
+  },
+  {
+    "break": "a plan takes every change",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "applied.map(drop).map_err(|fault| fault.to_string())",
+    "new": "applied.map(drop).or(Ok(()))",
+    "run": "cargo test -p loopr --lib reviewers::tests",
+    "tests": [
+      "only_a_planning_doc_takes_a_change"
+    ]
+  },
+  {
+    "break": "the oldest change comes first",
+    "file": "crates/loopr/src/summary/amendment.rs",
+    "old": "plan.amendments.iter().enumerate().rev();",
+    "new": "plan.amendments.iter().enumerate();",
+    "run": "cargo test -p loopr --lib summary::amendment",
+    "tests": [
+      "the_newest_change_comes_first_and_each_says_what_became_of_it",
+      "without_the_audits_only_an_applied_change_has_a_state"
+    ]
+  },
+  {
+    "break": "a missing answer reads as the limit",
+    "file": "crates/loopr/src/summary/amendment.rs",
+    "old": "    if !amendment.checks.is_empty() {\n        return \"not",
+    "new": "    if amendment.checks.len() > 99 {\n        return \"not",
+    "run": "cargo test -p loopr --lib summary::amendment",
+    "tests": [
+      "why_it_waits_follows_from_what_was_said"
+    ]
+  },
+  {
+    "break": "the summary has the new words alone",
+    "file": "crates/loopr/src/summary/amendment.rs",
+    "old": "edit(&change.was, &change.now)",
+    "new": "edit(&change.now, &change.now)",
+    "run": "cargo test -p loopr --lib summary::amendment",
+    "tests": [
+      "the_summary_has_the_old_and_the_new_words"
+    ]
+  },
+  {
+    "break": "a copy is shown with its old words",
+    "file": "crates/loopr/src/summary/amendment.rs",
+    "old": "format!(\"{} (changed since the build)\", change.now)",
+    "new": "format!(\"{} (changed since the build)\", change.was)",
+    "run": "cargo test -p loopr --lib summary::amendment",
+    "tests": [
+      "a_copy_of_the_plan_is_shown_with_the_words_of_today"
+    ]
+  },
+  {
+    "break": "all changes but the oldest are left out",
+    "file": "crates/loopr/src/size.rs",
+    "old": "in_the_plan.drain(..total - 1);",
+    "new": "in_the_plan.truncate(1);",
+    "run": "cargo test -p loopr --lib size::tests",
+    "tests": [
+      "old_changes_to_the_plan_are_left_out_first"
+    ]
+  },
+  {
+    "break": "the changes do not count for the size",
+    "file": "crates/loopr/src/size.rs",
+    "old": "    let mut plan = plan.clone();\n",
+    "new": "    let mut plan = plan.clone();\n    plan.amendments.clear();\n",
+    "run": "cargo test -p loopr --lib size::tests",
+    "tests": [
+      "the_changes_of_a_plan_count_for_its_size"
+    ]
+  },
+  {
+    "break": "the trace shows nothing of a change",
+    "file": "crates/loopr/src/logs/trace/events.rs",
+    "old": "data[\"stage\"] == \"amend-plan\"",
+    "new": "data[\"stage\"] == \"amend\"",
+    "run": "cargo test -p loopr --lib logs::trace",
+    "tests": [
+      "a_change_to_the_plan_stands_under_its_stage"
+    ]
+  },
+  {
+    "break": "nobody says why a finding was not looked for again",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "let is_closed = next.amendments > audit.amendments",
+    "new": "let is_closed = next.amendments > 99 + audit.amendments",
+    "run": "cargo test -p loopr --lib summary::audit",
+    "tests": [
+      "a_finding_that_a_change_of_the_plan_has_closed_says_so"
+    ]
+  },
+  {
+    "break": "an applied change does not reach the text of the Plan",
+    "file": "crates/loopr/src/daemon/runner/audit/amend.rs",
+    "old": "        plan.goal = applied.text;\n",
+    "new": "",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "a_task_that_is_the_cause_gets_new_words_and_the_plan_completes"
+    ]
+  },
+  {
+    "break": "a change is checked whatever the limit and the item are",
+    "file": "crates/loopr/src/daemon/runner/audit/amend.rs",
+    "old": "pub(super) async fn wait(&self, amendment: Amendment) -> Result<Option<Ended>, String> {",
+    "new": "pub(super) async fn wait(&self, amendment: Amendment) -> Result<Option<Ended>, String> {\n        if self.plan.amendments.is_empty() {\n            return self.check(amendment).await;\n        }",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "with_a_limit_of_0_and_for_a_goal_the_plan_stalls_and_nobody_is_asked"
+    ]
+  },
+  {
+    "break": "the answers of the reviewers are not saved",
+    "file": "crates/loopr/src/daemon/runner/audit/amend.rs",
+    "old": "        amendment.checks = checks;\n",
+    "new": "",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "an_objection_stays_and_a_missing_answer_is_asked_for_after_a_revival"
+    ]
+  },
+  {
+    "break": "the Director is not told that the plan cannot take a change",
+    "file": "crates/loopr/src/daemon/runner/audit/direct.rs",
+    "old": "let asking = Box::pin(ask_director(&audited, &mut audit, &history, try_change, &deps));",
+    "new": "let takes_all: TryChange<'_> = &|_| Ok(());\n    let asking = Box::pin(ask_director(&audited, &mut audit, &history, try_change.map(|_| takes_all), &deps));",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "a_change_that_the_plan_cannot_take_goes_back_to_the_director"
+    ]
+  },
+  {
+    "break": "a change is saved although its finding is gone",
+    "file": "crates/loopr/src/daemon/runner/audit/amend.rs",
+    "old": "if !is_as_seen || plan.status",
+    "new": "if plan.status",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "a_change_is_dropped_when_its_finding_is_dismissed_during_the_check"
+    ]
+  },
+  {
+    "break": "the plan completes on an audit of the old words",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "if plan.applied_amendments().count() > last.amendments {",
+    "new": "if false {",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "a_change_of_the_author_and_then_a_dismissal_lead_to_another_round"
+    ]
+  },
+  {
+    "break": "the proofs about a changed item run again",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "repeat::run(audit, last, &changed, &checkouts)",
+    "new": "repeat::run(audit, last, &[], &checkouts)",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "a_restart_goes_on_with_all_that_is_due_and_with_the_proofs_of_the_round_before"
+    ]
+  },
+  {
+    "break": "the round after a change is concluded like any other",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "false => Due::after_a_change(audit, config, others),",
+    "new": "false => Due::of(audit, config, others),",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "without_a_look_of_its_own_at_each_goal_and_at_the_changed_table_the_plan_stalls"
+    ]
+  },
+  {
+    "break": "the stall after a repair says nothing about the change",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "let gone = tests_of_the_old_words(plan, audits, works).unwrap_or_default();",
+    "new": "let gone = String::new();",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "a_repair_after_a_change_cannot_remove_a_test_and_the_stall_names_both"
+    ]
+  }
+]
+```

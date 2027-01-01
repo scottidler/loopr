@@ -12,6 +12,7 @@
 //! at the write site are best-effort: log a warn and continue. A missing or
 //! stale summary is a debug-time inconvenience, not a run-stopping error.
 
+pub mod amendment;
 mod attempts;
 pub mod audit;
 pub mod bundle;

@@ -15,6 +15,7 @@ fn record(background: Vec<BackgroundItem>, audits: Vec<ShownAudit>) -> Value {
     plan.background = Some(background);
     json!(RecordResult::Plan(ShownPlan {
         audits,
+        amendments: Vec::new(),
         intent: Vec::new(),
         plan,
         left_out: None
@@ -130,4 +131,81 @@ fn the_intent_counts_twice() {
     let half = "x".repeat(MAX_RECORD_BYTES / 5);
     assert_eq!(why_too_big(&Plan::new(format!("## Notes\n- {half}\n- {half}\n"))), None);
     assert!(why_too_big(&Plan::new(format!("## Intent\n- {half}\n- {half}\n"))).is_some());
+}
+
+/// Before any text is cut. The newest one is the one that somebody decides about.
+#[test]
+fn old_changes_to_the_plan_are_left_out_first() {
+    let change = |name: &str| domain::Amendment {
+        changes: vec![domain::Change {
+            item: 1,
+            was: name.to_string(),
+            now: "x".repeat(MAX_RECORD_BYTES / 5),
+        }],
+        proof: String::new(),
+        by: domain::AmendedBy::Author,
+        audit: None,
+        direction: None,
+        tip: None,
+        after: 0,
+        protected: Vec::new(),
+        checks: Vec::new(),
+        applied_at: Some(1),
+        applied_by: Some(domain::AppliedBy::Author),
+    };
+    let of = |amendments: Vec<domain::Amendment>| {
+        let mut plan = Plan::new("- build it".to_string());
+        plan.amendments = amendments;
+        let amendments = crate::summary::amendment::shown(&plan, None, None);
+        json!(RecordResult::Plan(ShownPlan {
+            audits: Vec::new(),
+            intent: Vec::new(),
+            amendments,
+            plan,
+            left_out: None,
+        }))
+    };
+    let mut one = of(vec![change("first")]);
+    let whole = one.clone();
+    assert!(fit(&mut one) && one == whole);
+
+    let mut all = of(vec![change("first"), change("second"), change("third")]);
+    assert!(fit(&mut all));
+    let shown = read(all);
+    assert_eq!(
+        shown.left_out.unwrap(),
+        "only the newest of 3 changes to the plan is shown"
+    );
+    assert_eq!((shown.amendments.len(), shown.plan.amendments.len()), (1, 1));
+    assert_eq!(
+        (shown.amendments[0].number, shown.amendments[0].changes[0].was.as_str()),
+        (3, "third")
+    );
+    assert_eq!(shown.plan.amendments[0].changes[0].was, "third");
+    assert_eq!(
+        shown.plan.amendments[0].changes[0].now.len(),
+        MAX_RECORD_BYTES / 5,
+        "nothing is cut"
+    );
+}
+
+/// The record has them twice, and `plan amend` must not make it too big.
+#[test]
+fn the_changes_of_a_plan_count_for_its_size() {
+    let mut plan = Plan::new("- build it".to_string());
+    assert_eq!(why_too_big(&plan), None);
+    plan.amendments = vec![domain::Amendment {
+        changes: Vec::new(),
+        proof: "x".repeat(MAX_RECORD_BYTES / 2),
+        by: domain::AmendedBy::Author,
+        audit: None,
+        direction: None,
+        tip: None,
+        after: 0,
+        protected: Vec::new(),
+        checks: Vec::new(),
+        applied_at: None,
+        applied_by: None,
+    }];
+    assert!(why_too_big(&plan).is_some());
 }

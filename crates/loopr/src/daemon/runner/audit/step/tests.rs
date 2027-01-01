@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used)]
 
-use domain::{AuditCheck, AuditFinding, AuditOutcome, CheckKind, PlanId, ProposedChange, RedCheck, WorkStatus};
+use domain::{
+    AmendmentCheck, AuditCheck, AuditFinding, AuditOutcome, CheckKind, FailedAttempt, FailureCause, PlanId,
+    ProposedChange, RedCheck, ReviewerCheck, WorkStatus,
+};
 
 use super::*;
 
@@ -40,9 +43,18 @@ fn next(audits: &[Audit], works: &[Work], tip: &str) -> Step {
 }
 
 fn next_with(audits: &[Audit], works: &[Work], tip: &str, config: &AuditConfig) -> Step {
+    // The commands name the Plan of the audits.
+    let mut plan = Plan::new("- build it".to_string());
+    if let Some(last) = audits.last() {
+        plan.id = last.plan_id.clone();
+    }
+    step_of(&plan, audits, works, tip, config)
+}
+
+fn step_of(plan: &Plan, audits: &[Audit], works: &[Work], tip: &str, config: &AuditConfig) -> Step {
     let mut all = vec![work(WorkStatus::Done, None)];
     all.extend_from_slice(works);
-    next_step(audits, &all, tip, config)
+    next_step(plan, audits, &all, tip, config)
 }
 
 fn stalls(step: Step) -> String {
@@ -164,7 +176,7 @@ fn row_1_a_question_or_the_end_stalls_with_its_words() {
         changes: Vec::new(),
         proof: String::new(),
     };
-    // Nothing applies a change yet, so it stalls the Plan like any other question.
+    // Nobody can change the text of a Plan from a goal, so it stalls like any other question.
     let with_a_change = DirectionAnswer::Design {
         question: "Whose words win?".to_string(),
         changes: vec![ProposedChange {
@@ -389,4 +401,268 @@ fn a_red_check_gets_a_repair_and_stalls_without_one() {
     let reason = stalls(next_with(&[first], &[], TIP, &none));
     let line = "\n- the configured check `make test` ended with exit 2. It cannot be overruled\nAfter a repair by hand";
     assert!(reason.contains(line) && !reason.contains("audit dismiss"), "{reason}");
+}
+
+// ---------- The Director has given the plan new words ----------
+
+/// `[1]` is a goal, `[2]` a table of the design, `[3]` a task and `[4]` a criterion.
+const DOC: &str = "# Planning Doc: A shop\n\n## Goals\n\n- It sells\n\n## Design\n\n| a |\n|---|\n| b |\n\n\
+                   ## Implementation Plan\n\n### Phase 1: Build it\n- Write `it.txt`\n\
+                   - **Success criteria:**\n  - `cat it.txt` prints it\n";
+
+const TABLE: (usize, &str) = (2, "| a |\n|---|\n| c |");
+
+/// A Plan from `DOC` whose last audit blocks after a failed repair, and the Director has
+/// answered with these changes.
+struct Changed {
+    plan: Plan,
+    audit: Audit,
+    failed: Work,
+    config: AuditConfig,
+}
+
+impl Changed {
+    fn by_the_director(changes: &[(usize, &str)]) -> Self {
+        let (mut audit, failed) = after_a_failed_repair(&["it deletes"]);
+        answered(&mut audit, design(changes));
+        let mut plan = Plan::new(DOC.to_string());
+        plan.id = audit.plan_id.clone();
+        plan.doc = Some(decomposer::read_doc(DOC, "shop").unwrap().source("shop"));
+        let config = AuditConfig {
+            max_amendments: Some(1),
+            ..AuditConfig::default()
+        };
+        Self {
+            plan,
+            audit,
+            failed,
+            config,
+        }
+    }
+
+    fn next(&self) -> Step {
+        let works = std::slice::from_ref(&self.failed);
+        step_of(&self.plan, std::slice::from_ref(&self.audit), works, TIP, &self.config)
+    }
+
+    fn amendment(&self) -> (Amendment, bool) {
+        match self.next() {
+            Step::Amend { amendment, waits, .. } => (amendment, waits),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Save it as the daemon does, after these answers.
+    fn save(&mut self, checks: &[AmendmentCheck]) {
+        let (mut amendment, _) = self.amendment();
+        amendment.checks = checks.iter().map(said).collect();
+        self.plan.amendments = vec![amendment];
+    }
+}
+
+fn design(changes: &[(usize, &str)]) -> DirectionAnswer {
+    let changes = changes.iter().map(|(item, text)| ProposedChange {
+        item: *item,
+        text: text.to_string(),
+    });
+    DirectionAnswer::Design {
+        question: "May it?".to_string(),
+        changes: changes.collect(),
+        proof: "finding 1".to_string(),
+    }
+}
+
+fn said(check: &AmendmentCheck) -> ReviewerCheck {
+    ReviewerCheck {
+        model: "sonnet".to_string(),
+        check: check.clone(),
+    }
+}
+
+fn applied(plan: &mut Plan, mut amendment: Amendment, by: AppliedBy) {
+    amendment.applied_at = Some(1);
+    amendment.applied_by = Some(by);
+    plan.amendments.push(amendment);
+}
+
+/// The Director is asked three times for a change that the plan takes, so this is only for one
+/// that an older daemon has saved.
+#[test]
+fn change_row_1_one_that_the_plan_cannot_take_stalls_with_the_fault() {
+    let changed = Changed::by_the_director(&[(2, "no table")]);
+    let reason = stalls(changed.next());
+    let words = "Its question to you:\n    May it?\nIt gives the plan new words:\n[2] would be:\n    no table\nIts proof:\n    \
+                 finding 1\nThe plan cannot take this change:\n    [2] would stand in another place, or be something \
+                 else, such as a table\nThe last audit (";
+    assert!(reason.contains(words), "{reason}");
+
+    // Also when it is saved already: nobody is paid to check what cannot be applied.
+    let mut saved = Changed::by_the_director(&[TABLE]);
+    saved.save(&[]);
+    saved.audit.directions[0].answer = design(&[(2, "no table")]);
+    assert!(stalls(saved.next()).contains("The plan cannot take this change:"));
+}
+
+#[test]
+fn change_row_2_one_of_a_protected_item_is_saved_and_waits() {
+    let mut changed = Changed::by_the_director(&[TABLE, (1, "It sells a little")]);
+    let (amendment, waits) = changed.amendment();
+    assert!(waits, "nobody is asked");
+    assert_eq!((amendment.items(), &amendment.protected[..]), (vec![1, 2], &[1][..]));
+    assert_eq!(amendment.changes[0].was, "It sells");
+    assert_eq!((amendment.tip.as_deref(), amendment.after), (Some(TIP), 0));
+    assert!(amendment.is_from(&changed.audit.id, 0) && amendment.applied_at.is_none());
+
+    changed.save(&[]);
+    let reason = stalls(changed.next());
+    let id = &changed.plan.id;
+    let words = format!(
+        "\n[1] was:\n    It sells\n[1] would be:\n    It sells a little\n[2] was:\n    | a |\n    |---|\n    | b |\n\
+         [2] would be:\n    | a |\n    |---|\n    | c |\nIts proof:\n    finding 1\nThis change waits for you: only you \
+         can change [1], because the plan promises or records something there.\n\
+         `loopr plan amend {id} --accept` applies it, and after that `loopr plan override {id} --to active` goes on\n\
+         The last audit ("
+    );
+    assert!(reason.contains(&words), "{reason}");
+    assert!(
+        reason.contains(&format!("`loopr plan amend {id} --doc <path> --reason")),
+        "{reason}"
+    );
+}
+
+#[test]
+fn change_row_3_without_a_change_that_is_left_it_waits() {
+    let mut changed = Changed::by_the_director(&[TABLE]);
+    let (mut before, waits) = changed.amendment();
+    assert!(!waits);
+    changed.config.max_amendments = Some(0);
+    assert!(changed.amendment().1);
+    changed.config.max_amendments = None;
+    assert!(changed.amendment().1, "the daemon always names a number");
+
+    // The author's do not count.
+    changed.config.max_amendments = Some(1);
+    before.audit = None;
+    changed.audit.amendments = 1;
+    applied(&mut changed.plan, before, AppliedBy::Author);
+    assert!(!changed.amendment().1);
+    changed.plan.amendments[0].applied_by = Some(AppliedBy::Loopr);
+    let (amendment, waits) = changed.amendment();
+    assert!(waits && amendment.after == 1);
+
+    changed.plan.amendments.push(amendment);
+    let reason = stalls(changed.next());
+    assert!(
+        reason.contains("waits for you: `audit.max-amendments` allows loopr no other"),
+        "{reason}"
+    );
+    // A higher limit uses the change that is there.
+    changed.config.max_amendments = Some(2);
+    assert!(!changed.amendment().1);
+}
+
+#[test]
+fn change_row_4_an_objection_stays_and_a_missing_answer_is_asked_for_again() {
+    let objects = AmendmentCheck::Changes {
+        items: vec![1],
+        why: "[1] it sells\nless".to_string(),
+    };
+    let silent = AmendmentCheck::NoAnswer {
+        why: "no key".to_string(),
+    };
+    let unpaid = AmendmentCheck::NotAsked {
+        why: "no money".to_string(),
+    };
+    let mut changed = Changed::by_the_director(&[TABLE]);
+    changed.save(&[objects.clone(), unpaid.clone()]);
+    let reason = stalls(changed.next());
+    let words = "This change waits for you: a reviewer says that the plan does not keep its promises with it.\n\
+                 - sonnet: the plan does not keep [1]: [1] it sells\\nless\n- sonnet: not asked: no money\n`loopr plan amend";
+    assert!(reason.contains(words), "{reason}");
+    for checks in [vec![silent.clone()], vec![unpaid], vec![AmendmentCheck::Keeps, silent]] {
+        changed.plan.amendments.clear();
+        changed.save(&checks);
+        let (amendment, waits) = changed.amendment();
+        assert!(!waits && amendment == changed.plan.amendments[0], "{amendment:?}");
+    }
+}
+
+#[test]
+fn change_row_5_one_that_nobody_has_to_decide_about_is_checked() {
+    let changed = Changed::by_the_director(&[TABLE, (3, "Write `it.txt` twice")]);
+    let (amendment, waits) = changed.amendment();
+    assert!(!waits && amendment.protected.is_empty() && amendment.checks.is_empty());
+    // Neither the repairs nor their money matter to it.
+    let mut without = Changed::by_the_director(&[TABLE]);
+    without.config.max_repairs = 1;
+    assert!(!without.amendment().1);
+}
+
+/// Before the limits of a repair, and as before.
+#[test]
+fn an_answer_without_a_change_is_a_question_also_for_a_doc() {
+    let reason = stalls(Changed::by_the_director(&[]).next());
+    assert!(
+        reason.contains("Its question to you:\n    May it?\nThe last audit ("),
+        "{reason}"
+    );
+    assert!(!reason.contains("--accept"), "{reason}");
+}
+
+/// A change by loopr or by the author, and nobody has looked at the branch since.
+#[test]
+fn after_a_change_of_the_plan_comes_another_round_before_anything_else() {
+    for by in [AppliedBy::Loopr, AppliedBy::Author] {
+        let mut changed = Changed::by_the_director(&[TABLE]);
+        let (amendment, _) = changed.amendment();
+        applied(&mut changed.plan, amendment, by);
+        assert_eq!(changed.next(), Step::Begin { round: 2 });
+        // The last finding is dismissed, so the audit of the old words allows completion.
+        changed.audit.findings[0].dismissed = Some("no".to_string());
+        assert!(changed.audit.allows_completion_at(TIP));
+        assert_eq!(changed.next(), Step::Begin { round: 2 });
+        // Also when the last round has looked at nothing.
+        changed.audit.outcome = Some(AuditOutcome::Skipped);
+        assert_eq!(changed.next(), Step::Begin { round: 2 });
+        changed.audit.amendments = 1;
+        assert_eq!(changed.next(), Step::Complete);
+    }
+    // One that only waits changes no word.
+    let mut changed = Changed::by_the_director(&[(1, "It sells a little")]);
+    changed.save(&[]);
+    changed.audit.findings[0].dismissed = Some("no".to_string());
+    assert_eq!(changed.next(), Step::Complete);
+}
+
+#[test]
+fn the_stall_names_a_test_that_can_hold_the_code_to_the_old_words() {
+    let mut changed = Changed::by_the_director(&[TABLE]);
+    let (amendment, _) = changed.amendment();
+    applied(&mut changed.plan, amendment, AppliedBy::Loopr);
+    let attempt = |reason: &str| FailedAttempt {
+        attempt: 1,
+        bundle_id: None,
+        implementer_run: None,
+        cause: FailureCause::ChangesRequested,
+        reason: reason.to_string(),
+        changed_files: Default::default(),
+        guidance: None,
+    };
+    let gone =
+        "error: This test was there before and is gone: tests/old.rs: it_is_b. A Work that repairs a finding ...";
+    changed.failed.failed_attempts = vec![attempt(gone), attempt(gone), attempt("it asked for help")];
+    changed.audit.directions.clear();
+    answered(&mut changed.audit, DirectionAnswer::GiveUp);
+
+    let shown = "because no repair may remove a test:\n- tests/old.rs: it_is_b\nThey can hold the code to words that the \
+                 plan does not have any more:\n[2] was:\n    | a |\n    |---|\n    | b |\n[2] is now:\n    | a |\n    |---|\n    \
+                 | c |\nWhen they do, remove them on the branch of the Plan yourself\nThe last audit (";
+    // It repairs the round after the change.
+    changed.audit.amendments = 1;
+    let reason = stalls(changed.next());
+    assert!(reason.contains(shown), "{reason}");
+    // A test that the repair of an older round removed says nothing about the change.
+    changed.plan.amendments.clear();
+    changed.audit.amendments = 0;
+    assert!(!stalls(changed.next()).contains("removed these tests"));
 }

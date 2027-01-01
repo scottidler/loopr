@@ -248,3 +248,24 @@ fn a_phase_under_an_intent_is_only_talked_about() {
     assert_eq!(read_doc(&doc, REPO).unwrap().phases.len(), 1);
     assert!(texts_of(&intent_of(&doc)).contains(&"A gift card"));
 }
+
+/// The form that the template of `/plan:create` has: five bullets, each with a bold label.
+#[test]
+fn the_intent_of_the_template_is_read_binds_nobody_and_is_the_authors() {
+    let intent = [
+        "**Problem:** buying takes ten clicks",
+        "**Outcome:** buying takes one click",
+        "**Affected:** everybody who buys, and the goals of the till",
+        "**Matters most:** nothing is lost",
+        "**Does not matter:** how it looks",
+    ];
+    let bullets: String = intent.iter().map(|line| format!("- {line}\n")).collect();
+    let doc = DOC.replace("- Buying is quick\n- Nothing is lost\n", &bullets);
+    assert!(read_doc(&doc, REPO).is_ok());
+    let items = intent_of(&doc);
+    assert_eq!(texts_of(&items), intent);
+    let numbers = numbers_of(&items);
+    let binding = binding_sentences(&doc, &[]);
+    assert!(!binding.is_empty() && binding.iter().all(|s| !numbers.contains(&s.number)));
+    assert_eq!(crate::amendment::protected(&doc, REPO, &numbers), numbers);
+}

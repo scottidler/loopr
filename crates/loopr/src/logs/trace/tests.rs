@@ -435,3 +435,24 @@ fn the_stages_that_change_the_answers_of_the_director_show_them() {
     }
     assert!(!ended("audit").contains("answer 1"));
 }
+
+#[test]
+fn a_change_to_the_plan_stands_under_its_stage() {
+    let amendment = json!({ "number": 2, "state": "void: the branch\nhas changed", "by": "the Director",
+                            "changes": [{ "item": 3, "was": "a\nb", "now": "c" }], "proof": "finding 1",
+                            "checks": ["sonnet: the plan keeps its promises"] });
+    let ended = |output: Value| {
+        let data =
+            json!({ "event": "output", "stage": "amend-plan", "outcome": "ok", "error": null, "output": output });
+        render(&entries(&[line(1, "stage", None, 0, data)]), false, utc())
+    };
+    let shown = ended(json!({ "amendment": amendment }));
+    let under = "          change 2 by the Director: void: the branch has changed\n          \x20 [3] was: a b\n          \
+                 \x20 [3] now: c\n          \x20 proof: finding 1\n          \x20 sonnet: the plan keeps its promises\n";
+    assert!(shown.ends_with(under), "{shown}");
+    assert_eq!(
+        ended(json!({})).lines().count(),
+        shown.lines().count() - 5,
+        "one that was dropped"
+    );
+}

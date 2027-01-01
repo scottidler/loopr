@@ -97,7 +97,7 @@ What must not reach the browser is git's own error line, because it can name pat
 - A second mechanism beside the test suite. Scott ruled it out.
 - Phases of a planning doc in parallel. Scott paused it.
 - The Director overruling a finding. Only the operator does, with `loopr audit dismiss`.
-- A way to change the text of a Plan, or to send an answer into it. The operator changes the plan and creates a new Plan, or repairs by hand.
+- A way to change the text of a Plan, or to send an answer into it. The operator changes the plan and creates a new Plan, or repairs by hand. Replaced on 2026-12-31 by [2026-12-31-plan-intent-and-amendments.md](2026-12-31-plan-intent-and-amendments.md): the Director can write new words for items of a planning doc.
 - A repair of the `riki` branch. The live test reads its commits and changes nothing there.
 
 ## Proposed Solution
@@ -302,7 +302,7 @@ loopr moves the Work of a repair from `Blocked` to `Abandoned` by itself, with t
 
 #### `design` and `give-up`
 
-- The stall shows the cause, the question, the open findings, and the three things that work today: change the plan and create a new Plan, repair the branch by hand, or dismiss the finding.
+- The stall shows the cause, the question, the open findings, and the three things that work today: change the plan and create a new Plan, repair the branch by hand, or dismiss the finding. Since [2026-12-31-plan-intent-and-amendments.md](2026-12-31-plan-intent-and-amendments.md) there is a fourth: new words for the plan.
 - The status stays `Stalled`. A new status would mean the same.
 - A revival without one of the three stalls again at once, without a new call.
 - `design` did not come up in the trial: all ten answers were `repair`. It is built, because the Director needs another way out than a repair, and nobody has measured when it is chosen.

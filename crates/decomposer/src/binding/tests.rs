@@ -143,3 +143,24 @@ fn a_doc_has_its_items_with_their_place_and_which_ones_are_rules() {
     );
     assert!(numbered_plan(doc).contains("\n- [2] `a.rs`\n") || numbered_plan(doc).contains("\n[2] - `a.rs`\n"));
 }
+
+/// The goals come first, and then what the Plan cannot complete without either.
+#[test]
+fn a_changed_item_binds_whatever_it_is() {
+    let plan = "## Intent\n- it is short\n\n## Goals\n- a list\n\n## Design\n- a table\n- a file\n\n## Decisions\n- in Rust\n\
+                - no network\n\n## Acceptance criteria\n- it lists\n  Observed on main: 3 tests fail\n\
+                - after the release, it lists there too\n";
+    let of = |changed: &[usize]| -> Vec<(usize, SentenceKind)> {
+        let sentences = amended_sentences(plan, &[], changed);
+        sentences.iter().map(|s| (s.number, s.kind)).collect()
+    };
+    assert_eq!(of(&[]), [(2, Rule), (5, Decision), (6, Decision), (7, Criterion)]);
+    assert_eq!(amended_sentences(plan, &[], &[]), binding_sentences(plan, &[]));
+    assert_eq!(
+        of(&[2, 3, 6]),
+        [(2, Rule), (3, Amended), (6, Amended), (5, Decision), (7, Criterion)]
+    );
+    // Nobody owns a criterion that no branch shows. With new words it is looked at.
+    assert!(of(&[9]).contains(&(9, Amended)));
+    assert_eq!(of(&[1, 8]), of(&[]), "the Intent and what was observed bind nobody");
+}

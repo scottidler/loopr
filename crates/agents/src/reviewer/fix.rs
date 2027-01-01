@@ -13,6 +13,18 @@ use super::breaks::gone_tests;
 const RULE: &str = "A Work that repairs a finding of the final audit may not remove, rename or weaken a test that was \
                     there before.";
 
+/// Before and after the name of a test that is gone, in the words of its issue.
+const GONE: [&str; 2] = ["This test was there before and is gone: ", ". A Work that repairs"];
+
+/// The tests that a review asked back, in the reason of a failed attempt.
+pub fn tests_asked_back(reason: &str) -> Vec<&str> {
+    let after = reason.split(GONE[0]).skip(1);
+    after
+        .filter_map(|rest| rest.split(GONE[1]).next())
+        .filter_map(|test| test.lines().next())
+        .collect()
+}
+
 /// One `error` issue per test that is gone. An accept becomes `ChangeRequested`, and
 /// a rejection stays one.
 pub(super) async fn keep_tests(
@@ -33,7 +45,7 @@ pub(super) async fn keep_tests(
         severity: Severity::Error,
         file: test.clone(),
         line: None,
-        message: format!("This test was there before and is gone: {test}. {RULE}"),
+        message: format!("{}{test}. {RULE}", GONE[0]),
         suggestion: Some(
             "Bring it back with its name and with what it checked. When it demands what the plan forbids, ask for \
              help and name both."
@@ -55,3 +67,6 @@ pub(super) async fn keep_tests(
         rejected @ Verdict::Reject { .. } => rejected,
     })
 }
+
+#[cfg(test)]
+mod tests;

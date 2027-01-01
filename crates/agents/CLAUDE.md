@@ -168,8 +168,9 @@ For the two that are models of loopr:
 - **Rounds:** the last one is for the report, and one more call follows when it brings none. After that `bash` does not run any more.
 - **Money:** `look.rs:can_pay` stands before every paid call, the one for the report and the questions included. `reserve` is what the call can cost: all that is sent, as if nothing of it were in the cache, and a long reply. The reviewer has to report when another call like the last one would leave too little for that. No conversation begins with less than `START_MICROS`. The cost is saved before anybody reads the reply. The price is that of the model that answered, or of the one that was asked when the answer names one without a price.
 - **A report** can have findings that cannot be read. The reviewer is told which, and the others count. A finding without a script is legal, and only recorded. A proof that could not tell goes back once, with its number, its output and `REPAIR_ROUNDS`. The next report names that number in `repairs`. A finding that is broken on the new code gives way only to a proof that shows the same there: nobody withdraws it, and `needs_opinion` asks the other reviewer. Code that does not build is no reason to send a proof back.
+- **The round after a change to the plan** (`Due::after_a_change`): everything is due, the look at everything at once has the whole branch, and nobody can stand in for it. That look does not count for a goal, a non-goal or a changed item (`SentenceKind::Amended`): each needs one of its own (`AuditSentence::was_audited_alone`), or `conclude_round` names it and the Plan stalls. In the default that look is the one of the model that let the change through.
 - A reviewer leaves `blocking` at `false`. `conclude_round` sets it for all findings, and what follows for the Plan is up to `loopr`.
-- A later round (`Audit.follows`): the look at everything at once becomes one at the last change (`ReviewerJob::Fix`), with that diff alone, and `run_auditor` takes only the sentences that were broken.
+- A later round (`AuditDue::Broken`): the look at everything at once becomes one at the last change (`ReviewerJob::Fix`), with that diff alone, and `run_auditor` takes only the sentences that were broken.
 - An error of the model or of the sandbox ends the reviewer as `Failed`, and what it has seen is kept.
 
 ## Does the plan demand it
@@ -186,14 +187,14 @@ For the two that are models of loopr:
 
 - The answer is returned and not written into the audit: the caller first checks that nothing has changed meanwhile. What the calls cost is saved after each of them, on the row of `ReviewerJob::Direction`, which is no look (`ReviewerJob::is_look`).
 - **An answer counts only** with a `cause`, with the field that it needs (`guidance` or `question`), and when each of its `files` is a test or a file that a Work of the plan had. Anything else, a reply that cannot be read included, is asked for again with the reason, `TRIES` calls in all. A refusal of the model is final.
-- **A `design` can have `changes`,** the new text of items of the plan, and then a `proof`. The reader refuses a number that the plan does not have, one item twice, an empty text, changes without a proof, and a text that begins with what the numbered plan shows in front of the words: `[N]` or a mark (`domain::entry_mark`). Whether `decomposer::amendment::apply` takes the change is not asked here, because this crate does not read a plan.
-- Only a Plan from a planning doc takes changes (`AuditedPlan.from_doc`). For a goal, the tool has no `changes` and no `proof`, and the description of `question` says so, because the system prompt is the same for both.
+- **A `design` can have `changes`,** the new text of items of the plan, and then a `proof`. The reader refuses a number that the plan does not have, one item twice, an empty text, changes without a proof, and a text that begins with what the numbered plan shows in front of the words: `[N]` or a mark (`domain::entry_mark`). Then it asks the caller's `TryChange` whether the plan takes the change, because this crate does not read a plan. Its fault is the reason of a wrong answer like any other, so it costs one of the three tries.
+- Only a Plan from a planning doc takes changes. For a goal, there is no `TryChange`, the tool has no `changes` and no `proof`, and the description of `question` says so, because the system prompt is the same for both.
 - `NoDirection::OutOfMoney` is apart from `Failed`, because a higher limit can change it.
 - `opinion.rs:send` is one paid question, shared with the questions about the plan.
 
 ## Does a change to the plan keep its promises
 
-`auditor/amendment.rs:ask`. Nothing calls it but tests until a change can be applied. It is no part of a round.
+`auditor/amendment.rs:ask`. `loopr` calls it (`daemon/runner/audit/amend.rs`), and decides what follows. It is no part of a round.
 
 - **Who:** `audit.replacement`, and then Codex, when `audit.reviewers` has it and the first one said `keeps`. One after the other, because both write their costs into the same audit. Neither sees the other's answer, and nobody takes the place of one that does not answer. `checkouts` is a future, because only the jail of Codex needs them.
 - **`all_keep` is the one place that says yes:** a `keeps` of everybody that `AuditConfig::checkers` names, and no other answer in the list. An empty list is no yes.
@@ -207,7 +208,7 @@ For the two that are models of loopr:
 A Work with `fixes_audit` goes through `run_reviewer` like any other, with two additions that do not depend on the reviewer:
 
 - `proof::WithProofs` is its `CheckRunner`: behind the configured checks it runs the proofs of the audit on the commit of the Bundle, built as the audit builds it. A red one turns an accept into `ChangeRequested`. They are `CheckRun` records, because here a nonzero exit is a failure, and the criteria cite them. The breaks do not run them. A proof whose finding the operator has dismissed meanwhile does not run: `CheckOutcome.overruled` and `CheckRun.overruled` say so, with the exit code `-1`. It is not red, and it can be cited for its criterion. Never store it as exit 0.
-- `reviewer/fix.rs`: `breaks::gone_tests` compares the tests of both commits, and each one that is gone is an `error` issue. A renamed test is gone. One that moved is not when its code is the same, comments and white space aside: another test with its name can be an unrelated one. Each new test is the place of one deleted test, so two that become one are one lost test. For every other Work only the prompts forbid it.
+- `reviewer/fix.rs`: `breaks::gone_tests` compares the tests of both commits, and each one that is gone is an `error` issue. A renamed test is gone. One that moved is not when its code is the same, comments and white space aside: another test with its name can be an unrelated one. Each new test is the place of one deleted test, so two that become one are one lost test. `tests_asked_back` reads the names out of the reason of a failed attempt again, for the stall: change it with the words of the issue. For every other Work only the prompts forbid it.
 
 ## Codex in the final audit
 

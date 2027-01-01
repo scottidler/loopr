@@ -2,12 +2,11 @@ use domain::{AuditLook, PlanId};
 
 use super::*;
 use ReviewerOutcome::{CutOff, Failed, Finished, OutOfMoney};
-use SentenceKind::{Criterion, Decision, Requirement, Rule};
+use SentenceKind::{Amended, Criterion, Decision, Requirement, Rule};
 
 /// In a round that follows no change to the plan.
 fn conclude(audit: &mut Audit, last: Option<&Audit>) -> Result<(), String> {
-    let is_later = audit.follows.is_some();
-    super::conclude(audit, last, is_later)
+    super::conclude(audit, last, false)
 }
 
 /// One sentence per kind, and whether the first reviewer looked at it. The second one
@@ -250,6 +249,63 @@ fn after_a_change_to_the_plan_a_missing_look_at_the_branch_stalls() {
     );
     seen.reviewer("codex", ReviewerJob::Branch).outcome = Some(Finished);
     assert_eq!(super::conclude(&mut seen, None, true), Ok(()));
+}
+
+/// The look at everything at once can be the one of the model that let the change through.
+#[test]
+fn after_a_change_each_goal_and_each_changed_item_needs_a_look_of_its_own() {
+    let sentences = [
+        (Rule, true),
+        (Rule, false),
+        (Amended, false),
+        (Decision, false),
+        (Criterion, false),
+    ];
+    let mut seen = audit(&sentences, OutOfMoney);
+    seen.branch_was_seen("codex", Vec::new(), None);
+    seen.sentences[2].unseen = Some("the model refused".to_string());
+    let mut before = seen.clone();
+    let why = super::conclude(&mut seen, None, true).unwrap_err();
+    assert!(
+        why.ends_with(
+            "nobody has looked at these by themselves:\n\
+             - [2] sentence\\n2 (the money of the audit ran out before)\n\
+             - [3] sentence\\n3 (the model refused)"
+        ),
+        "{why}"
+    );
+    // In any other round the look at everything is enough for them.
+    assert_eq!(conclude(&mut before, None), Ok(()));
+
+    for at in [1, 2] {
+        let looks = seen.sentences[0].looks.clone();
+        seen.sentences[at].looks.extend(looks);
+    }
+    assert_eq!(super::conclude(&mut seen, None, true), Ok(()));
+    let degraded = ["only the look at the whole branch covers [4], [5]: the money of the audit ran out before"];
+    assert_eq!(seen.degraded, degraded);
+}
+
+/// It follows a round, and everything is due all the same.
+#[test]
+fn the_round_after_a_change_is_worth_as_much_as_a_first_one() {
+    let (last, mut next) = later_round(None);
+    next.due = Some(AuditDue::All);
+    next.reviewer("codex", ReviewerJob::Branch).outcome = Some(Finished);
+    next.branch_was_seen("codex", Vec::new(), None);
+    let why = super::conclude(&mut next, Some(&last), true).unwrap_err();
+    assert!(
+        why.contains("a look at the whole branch") && why.contains("- [1] "),
+        "{why}"
+    );
+    let looks = next.sentences[1].looks.clone();
+    next.sentences[0].looks.extend(looks);
+    assert_eq!(super::conclude(&mut next, Some(&last), true), Ok(()));
+    assert!(
+        next.degraded.is_empty(),
+        "nothing is left to the round before: {:?}",
+        next.degraded
+    );
 }
 
 /// Whoever only answers questions has looked at nothing.

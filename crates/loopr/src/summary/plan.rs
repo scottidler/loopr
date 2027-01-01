@@ -10,6 +10,7 @@ use std::path::Path;
 use domain::{Audit, BackgroundItem, Plan, PlanRule, PlanStatus, SourceDoc, Work};
 
 use crate::size::intent_texts;
+use crate::summary::amendment::{self, current};
 use crate::summary::markdown::{block, code, inline, intent};
 use crate::summary::work::push_rule_items;
 use crate::summary::{atomic_write, audit, records_root};
@@ -23,6 +24,8 @@ use crate::summary::{atomic_write, audit, records_root};
 ///
 /// `audits` are its final audits, the first round first, or why they cannot be read.
 pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str>) -> String {
+    // The tip of the branch is not known here, so a change can wait that is void by now.
+    let amendments = amendment::shown(plan, audits.ok(), None);
     let audits = audits.map(|audits| audit::shown(audits, children));
     let mut s = String::new();
     let _ = writeln!(s, "# Plan {}", plan.id);
@@ -56,6 +59,8 @@ pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str
         let _ = writeln!(s, "## Intent\n{}", intent(&items));
     }
 
+    amendment::render(&mut s, &amendments);
+
     if let Some(doc) = &plan.doc {
         push_doc(&mut s, doc);
     }
@@ -88,7 +93,12 @@ pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str
 
     push_added_files(&mut s, children);
 
-    let unchecked = plan.background.iter().flatten().filter(|item| item.checked_by_no_work);
+    let of_today = amendment::with_current_background(plan.clone());
+    let unchecked = of_today
+        .background
+        .iter()
+        .flatten()
+        .filter(|item| item.checked_by_no_work);
     let mut unchecked = unchecked.peekable();
     if unchecked.peek().is_some() {
         s.push_str("## Checked by no Work\nThe final audit compares them with the merged branch. What a branch cannot show, such as a check \
@@ -98,7 +108,7 @@ pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str
     }
 
     s.push_str("## Background\n");
-    match plan.background.as_deref() {
+    match of_today.background.as_deref() {
         None => s.push_str("Not recorded.\n"),
         Some([]) => s.push_str("None. Every item of the plan has a Work.\n"),
         Some(items) => {
@@ -135,11 +145,11 @@ fn push_owners(s: &mut String, plan: &Plan, children: &[Work]) {
             "- [{}] {}: {}",
             rule.number,
             inline(&rule.heading),
-            inline(&rule.text)
+            inline(&current(plan, rule.number, &rule.text))
         );
         for work in phases().filter(|work| work.rules.iter().any(|own| own.number == rule.number)) {
             let _ = writeln!(s, "  - {}", inline(&work.title));
-            push_rule_items(s, work, rule.number, 2);
+            push_rule_items(s, work, rule.number, 2, |number, text| current(plan, number, text));
         }
     }
     s.push('\n');

@@ -34,14 +34,15 @@ mod verdict;
 mod work;
 
 pub use amendment::{
-    AmendedBy, Amendment, AmendmentCheck, AppliedBy, Change, ProposedChange, ReviewerCheck, entry_mark,
+    AmendedBy, Amendment, AmendmentCheck, AmendmentStanding, AppliedBy, Change, ProposedChange, ReviewerCheck,
+    entry_mark,
 };
 pub use attempt::{
     ChangedFile, ChangedFiles, FailedAttempt, FileState, Guidance, RetryStart, UnfinishedAttempt, UnfinishedChanges,
 };
 pub use audit::{
-    Audit, AuditCheck, AuditFinding, AuditLook, AuditOutcome, AuditReviewer, AuditSentence, CheckKind, Opinion, Proof,
-    ProofRun, ProofRuns, ProofVerdict, ReviewerJob, ReviewerOutcome, SentenceKind, TokenCount,
+    Audit, AuditCheck, AuditDue, AuditFinding, AuditLook, AuditOutcome, AuditReviewer, AuditSentence, CheckKind,
+    Opinion, Proof, ProofRun, ProofRuns, ProofVerdict, ReviewerJob, ReviewerOutcome, SentenceKind, TokenCount,
 };
 pub use background::BackgroundItem;
 pub use breaks::{BreakCheck, BreakOutcome, BreakResult};

@@ -4,12 +4,12 @@
 use std::sync::Arc;
 
 use agents::DirectorConfig;
-use agents::auditor::{AuditConfig, AuditDesk, AuditorDeps, NoDirection, Permit, ask_director};
+use agents::auditor::{AuditConfig, AuditDesk, AuditorDeps, NoDirection, Permit, TryChange, ask_director};
 use context::InlineContextBuilder;
 use domain::{Audit, Direction, DirectionAnswer};
 use futures_util::future::join_all;
 use llm::LlmClient;
-use loopr::daemon::runner::{Past, audited_plan, question_config};
+use loopr::daemon::runner::{Past, audited_plan, question_config, try_change};
 use serde::{Deserialize, Serialize};
 
 use crate::paid::{Calls, Paid};
@@ -113,7 +113,9 @@ impl Trial {
         };
         let audited = audited_plan(plan, works, &audit);
         let history = past.shown(works, audits, config.max_repairs);
-        let asked = Box::pin(ask_director(&audited, &mut audit, &history, &deps)).await;
+        let try_change = try_change(plan);
+        let try_change = try_change.as_ref().map(|try_change| try_change as TryChange<'_>);
+        let asked = Box::pin(ask_director(&audited, &mut audit, &history, try_change, &deps)).await;
 
         let calls = std::mem::take(&mut *calls.lock().unwrap());
         let replies: Vec<String> = calls.iter().enumerate().map(|(at, c)| c.in_full(at + 1)).collect();

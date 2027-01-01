@@ -499,13 +499,8 @@ async fn handle_record_get<L: LlmClient + Send + Sync + 'static>(
     let result = match prefix {
         "pl" => match domain::PlanId::from_str(&params.id) {
             Ok(pid) => match ctx.store.plans().get(&pid).await {
-                Ok(plan) => match audits_of(ctx, &pid).await {
-                    Ok(audits) => RecordResult::Plan(ShownPlan {
-                        audits,
-                        intent: size::intent_texts(&plan.goal),
-                        plan,
-                        left_out: None,
-                    }),
+                Ok(plan) => match shown_plan(ctx, plan).await {
+                    Ok(shown) => RecordResult::Plan(shown),
                     Err(e) => return store_err_response(id, e, "audits"),
                 },
                 Err(e) => return store_err_response(id, e, "plans"),
@@ -569,14 +564,26 @@ async fn handle_record_get<L: LlmClient + Send + Sync + 'static>(
     DaemonResponse::ok(id, value)
 }
 
-/// The final audits of a Plan, the last round first.
-async fn audits_of<L: LlmClient + Send + Sync + 'static>(
+/// A Plan with its final audits, the last round first, and the changes to its text. The items
+/// of the background have the words that the plan has now.
+async fn shown_plan<L: LlmClient + Send + Sync + 'static>(
     ctx: &DaemonContext<L>,
-    plan_id: &domain::PlanId,
-) -> Result<Vec<ipc::ShownAudit>, StoreError> {
-    let audits = ctx.store.audits().list_by_plan_id(plan_id).await?;
-    let works = ctx.store.works().list_by_parent_id(plan_id).await?;
-    Ok(crate::summary::audit::shown(&audits, &works))
+    plan: domain::Plan,
+) -> Result<ShownPlan, StoreError> {
+    let audits = ctx.store.audits().list_by_plan_id(&plan.id).await?;
+    let works = ctx.store.works().list_by_parent_id(&plan.id).await?;
+    // Only a change that waits depends on the branch.
+    let tip = match plan.amendments.iter().any(|a| a.applied_at.is_none()) {
+        true => crate::daemon::runner::tip_of(ctx, &plan).await.ok(),
+        false => None,
+    };
+    Ok(ShownPlan {
+        audits: crate::summary::audit::shown(&audits, &works),
+        intent: size::intent_texts(&plan.goal),
+        amendments: crate::summary::amendment::shown(&plan, Some(&audits), tip.as_deref()),
+        plan: crate::summary::amendment::with_current_background(plan),
+        left_out: None,
+    })
 }
 
 /// Handle `director.chat`: persist an operator message as an

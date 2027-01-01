@@ -548,3 +548,26 @@ fn the_recorded_change_can_be_applied() {
     assert_only_changed(RIKI, &applied, "riki");
     assert!(numbered_plan(&applied.text).contains("[22] - **What the browser sees of a push.** The `!` line"));
 }
+
+/// `Plan.doc` has the titles of the steps, and the author can give one other words.
+#[test]
+fn the_new_doc_has_the_new_words_of_an_operator_step() {
+    let doc = "# A shop\n\n## Goals\n- It sells\n\n## Implementation Plan\n\n### Phase 1: Build\n- Write `a`\n\
+               - **Success criteria:** `cat a` prints it\n- Operator step: open the shop\n";
+    let item = plan_items(doc)
+        .into_iter()
+        .find(|i| i.text == "Operator step: open the shop")
+        .unwrap();
+    let change = ProposedChange {
+        item: item.number,
+        text: "Operator step: open both shops".to_string(),
+    };
+    let before = crate::read_doc(doc, REPO).unwrap().source(REPO);
+    let after = apply(doc, REPO, &[change]).unwrap().doc;
+    assert_ne!(before, after);
+    assert_eq!(after.steps_after, ["Operator step: open both shops"]);
+    assert_eq!(
+        (after.title, after.repo, after.phases),
+        (before.title, before.repo, before.phases)
+    );
+}

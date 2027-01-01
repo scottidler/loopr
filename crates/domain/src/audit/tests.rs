@@ -386,6 +386,27 @@ fn a_later_round_owes_an_own_look_to_the_broken_sentences_alone() {
     assert!(audit.needs_own_look(&audit.sentences[0]), "that was no look of its own");
 }
 
+/// A row from before the field says it with `follows`.
+#[test]
+fn what_is_due_is_stored_apart_from_the_commit_before() {
+    let mut row = serde_json::to_value(finished(Vec::new())).unwrap();
+    for field in ["due", "amendments"] {
+        row.as_object_mut().unwrap().remove(field).unwrap();
+    }
+    let read = |row: &serde_json::Value| serde_json::from_value::<Audit>(row.clone()).unwrap();
+    assert_eq!((read(&row).due(), read(&row).amendments), (AuditDue::All, 0));
+    row["follows"] = "c0".into();
+    assert_eq!(read(&row).due(), AuditDue::Broken);
+    row["due"] = "all".into();
+    let after_a_change = read(&row);
+    assert_eq!(after_a_change.due(), AuditDue::All);
+    assert_eq!(after_a_change.job_at_once(), ReviewerJob::Branch);
+    assert!(
+        after_a_change.needs_own_look(&sentence(1, Vec::new())),
+        "also one that was not broken"
+    );
+}
+
 #[test]
 fn an_open_finding_keeps_its_number() {
     let audit = finished(vec![

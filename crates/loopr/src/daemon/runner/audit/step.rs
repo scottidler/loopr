@@ -1,9 +1,18 @@
 //! What the audit of a Plan does next, from the records, the config and the tip of its
 //! branch alone. So a restart and a revival go on where the last write left it.
 
+use std::collections::BTreeSet;
+
 use agents::auditor::{AuditConfig, listed};
+use agents::tests_asked_back;
 use context::indented;
-use domain::{Audit, Direction, DirectionAnswer, Work, WorkStatus, repairs};
+use decomposer::amendment::{apply, protected};
+use domain::{
+    AmendedBy, Amendment, AppliedBy, Audit, Direction, DirectionAnswer, Plan, ProposedChange, SourceDoc, Work,
+    WorkStatus, repairs,
+};
+
+use crate::summary::amendment::{checked, why_it_waits};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Step {
@@ -24,6 +33,14 @@ pub(super) enum Step {
     },
     /// Ask the Director what follows a repair that failed.
     Ask(Audit),
+    /// The Director has given the plan new words, in its last answer about this audit.
+    /// `waits`: save the change for the author. Otherwise ask whoever checks a change, and
+    /// apply it when all of them agree.
+    Amend {
+        audit: Audit,
+        amendment: Amendment,
+        waits: bool,
+    },
     Complete,
     Stall(String),
 }
@@ -32,14 +49,14 @@ impl Step {
     /// It follows from something that blocks. A red check can have been an accident.
     pub(super) fn is_about_a_blocked_audit(&self) -> bool {
         match self {
-            Self::Repair { .. } | Self::Ask(_) | Self::Stall(_) => true,
+            Self::Repair { .. } | Self::Ask(_) | Self::Amend { .. } | Self::Stall(_) => true,
             Self::Build | Self::Begin { .. } | Self::BeginAgain(_) | Self::Complete => false,
         }
     }
 }
 
 /// `audits` are those of the Plan, the first round first, and `works` its Works.
-pub(super) fn next_step(audits: &[Audit], works: &[Work], tip: &str, config: &AuditConfig) -> Step {
+pub(super) fn next_step(plan: &Plan, audits: &[Audit], works: &[Work], tip: &str, config: &AuditConfig) -> Step {
     if works.iter().any(|w| !w.status.is_terminal()) {
         return Step::Build;
     }
@@ -49,6 +66,10 @@ pub(super) fn next_step(audits: &[Audit], works: &[Work], tip: &str, config: &Au
     if last.outcome.is_none() {
         return Step::BeginAgain(last.clone());
     }
+    // Before anybody asks whether the audit allows completion: it is about the old words.
+    if plan.applied_amendments().count() > last.amendments {
+        return Step::Begin { round: last.round + 1 };
+    }
     if last.allows_completion_at(tip) {
         return Step::Complete;
     }
@@ -56,13 +77,18 @@ pub(super) fn next_step(audits: &[Audit], works: &[Work], tip: &str, config: &Au
     if last.head_commit != tip {
         return Step::Begin { round: last.round + 1 };
     }
-    after_a_finding(audits, last, works, config)
+    after_a_finding(plan, audits, last, works, config)
 }
 
 /// Something in `last` blocks, and it is about the tip of the branch.
-fn after_a_finding(audits: &[Audit], last: &Audit, works: &[Work], config: &AuditConfig) -> Step {
-    let stall = |why: String| Step::Stall(why_it_stalls(&why, audits, last, works));
+fn after_a_finding(plan: &Plan, audits: &[Audit], last: &Audit, works: &[Work], config: &AuditConfig) -> Step {
+    let stall = |why: String| Step::Stall(why_it_stalls(&why, plan, audits, last, works));
     let answer = waiting_answer(last, works);
+    if let Some((at, answer)) = answer
+        && let Some(step) = with_a_change(plan, last, at, answer, config)
+    {
+        return step.unwrap_or_else(stall);
+    }
     if let Some((_, answer)) = answer
         && let Some(why) = words_of_an_end(answer)
     {
@@ -90,6 +116,116 @@ fn after_a_finding(audits: &[Audit], last: &Audit, works: &[Work], config: &Audi
             direction: None,
         },
     }
+}
+
+/// What follows an answer that gives the plan new words. `None` for any other answer, and the
+/// error is why the Plan stalls with this one.
+///
+/// Nobody is asked about a change that waits for the author anyway.
+fn with_a_change(
+    plan: &Plan,
+    last: &Audit,
+    at: usize,
+    direction: &Direction,
+    config: &AuditConfig,
+) -> Option<Result<Step, String>> {
+    let (DirectionAnswer::Design { changes, proof, .. }, Some(doc)) = (&direction.answer, &plan.doc) else {
+        return None;
+    };
+    if changes.is_empty() {
+        return None;
+    }
+    // Also when it is saved already: an older daemon can have read the plan in another way.
+    let mut amendment = match written(plan, doc, last, at, changes, proof) {
+        Ok(amendment) => amendment,
+        Err(fault) => return Some(Err(words_of_a_fault(direction, changes, proof, &fault))),
+    };
+    let known = plan.amendments.iter().find(|a| a.is_from(&last.id, at));
+    if let Some(known) = known {
+        amendment.checks.clone_from(&known.checks);
+    }
+    let by_loopr = plan
+        .applied_amendments()
+        .filter(|a| a.applied_by == Some(AppliedBy::Loopr));
+    let none_is_left = by_loopr.count() >= config.max_amendments.unwrap_or_default() as usize;
+    let waits = !amendment.protected.is_empty() || none_is_left || amendment.has_an_objection();
+    Some(if waits && known.is_some() {
+        Err(words_of_a_change(direction, &amendment, plan))
+    } else {
+        Ok(Step::Amend {
+            audit: last.clone(),
+            amendment,
+            waits,
+        })
+    })
+}
+
+/// The amendment of the answer at `at` in `last.directions`, or why the plan cannot take it.
+fn written(
+    plan: &Plan,
+    doc: &SourceDoc,
+    last: &Audit,
+    at: usize,
+    changes: &[ProposedChange],
+    proof: &str,
+) -> Result<Amendment, String> {
+    let applied = apply(&plan.goal, &doc.repo, changes).map_err(|fault| fault.to_string())?;
+    let items: Vec<usize> = applied.changes.iter().map(|change| change.item).collect();
+    Ok(Amendment {
+        protected: protected(&plan.goal, &doc.repo, &items),
+        changes: applied.changes,
+        proof: proof.to_string(),
+        by: AmendedBy::Director,
+        audit: Some(last.id.clone()),
+        direction: Some(at),
+        tip: Some(last.head_commit.clone()),
+        after: plan.applied_amendments().count(),
+        checks: Vec::new(),
+        applied_at: None,
+        applied_by: None,
+    })
+}
+
+/// Why the Plan stalls with `amendment`, which came from `direction`.
+pub(super) fn words_of_a_change(direction: &Direction, amendment: &Amendment, plan: &Plan) -> String {
+    let mut words = words_of_an_end(direction).unwrap_or_default();
+    words.push_str("\nIt gives the plan new words:");
+    for change in &amendment.changes {
+        words.push_str(&format!(
+            "\n[{0}] was:\n{1}\n[{0}] would be:\n{2}",
+            change.item,
+            indented(&change.was),
+            indented(&change.now)
+        ));
+    }
+    words.push_str(&format!(
+        "\nIts proof:\n{}\nThis change waits for you: {}.",
+        indented(&amendment.proof),
+        why_it_waits(amendment)
+    ));
+    for check in &amendment.checks {
+        words.push_str(&format!("\n- {}", checked(check)));
+    }
+    words.push_str(&format!(
+        "\n`loopr plan amend {0} --accept` applies it, and after that `loopr plan override {0} --to active` goes on",
+        plan.id
+    ));
+    words
+}
+
+/// The Director's own words, because nothing could say what the items are afterwards.
+fn words_of_a_fault(direction: &Direction, changes: &[ProposedChange], proof: &str, fault: &str) -> String {
+    let mut words = words_of_an_end(direction).unwrap_or_default();
+    words.push_str("\nIt gives the plan new words:");
+    for change in changes {
+        words.push_str(&format!("\n[{}] would be:\n{}", change.item, indented(&change.text)));
+    }
+    words.push_str(&format!(
+        "\nIts proof:\n{}\nThe plan cannot take this change:\n{}",
+        indented(proof),
+        indented(fault)
+    ));
+    words
 }
 
 /// The last answer of the Director about `audit`, with its place, while nothing has come of
@@ -130,9 +266,10 @@ fn money_is_short(config: &AuditConfig, spent: u64) -> String {
 }
 
 /// `why`, what is open in `last`, and what the operator can do.
-pub(super) fn why_it_stalls(why: &str, audits: &[Audit], last: &Audit, works: &[Work]) -> String {
+pub(super) fn why_it_stalls(why: &str, plan: &Plan, audits: &[Audit], last: &Audit, works: &[Work]) -> String {
+    let gone = tests_of_the_old_words(plan, audits, works).unwrap_or_default();
     let mut reason = format!(
-        "{why}\nThe last audit ({}, round {}) of commit {} has blocking findings that are still open:",
+        "{why}{gone}\nThe last audit ({}, round {}) of commit {} has blocking findings that are still open:",
         last.id, last.round, last.head_commit
     );
     let open: Vec<_> = last.numbered_open_findings().collect();
@@ -153,10 +290,17 @@ pub(super) fn why_it_stalls(why: &str, audits: &[Audit], last: &Audit, works: &[
     }
     let after = if open.is_empty() { "After" } else { "After that, or after" };
     reason.push_str(&format!(
-        "\n{after} a repair by hand on the branch of the Plan, `loopr plan override {} --to active` goes on\n\
-         Or change the plan, and create a new Plan from it",
-        last.plan_id
+        "\n{after} a repair by hand on the branch of the Plan, `loopr plan override {} --to active` goes on",
+        plan.id
     ));
+    if plan.doc.is_some() {
+        reason.push_str(&format!(
+            "\nOr give the plan your own words: change them in a copy of its text, and \
+             `loopr plan amend {} --doc <path> --reason \"...\"` reads it, before the same command",
+            plan.id
+        ));
+    }
+    reason.push_str("\nOr change the plan, and create a new Plan from it");
     let is_merged = |w: &&&Work| w.status == WorkStatus::Done;
     let merged = repairs(audits, works)
         .iter()
@@ -169,6 +313,39 @@ pub(super) fn why_it_stalls(why: &str, audits: &[Audit], last: &Audit, works: &[
         ));
     }
     reason
+}
+
+/// The last repair was given up, and its review had asked for tests back that it removed.
+/// After a change to the plan, such a test can hold the code to the old words. Loopr removes
+/// none, so somebody has to know about it.
+fn tests_of_the_old_words(plan: &Plan, audits: &[Audit], works: &[Work]) -> Option<String> {
+    let repair = repairs(audits, works).pop()?;
+    let is_given_up = matches!(repair.status, WorkStatus::Abandoned | WorkStatus::Superseded);
+    let its_audit = audits.iter().find(|a| Some(&a.id) == repair.fixes_audit.as_ref())?;
+    let reasons = repair.failed_attempts.iter().map(|attempt| attempt.reason.as_str());
+    let tests: BTreeSet<&str> = reasons.flat_map(tests_asked_back).collect();
+    let changes: Vec<_> = plan.applied_amendments().take(its_audit.amendments).collect();
+    if !is_given_up || tests.is_empty() || changes.is_empty() {
+        return None;
+    }
+    let mut words = format!(
+        "\nThe repair {} removed these tests, and its review asked for them back, because no repair may remove a test:",
+        repair.id
+    );
+    for test in tests {
+        words.push_str(&format!("\n- {}", context::one_line(test)));
+    }
+    words.push_str("\nThey can hold the code to words that the plan does not have any more:");
+    for change in changes.into_iter().flat_map(|amendment| &amendment.changes) {
+        words.push_str(&format!(
+            "\n[{0}] was:\n{1}\n[{0}] is now:\n{2}",
+            change.item,
+            indented(&change.was),
+            indented(&change.now)
+        ));
+    }
+    words.push_str("\nWhen they do, remove them on the branch of the Plan yourself");
+    Some(words)
 }
 
 #[cfg(test)]

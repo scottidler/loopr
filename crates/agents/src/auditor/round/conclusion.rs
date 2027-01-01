@@ -1,6 +1,6 @@
 //! What the looks of an audit are worth: whether the Plan may complete with them.
 
-use domain::{Audit, AuditReviewer, AuditSentence, ReviewerJob, ReviewerOutcome, SentenceKind};
+use domain::{Audit, AuditDue, AuditReviewer, AuditSentence, ReviewerJob, ReviewerOutcome, SentenceKind};
 use tracing::warn;
 
 use super::questions;
@@ -10,9 +10,14 @@ const QUOTE_CHARS: usize = 160;
 
 /// Say of each sentence why nobody looked at it, and mark an audit that is worth less
 /// than a full one. The error is the reason why the Plan cannot complete with it: no
-/// reviewer finished, or nobody looked at a goal, at a non-goal, at anything at all, or,
-/// when `branch_is_needed`, to the end at everything at once. `last` is the round before.
-pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>, branch_is_needed: bool) -> Result<(), String> {
+/// reviewer finished, or nobody looked at a goal, at a non-goal, or at anything at all. In a
+/// later round also, when nobody finished the look at everything at once. `last` is the round
+/// before.
+///
+/// `after_a_change`: the plan has new words since. Whoever let them through has the look at
+/// everything at once in the default. So that look does not stand in for a look of its own at
+/// a goal, a non-goal or a changed item.
+pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>, after_a_change: bool) -> Result<(), String> {
     audit.degraded.clear();
     let what = at_once(audit);
     let looks = || audit.reviewers.iter().filter(|r| r.job.is_look());
@@ -29,7 +34,7 @@ pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>, branch_is_needed
         .and_then(failure)
         .unwrap_or_else(|| "the money of the audit ran out before".to_string());
     // In a later round, only a broken sentence gets a look of its own.
-    let is_later = audit.follows.is_some();
+    let is_later = audit.due() == AuditDue::Broken;
     let of_all = audit.reviewers.iter().rfind(|r| r.job.is_at_once()).and_then(not_done);
     let of_all = of_all.unwrap_or_else(|| "nobody looked at the last change".to_string());
     // The sentences that the first reviewer did not get to, by the reason.
@@ -60,7 +65,7 @@ pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>, branch_is_needed
     let nobody_looked = audit.sentences.iter().all(|s| s.looks.is_empty());
     let needed: Vec<String> = audit
         .unseen()
-        .filter(|s| nobody_looked || s.kind == SentenceKind::Rule)
+        .filter(|s| nobody_looked || matches!(s.kind, SentenceKind::Rule | SentenceKind::Amended))
         .map(described)
         .collect();
     if !needed.is_empty() || nobody_looked {
@@ -70,13 +75,33 @@ pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>, branch_is_needed
         ));
     }
 
+    let has_to_be_seen_alone = |s: &&AuditSentence| match s.kind {
+        SentenceKind::Rule | SentenceKind::Amended => !s.was_audited_alone(),
+        SentenceKind::Decision | SentenceKind::Criterion | SentenceKind::Requirement => false,
+    };
+    let only_at_once = audit.sentences.iter().filter(has_to_be_seen_alone);
+    let reason_of = |s: &AuditSentence| {
+        let number = format!("[{}]", s.number);
+        let known = seen_with_the_rest.iter().find(|(_, numbers)| numbers.contains(&number));
+        known.map_or(why.as_str(), |(why, _)| why)
+    };
+    let only_at_once: Vec<String> = only_at_once.map(|s| with_reason(s, reason_of(s))).collect();
+    if after_a_change && !only_at_once.is_empty() {
+        return Err(format!(
+            "the final audit has cost ${spent:.2}, and the plan was changed before it. After a change, a look at \
+             {what} is not enough for a goal, a non-goal or a changed item, and nobody has looked at these by \
+             themselves:\n- {}",
+            only_at_once.join("\n- ")
+        ));
+    }
+
     if !somebody_finished && !money_ended_after_the_rules(audit) {
         return Err(format!(
             "no reviewer finished the final audit:\n- {}",
             not_finished.join("\n- ")
         ));
     }
-    if branch_is_needed && !branch_was_seen {
+    if (is_later || after_a_change) && !branch_was_seen {
         let why = match is_later {
             true => "which can have broken something that worked",
             false => "and the plan has changed since anybody did",
@@ -128,9 +153,9 @@ fn failure(reviewer: &AuditReviewer) -> Option<String> {
 
 /// What whoever looks at everything at once has before it.
 fn at_once(audit: &Audit) -> &'static str {
-    match audit.follows {
-        Some(_) => "the last change",
-        None => "the whole branch",
+    match audit.due() {
+        AuditDue::Broken => "the last change",
+        AuditDue::All => "the whole branch",
     }
 }
 
@@ -168,12 +193,15 @@ fn without_a_full_look(audit: &Audit, what: &str) -> Vec<String> {
 }
 
 fn described(sentence: &AuditSentence) -> String {
+    with_reason(sentence, sentence.unseen.as_deref().unwrap_or("nobody had the turn"))
+}
+
+fn with_reason(sentence: &AuditSentence, why: &str) -> String {
     let text = context::one_line(&sentence.text);
     let quote = match text.char_indices().nth(QUOTE_CHARS) {
         Some((end, _)) => format!("{}...", &text[..end]),
         None => text,
     };
-    let why = sentence.unseen.as_deref().unwrap_or("nobody had the turn");
     format!("[{}] {quote} ({})", sentence.number, context::one_line(why))
 }
 

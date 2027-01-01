@@ -6,7 +6,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agents::auditor::{AuditConfig, AuditDesk, AuditorConfig, AuditorDeps, NoDirection, Permit, ask_director, changes};
+use agents::auditor::{
+    AuditConfig, AuditDesk, AuditorConfig, AuditorDeps, NoDirection, Permit, TryChange, ask_director, changes,
+};
 use context::{AuditChanges, EarlierAudit, GivenUpRepair, LastBundle, RepairHistory};
 use domain::{Audit, Plan, Review, Work, WorkStatus, repairs};
 use llm::{CallContext, LlmClient, StageRun};
@@ -14,7 +16,7 @@ use store::Store;
 use tracing::{info, warn};
 use worktree::newest_bundle;
 
-use super::reviewers::{Desk, audited_plan};
+use super::reviewers::{Desk, audited_plan, try_change};
 use super::step::why_it_stalls;
 use super::{Ended, save, tip_of, unreadable};
 use crate::daemon::DaemonContext;
@@ -72,7 +74,9 @@ async fn ask_and_save<L: LlmClient + Send + Sync + 'static>(
     let audited = audited_plan(plan, works, seen);
     let history = past.shown(works, audits, config.max_repairs);
     let mut audit = seen.clone();
-    let asking = Box::pin(ask_director(&audited, &mut audit, &history, &deps));
+    let try_change = try_change(plan);
+    let try_change = try_change.as_ref().map(|try_change| try_change as TryChange<'_>);
+    let asking = Box::pin(ask_director(&audited, &mut audit, &history, try_change, &deps));
     let asking = CallContext::scope(ctx.director_call(&plan.id), asking);
     let limit = config.time_limit_secs;
     let shutdown = ctx.shutdown();
@@ -84,7 +88,7 @@ async fn ask_and_save<L: LlmClient + Send + Sync + 'static>(
     if !matches!(answer, Ok(Ok(_))) && !is_as_seen(ctx, plan, seen, tip).await? {
         return Ok(None);
     }
-    let stall = |why: String| Ok(Some(Ended::GaveUp(why_it_stalls(&why, audits, seen, works))));
+    let stall = |why: String| Ok(Some(Ended::GaveUp(why_it_stalls(&why, plan, audits, seen, works))));
     let no_answer = "the Director could not say what follows the repair that failed, and a revival asks it again";
     let direction = match answer {
         Ok(Ok(direction)) => direction,
@@ -146,24 +150,27 @@ fn is_unchanged(stored: &Audit, seen: &Audit) -> bool {
     of(stored) == of(seen)
 }
 
-/// Whether the audit and the tip of the branch are the ones that the Director was told about.
-async fn is_as_seen<L: LlmClient + Send + Sync + 'static>(
+/// Whether the audit, the text of the plan and the tip of the branch are the ones that were
+/// read. `plan` is the one from then.
+pub(super) async fn is_as_seen<L: LlmClient + Send + Sync + 'static>(
     ctx: &DaemonContext<L>,
     plan: &Plan,
     seen: &Audit,
     tip: &str,
 ) -> Result<bool, String> {
     let stored = ctx.store.audits().get(&seen.id).await.map_err(unreadable)?;
-    Ok(is_unchanged(&stored, seen) && tip_of(ctx, plan).await? == tip)
+    let applied = |plan: &Plan| plan.applied_amendments().count();
+    let now = ctx.store.plans().get(&plan.id).await.map_err(unreadable)?;
+    Ok(is_unchanged(&stored, seen) && applied(&now) == applied(plan) && tip_of(ctx, plan).await? == tip)
 }
 
 /// Saves the cost of the question alone. The operator can dismiss a finding of the audit
-/// meanwhile, and that must not get lost. The Director is not asked again about it then.
-struct CostDesk<'a, L: LlmClient + Send + Sync + 'static> {
-    desk: Desk<'a, L>,
-    plan: &'a Plan,
-    seen: &'a Audit,
-    tip: &'a str,
+/// meanwhile, and that must not get lost. Nobody is asked again about it then.
+pub(super) struct CostDesk<'a, L: LlmClient + Send + Sync + 'static> {
+    pub(super) desk: Desk<'a, L>,
+    pub(super) plan: &'a Plan,
+    pub(super) seen: &'a Audit,
+    pub(super) tip: &'a str,
 }
 
 impl<L: LlmClient + Send + Sync + 'static> AuditDesk for CostDesk<'_, L> {

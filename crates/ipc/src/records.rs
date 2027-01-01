@@ -17,6 +17,7 @@ use domain::{
     Bundle, BundleId, BundleStatus, Plan, PlanId, PlanStatus, Review, Tick, TickId, Work, WorkId, WorkStatus,
 };
 
+use crate::amendment::ShownAmendment;
 use crate::audit::ShownAudit;
 
 /// Discriminator for `record.list` requests. The wire form is kebab-case
@@ -193,6 +194,9 @@ pub struct ShownPlan {
     /// that a person reads it above the goals.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub intent: Vec<String>,
+    /// The changes to the text of the plan, the newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub amendments: Vec<ShownAmendment>,
     pub plan: Plan,
     /// What did not fit into the answer. `None` when everything is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]

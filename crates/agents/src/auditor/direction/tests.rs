@@ -99,13 +99,13 @@ async fn asked_with(
     desk: &Desk,
     max_spent_micros: u64,
 ) -> Result<Direction, NoDirection> {
-    asked_about(&Room::plan(), audit, history, model, desk, max_spent_micros).await
+    asked_about(audit, history, Some(&|_| Ok(())), model, desk, max_spent_micros).await
 }
 
 async fn asked_about(
-    plan: &AuditedPlan,
     audit: &mut Audit,
     history: &RepairHistory<'_>,
+    try_change: Option<TryChange<'_>>,
     model: &Model,
     desk: &Desk,
     max_spent_micros: u64,
@@ -122,7 +122,7 @@ async fn asked_about(
             diff_byte_cap: 1000,
         },
     };
-    let direction = ask_director(plan, audit, history, &deps).await;
+    let direction = ask_director(&Room::plan(), audit, history, try_change, &deps).await;
     assert!(model.replies.lock().unwrap().is_empty(), "replies are left");
     assert!(audit.directions.is_empty(), "the caller saves the answer");
     direction
@@ -456,13 +456,11 @@ async fn a_change_that_cannot_be_one_is_asked_for_again_with_the_reason() {
 #[tokio::test]
 async fn only_for_a_planning_doc_the_tool_takes_changes() {
     for from_doc in [true, false] {
-        let plan = AuditedPlan {
-            from_doc,
-            ..Room::plan()
-        };
         let model = Model::new([Ok(design(json!([{ "item": 2, "text": "it" }])))]);
         let (mut audit, history) = (second_audit(), RepairHistory::default());
-        let direction = asked_about(&plan, &mut audit, &history, &model, &Desk::new([]), RICH).await;
+        let takes_all: TryChange<'_> = &|_| Ok(());
+        let try_change = from_doc.then_some(takes_all);
+        let direction = asked_about(&mut audit, &history, try_change, &model, &Desk::new([]), RICH).await;
         let DirectionAnswer::Design { changes, proof, .. } = direction.unwrap().answer else {
             panic!("no design")
         };
@@ -474,4 +472,30 @@ async fn only_for_a_planning_doc_the_tool_takes_changes() {
         let question = fields["question"]["description"].as_str().unwrap();
         assert_eq!(question.contains("there is no `changes`"), !from_doc, "{question}");
     }
+}
+
+/// What the plan cannot take is one of the three tries, and the Director reads why.
+#[tokio::test]
+async fn a_change_that_the_plan_cannot_take_is_asked_for_again() {
+    let only_short: TryChange<'_> = &|changes| match changes[0].text.len() {
+        0..=4 => Ok(()),
+        _ => Err("[2] is a heading".to_string()),
+    };
+    let one = |text: &str| Ok(design(json!([{ "item": 2, "text": text }])));
+    let told = "Your answer does not count:\n\n- the plan cannot take `changes`: [2] is a heading\n\n";
+    let (mut audit, history) = (second_audit(), RepairHistory::default());
+    let model = Model::new([one("too long"), one("fits")]);
+    let direction = asked_about(&mut audit, &history, Some(only_short), &model, &Desk::new([]), RICH).await;
+    let DirectionAnswer::Design { changes, .. } = direction.unwrap().answer else {
+        panic!("no design")
+    };
+    assert_eq!(changes[0].text, "fits");
+    assert!(model.asked()[1].contains(told), "{}", model.asked()[1]);
+
+    let model = Model::new([one("too long"), one("much too long"), one("still too long")]);
+    let direction = asked_about(&mut audit, &history, Some(only_short), &model, &Desk::new([]), RICH).await;
+    assert!(
+        matches!(&direction, Err(NoDirection::Failed(why)) if why.ends_with("the plan cannot take `changes`: [2] is a heading")),
+        "{direction:?}"
+    );
 }

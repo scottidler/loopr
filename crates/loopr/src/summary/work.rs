@@ -67,7 +67,7 @@ pub fn render_work(work: &Work) -> String {
                 inline(&rule.heading),
                 inline(&rule.text)
             );
-            push_rule_items(&mut s, work, rule.number, 1);
+            push_rule_items(&mut s, work, rule.number, 1, |_, stored| stored.to_string());
         }
         s.push('\n');
     }
@@ -122,11 +122,23 @@ pub fn render_work(work: &Work) -> String {
 }
 
 /// The items of the phase that show why it owns the rule, as a list `depth` levels deep.
-pub(super) fn push_rule_items(s: &mut String, work: &Work, rule: usize, depth: usize) {
+/// `words` gives the text that is shown for an item and its stored copy.
+pub(super) fn push_rule_items(
+    s: &mut String,
+    work: &Work,
+    rule: usize,
+    depth: usize,
+    words: impl Fn(usize, &str) -> String,
+) {
     let indent = "  ".repeat(depth);
     match work.rule_items.iter().find(|known| known.rule == rule) {
         Some(known) => known.items.iter().for_each(|item| {
-            let _ = writeln!(s, "{indent}- [{}] {}", item.number, inline(&item.text));
+            let _ = writeln!(
+                s,
+                "{indent}- [{}] {}",
+                item.number,
+                inline(&words(item.number, &item.text))
+            );
         }),
         None => {
             let _ = writeln!(s, "{indent}- no task or success criterion was named for it");

@@ -109,9 +109,34 @@ fn cost(model: &str, usage: &Value) -> String {
     ))
 }
 
-/// The answers of the Director under the end of the two stages that change them. The data
+/// A change to the plan under the end of its stage, as `loopr show` has it.
+fn amendment(shown: &Value) -> Vec<String> {
+    if shown.is_null() {
+        return Vec::new();
+    }
+    let by = text_of(&shown["by"]);
+    let mut lines = vec![format!(
+        "change {} by {by}: {}",
+        shown["number"],
+        text_of(&shown["state"])
+    )];
+    for change in shown["changes"].as_array().into_iter().flatten() {
+        lines.push(format!("  [{}] was: {}", change["item"], text_of(&change["was"])));
+        lines.push(format!("  [{}] now: {}", change["item"], text_of(&change["now"])));
+    }
+    lines.push(format!("  proof: {}", text_of(&shown["proof"])));
+    let checks = shown["checks"].as_array().into_iter().flatten();
+    lines.extend(checks.map(|check| format!("  {}", text_of(check))));
+    lines
+}
+
+/// The answers of the Director under the end of the two stages that change them, and a change
+/// to the plan under its own. The data
 /// is the audit as `loopr show` has it.
 pub(super) fn answers(data: &Value) -> Vec<String> {
+    if data["event"] == "output" && data["stage"] == "amend-plan" {
+        return amendment(&data["output"]["amendment"]);
+    }
     let changes_them = matches!(data["stage"].as_str(), Some("direct-repair" | "order-repair"));
     if data["event"] != "output" || !changes_them {
         return Vec::new();

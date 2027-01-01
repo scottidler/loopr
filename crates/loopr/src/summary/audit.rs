@@ -38,11 +38,12 @@ fn shown_one(audit: &Audit, earlier: &[Audit], later: &[Audit], works: &[Work]) 
     }
     let mut its_repairs = repairs(std::slice::from_ref(audit), works);
     its_repairs.retain(|w| w.fixes_audit.as_ref() == Some(&audit.id));
+    let was_changed = later.first().is_some_and(|next| next.amendments > audit.amendments);
     let directions = audit.directions.iter().enumerate().map(|(at, direction)| {
         let work = its_repairs.iter().find(|w| w.direction == Some(at));
         // Only the last answer about the last audit can still lead to something.
         let stands = later.is_empty() && at + 1 == audit.directions.len() && direction.is_about_what_is_open(audit);
-        answered(at + 1, direction, work.copied(), stands)
+        answered(at + 1, direction, work.copied(), stands, was_changed)
     });
     let mut shown = ShownAudit {
         verdict: String::new(),
@@ -130,8 +131,15 @@ fn shown_one(audit: &Audit, earlier: &[Audit], later: &[Audit], works: &[Work]) 
 }
 
 /// An answer of the Director in words for a person. `work` is the repair that came of it,
-/// and `stands` whether it can still lead to something.
-fn answered(number: usize, direction: &Direction, work: Option<&Work>, stands: bool) -> ShownDirection {
+/// and `stands` whether it can still lead to something. `was_changed`: the next round is about
+/// another text of the plan.
+fn answered(
+    number: usize,
+    direction: &Direction,
+    work: Option<&Work>,
+    stands: bool,
+    was_changed: bool,
+) -> ShownDirection {
     let several = |words: &String| Some(several_lines(words, TEXT_CHARS));
     // Somebody decides about these words, so nothing of them may be missing.
     let whole = |words: &str| lines(words).collect::<Vec<_>>().join("\n");
@@ -177,6 +185,9 @@ fn answered(number: usize, direction: &Direction, work: Option<&Work>, stands: b
         (DirectionAnswer::Repair { .. }, None, true) => ". No Work has been ordered from it yet",
         (DirectionAnswer::Repair { .. }, None, false) => {
             ". No Work has been ordered from it, and it does not count any more"
+        }
+        (DirectionAnswer::Design { changes, .. }, _, false) if !changes.is_empty() && was_changed => {
+            ". The plan has other words since"
         }
         (DirectionAnswer::Design { .. } | DirectionAnswer::GiveUp, _, false) => {
             ". Something has changed since, and it does not count any more"
@@ -285,7 +296,17 @@ fn in_the_next_round(audit: &Audit, number: usize, finding: &AuditFinding, later
     let again = (1..)
         .zip(&next.findings)
         .find(|(_, f)| f.repeats.as_ref() == Some(&audit.id) && is_repeated_by(number, finding, f));
-    let (number, again) = again?;
+    let Some((number, again)) = again else {
+        // Every other finding with a proof is taken over.
+        let is_closed = next.amendments > audit.amendments && finding.proof.is_some() && next.follows.is_some();
+        return is_closed.then(|| {
+            format!(
+                "The plan has other words for its item since, so its proof did not run again in round {}. The item \
+                 needs a look of its own there",
+                next.round
+            )
+        });
+    };
     let holds = again
         .proof
         .as_ref()

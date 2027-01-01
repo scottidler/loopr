@@ -34,9 +34,14 @@ pub enum NoDirection {
     Stopped(String),
 }
 
+/// Whether the plan can take these changes, or why not. The caller knows how a plan is read,
+/// and this crate does not.
+pub type TryChange<'a> = &'a (dyn Fn(&[ProposedChange]) -> Result<(), String> + Sync);
+
 /// Ask the Director about `audit`, which is finished, saved, and blocks although a repair
 /// was made before. `deps` has the model of the Director, and what `audit` may have spent
-/// after the question.
+/// after the question. An answer with changes counts only when `try_change` takes them. It is
+/// `None` for a plan whose text cannot be changed, which is every plan but a planning doc.
 #[instrument(
     name = "auditor.ask_director",
     level = "info",
@@ -47,6 +52,7 @@ pub async fn ask_director<L, C, D>(
     plan: &AuditedPlan,
     audit: &mut Audit,
     history: &RepairHistory<'_>,
+    try_change: Option<TryChange<'_>>,
     deps: &AuditorDeps<'_, L, C, D>,
 ) -> Result<Direction, NoDirection>
 where
@@ -57,7 +63,7 @@ where
     let (model, job) = (deps.config.model.as_str(), ReviewerJob::Direction);
     audit.reviewer(model, job).outcome = None;
     let mut direction = None;
-    let ended = ask(plan, audit, history, deps).await.map(|answer| {
+    let ended = ask(plan, audit, history, try_change, deps).await.map(|answer| {
         direction = answer;
         match direction {
             Some(_) => ReviewerOutcome::Finished,
@@ -80,6 +86,7 @@ async fn ask<L, C, D>(
     plan: &AuditedPlan,
     audit: &mut Audit,
     history: &RepairHistory<'_>,
+    try_change: Option<TryChange<'_>>,
     deps: &AuditorDeps<'_, L, C, D>,
 ) -> Result<Option<Direction>, Stop>
 where
@@ -97,7 +104,7 @@ where
     let assembled = deps.context.build_for_direction(&request);
     let assembled = assembled.map_err(|e| Stop::Failed(format!("the prompt of the question: {e}")))?;
     let mut message = assembled.first_user_text().unwrap_or_default().to_string();
-    let tool = tool(plan.from_doc);
+    let tool = tool(try_change.is_some());
     let mut wrong = String::new();
     for number in 1..=TRIES {
         let system = &assembled.system_prompt;
@@ -107,7 +114,7 @@ where
         // Before anybody reads the answer: a restart does not lose what it cost.
         deps.desk.save(audit).await.map_err(Stop::Refused)?;
         let read = match sent {
-            Ok(call) => read(&call.input, plan, &history.allowed_files),
+            Ok(call) => read(&call.input, plan, &history.allowed_files, try_change),
             Err(LlmError::Fatal {
                 reason: FatalReason::SchemaValidation { message, .. },
             }) => Err(format!("- {message}")),
@@ -190,7 +197,12 @@ fn tool(takes_changes: bool) -> ToolSchema {
 
 /// The cause and the answer, or what is wrong with them, one line each. A field that
 /// belongs to another answer is not read.
-fn read(input: &Value, plan: &AuditedPlan, allowed: &[String]) -> Result<(String, DirectionAnswer), String> {
+fn read(
+    input: &Value,
+    plan: &AuditedPlan,
+    allowed: &[String],
+    try_change: Option<TryChange<'_>>,
+) -> Result<(String, DirectionAnswer), String> {
     let mut wrong = Vec::new();
     let mut text = |field: &str, of: &str| {
         let text = input[field].as_str().unwrap_or_default().trim();
@@ -214,8 +226,10 @@ fn read(input: &Value, plan: &AuditedPlan, allowed: &[String]) -> Result<(String
         }
         Some("design") => {
             let question = text("question", ", and a `design` needs it");
-            let offered = if plan.from_doc { &input["changes"] } else { &Value::Null };
-            let changes = changes(offered, &plan.items);
+            let changes = match try_change {
+                Some(try_change) => changes(&input["changes"], &plan.items, try_change),
+                None => Ok(Vec::new()),
+            };
             // One that cannot be read needs its proof as well.
             let proof = match &changes {
                 Ok(changes) if changes.is_empty() => String::new(),
@@ -242,9 +256,9 @@ fn read(input: &Value, plan: &AuditedPlan, allowed: &[String]) -> Result<(String
     }
 }
 
-/// The new texts for the items of a plan, or what is wrong with them, one line each. Whether
-/// the plan can be read with them is not asked here.
-fn changes(input: &Value, items: &[String]) -> Result<Vec<ProposedChange>, String> {
+/// The new texts for the items of a plan, or what is wrong with them, one line each.
+/// `try_change` is asked when nothing else is.
+fn changes(input: &Value, items: &[String], try_change: TryChange<'_>) -> Result<Vec<ProposedChange>, String> {
     let mut changes: Vec<ProposedChange> = match input {
         Value::Null => Vec::new(),
         list => serde_json::from_value(list.clone())
@@ -271,7 +285,13 @@ fn changes(input: &Value, items: &[String]) -> Result<Vec<ProposedChange>, Strin
             ));
         }
     }
-    if wrong.is_empty() { Ok(changes) } else { Err(wrong.join("\n")) }
+    if !wrong.is_empty() {
+        return Err(wrong.join("\n"));
+    }
+    if !changes.is_empty() {
+        try_change(&changes).map_err(|why| format!("- the plan cannot take `changes`: {why}"))?;
+    }
+    Ok(changes)
 }
 
 /// What the numbered plan shows in front of the words of an item, when `text` begins with it

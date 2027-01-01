@@ -43,6 +43,7 @@ pub fn why_too_big(plan: &Plan) -> Option<String> {
     let record = RecordResult::Plan(ShownPlan {
         audits: Vec::new(),
         intent: intent_texts(&plan.goal),
+        amendments: crate::summary::amendment::shown(&plan, None, None),
         plan,
         left_out: None,
     });
@@ -57,11 +58,19 @@ pub fn why_too_big(plan: &Plan) -> Option<String> {
 }
 
 /// Shorten `record`, a [`RecordResult`] as JSON, until it fits. One that fits stays as it
-/// is. Long texts are cut first, and each says so. What a Plan has too many of is left out
+/// is. All changes to a plan but the newest are left out first. Then long texts are cut, and each says so. What a Plan has too many of is left out
 /// after that, and `left_out` says so. `false` when it is still too long.
 pub fn fit(record: &mut Value) -> bool {
     if bytes_of(record) <= MAX_RECORD_BYTES {
         return true;
+    }
+    let mut left_out = Vec::new();
+    if let Some(note) = leave_out_old_amendments(record) {
+        record["record"]["left_out"] = note.as_str().into();
+        if bytes_of(record) <= MAX_RECORD_BYTES {
+            return true;
+        }
+        left_out.push(note);
     }
     for limit in TEXT_BYTES {
         cut_texts(record, limit);
@@ -74,7 +83,6 @@ pub fn fit(record: &mut Value) -> bool {
         ("/record/audits", "audits"),
         ("/record/plan/background", "background items"),
     ];
-    let mut left_out = Vec::new();
     for (list, name) in lists {
         let total = entries(record, list).map_or(0, |entries| entries.len());
         let mut kept = total;
@@ -95,6 +103,21 @@ pub fn fit(record: &mut Value) -> bool {
         }
     }
     false
+}
+
+/// The answer has each change twice: as a person reads it, the newest first, and in the Plan,
+/// the oldest first. The result says what is left.
+fn leave_out_old_amendments(record: &mut Value) -> Option<String> {
+    let in_the_plan = entries(record, "/record/plan/amendments")?;
+    let total = in_the_plan.len();
+    if total < 2 {
+        return None;
+    }
+    in_the_plan.drain(..total - 1);
+    if let Some(shown) = entries(record, "/record/amendments") {
+        shown.truncate(1);
+    }
+    Some(format!("only the newest of {total} changes to the plan is shown"))
 }
 
 fn entries<'a>(record: &'a mut Value, list: &str) -> Option<&'a mut Vec<Value>> {
