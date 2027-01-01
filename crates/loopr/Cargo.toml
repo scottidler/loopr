@@ -54,6 +54,8 @@ base64 = "0.23.1"
 libc = "0.2.186"
 llm = { path = "../llm", features = ["stub"] }
 predicates = "3.1.4"
+# What `loopr init` takes away is tested against what this writes.
+taskstore = { workspace = true }
 rusqlite = { version = "0.38", features = ["bundled"] }
 tempfile = "3.27.0"
 wiremock = "0.6.5"

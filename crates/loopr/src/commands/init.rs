@@ -1,21 +1,20 @@
 //! `loopr init` body.
 //!
-//! Phase 9 of the Tier-1 cleanup expanded init from "seed prompts"
-//! into the six-step orchestrator the design doc had always
-//! described:
+//! The steps, in this order:
 //!
-//! 1. `verify_source_guard(target)` — re-confirm we are not pointing
-//!    at a loopr source tree.
-//! 2. `create_loopr_dir(target)` — mkdir `<target>/.loopr/`.
-//! 3. `open_taskstore(target)` — `Store::open` materializes
-//!    `<target>/.loopr/taskstore/` on first call.
-//! 4. `install_taskstore_hooks(target)` — `Store::install_git_hooks`
-//!    in-process. Idempotent; already-installed hooks preserved.
-//! 5. `ensure_git_excludes(target)` — `worktree::ensure_loopr_excludes`.
-//! 6. `seed_prompts(target, force)` — existing seeder, unchanged.
+//! 1. `source-guard`: re-confirm we are not pointing at a loopr source tree.
+//! 2. `git-setup`: take away the git hooks, the `.gitattributes` line and the
+//!    merge driver that an older loopr installed. Then refuse a target whose
+//!    git has loopr's records. See `crate::records` for the order.
+//! 3. `loopr-dir`: mkdir `<target>/.loopr/`.
+//! 4. `config`: seed `.loopr/config.yml`, all comments.
+//! 5. `taskstore`: `Store::open` materializes `<target>/.loopr/taskstore/`
+//!    on first call.
+//! 6. `git-excludes`: `worktree::ensure_loopr_excludes`.
+//! 7. `prompts`: the seeder.
 //!
-//! Each step returns a `StepOutcome` and the final report prints one
-//! human-readable line per step plus a totals line. Idempotent: a
+//! Each step returns a `StepOutcome`, and its line is printed when it ends, so
+//! a later error does not hide what was done. A totals line follows. Idempotent: a
 //! re-run on a fully-initialized target prints `preserved` lines and
 //! exits 0.
 
@@ -24,15 +23,16 @@ use std::path::{Path, PathBuf};
 use include_dir::{Dir, DirEntry};
 
 use crate::error::LooprError;
+use crate::records;
 
 /// Per-step result. The detail string is rendered into the output
 /// line; `Skipped { reason }` is reserved for steps that intentionally
-/// did nothing (e.g. a non-git target where `install_git_hooks` has
-/// nothing to attach to).
+/// did nothing (e.g. a non-git target, which has no exclude file).
 #[derive(Debug)]
 pub enum StepOutcome {
     Created { detail: String },
     Preserved { detail: String },
+    Removed { detail: String },
     Skipped { reason: String },
 }
 
@@ -46,50 +46,33 @@ pub struct InitOutcome {
 
 #[tracing::instrument(name = "client.init", level = "info", skip_all, fields(target = %target.display(), force), err)]
 pub fn run(target: &Path, force: bool) -> Result<(), LooprError> {
-    // The four new steps need an async runtime for the taskstore
-    // calls; the existing seed_prompts is sync and runs after.
+    // Only `Store` is async.
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| LooprError::DaemonStartup(format!("init runtime build: {e}")))?;
 
-    let report = rt.block_on(async {
-        let guard = step_verify_source_guard(target)?;
-        let loopr_dir = step_create_loopr_dir(target)?;
-        let config = step_seed_config_template(target)?;
-        let taskstore = step_open_taskstore(target).await?;
-        let hooks = step_install_taskstore_hooks(target).await?;
-        let excludes = step_ensure_git_excludes(target)?;
-        let prompts = step_seed_prompts(target, force)?;
-        Ok::<_, LooprError>([guard, loopr_dir, config, taskstore, hooks, excludes, prompts])
-    })?;
-
-    for (label, outcome) in [
-        "source-guard",
-        "loopr-dir",
-        "config",
-        "taskstore",
-        "git-hooks",
-        "git-excludes",
-        "prompts",
-    ]
-    .iter()
-    .zip(report.iter())
-    {
-        match outcome {
-            StepOutcome::Created { detail } => println!("[created] {label}: {detail}"),
-            StepOutcome::Preserved { detail } => println!("[preserved] {label}: {detail}"),
-            StepOutcome::Skipped { reason } => println!("[skipped] {label}: {reason}"),
+    let (mut created, mut preserved) = (0, 0);
+    let mut report = |label: &str, outcome: StepOutcome| match outcome {
+        StepOutcome::Created { detail } => {
+            created += 1;
+            println!("[created] {label}: {detail}");
         }
-    }
-    let created = report
-        .iter()
-        .filter(|o| matches!(o, StepOutcome::Created { .. }))
-        .count();
-    let preserved = report
-        .iter()
-        .filter(|o| matches!(o, StepOutcome::Preserved { .. }))
-        .count();
+        StepOutcome::Preserved { detail } => {
+            preserved += 1;
+            println!("[preserved] {label}: {detail}");
+        }
+        StepOutcome::Removed { detail } => println!("[removed] {label}: {detail}"),
+        StepOutcome::Skipped { reason } => println!("[skipped] {label}: {reason}"),
+    };
+    report("source-guard", step_verify_source_guard(target)?);
+    report("git-setup", step_take_setup_away(target)?);
+    records::refuse_tracked(target)?;
+    report("loopr-dir", step_create_loopr_dir(target)?);
+    report("config", step_seed_config_template(target)?);
+    report("taskstore", rt.block_on(step_open_taskstore(target))?);
+    report("git-excludes", step_ensure_git_excludes(target)?);
+    report("prompts", step_seed_prompts(target, force)?);
     println!(
         "init complete: {created} created, {preserved} preserved at {}",
         target.display()
@@ -408,89 +391,50 @@ async fn step_open_taskstore(target: &Path) -> Result<StepOutcome, LooprError> {
     }
 }
 
-async fn step_install_taskstore_hooks(target: &Path) -> Result<StepOutcome, LooprError> {
-    let git_dir = target.join(".git");
-    if !git_dir.is_dir() {
-        // Non-git target: hooks have nothing to attach to. The
-        // source-guard already accepts non-git targets for testing
-        // purposes, so we report Skipped rather than failing.
+/// What `git-setup` and `git-excludes` say without git.
+const NO_GIT: &str = "target is not a git repository";
+
+fn step_take_setup_away(target: &Path) -> Result<StepOutcome, LooprError> {
+    if !records::has_git(target) {
         return Ok(StepOutcome::Skipped {
-            reason: "target is not a git repository; nothing to install hooks against".to_string(),
+            reason: NO_GIT.to_string(),
         });
     }
-
-    // Detect installation by a taskstore CONTENT marker, not mere filename
-    // existence: a husky/user `pre-commit` file would otherwise read as
-    // "taskstore installed" and the merge driver — the cultural mitigation
-    // for taskstore's documented JSONL-corruption mode — would silently
-    // never get installed. The installer (`install_git_hooks`) is itself
-    // idempotent and content-aware (taskstore's `install_hook` appends its
-    // `taskstore sync` line only when absent), so we ALWAYS run it and use
-    // the pre-existing marker only to decide the Created-vs-Preserved label.
-    let hooks_dir = git_dir.join("hooks");
-    let was_present = hook_has_taskstore_marker(&hooks_dir.join("pre-commit"));
-
-    let store = store::Store::open(target)
-        .await
-        .map_err(|e| LooprError::DaemonStartup(format!("Store::open for hooks: {e}")))?;
-    store
-        .install_git_hooks()
-        .await
-        .map_err(|e| LooprError::DaemonStartup(format!("install_git_hooks: {e}")))?;
-    if let Err(e) = store.close().await {
-        tracing::warn!(error = %e, "Store::close after install_git_hooks failed (non-fatal)");
+    if !target.join(".git").is_dir() {
+        return Ok(StepOutcome::Skipped {
+            reason: "`.git` is a file here, so the hooks belong to the main worktree; run `loopr init` there"
+                .to_string(),
+        });
     }
-    if was_present {
-        Ok(StepOutcome::Preserved {
-            detail: format!(
-                "taskstore hooks + merge driver already installed at {}",
-                hooks_dir.display()
-            ),
-        })
+    let report = records::take_setup_away(target)?;
+    let detail = report.to_string();
+    Ok(if !report.removed.is_empty() {
+        StepOutcome::Removed { detail }
+    } else if report.is_empty() {
+        StepOutcome::Skipped { reason: detail }
     } else {
-        Ok(StepOutcome::Created {
-            detail: format!("taskstore hooks + merge driver installed at {}", hooks_dir.display()),
-        })
-    }
-}
-
-/// The content marker taskstore writes into every hook it manages
-/// (`# Auto-generated by taskstore\ntaskstore sync\n`). Filename existence
-/// alone is insufficient — only this marker distinguishes a taskstore hook
-/// from a husky/user hook of the same name.
-const TASKSTORE_HOOK_MARKER: &str = "taskstore sync";
-
-fn hook_has_taskstore_marker(hook_path: &Path) -> bool {
-    std::fs::read_to_string(hook_path)
-        .map(|s| s.contains(TASKSTORE_HOOK_MARKER))
-        .unwrap_or(false)
+        StepOutcome::Preserved { detail }
+    })
 }
 
 fn step_ensure_git_excludes(target: &Path) -> Result<StepOutcome, LooprError> {
-    // Mirror the hooks step's git check: on a non-git target, fabricating
-    // `.git/info/exclude` would create a phantom `.git/` directory that a
-    // SUBSEQUENT init run then mistakes for a real repo and tries to attach
-    // hooks against. There is nothing to exclude without a real `.git/`.
-    let git_dir = target.join(".git");
-    if !git_dir.is_dir() {
+    if !records::has_git(target) {
         return Ok(StepOutcome::Skipped {
-            reason: "target is not a git repository; no .git/info/exclude to manage".to_string(),
+            reason: NO_GIT.to_string(),
         });
     }
-    let exclude_path = git_dir.join("info").join("exclude");
-    let before_lines = read_line_count(&exclude_path);
-    worktree::ensure_loopr_excludes(target)
-        .map_err(|e| LooprError::DaemonStartup(format!("ensure_loopr_excludes: {e}")))?;
-    let after_lines = read_line_count(&exclude_path);
-    if after_lines > before_lines {
-        Ok(StepOutcome::Created {
-            detail: format!("{} new lines in {}", after_lines - before_lines, exclude_path.display()),
-        })
-    } else {
-        Ok(StepOutcome::Preserved {
-            detail: ".git/info/exclude already up to date".to_string(),
-        })
+    let hidden = records::hide(target)?;
+    if !hidden.is_ignored {
+        println!("[warning] git-excludes: {}", records::NOT_IGNORED);
     }
+    Ok(match hidden.added {
+        0 => StepOutcome::Preserved {
+            detail: "git's info/exclude already up to date".to_string(),
+        },
+        added => StepOutcome::Created {
+            detail: format!("{added} new patterns in git's info/exclude"),
+        },
+    })
 }
 
 fn step_seed_prompts(target: &Path, force: bool) -> Result<StepOutcome, LooprError> {
@@ -515,10 +459,6 @@ fn step_seed_prompts(target: &Path, force: bool) -> Result<StepOutcome, LooprErr
             ),
         })
     }
-}
-
-fn read_line_count(path: &Path) -> usize {
-    std::fs::read_to_string(path).map(|s| s.lines().count()).unwrap_or(0)
 }
 
 /// Walk the baked tree and write each `.pmt` file under `<dest>`.

@@ -35,9 +35,13 @@ pub(crate) async fn verify_branch(
 /// Check out a branch via `git checkout <branch>`. Fatal on failure
 /// (a dirty working tree, a missing branch, or a permission error
 /// all surface here).
+///
+/// Git overwrites ignored files without a word unless it is told not to, and
+/// loopr's records are ignored. `records::refuse` has looked before, but the
+/// branch can have moved since then.
 #[instrument(name = "integrator.git.checkout", level = "debug", skip_all, fields(branch = branch), err)]
 pub(crate) async fn checkout(target: &Path, branch: &str, git_timeout: Duration) -> Result<(), IntegrationError> {
-    let out = run_git(target, &["checkout", branch], git_timeout).await?;
+    let out = run_git(target, &["checkout", "--no-overwrite-ignore", branch], git_timeout).await?;
     if !out.status.success() {
         return Err(IntegrationError::Git(format!(
             "git checkout {branch} failed: {}",

@@ -1583,6 +1583,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "store",
+ "taskstore",
  "telemetry",
  "tempfile",
  "thiserror 2.0.18",

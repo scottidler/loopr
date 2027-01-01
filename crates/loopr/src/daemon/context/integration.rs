@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use domain::{Bundle, FailureCause, Role};
+use domain::{Bundle, FailureCause, PlanId, Role};
 use integrator::{IntegrationError, integrate};
 use llm::LlmClient;
 use store::BundleUpdateError;
@@ -23,7 +23,9 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     /// return is NOT a terminal failure; the daemon re-enqueues it.
     /// This method honors that by treating `Update(Stale)` and `Store`
     /// errors as retryable, and any other IntegrationError variant as
-    /// terminal (no retry; the attempt ends, see `attempt.rs`).
+    /// terminal (no retry; the attempt ends, see `attempt.rs`). Two of these
+    /// do not end the attempt: `NotCurrentAttempt`, and `RecordsInGit`, which
+    /// stalls the Plan.
     ///
     /// Shutdown-aware: shutdown_notify cuts the backoff sleep so a Ctrl-C
     /// during a retry does not block the daemon for 12.6s.
@@ -118,6 +120,12 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 warn!(error = %e, "the integrator refused an old Bundle");
                 self.refuse_bundle(&bundle.id).await;
             }
+            // Nothing is wrong with the attempt, and no order of the Director
+            // can help. The Bundle stays, and the revival brings it again.
+            Err(e @ IntegrationError::RecordsInGit { .. }) => {
+                let reason = why_it_stalls(&e, &work.parent_id);
+                self.stall_plan(&work.parent_id, reason).await;
+            }
             Err(e) => {
                 error!(error = %e, "the integration failed; the attempt ends");
                 let runs = self.store.check_runs().list_by_bundle(&bundle.id).await;
@@ -132,5 +140,15 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 self.fail_attempt(&mut work, failure).await;
             }
         }
+    }
+}
+
+/// The error, and how the Plan goes on when it can.
+fn why_it_stalls(error: &IntegrationError, plan_id: &PlanId) -> String {
+    match error {
+        IntegrationError::RecordsInGit { place, .. } if place.can_be_untracked() => {
+            format!("{error}\nThen let the Plan go on:\n    loopr plan override {plan_id} --to active")
+        }
+        _ => error.to_string(),
     }
 }

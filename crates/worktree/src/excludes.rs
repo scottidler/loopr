@@ -76,8 +76,9 @@ const LOOPR_EXCLUDES: &[&str] = &[
     ".taskstore/.version",
 ];
 
+/// Returns how many patterns were added.
 #[instrument(name = "worktree.ensure_loopr_excludes", level = "debug", skip_all, fields(repo_path = %repo_path.display()), err)]
-pub fn ensure_loopr_excludes(repo_path: &Path) -> Result<(), WorktreeError> {
+pub fn ensure_loopr_excludes(repo_path: &Path) -> Result<usize, WorktreeError> {
     let exclude_path = exclude_path(repo_path)?;
     // A missing exclude file is the fresh-init case (empty). ANY other read
     // error (permissions, I/O) must propagate: silently `unwrap_or_default`
@@ -99,8 +100,9 @@ pub fn ensure_loopr_excludes(repo_path: &Path) -> Result<(), WorktreeError> {
     drop(present);
 
     if missing.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
+    let added = missing.len();
 
     if let Some(parent) = exclude_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -119,7 +121,7 @@ pub fn ensure_loopr_excludes(repo_path: &Path) -> Result<(), WorktreeError> {
         content.push('\n');
     }
     std::fs::write(&exclude_path, content)?;
-    Ok(())
+    Ok(added)
 }
 
 /// The exclude file that git reads for `repo_path`. Git is asked, because a

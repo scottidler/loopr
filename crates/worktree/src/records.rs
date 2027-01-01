@@ -24,6 +24,61 @@ pub enum RecordsPlace {
     Change(String),
 }
 
+impl RecordsPlace {
+    /// What the user has to know and do. `so` is what loopr does not do because
+    /// of it, such as "loopr does not start".
+    pub fn explain(&self, repo_path: &Path, so: &str) -> String {
+        let git = format!("git -C {}", for_a_shell(&repo_path.display().to_string()));
+        let untrack = format!("    {git} rm -r --cached --force --quiet {RECORDS_DIR}\n");
+        let commit = format!(
+            "    {git} commit -m \"Stop tracking loopr's records\"\n\
+             The commit takes everything that is staged, so look at `git status` before it.\n\
+             Do not switch by hand to an older branch that still has the records: git would overwrite the files."
+        );
+        let could = "A rollback or a switch of branches could then lose records";
+        match self {
+            Self::Index => format!(
+                "git tracks loopr's records in {RECORDS_DIR}/. {could}, so {so}.\n\
+                 Copy {RECORDS_DIR}/ first. Then stop tracking it, which keeps the files:\n{untrack}{commit}"
+            ),
+            Self::Revision(rev) if rev == "HEAD" => format!(
+                "The last commit still has loopr's records in {RECORDS_DIR}/, and their removal from git is not \
+                 committed. {could}, so {so}.\n\
+                 Copy {RECORDS_DIR}/ first. Then commit the removal, which keeps the files:\n{commit}"
+            ),
+            Self::Revision(branch) => format!(
+                "The branch {branch} has loopr's records in {RECORDS_DIR}/. The switch to it would overwrite the \
+                 files, so {so}.\n{NEW_PLAN}\n\
+                 Do not switch to {branch} by hand: git would overwrite the files."
+            ),
+            Self::Change(branch) => format!(
+                "The branch {branch} changes loopr's records in {RECORDS_DIR}/. Its merge would overwrite the \
+                 files, so {so}.\n{NEW_PLAN}"
+            ),
+        }
+    }
+
+    /// Whether what `explain` says to do is enough for a Plan that runs already.
+    pub fn can_be_untracked(&self) -> bool {
+        match self {
+            Self::Index => true,
+            Self::Revision(rev) => rev == "HEAD",
+            Self::Change(_) => false,
+        }
+    }
+}
+
+const NEW_PLAN: &str = "This Plan cannot go on. A new Plan from the current commit can.";
+
+/// `text` as one word of a shell command.
+fn for_a_shell(text: &str) -> String {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._-+:@%,".contains(c);
+    if !text.is_empty() && text.chars().all(is_plain) {
+        return text.to_string();
+    }
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
 /// The first place that has the records: the index, then each of `revs` in
 /// order. `HEAD` is skipped in a repo that has no commit yet.
 #[instrument(name = "worktree.records_in_git", level = "debug", skip_all, fields(repo_path = %repo_path.display(), revs = ?revs), err)]

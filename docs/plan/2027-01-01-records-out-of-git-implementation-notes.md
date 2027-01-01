@@ -335,3 +335,304 @@ Planning doc: [2027-01-01-records-out-of-git.md](2027-01-01-records-out-of-git.m
   }
 ]
 ```
+
+## Phase 2: Init, the daemon and the integrator
+
+### Design decisions
+- The three steps for git are in one module, `crates/loopr/src/records.rs`, and `loopr init` and `build_context` call the same functions: the setup goes, the check, the excludes. The daemon runs them in a thread, so that `daemon-startup-secs` holds.
+- The text of the refusal is `RecordsPlace::explain` in `worktree`. `LooprError::RecordsInGit` and `IntegrationError::RecordsInGit` both print it, with "loopr does not start" or "loopr merges nothing". The path of the target is quoted for a shell when it needs it.
+- `crates/integrator/src/records.rs:refuse` runs the whole search in one blocking task, and `git-timeout` limits it as a whole.
+- For a Bundle the error names its branch and not the commit that was looked at.
+- `spawn_integrator_for_bundle` stalls the Plan through the `stall_plan` that the attempts use. For records in the index or in the last commit, the reason ends with `loopr plan override <id> --to active`. For the branch of the Plan and for a Bundle it does not, because loopr has no command that repairs them. When somebody repairs the branch by hand, the same override lets the Plan go on.
+- `loopr init` prints each line when its step ends. Before, an error in a later step would have hidden that the old hooks are gone.
+
+### Deviations
+- `run_grandchild` takes the error's own text for every error and not only for `CorruptionGate`, so the words "startup failed:" before the others are gone. The exit code 78 stays.
+- `ensure_loopr_excludes` returns how many patterns it added. `loopr init` counted the lines of the file before, at a path that is wrong in a linked worktree.
+- In a linked worktree, the `git-setup` line says that the hooks belong to the main worktree. The plan asks only for the skip.
+- The help text of `loopr init` in `cli.rs` is changed here and not in Phase 3, because it said that init installs the hooks.
+
+### Tradeoffs
+- The records are refused before `.loopr/config.yml` and the prompts are written, so a refused `loopr init` leaves nothing new in the target.
+- `--no-overwrite-ignore` holds for every ignored file and not only for the records. A Plan whose branch tracks a file that the target has ignored now gets a failed attempt with git's own message, where git used to overwrite the file.
+- When the daemon starts while a Plan is stalled over its records, the Bundle is queued again, as every accepted Bundle of a stalled Plan was before. Without the cause it is merged then, and the Plan stays stalled until its revival.
+- The test of the new repo runs the real `loopr init` and a daemon in the process of the test, because the model is scripted. The tests of a start in the background run the real command.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the command to untrack lacks --force",
+    "file": "crates/worktree/src/records.rs",
+    "old": "rm -r --cached --force --quiet",
+    "new": "rm -r --cached --quiet",
+    "run": "cargo test --offline -p worktree --lib records::tests::",
+    "tests": [
+      "records::tests::the_commands_of_the_message_stop_git_from_tracking_and_keep_the_files"
+    ]
+  },
+  {
+    "break": "records in the index are said to be final",
+    "file": "crates/worktree/src/records.rs",
+    "old": "Self::Index => true,",
+    "new": "Self::Index => false,",
+    "run": "cargo test --offline -p worktree --lib records::tests::",
+    "tests": [
+      "records::tests::only_what_can_be_untracked_names_commands"
+    ]
+  },
+  {
+    "break": "the integrator does not look",
+    "file": "crates/integrator/src/lib.rs",
+    "old": "    records::refuse(bundles, &integ_branch, &deps.target, deps.config.git_timeout).await?;\n",
+    "new": "",
+    "run": "cargo test --offline -p integrator --test records",
+    "tests": [
+      "records_in_the_index_are_refused_before_a_merge_is_aborted",
+      "records_in_the_last_commit_are_refused",
+      "records_in_the_branch_of_the_plan_are_refused",
+      "records_in_the_change_of_a_bundle_are_refused"
+    ]
+  },
+  {
+    "break": "the integrator aborts a merge first",
+    "file": "crates/integrator/src/lib.rs",
+    "old": "    records::refuse(bundles, &integ_branch, &deps.target, deps.config.git_timeout).await?;\n",
+    "new": "    git::merge_abort(&deps.target, deps.config.git_timeout).await;\n    records::refuse(bundles, &integ_branch, &deps.target, deps.config.git_timeout).await?;\n",
+    "run": "cargo test --offline -p integrator --test records",
+    "tests": [
+      "records_in_the_index_are_refused_before_a_merge_is_aborted"
+    ]
+  },
+  {
+    "break": "a bundle is judged by its tree",
+    "file": "crates/integrator/src/records.rs",
+    "old": "records_in_change(repo, branch, commit)?",
+    "new": "records_in_git(repo, &[commit])?",
+    "run": "cargo test --offline -p integrator --test records",
+    "tests": [
+      "a_bundle_that_only_began_with_the_records_is_merged"
+    ]
+  },
+  {
+    "break": "the search has a longer limit",
+    "file": "crates/integrator/src/records.rs",
+    "old": "timeout(git_timeout, search)",
+    "new": "timeout(git_timeout + Duration::from_secs(60), search)",
+    "run": "cargo test --offline -p integrator --lib",
+    "tests": [
+      "records::tests::the_search_ends_at_the_time_limit_of_git"
+    ]
+  },
+  {
+    "break": "a git error counts as a no for the integrator",
+    "file": "crates/integrator/src/records.rs",
+    "old": "Ok(Ok(Err(e))) => Err(in_git(e.to_string())),",
+    "new": "Ok(Ok(Err(_))) => Ok(()),",
+    "run": "cargo test --offline -p integrator --lib",
+    "tests": [
+      "records::tests::a_git_that_fails_stops_the_integration"
+    ]
+  },
+  {
+    "break": "checkout overwrites ignored files",
+    "file": "crates/integrator/src/git.rs",
+    "old": "\"--no-overwrite-ignore\", ",
+    "new": "",
+    "run": "cargo test --offline -p integrator --lib",
+    "tests": [
+      "git::tests::checkout_does_not_overwrite_an_ignored_file"
+    ]
+  },
+  {
+    "break": "loopr does not refuse tracked records",
+    "file": "crates/loopr/src/records.rs",
+    "old": "records_in_git(target, &[\"HEAD\"])",
+    "new": "records_in_git(target, &[\"HEAD\"]).map(|_| None::<worktree::RecordsPlace>)",
+    "run": "cargo test --offline -p loopr --lib records::tests::",
+    "tests": [
+      "records::tests::the_folder_of_the_store_is_the_one_that_is_hidden_and_looked_for"
+    ]
+  },
+  {
+    "break": "loopr looks in another folder than the store",
+    "file": "crates/worktree/src/records.rs",
+    "old": "\".loopr/taskstore\";",
+    "new": "\".loopr/records-of-old\";",
+    "run": "cargo test --offline -p loopr --lib records::tests::",
+    "tests": [
+      "records::tests::the_folder_of_the_store_is_the_one_that_is_hidden_and_looked_for"
+    ]
+  },
+  {
+    "break": "a git error counts as a no for the start",
+    "file": "crates/loopr/src/records.rs",
+    "old": "records_in_git(target, &[\"HEAD\"])",
+    "new": "records_in_git(target, &[\"HEAD\"]).or(Ok::<_, WorktreeError>(None))",
+    "run": "cargo test --offline -p loopr --lib records::tests::",
+    "tests": [
+      "records::tests::a_git_that_fails_stops_the_start"
+    ]
+  },
+  {
+    "break": "a folder without git is asked",
+    "file": "crates/loopr/src/records.rs",
+    "old": "if !has_git(target) {",
+    "new": "if false {",
+    "run": "cargo test --offline -p loopr --lib records::tests::",
+    "tests": [
+      "records::tests::a_folder_without_git_is_not_refused"
+    ]
+  },
+  {
+    "break": "nobody notices that git shows the records",
+    "file": "crates/loopr/src/records.rs",
+    "old": "is_ignored: records_ignored(target)?",
+    "new": "is_ignored: records_ignored(target).is_ok()",
+    "run": "cargo test --offline -p loopr --lib records::tests::",
+    "tests": [
+      "records::tests::a_negation_of_the_user_is_noticed"
+    ]
+  },
+  {
+    "break": "the same, for init and the daemon",
+    "file": "crates/loopr/src/records.rs",
+    "old": "is_ignored: records_ignored(target)?",
+    "new": "is_ignored: records_ignored(target).is_ok()",
+    "run": "cargo test --offline -p loopr --test records",
+    "tests": [
+      "a_pattern_of_the_user_that_shows_the_records_is_a_warning"
+    ]
+  },
+  {
+    "break": "init refuses before the setup is gone",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "    report(\"git-setup\", step_take_setup_away(target)?);\n    records::refuse_tracked(target)?;\n",
+    "new": "    records::refuse_tracked(target)?;\n    report(\"git-setup\", step_take_setup_away(target)?);\n",
+    "run": "cargo test --offline -p loopr --lib commands::init::tests::",
+    "tests": [
+      "commands::init::tests::run_refuses_tracked_records_after_the_setup_is_gone"
+    ]
+  },
+  {
+    "break": "init leaves the old setup",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "    report(\"git-setup\", step_take_setup_away(target)?);\n",
+    "new": "",
+    "run": "cargo test --offline -p loopr --lib commands::init::tests::",
+    "tests": [
+      "commands::init::tests::run_takes_the_old_setup_away_and_keeps_the_hook_of_the_user"
+    ]
+  },
+  {
+    "break": "init leaves a .gitattributes",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "    report(\"taskstore\", rt.block_on(step_open_taskstore(target))?);\n",
+    "new": "    report(\"taskstore\", rt.block_on(step_open_taskstore(target))?);\n    let _ = std::fs::write(target.join(\".gitattributes\"), \"x\\n\");\n",
+    "run": "cargo test --offline -p loopr --lib commands::init::tests::",
+    "tests": [
+      "commands::init::tests::run_leaves_the_repo_as_git_sees_it_unchanged"
+    ]
+  },
+  {
+    "break": "the same, up to the first merge",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "    report(\"taskstore\", rt.block_on(step_open_taskstore(target))?);\n",
+    "new": "    report(\"taskstore\", rt.block_on(step_open_taskstore(target))?);\n    let _ = std::fs::write(target.join(\".gitattributes\"), \"x\\n\");\n",
+    "run": "cargo test --offline -p loopr --test records",
+    "tests": [
+      "a_new_repo_goes_from_init_to_a_complete_plan_without_a_commit_by_hand"
+    ]
+  },
+  {
+    "break": "a .git that is a file is no git",
+    "file": "crates/loopr/src/records.rs",
+    "old": "target.join(\".git\").exists()",
+    "new": "target.join(\".git\").is_dir()",
+    "run": "cargo test --offline -p loopr --lib commands::init::tests::",
+    "tests": [
+      "commands::init::tests::run_in_a_linked_worktree_hides_the_files_and_leaves_the_hooks_alone"
+    ]
+  },
+  {
+    "break": "the new patterns are not counted",
+    "file": "crates/worktree/src/excludes.rs",
+    "old": "Ok(added)",
+    "new": "Ok(0)",
+    "run": "cargo test --offline -p loopr --lib commands::init::tests::",
+    "tests": [
+      "commands::init::tests::excludes_step_counts_what_is_new"
+    ]
+  },
+  {
+    "break": "records in git fail the attempt",
+    "file": "crates/loopr/src/daemon/context/integration.rs",
+    "old": "self.stall_plan(&work.parent_id, reason).await;",
+    "new": "self.fail_attempt(&mut work, Failure::new(FailureCause::GitError, reason)).await;",
+    "run": "cargo test --offline -p loopr --test records",
+    "tests": [
+      "records_in_the_branch_of_the_plan_stall_it_until_they_are_gone",
+      "records_in_a_bundle_stall_the_plan",
+      "the_commands_of_the_reason_let_the_plan_go_on"
+    ]
+  },
+  {
+    "break": "the reason names the revival for the wrong places",
+    "file": "crates/loopr/src/daemon/context/integration.rs",
+    "old": "if place.can_be_untracked()",
+    "new": "if !place.can_be_untracked()",
+    "run": "cargo test --offline -p loopr --test records",
+    "tests": [
+      "records_in_the_branch_of_the_plan_stall_it_until_they_are_gone",
+      "the_commands_of_the_reason_let_the_plan_go_on"
+    ]
+  },
+  {
+    "break": "the daemon neither cleans up nor looks",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "    records::leave_git(&target).await?;\n",
+    "new": "",
+    "run": "cargo test --offline -p loopr --test records",
+    "tests": [
+      "a_background_start_refuses_tracked_records_and_its_commands_help",
+      "the_start_of_a_daemon_takes_the_old_setup_away_and_hides_the_records"
+    ]
+  },
+  {
+    "break": "the daemon does not hide the records",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "    records::hide_from_git(&target).await;\n",
+    "new": "",
+    "run": "cargo test --offline -p loopr --test records",
+    "tests": [
+      "the_start_of_a_daemon_takes_the_old_setup_away_and_hides_the_records",
+      "a_pattern_of_the_user_that_shows_the_records_is_a_warning"
+    ]
+  },
+  {
+    "break": "a setup that cannot be removed stops the daemon",
+    "file": "crates/loopr/src/records.rs",
+    "old": "Err(e) => warn!(\"{e}\"),\n        }\n        refuse_tracked",
+    "new": "Err(e) => return Err(e),\n        }\n        refuse_tracked",
+    "run": "cargo test --offline -p loopr --test records",
+    "tests": [
+      "a_setup_that_cannot_be_removed_stops_init_and_not_the_daemon"
+    ]
+  },
+  {
+    "break": "the reason of a background start is short",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "let reason = e.to_string();",
+    "new": "let reason = \"startup failed\".to_string();",
+    "run": "cargo test --offline -p loopr --test records",
+    "tests": [
+      "a_background_start_says_what_to_do_about_a_corrupt_row",
+      "a_background_start_refuses_tracked_records_and_its_commands_help"
+    ]
+  }
+]
+```

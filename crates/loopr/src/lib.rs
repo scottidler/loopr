@@ -9,6 +9,7 @@ pub mod error;
 pub mod guard;
 pub mod logs;
 pub mod output;
+mod records;
 pub mod session;
 mod size;
 pub mod summary;
@@ -46,7 +47,7 @@ pub fn run(cli: Cli) -> Result<(), LooprError> {
     // `init` must not silently re-root. `target::resolve` walks `-C`/CWD up
     // to the enclosing git toplevel (correct for READ verbs operating on an
     // existing target), but `loopr -C ~/repo/subdir init` walking up to
-    // `~/repo` would write `.loopr/`, hooks, and excludes into the WRONG
+    // `~/repo` would write `.loopr/` and the excludes into the WRONG
     // place. Refuse when the named path differs from the walked root; read
     // verbs keep the convenient walk.
     if matches!(command, Command::Init { .. }) {

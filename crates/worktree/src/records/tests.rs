@@ -175,3 +175,59 @@ fn a_bundle_without_a_merge_base_is_an_error() {
     assert!(records_in_change(repo.path(), "main", "bundle").is_err());
     assert!(records_in_change(repo.path(), "main", "no-such-branch").is_err());
 }
+
+#[test]
+fn the_commands_of_the_message_stop_git_from_tracking_and_keep_the_files() {
+    let outer = tempfile::tempdir().unwrap();
+    let repo = Repo::new();
+    // A path that a shell would split.
+    let path = outer.path().join("it's a repo");
+    std::os::unix::fs::symlink(repo.path(), &path).unwrap();
+    let file = format!("{RECORDS_DIR}/works.jsonl");
+    repo.commit(&file, "one\n");
+    // Staged and changed again, which git refuses to untrack without `--force`.
+    repo.write(&file, "one\ntwo\n");
+    repo.git(&["add", "--force", "--", &file]);
+    repo.write(&file, "one\ntwo\nthree\n");
+
+    let run = |place: RecordsPlace, lines: usize| {
+        let text = place.explain(&path, "loopr does not start");
+        let commands: Vec<&str> = text.lines().filter(|l| l.starts_with("    git ")).collect();
+        assert_eq!(commands.len(), lines, "{text}");
+        for command in commands.iter().take(1) {
+            let ran = std::process::Command::new("sh").args(["-c", command]).output().unwrap();
+            assert!(
+                ran.status.success(),
+                "{command}: {}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+        }
+    };
+    run(records_in_git(&path, &["HEAD"]).unwrap().unwrap(), 2);
+    let staged = records_in_git(&path, &["HEAD"]).unwrap().unwrap();
+    assert_eq!(staged, RecordsPlace::Revision("HEAD".to_string()));
+    run(staged, 1);
+    assert_eq!(records_in_git(&path, &["HEAD"]).unwrap(), None);
+    assert_eq!(repo.read(&file).unwrap(), "one\ntwo\nthree\n");
+}
+
+#[test]
+fn only_what_can_be_untracked_names_commands() {
+    for (place, can_go_on) in [
+        (RecordsPlace::Index, true),
+        (RecordsPlace::Revision("HEAD".to_string()), true),
+        (RecordsPlace::Revision("loopr/plan-1".to_string()), false),
+        (RecordsPlace::Change("loopr/plan-1".to_string()), false),
+    ] {
+        let text = place.explain(Path::new("/repo"), "loopr merges nothing");
+        assert!(text.contains("so loopr merges nothing."), "{text}");
+        assert_eq!(place.can_be_untracked(), can_go_on);
+        assert_eq!(text.contains("git -C /repo commit"), can_go_on, "{text}");
+        assert_eq!(text.contains("The branch loopr/plan-1 "), !can_go_on, "{text}");
+        assert_eq!(
+            text.contains("A new Plan from the current commit can."),
+            !can_go_on,
+            "{text}"
+        );
+    }
+}

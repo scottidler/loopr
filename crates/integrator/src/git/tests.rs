@@ -169,3 +169,32 @@ async fn git_hook_does_not_get_the_key_from_the_integrator() {
     assert!(error.contains("PATH="), "the hook did not run: {error}");
     assert!(!error.contains("CARGO_MANIFEST_DIR"), "{error}");
 }
+
+/// Git overwrites an ignored file without a word when the other branch tracks it.
+#[tokio::test]
+async fn checkout_does_not_overwrite_an_ignored_file() {
+    let td = TempDir::new().unwrap();
+    init_repo(td.path());
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(td.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    std::fs::write(td.path().join("records"), "old\n").unwrap();
+    git(&["checkout", "-q", "-b", "older"]);
+    git(&["add", "records"]);
+    git(&["commit", "-q", "-m", "records"]);
+    git(&["checkout", "-q", "main"]);
+    std::fs::write(td.path().join(".git/info/exclude"), "records\n").unwrap();
+    std::fs::write(td.path().join("records"), "new\n").unwrap();
+
+    let refused = super::checkout(td.path(), "older", TIMEOUT).await.unwrap_err();
+    assert!(refused.to_string().contains("records"), "{refused}");
+    assert_eq!(std::fs::read_to_string(td.path().join("records")).unwrap(), "new\n");
+}

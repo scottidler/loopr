@@ -400,7 +400,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
     }
 
     /// `false` when the stall is not saved. A Plan that is not live needs none.
-    async fn stall_plan(&self, plan_id: &PlanId, reason: String) -> bool {
+    pub(super) async fn stall_plan(&self, plan_id: &PlanId, reason: String) -> bool {
         let stalled = match self.store.plans().get(plan_id).await {
             Ok(plan) if !plan.status.is_live() => Ok(()),
             Ok(mut plan) => {

@@ -41,6 +41,7 @@ use tools::{BashDenylist, LaneRouter};
 
 use crate::config::{Config, announce_skipped_user_config, resolve_api_key};
 use crate::error::LooprError;
+use crate::records;
 
 pub use context::DaemonContext;
 pub use handle::DaemonHandle;
@@ -475,23 +476,18 @@ fn run_grandchild(target: PathBuf, accept_corruption: bool, log_directive: &str)
             // winner's files must stay intact.
             0
         }
-        Err(LooprError::CorruptionGate { count }) => {
-            // Daemon refused to start because reconcile surfaced corrupt
-            // JSONL rows. Stable non-zero exit code lets scripts detect
-            // the gate-trip without parsing stderr. The startup-error
-            // sentinel surfaces the reason to the parent (whose stdio
-            // sees nothing post-fork). Written AFTER daemon_main's own
-            // sentinel::clean so it survives.
-            let reason = format!("refusing to start: {count} corrupt record(s)");
-            sentinel::write_startup_error(&target, &reason);
-            eprintln!("daemon: {reason}");
-            CORRUPTION_GATE_EXIT_CODE
-        }
         Err(e) => {
-            let reason = format!("startup failed: {e}");
+            // The startup-error sentinel surfaces the reason to the parent
+            // (whose stdio sees nothing post-fork), so it has the whole text
+            // of the error. Written AFTER daemon_main's own sentinel::clean
+            // so it survives.
+            let reason = e.to_string();
             sentinel::write_startup_error(&target, &reason);
             eprintln!("daemon: {reason}");
-            1
+            match e {
+                LooprError::CorruptionGate { .. } => CORRUPTION_GATE_EXIT_CODE,
+                _ => 1,
+            }
         }
     };
     process::exit(exit_code);
@@ -694,10 +690,10 @@ where
 /// production `AnthropicClient` construction.
 ///
 /// Side effects (all contained to this function, mirror `run_active_daemon`'s
-/// historical behavior): opens the per-target `Store`, installs
-/// `.git/info/exclude` patterns, builds `LaneRouter` + `BashDenylist` +
+/// historical behavior): takes the old taskstore setup away, opens the
+/// per-target `Store`, installs `.git/info/exclude` patterns, builds `LaneRouter` + `BashDenylist` +
 /// `path_deny_patterns` from config, runs the startup reconcile sweep.
-/// Fails if the Store cannot open or the lane router fails sandbox detection.
+/// Fails if git tracks the records, the Store cannot open or the lane router fails sandbox detection.
 #[tracing::instrument(
     name = "daemon.build_context",
     level = "info",
@@ -749,6 +745,11 @@ where
     // secrets does not know, such as `MY_KEY`.
     tools::env::register_secret(&config.llm.api_key_env);
 
+    // The order matters: the old `pre-commit` would stop the commit that the
+    // refusal asks for, and the excludes below would hide records from git that
+    // a switch of branches can still overwrite.
+    records::leave_git(&target).await?;
+
     // Open the per-target store AFTER telemetry init so open errors land
     // in the daemon's run log, and BEFORE `DaemonContext::new` because the
     // context owns the store for the duration of the active phase.
@@ -756,13 +757,7 @@ where
         .await
         .map_err(|e| LooprError::DaemonStartup(format!("store open: {e}")))?;
 
-    // Install `.git/info/exclude` patterns once per boot. Idempotent; safe to
-    // call on every start. Failure here is non-fatal — a missing `.git/info/`
-    // (non-git target) means we couldn't be managing worktrees anyway, and
-    // the guard layer (`crate::guard`) has already rejected non-git targets.
-    if let Err(e) = worktree::ensure_loopr_excludes(&target) {
-        tracing::warn!(error = %e, "daemon startup: ensure_loopr_excludes failed (non-fatal)");
-    }
+    records::hide_from_git(&target).await;
 
     // Build the tool infrastructure BEFORE DaemonContext::new. LaneRouter::new
     // is fallible when `sandbox: required` and bwrap is not functional on

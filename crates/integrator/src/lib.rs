@@ -14,6 +14,7 @@ mod error;
 mod git;
 mod landed;
 mod leftovers;
+mod records;
 mod validation;
 
 use std::path::PathBuf;
@@ -252,6 +253,9 @@ where
     if !git::verify_branch(&deps.target, &integ_branch, deps.config.git_timeout).await? {
         return Err(IntegrationError::IntegrationBranchMissing { branch: integ_branch });
     }
+
+    // Before the first git command that writes.
+    records::refuse(bundles, &integ_branch, &deps.target, deps.config.git_timeout).await?;
 
     // Crash-recovery merge-abort: a daemon crash mid-merge leaves a
     // conflicted index + MERGE_HEAD on disk; the re-entry's `git

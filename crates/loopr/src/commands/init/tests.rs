@@ -197,37 +197,115 @@ fn run_on_non_git_target_does_not_fabricate_git_dir() {
     );
 }
 
+fn git(repo: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+/// The hooks that git would run, and the keys of the merge driver.
+fn setup_of(repo: &std::path::Path) -> (Vec<String>, String) {
+    let hooks = fs::read_dir(repo.join(".git/hooks")).into_iter().flatten();
+    let mut hooks: Vec<_> = hooks
+        .map(|hook| hook.unwrap().file_name().into_string().unwrap())
+        .filter(|hook| !hook.ends_with(".sample"))
+        .collect();
+    hooks.sort();
+    (hooks, git(repo, &["config", "--local", "--get-regexp", "^merge\\."]))
+}
+
 #[test]
-fn hooks_step_installs_merge_driver_even_with_user_precommit_hook() {
-    // Finding 3: a husky/user pre-commit (no taskstore marker) must NOT read
-    // as "taskstore installed" — the installer must still run so the merge
-    // driver lands, and the step reports Created (not a false Preserved).
+fn run_leaves_the_repo_as_git_sees_it_unchanged() {
     let td = tempfile::tempdir().unwrap();
     init_git_repo(td.path());
-    let hooks = td.path().join(".git/hooks");
-    std::fs::create_dir_all(&hooks).unwrap();
-    std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\necho husky\n").unwrap();
+    super::run(td.path(), false).unwrap();
+    assert_eq!(git(td.path(), &["status", "--porcelain"]), "");
+    assert_eq!(setup_of(td.path()), (vec![], String::new()));
+}
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let outcome = rt.block_on(super::step_install_taskstore_hooks(td.path())).unwrap();
-    assert!(matches!(outcome, super::StepOutcome::Created { .. }), "got {outcome:?}");
+/// As `loopr init` up to v0.7.27 left a target.
+fn install_the_old_setup(repo: &std::path::Path) {
+    let store = taskstore::Store::open_at(repo.join(".loopr/taskstore")).unwrap();
+    store.install_git_hooks().unwrap();
+}
 
-    let content = std::fs::read_to_string(hooks.join("pre-commit")).unwrap();
+#[test]
+fn run_takes_the_old_setup_away_and_keeps_the_hook_of_the_user() {
+    let td = tempfile::tempdir().unwrap();
+    init_git_repo(td.path());
+    let hook = td.path().join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\necho husky\n").unwrap();
+    install_the_old_setup(td.path());
+    assert_eq!(setup_of(td.path()).0.len(), 5);
+
+    let outcome = super::step_take_setup_away(td.path()).unwrap();
     assert!(
-        content.contains(super::TASKSTORE_HOOK_MARKER),
-        "marker missing: {content}"
+        matches!(&outcome, super::StepOutcome::Removed { detail } if detail.contains(".gitattributes")),
+        "{outcome:?}"
     );
-    assert!(content.contains("echo husky"), "user content clobbered: {content}");
+    install_the_old_setup(td.path());
+    super::run(td.path(), false).unwrap();
+    assert_eq!(setup_of(td.path()), (vec!["pre-commit".to_string()], String::new()));
+    assert_eq!(fs::read_to_string(&hook).unwrap(), "#!/bin/sh\necho husky\n");
+    assert_eq!(git(td.path(), &["status", "--porcelain"]), "");
 
-    // Second call now sees the marker -> Preserved.
-    let outcome2 = rt.block_on(super::step_install_taskstore_hooks(td.path())).unwrap();
+    let outcome = super::step_take_setup_away(td.path()).unwrap();
+    assert!(matches!(outcome, super::StepOutcome::Skipped { .. }), "{outcome:?}");
+}
+
+/// The setup goes first: its `pre-commit` fails without `taskstore` on the PATH, and
+/// then the commit that the message asks for is not possible.
+#[test]
+fn run_refuses_tracked_records_after_the_setup_is_gone() {
+    let td = tempfile::tempdir().unwrap();
+    init_git_repo(td.path());
+    fs::create_dir_all(td.path().join(".loopr/taskstore")).unwrap();
+    fs::write(td.path().join(".loopr/taskstore/works.jsonl"), "a record\n").unwrap();
+    git(td.path(), &["add", "--force", ".loopr/taskstore/works.jsonl"]);
+    install_the_old_setup(td.path());
+
+    let refused = super::run(td.path(), false).unwrap_err().to_string();
+    let command = format!("git -C {} rm -r --cached", td.path().display());
+    assert!(refused.contains(&command), "{refused}");
+    assert!(refused.contains("loopr does not start"), "{refused}");
+    assert_eq!(setup_of(td.path()).0, Vec::<String>::new());
+    let exclude = fs::read_to_string(td.path().join(".git/info/exclude")).unwrap_or_default();
+    assert!(!exclude.contains(".loopr/"), "hidden before git let go: {exclude}");
+    assert!(!td.path().join(".loopr/config.yml").exists());
+}
+
+#[test]
+fn run_in_a_linked_worktree_hides_the_files_and_leaves_the_hooks_alone() {
+    let (main, linked) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    init_git_repo(main.path());
+    install_the_old_setup(main.path());
+    let before = setup_of(main.path());
+    let folder = linked.path().to_str().unwrap();
+    git(main.path(), &["worktree", "add", "--quiet", "--detach", folder]);
+
+    super::run(linked.path(), false).unwrap();
+    assert_eq!(git(linked.path(), &["status", "--porcelain"]), "");
+    assert_eq!(setup_of(main.path()), before);
+    let outcome = super::step_take_setup_away(linked.path()).unwrap();
     assert!(
-        matches!(outcome2, super::StepOutcome::Preserved { .. }),
-        "got {outcome2:?}"
+        matches!(&outcome, super::StepOutcome::Skipped { reason } if reason.contains("main worktree")),
+        "{outcome:?}"
     );
+}
+
+#[test]
+fn excludes_step_counts_what_is_new() {
+    let td = tempfile::tempdir().unwrap();
+    init_git_repo(td.path());
+    let first = super::step_ensure_git_excludes(td.path()).unwrap();
+    assert!(matches!(first, super::StepOutcome::Created { .. }), "{first:?}");
+    let second = super::step_ensure_git_excludes(td.path()).unwrap();
+    assert!(matches!(second, super::StepOutcome::Preserved { .. }), "{second:?}");
 }
 
 #[test]

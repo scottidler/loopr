@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
+use worktree::RecordsPlace;
 
 #[derive(Error, Debug)]
 pub enum LooprError {
@@ -60,11 +61,14 @@ pub enum LooprError {
 
     #[error(
         "daemon refused to start: {count} corrupt record(s) detected during sweep.\n  \
-         Logs:    loopr -C <target> logs tail\n  \
-         Restore: git -C <target> checkout HEAD -- .loopr/taskstore/  (taskstore is JSONL+SQLite-as-cache; JSONL is git-tracked)\n  \
-         Override: re-run with --accept-corruption to start in degraded mode"
+         Find:     loopr -C <target> logs tail  (it names the file and the line of each one)\n  \
+         Repair:   copy .loopr/taskstore/, then correct or remove those lines, and start again\n  \
+         Override: loopr -C <target> daemon start --accept-corruption  (starts without these records)"
     )]
     CorruptionGate { count: usize },
+
+    #[error("{}", place.explain(target, "loopr does not start"))]
+    RecordsInGit { target: PathBuf, place: RecordsPlace },
 }
 
 fn parent_hint(path: &Path) -> String {

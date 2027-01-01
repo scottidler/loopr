@@ -2,7 +2,8 @@
 //!
 //! Variants are grouped by pipeline position:
 //! - pre-flight: NoBundles, MultiBundleNotSupported, BundleNotAccepted,
-//!   WorkNotFound, PlanBundleMismatch, NotCurrentAttempt, IntegrationBranchMissing
+//!   WorkNotFound, PlanBundleMismatch, NotCurrentAttempt, IntegrationBranchMissing,
+//!   RecordsInGit
 //! - git sequence: BranchMoved, EmptyBranch, ConflictStructural, ConflictRetryable, Git
 //! - commit: Store, Update, Transition
 //! - wrappers: Io
@@ -11,8 +12,11 @@
 //! enqueueing the `Integrating` Bundle (see "Wiring retry contract for
 //! Integrating" in docs/design/2026-04-22-integrator.md).
 
+use std::path::PathBuf;
+
 use domain::{BundleStatus, WorkStatus};
 use store::{BundleUpdateError, StoreError};
+use worktree::RecordsPlace;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IntegrationError {
@@ -49,6 +53,10 @@ pub enum IntegrationError {
 
     #[error("integration branch {branch} does not exist")]
     IntegrationBranchMissing { branch: String },
+
+    /// Nothing was written. No retry helps before git has let go of the records.
+    #[error("{}", place.explain(target, "loopr merges nothing"))]
+    RecordsInGit { target: PathBuf, place: RecordsPlace },
 
     #[error("working tree is dirty; refusing to integrate onto {branch}")]
     DirtyWorkingTree { branch: String },
@@ -129,6 +137,7 @@ impl IntegrationError {
             Self::PlanBundleMismatch { .. } => "plan-bundle-mismatch",
             Self::NotCurrentAttempt { .. } => "not-current-attempt",
             Self::IntegrationBranchMissing { .. } => "integration-branch-missing",
+            Self::RecordsInGit { .. } => "records-in-git",
             Self::DirtyWorkingTree { .. } => "dirty-working-tree",
             Self::BranchMoved { .. } => "branch-moved",
             Self::EmptyBranch { .. } => "empty-branch",

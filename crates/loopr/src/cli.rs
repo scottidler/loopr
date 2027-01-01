@@ -53,13 +53,14 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Initialize loopr state at the target (idempotent). Creates
-    /// `.loopr/`, opens the taskstore at `.loopr/taskstore/`, installs the
-    /// taskstore git hooks + JSONL merge driver, appends loopr's patterns to
-    /// `.git/info/exclude`, and seeds `.loopr/prompts/` from the baked
+    /// Initialize loopr state at the target (idempotent). Takes away the
+    /// git hooks and the merge driver that an older loopr installed, creates
+    /// `.loopr/`, opens the taskstore at `.loopr/taskstore/`, appends loopr's
+    /// patterns to `.git/info/exclude`, and seeds `.loopr/prompts/` from the baked
     /// prompt tree. Refuses to re-root: run it from the repo toplevel (a
     /// `-C` into a subdirectory is rejected, not silently walked up). On a
-    /// non-git target the git-hook and exclude steps are skipped.
+    /// non-git target the steps for git are skipped. Refuses a target whose
+    /// git tracks loopr's records, and says how to stop that.
     Init {
         /// Overwrite existing `.loopr/prompts/<file>` instead of
         /// preserving them. Default mode is merge: only missing files
