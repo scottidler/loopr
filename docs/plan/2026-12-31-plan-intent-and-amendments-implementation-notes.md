@@ -1687,12 +1687,24 @@ Holes of the trial's version that are closed, each with a test:
 ## Phase 8: The live test
 ### Design decisions
 - `Store::open` makes the index of every kind of record again, and not that of the Works alone: `crates/store/src/store.rs:rebuild_indexes`. Found in the first rehearsal, before any paid call. Setting the store back removed the SQLite file, and the daemon then saw no audit of the Plan and began round 1 again. The file is a cache and in no git, so every clone of a target has the same fault, and a Plan there loses its count of repairs and the money that its audits have spent. It is older than this branch.
+- Part A begins with the first row of round 3 that is finished. Three later rows have `directions: []` too, but the Director's cost is in two of them already, and it would be there twice.
+- Setting the store back cuts the end off two log files and deletes `taskstore.db`. So the daemon reads a moment that was there, and no row is written by hand.
+- The jail of the recorded run without Codex: its program and its login are not in it, and the installed loopr is an empty file there.
+- Two fixed shares of $8.50 and not one ledger for both parts: nothing has to be read or locked by two daemons, and the sum cannot pass the cap.
+- `judge.py` decides both rules by code and was frozen with the other files. The reading of the stall is mine, and the doc quotes both texts.
 ### Deviations
-- None.
+- The fix of `Store::open` is before the commit with the preparation and not between it and the results. The rehearsal found it, so both paid runs are on the fixed binary, and the preparation names its commit.
+- Answer A puts "The push runs with `-c color.remote=false`" into Phase 3 and names no item. I chose `[51]`, the task that adds `browser_message`.
+- Answer A also says which functions and tests go. No item names them, so the doc of Part B leaves that out.
 ### Tradeoffs
-- None.
+- The rule of Part B holds as soon as round 4 begins, and the rehearsal without a model met it. I kept the rule as the doc had it and recorded the end of the round beside it.
+- I did not accept the change of Part A to go on. The rule was met, each part runs once, and Part B has the way after a change.
 ### Open questions
-- None.
+- `audit.max-cost-usd` of $10 does not hold a change that needs new code on a plan like `riki`. Round 4 cost $4.08, more than the $3.00 that `next-round-cost-usd` keeps. Before it, $3.65 were spent in Part A and $3.62 in Part B. Should the default go up, or a change get money of its own, or the stall say before `--accept` that no repair can be paid afterwards?
+- The Director's change to `[51]` says that tests are removed, and a repair after a change may remove none. Should the prompt of the Director say so, or the stall of a change that waits? I touched neither: the prompt was measured.
+- Eight of the 15 blocking findings of round 4 are one missing option. The conversations of the first reviewer do not know what the others have found, and each proves it again. That is so in every audit, and it costs money each time. Should a later conversation see the findings of the earlier ones?
+- loopr has still never applied a change by itself with paid models. The one recorded case touches a goal in 6 of 6 answers. Is the trial of the check enough for a default of 1, or should a case that touches no promise run live first?
+- The stall of a round after a change does not say that the plan was changed. `loopr show` and the summary do.
 ### Tests proven to fail
 
 ```bite

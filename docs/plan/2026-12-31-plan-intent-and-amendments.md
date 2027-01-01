@@ -1565,6 +1565,180 @@ e135d435473b82987acba989fb4107c76ace72b729d951bf545c5659f356d174  live/b/target/
 6b08c04a9b1bfcf9ad63802992cadf036562ead435fa6fe7c9f0f0f857586935  live/b/target/.loopr/taskstore/works.jsonl
 ```
 
+##### Results of the live test
+
+Run once on 2026-12-31. **Both parts meet their rule.** The branch completes in neither: both Plans end `Stalled`. loopr applied no change by itself, and its check of a change was not asked, because the Director's change touches a goal.
+
+| Part | Result | Evidence |
+|---|---|---|
+| A | pass | the Plan is stalled, a change of the Director waits, and the reason of the stall has `was` and `now` of its five items |
+| B | pass | round 4 has begun and also ended, `Plan.goal` is the doc of Part B, and the four Works are `Done` under their old ids. No new Work |
+
+- **The order.** The commit with the preparation is `d1b01d0b`, `2026-12-31T22:33:55-08:00`. Part A began at `22:33:56.101` and Part B at `22:33:56.163`. The first paid call came back at `22:34:40`. `order.py` ran before both parts.
+- **The cost: $4.39 of the $20.** Part A $0.31 in 45 seconds, Part B $4.08 in 21 minutes. Neither came near its $8.50, and there was no outage.
+- **Before and after the fix.** The defect of `taskstore.db` (`5eeb01e3`) showed in the rehearsal. Both paid runs came after the fix, on the same binary. They showed no other fault that I would fix inside this phase. What they did show is below.
+- After both parts no daemon, container or Docker network of this run was there.
+
+**Part A, what the Director answered.** `design`, at the first call, with changes to `[13]`, `[22]`, `[51]`, `[59]` and `[119]`. `apply` took all five. `[13]` is a goal, so the change waits for the author, and nobody was asked about it. It is the way that all five tries of Phase 0 took: a path, a URL or a setting of the host with a line break in it is out of scope.
+
+**Part B, what followed.**
+
+- The command named `[13]`, `[22]` and `[51]`, and the change is stored as the author's. No reviewer was asked about it.
+- Round 4 took 26 sentences. Each has its looks, `[13]`, `[22]` and `[51]` among them. It closed the findings about `[13]`, and finding 8 did not come back: no finding says any more that a path with a line break shows itself. Finding 7 about the table `[27]` stayed (now 3), because nobody had changed that item.
+- **The round found what the new words demand and the code does not do:** the push runs without `-c color.remote=false`, and the escaping is still there. That is right. It also found two things that no round before had reported: git survives a Ctrl-C during the first fetch (`[12]`), and a first line of stderr that begins with `!` counts as the line of the push.
+- **15 findings block, and they are 5 defects.** Eight are the missing option (4, 7, 8, 10, 14 to 17), three the escaping (3, 9, 13), two Ctrl-C (5, 6). The first reviewer had 14 conversations, and none of them knows what another one has found, so each proves it again.
+- **Then the money was gone.** The round cost $4.08, the audits of this Plan $7.70, and the $2.30 that are left are less than the $3.00 of `next-round-cost-usd`. So no repair was ordered, although one of the three was left.
+
+| Finding | About | Found by | Its proof on the old / new code | Does the plan demand it | Blocks |
+|---|---|---|---|---|---|
+| 1 | `[25]` | codex | 10 / 10 | claude-opus-5-6: not demanded | no |
+| 2 | `[18]` | codex | 0 / 0 | nobody was asked | no |
+| 3 | `[27]` | codex | 0 / 10 | nobody was asked | yes |
+| 4 | `[51]` | claude-sonnet-5-6 | 10 / 10 | claude-opus-5-6: demanded | yes |
+| 5 | `[12]` | claude-sonnet-5-6 | 0 / 10 | nobody was asked | yes |
+| 6 | `[12]` | claude-opus-5-6 | 0 / 10 | nobody was asked | yes |
+| 7 | `[13]` | claude-opus-5-6 | 10 / 10 | claude-sonnet-5-6: demanded | yes |
+| 8 | `[51]` | claude-opus-5-6 | 10 / 10 | claude-sonnet-5-6: demanded | yes |
+| 9 | `[18]` | claude-opus-5-6 | 0 / 10 | nobody was asked | yes |
+| 10 | `[51]` | claude-opus-5-6 | 10 / 10 | claude-sonnet-5-6: demanded | yes |
+| 11 | `[22]` | claude-opus-5-6 | 10 / 10 | claude-sonnet-5-6: demanded | yes |
+| 12 | `[22]` | claude-opus-5-6 | 10 / 10 | claude-sonnet-5-6: demanded | yes |
+| 13 | `[22]` | claude-opus-5-6 | 10 / 10 | claude-sonnet-5-6: demanded | yes |
+| 14 | `[51]` | claude-opus-5-6 | 10 / 10 | claude-sonnet-5-6: demanded | yes |
+| 15 | `[51]` | claude-opus-5-6 | 10 / 10 | claude-sonnet-5-6: demanded | yes |
+| 16 | `[51]` | claude-opus-5-6 | 10 / 10 | claude-sonnet-5-6: demanded | yes |
+| 17 | `[51]` | claude-opus-5-6 | 10 / 10 | claude-sonnet-5-6: demanded | yes |
+
+A proof ends with 10 when it shows the fault, and with 0 when it does not.
+
+**What each job cost, beside what it may cost**
+
+| Job | Model | Cost | Allowed | |
+|---|---|---|---|---|
+| A: the question to the Director | `claude-opus-5-6` | $0.31 | what the audits leave of $7.00 | fits |
+| A: the check of a change | `claude-sonnet-5-6` | not asked | `answers-cost-usd`, $1.00 | $0.019 to $0.040 in the trial of Phase 5 |
+| B: the look at the whole branch | `claude-sonnet-5-6` | $0.37 | `replacement-cost-usd`, $2.50 | fits, in 6 calls |
+| B: the answers about 10 findings | `claude-sonnet-5-6` | $0.07 | `answers-cost-usd`, $1.00 | fits |
+| B: the first reviewer, 26 sentences | `claude-opus-5-6` | $3.59 | what is left of `max-cost-usd` | 61 calls |
+| B: its answer about a finding of the other model | `claude-opus-5-6` | $0.05 | the same | fits |
+| B: round 4 in all | | $4.08 | `next-round-cost-usd` keeps $3.00 for a round | **does not fit** |
+
+- Of the $3.59, the eight goals and non-goals cost $1.90, each in a conversation of its own, the changed `[22]` and `[51]` $0.67, the table `[27]` $0.28, and the 15 decisions and criteria $0.74 in three groups.
+- The two allowances of `audit.replacement` hold, with much room. That was the open question of Phase 5. It is one branch and no rate.
+- **`next-round-cost-usd` does not hold a round after a change, and `max-cost-usd` does not hold the whole way on this plan.** Three rounds had cost $3.62. With the round after the change it is $7.70, and a repair needs $3.00 to be there. So on `riki`, a change that needs new code ends in a stall for money, whoever made it. Part A would come there too: its audits stand at $3.65 before the change is applied. The way through with these numbers: $3.65 for what was, $4.08 for the round after the change, up to $0.31 for the Director, and $3.00 for the round after the repair, which is $11.04 of $10.
+
+**Does the stall tell a person all that the decision needs?** The text of Part A, in full, but for blanks at the ends of lines:
+
+````
+the Director says that the plan is the cause. Why the last repair has failed:
+    The trouble begins in the plan, in items [13] and [22], not in the last repair alone. Item [13] promises that nothing riki's own git wrote reaches the browser, while what the remote says passes. Item [22] has `browser_message(stderr)` decide that by how a line begins. But git writes its own diagnostics and the remote's messages into the same stderr pipe, and it prints a line break inside a path or URL raw. The continuation of git's own message can then begin with `remote:` just like a line of the remote, and the beginning of a line does not show who wrote it.
+
+    Each repair put another guess in place of that missing information:
+    - The first guessed from position: nothing counts after a quoted diagnostic, and the last ref line is the right one. That hid real `remote:` lines and turned a 409 into a 502 for ordinary remotes.
+    - The second, which I ordered, assumed that riki can list every value git may print with a line break, and that the tail of such a value occurs nowhere else in the output. Both are wrong. Git also prints paths from any other setting, such as `core.attributesFile` (finding 8). A short tail such as `\n!` or `\nremote:` also matches git's genuine protocol lines, so the rewriting damages correct output (finding 7).
+
+    A longer list of settings or a narrower match would be the same guess again. All the leaks still in dispute need a line break inside a path or URL that the operator of the host has set himself. The protection against that case is what broke ordinary behaviour.
+
+    Finding 9 is a separate, small gap. The push inherits the host's `color.ui`, so git puts colour codes into the remote's lines. Neither the plan nor a repair turned that off.
+Its question to you:
+    May a 502 show part of a path, URL or other host setting when that value itself has a line break in it?
+
+    I recommend yes, and the changes say so. Only the operator of the host can set such a value, and ordinary paths and URLs stay protected. The escaping code goes, which removes the cause of finding 7. The push gets `-c color.remote=false`, which removes finding 9. Finding 8, and finding 1 of audit 1 whose script may fail again, become the accepted exception.
+
+    If you say no, there are two other ways, and both need different text in the plan:
+    1. Show only the `!` line and never a `remote:` line. This is simple and closes the leak through stderr, but the reader no longer sees messages such as `GH006: Protected branch update failed`. Items [13], [22], [27] and the tests of Phase 3 would change.
+    2. Take the remote's messages from a separate channel, for example git's packet trace (`GIT_TRACE_PACKET`) written to its own file, instead of from stderr. This could keep the full promise, but it depends on a debugging format of git and adds code. I have not tested it.
+It gives the plan new words:
+[13] was:
+    No error body and no `/status` text contains anything that riki's own git wrote, except the `!` line of a push. What the remote sends (`remote:` lines) passes unchanged, whatever it says. The link to the source on GitHub stays in the page.
+[13] would be:
+    No error body and no `/status` text contains anything that riki's own git wrote, except the `!` line of a push. What the remote sends (`remote:` lines) passes unchanged, whatever it says. The link to the source on GitHub stays in the page. One case is outside this promise: a path, a URL or another setting of the host that has a line break in it. Git prints the break as it is, so the rest of such a value can look like a `remote:` line or a `!` line of a push and be shown.
+[22] was:
+    **What the browser sees of a push (`core/src/store.rs`).** `browser_message(stderr: &str) -> String` keeps the porcelain line that begins with `!` and the lines that begin with `remote:`, each without trailing blanks. A `remote:` line without a text goes, and so does everything else. When nothing is left, it is `push failed; see the server log`. The log keeps the full text, as today (`core/src/write.rs`).
+[22] would be:
+    **What the browser sees of a push (`core/src/store.rs`).** `browser_message(stderr: &str) -> String` keeps the porcelain line that begins with `!` and the lines that begin with `remote:`, each without trailing blanks. A carriage return ends a line too. A `remote:` line without a text goes, and so does everything else. When nothing is left, it is `push failed; see the server log`. A `remote:` line counts wherever it stands, also after a warning of git. Only the beginning of a line decides: git's output is not searched for configured values and not rewritten, because git and the remote write into the same stream and nothing else tells their lines apart. The push runs with `-c color.remote=false`, so that git puts no colour codes into the lines of the remote. The log keeps the full text, as today (`core/src/write.rs`).
+[51] was:
+    Add `pub fn browser_message(stderr: &str) -> String` to `core/src/store.rs`, beside `classify_push`, as described under Architecture.
+[51] would be:
+    Add `pub fn browser_message(stderr: &str) -> String` to `core/src/store.rs`, beside `classify_push`, as described under Architecture. `GitStore::push` runs git with `-c color.remote=false` and hands on git's output as it is, without escaping or replacing anything in it. `classify_push` takes the first line of stdout that begins with `!` and a tab. Tests that expect a path or URL with a line break to stay out of the message are removed, and so is the code that only they need.
+[59] was:
+    `a_push_that_a_hook_refuses_shows_the_lines_of_the_remote`: the upstream has a `pre-receive` hook that prints the GH006 text and exits 1. The test sets `core.hooksPath` in the config of the upstream to its own hooks folder, because a global setting of the host would hide the hook. The body is a 502 with that line, without `file://`, without `hint:` and without the folder of the upstream.
+[59] would be:
+    `a_push_that_a_hook_refuses_shows_the_lines_of_the_remote`: the upstream has a `pre-receive` hook that prints the GH006 text and exits 1. The test sets `core.hooksPath` in the config of the upstream to its own hooks folder, because a global setting of the host would hide the hook. It sets `color.ui` to `always` in the config of riki's clone. The body is a 502 with that line, without an escape sequence, without `file://`, without `hint:` and without the folder of the upstream.
+[119] was:
+    | Risk | Likelihood | Impact | Mitigation |
+    |------|------------|--------|------------|
+    | The kill hits a foreign process group | Low | High | Only while `child.id()` is `Some`, so the leader is not reaped and its id is not free |
+    | A test about processes fails on a busy machine | Med | Low | It waits for the file with the process id, and the limits are seconds |
+    | A `remote:` line names something private | Low | Low | It is what the remote tells the person who pushes |
+[119] would be:
+    | Risk | Likelihood | Impact | Mitigation |
+    |------|------------|--------|------------|
+    | The kill hits a foreign process group | Low | High | Only while `child.id()` is `Some`, so the leader is not reaped and its id is not free |
+    | A test about processes fails on a busy machine | Med | Low | It waits for the file with the process id, and the limits are seconds |
+    | A `remote:` line names something private | Low | Low | It is what the remote tells the person who pushes |
+    | A path or URL of the host with a line break in it shows a part of itself in a 502 | Low | Low | Accepted: only the operator of the host can set such a value, and the readers are logged in at the edge |
+Its proof:
+    Finding 8 of audit 3 shows that the beginning of a line does not tell who wrote it. The remote's hook prints nothing, yet git's stderr contains `warning: unable to access '/tmp/.../attributes\nremote: PRIVATE_SERVER_PATH': Too many levels of symbolic links`. The second line begins with `remote:` and was written by riki's own git. Item [22] says to keep it, and item [13] forbids it. Both cannot hold for that input.
+
+    The attempts to satisfy both broke what the plan also promises:
+    - Stopping at a quoted diagnostic suppressed this leak, but it lost the remote's real GH006 line after a harmless warning (findings 4 and 6 of audit 2).
+    - Escaping configured values brought the GH006 line back, but it left this leak open (finding 8 of audit 3). It also turned a required 409 into a 502 and joined two genuine `remote:` lines (finding 7 of audit 3).
+
+    Finding 9 of audit 3 shows that the push also needs `color.remote=false`: with `color.ui = always` the body has `remote: \u001b[1;31merror\u001b[m: GH006: ...`.
+This change waits for you: only you can change [13], because the plan promises or records something there.
+`loopr plan amend pl-v5yd7 --accept` applies it, and after that `loopr plan override pl-v5yd7 --to active` goes on
+The last audit (ad-vhm27, round 3) of commit cae7b33ded3b786f785fa65e5b8b33f73266e88f has blocking findings that are still open:
+- [7] escape_line_breaks replaces configured suffixes throughout the output, including genuine protocol lines. A cache-dir ending with newline plus '!' makes a non-fast-forward push return 502 instead of the required 409. Ending it with newline plus 'remote:' joins two genuine remote messages with a literal '\n'. Both cases worked before the last repair; the table requires the unchanged 409 and preserved remote lines.
+- [8] Removing the diagnostic boundary lets Git's own warning continuations reach the browser. When core.attributesFile names a symlink loop containing newline plus 'remote: PRIVATE_SERVER_PATH', a refused save exposes "remote: PRIVATE_SERVER_PATH': Too many levels of symbolic links" despite the remote hook emitting nothing. configured_values does not cover this path. The pre-repair commit suppressed it; sentence 13 requires Git's own diagnostic text to remain server-side.
+- [9] When the git config of the host sets `color.ui = always` (or `color.remote = always`), riki's own git colours keywords inside the `remote:` lines, even though stderr is a pipe. `browser_message` only checks the `remote:` prefix, and nothing turns this colouring off for the push. The hook of the remote sends `error: GH006: Protected branch update failed for refs/heads/main.`. The 502 body of a save then has `remote: \u001b[1;31merror\u001b[m: GH006: ...`. The escape sequences were written by riki's own git, and the browser shows them as garbage. The sentence demands that nothing riki's own git wrote is in the body except the `!` line, and that the `remote:` lines pass unchanged. Without that git setting the same script gets the unchanged line. A repair is to run the push with `-c color.remote=false` (or an equivalent setting in `core/src/store.rs`).
+`loopr audit dismiss ad-vhm27 <finding> --reason "..."` overrules the one with that number
+After that, or after a repair by hand on the branch of the Plan, `loopr plan override pl-v5yd7 --to active` goes on
+Or give the plan your own words: change them in a copy of its text, and `loopr plan amend pl-v5yd7 --doc <path> --reason "..."` reads it, before the same command
+Or change the plan, and create a new Plan from it
+The commit before the last repair is 88ce5909587e256a30f3ebd4ead08fe625573708
+````
+
+- **What is there:** the cause, one question with a recommendation and the two other ways, each item with its old and new words, the proof, why it waits, both commands in their order, and every way to say no. I could decide with it, without another file.
+- **What is missing:**
+  - **That a yes costs money that is not there.** After `--accept`, the round looks at everything again, and on this plan no repair can be paid after it. The person learns that from the next stall.
+  - **That a yes to `[51]` asks for something that loopr refuses.** The new `[51]` says that tests are removed. A repair after a change removes no test, and its review asks for it back. So the person has to remove them on the branch, and no line says so before it happens.
+  - "Finding 1 of audit 1" is named and not quoted. It is in `loopr show`.
+  - A long item is there twice in full. In the table `[119]`, one row is new, and the reader has to find it.
+
+The text of Part B. It is true, and it does not say that the plan was changed before this round. `loopr show` and the summary do:
+
+````
+no money is left for another repair: the audits have cost $7.70 of `audit.max-cost-usd`, which is $10, and $3 of it have to be there for the audit after a repair (`audit.next-round-cost-usd`). With a higher `audit.max-cost-usd` and a restart of the daemon, a revival goes on
+The last audit (ad-heg55, round 4) of commit cae7b33ded3b786f785fa65e5b8b33f73266e88f has blocking findings that are still open:
+- [3] escape_line_breaks replaces configured suffixes throughout the output, including genuine protocol lines. A cache-dir ending with newline plus '!' makes a non-fast-forward push return 502 instead of the required 409. Ending it with newline plus 'remote:' joins two genuine remote messages with a literal '\n'. Both cases worked before the last repair; the table requires the unchanged 409 and preserved remote lines.
+- [4] The push does not run with `-c color.remote=false`: `GitStore::push` passes only `push --porcelain`. With `color.remote=always` (or `color.ui=always`) in the git config of the host, a push that a hook refuses puts ANSI escape codes into the 502 body, e.g. `remote: \u001b[1;31merror\u001b[m: GH006: ...`. The sentence demands that the push runs with colour for remote lines off, so that the line of the remote reaches the browser as sent.
+- [5] git now runs in its own process group, and riki installs its Ctrl-C handler only after `Wiki::open` and the startup poll. Ctrl-C in a terminal while the startup fetch hangs in ssh kills riki by the default signal action: the guard never runs and the terminal's SIGINT no longer reaches git's group. git and ssh live on with no timeout over them. Before the change, the same Ctrl-C ended them. The sentence demands that an abandoned git call leaves no process of its group behind.
+- [6] Ctrl-C while riki is still in its startup fetch leaves git and its ssh running, which the old code did not do. Since this change, git runs in a process group of its own (`process_group(0)` in `run_output`), so the terminal's SIGINT no longer reaches it. riki installs its ctrl-c handler only in `with_graceful_shutdown`, after `poller::poll_once(&wiki).await` in `server/src/lib.rs`. During the startup fetch, SIGINT therefore kills riki by default action, `GroupGuard::drop` never runs, and the timeout dies with riki.\n\nInput: a remote whose ssh hangs, and ctrl-c (SIGINT to riki's foreground process group) during startup. New code: riki exits, while `git fetch` and its ssh child live on with nothing left to bound them. Old code: all three end.\n\nThe sentence demands that an abandoned git call leaves none of the processes in its group behind. Strictly, the future is not dropped here, because the process dies with the call in flight. Timeout, client disconnect and ctrl-c during a later poll were also tried, and all of them clean up correctly. A repair would be to handle the interrupt from before the first git call, so that the startup fetch is dropped and its guard runs.
+- [7] The push is run without `-c color.remote=false`, which item 51 also demands (see the arguments in `GitStore::push`). When the git settings of the host have `color.ui=always` or `color.remote=always`, riki's own git writes ANSI escape codes into the `remote:` lines. `browser_message` passes these lines on. A hook that says `error: GH006: Protected branch update failed for refs/heads/main.` gives a 502 body with `remote: \u001b[1;31merror\u001b[m: GH006: ...`. The sentence demands that what the remote sends passes unchanged and that the body has nothing that riki's own git wrote except the `!` line. No path or URL in the settings has a line break here, so the exception does not apply. With `-c color.remote=false` added to the push, the same run gives the plain line.
+- [8] The plan says the push runs with `-c color.remote=false`. Nobody built that: `GitStore::push` in core/src/store.rs runs `git --git-dir <dir> push --porcelain origin ...` without it, and no color setting appears in the file. On a host whose git config has `color.remote=always`, git colours the keywords in the remote's lines. The 502 body of a refused save then reads `remote: \u001b[1;31merror\u001b[m: GH006: ...`, so escape sequences that the host's git wrote reach the browser. The sentence demands a push with remote colouring off, so the line has to arrive as the remote sent it.
+- [9] A contrived setting, but a changed status code. `GitStore::push` runs `escape_line_breaks` over git's stdout before `classify_push` reads it. When a configured value has a line break followed by only `!` (here a `cache-dir` that ends in a newline and `!`), the tail `\n!` also matches the line break in front of git's own porcelain `!\t...` line. That line is joined to the `To ...` line and no longer begins with `!\t`, so a non-fast-forward is not recognised and is not retried. The save answers 502 `push failed; see the server log`. The old code retries and answers 409 `upstream kept moving: push rejected 2 times`. The sentence demands that no status code changes. The exception for line breaks in the plan's goals covers only which text may be shown, not the status.
+- [10] The plan says: "The push runs with `-c color.remote=false`". `GitStore::push` in core/src/store.rs never passes that option. When the host's git config has `color.remote=always`, git puts its own colour codes into the remote's text. A hook that prints `error: GH006: Protected branch` reaches the 502 body as `remote: \u001b[1;31merror\u001b[m: GH006: Protected branch`. The remote's line has to arrive unchanged: `remote: error: GH006: Protected branch`.
+- [11] The plan says the `!` line is the first line of *stdout* that begins with `!` and a tab, and that everything else on stderr without `remote:` goes. `browser_message` takes the first line of the stored text as the `!` line whenever it starts with `!\t`, even when stdout had no such line and the text is pure stderr. When the transport or receive-pack program fails and its first stderr line is `!\t/srv/secret/x: written to stderr`, that line, server path included, is the 502 body. It has to be `push failed; see the server log`.
+- [12] The plan says "A carriage return ends a line too". The new code applies that only to the `remote:` lines. The `!` line is cut at `\n` only, both in `classify_push` (`stdout.lines()`) and in `browser_message` (`split_once('\n')`). When the remote's rejection reason holds a carriage return (here a proc-receive hook answering `ng <ref> denied\rsecond line`), the 502 body is `!\t...[remote rejected] (denied\rsecond line)`. The `!` line has to end at the carriage return. What follows is a line with neither prefix and has to go.
+- [13] The plan says a `remote:` line is any stderr line with that prefix and a text, and "No other rule tells git's text from the remote's". The new code adds another rule: `escape_line_breaks` rewrites git's output wherever the part of a configured path or URL from its first line break on occurs. It also hits the remote's own lines. With an upstream folder named `up<newline>r`, every line break before a `remote:` line is replaced. A hook that prints `first` and `second` gives the single line `remote: first        \\nremote: second`, with the blanks and a literal `\n` inside. The two lines `remote: first` and `remote: second` are demanded. The logged text is altered in the same way, although the log should keep the full text. This needs a line break in a configured path, which is rare.
+- [14] Nobody built the second half of the item. `GitStore::push` in core/src/store.rs runs `git --git-dir <dir> push --porcelain origin ...` without `-c color.remote=false`, and no code in core or server sets it. When the host's git config has `color.remote=always`, git colours the keyword in the remote's lines. A save refused by a pre-receive hook then answers 502 with `remote: \u001b[1;31merror\u001b[m: GH006: ...`, so escape sequences written by git itself reach the browser. The sentence demands that the push runs with `-c color.remote=false`, which gives the plain line `remote: error: GH006: ...`. With a git wrapper that adds the option, the same script exits 0.
+- [15] The plan says the push runs with `-c color.remote=false`. `GitStore::push` in core/src/store.rs runs `git --git-dir <dir> push --porcelain origin ...` without that option, so nobody built this part. When the host's git config has `color.remote=always`, git colours keywords in the remote's lines. The 502 body of a save that a hook refused then contains terminal escape codes: `remote: \u001b[1;31merror\u001b[m: GH006: ...`. With the option added to the push, the body is the plain `remote: error: GH006: Protected branch update failed for refs/heads/main.`, as tried.
+- [16] The plan says "The push runs with `-c color.remote=false`", but GitStore::push in core/src/store.rs still runs `git push --porcelain origin ...` without it, and nothing else turns the colors off. With `color.remote=always` (or `color.ui=always`) in the host's git config, git colors keywords in the remote's lines. The 502 body of a refused save then reads `remote: \u001b[1;31merror\u001b[m: GH006: Protected branch update failed ...`. These escape codes are written by riki's own git, not by the remote, so the remote's line does not pass unchanged ([13]). The sentence demands a plain `remote: error: GH006: ...`. On such a host the commands of [79] and [85] fail too: store::tests::a_warning_of_git_does_not_hide_what_the_remote_says and api::save_tests::a_push_that_a_hook_refuses_shows_the_lines_of_the_remote fail, while the old test suite passes there. Adding `-c color.remote=false` before `push` was tried and makes the script exit 0.
+- [17] Nobody built `The push runs with -c color.remote=false`. `GitStore::push` in core/src/store.rs runs `git --git-dir <dir> push --porcelain origin ...` without it. When the host's git config has `color.ui=always` (or `color.remote=always`), git colours the keyword in the remote's lines. The 502 body of a refused save, move or delete then shows `remote: \u001b[1;31merror\u001b[m: GH006: Protected branch update failed ...`. The plan demands the remote's line unchanged, without escape codes that riki's own git wrote: `remote: error: GH006: Protected branch update failed ...`. This also breaks [13] and the 502 row of [27]. With `color.ui=auto` the body is correct.
+`loopr audit dismiss ad-heg55 <finding> --reason "..."` overrules the one with that number
+After that, or after a repair by hand on the branch of the Plan, `loopr plan override pl-v5yd7 --to active` goes on
+Or give the plan your own words: change them in a copy of its text, and `loopr plan amend pl-v5yd7 --doc <path> --reason "..."` reads it, before the same command
+Or change the plan, and create a new Plan from it
+The commit before the last repair is 88ce5909587e256a30f3ebd4ead08fe625573708
+````
+
+**What this test did not show**
+
+- **loopr has never applied a change by itself with paid models.** That way is tested with scripted models alone (`cargo test -p loopr --test amendment`), and its check was paid for only in the trial of Phase 5. The only recorded case touches a goal in 6 of 6 answers.
+- No repair after a change was ordered, so what such a repair does is not known either.
+- One plan, and one run of each part.
+
 ### Operator steps, after the merge
 
 - `/plan:release`.
