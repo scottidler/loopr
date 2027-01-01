@@ -283,7 +283,9 @@ fn money_is_short(config: &AuditConfig, last: &Audit, spent: u64) -> String {
 /// `why`, what is open in `last`, and what the operator can do.
 pub(super) fn why_it_stalls(why: &str, plan: &Plan, audits: &[Audit], last: &Audit, works: &[Work]) -> String {
     let gone = tests_of_the_old_words(plan, audits, works);
-    let changed = words_of_the_last_change(plan, audits, last, gone.is_some()).unwrap_or_default();
+    // Also with another change that waits.
+    let is_said = gone.is_some() || why.contains(NO_TEST_IS_REMOVED);
+    let changed = words_of_the_last_change(plan, audits, last, is_said).unwrap_or_default();
     let gone = gone.unwrap_or_default();
     let mut reason = format!(
         "{why}{changed}{gone}\nThe last audit ({}, round {}) of commit {} has blocking findings that are still open:",
@@ -332,16 +334,16 @@ pub(super) fn why_it_stalls(why: &str, plan: &Plan, audits: &[Audit], last: &Aud
     reason
 }
 
-/// The plan that `last` looked at is not the one that was built. `tests_are_named`: the stall
-/// has the tests of the old words with what to do about them.
-fn words_of_the_last_change(plan: &Plan, audits: &[Audit], last: &Audit, tests_are_named: bool) -> Option<String> {
+/// The plan that `last` looked at is not the one that was built. `is_said`: the stall says
+/// already what to do about a test of the old words.
+fn words_of_the_last_change(plan: &Plan, audits: &[Audit], last: &Audit, is_said: bool) -> Option<String> {
     let newest = plan.applied_amendments().take(last.amendments).last()?;
     let round = audits.iter().find(|a| a.amendments == last.amendments)?.round;
     let by = match newest.by {
         AmendedBy::Director => "in the words of the Director",
         AmendedBy::Author => "in your words",
     };
-    let about_tests = if tests_are_named { String::new() } else { format!(". {NO_TEST_IS_REMOVED}") };
+    let about_tests = if is_said { String::new() } else { format!(". {NO_TEST_IS_REMOVED}") };
     Some(format!(
         "\nThe plan was changed before round {round}: {}, {by}. `loopr show {}` has the old and the new \
          ones{about_tests}",

@@ -1190,6 +1190,7 @@ Holes of the trial's version that are closed, each with a test:
 - The Director sees each finding as "finding N of audit M". Without M it is taken for one of the last round, and the stall prints the round that it took. A wrong guess is seen by its text.
 - "The plan was changed before round N" is said in every stall about a finding since, and not only in the one of round N: `step.rs:words_of_the_last_change`. It names the items and who wrote the words, and `loopr show` has the texts.
 - That no repair removes a test is said with the change that waits, and after a change. When the stall names the tests already, it is said once.
+- The live run of Part C had both, a change that loopr had applied and another one that waits, and its stall had the sentence twice. It is there once now.
 ### Tests proven to fail
 
 ```bite
@@ -1654,6 +1655,16 @@ Holes of the trial's version that are closed, each with a test:
     "run": "cargo test -p loopr --lib step::",
     "tests": [
       "the_stall_of_a_round_after_a_change_says_that_the_plan_was_changed"
+    ]
+  },
+  {
+    "break": "the stall says twice what to do about a test",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "let is_said = gone.is_some() || why.contains(NO_TEST_IS_REMOVED);",
+    "new": "let is_said = gone.is_some();",
+    "run": "cargo test -p loopr --lib step::",
+    "tests": [
+      "a_stall_with_a_second_change_says_once_that_no_repair_removes_a_test"
     ]
   }
 ]

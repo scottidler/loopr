@@ -734,3 +734,26 @@ fn the_stall_of_a_round_after_a_change_says_that_the_plan_was_changed() {
     changed.plan.amendments[0].applied_at = None;
     assert!(!stalls(changed.next()).contains("was changed"));
 }
+
+/// As in the live test: loopr had applied one change, and the next one waited for the author.
+#[test]
+fn a_stall_with_a_second_change_says_once_that_no_repair_removes_a_test() {
+    let mut changed = Changed::by_the_director(&[(1, "It sells a little")]);
+    let (mut first, _) = changed.amendment();
+    first.audit = None;
+    applied(&mut changed.plan, first, AppliedBy::Loopr);
+    changed.audit.round = 2;
+    changed.audit.amendments = 1;
+    let (second, _) = changed.amendment();
+    changed.plan.amendments.push(second);
+    let reason = stalls(changed.next());
+    assert!(
+        reason.contains("This change waits for you") && reason.contains("was changed before round 2"),
+        "{reason}"
+    );
+    assert_eq!(
+        reason.matches("No repair of loopr removes a test").count(),
+        1,
+        "{reason}"
+    );
+}
