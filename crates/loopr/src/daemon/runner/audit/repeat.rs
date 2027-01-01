@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use agents::proof::{Checkouts, Version};
+use decomposer::amendment::goals;
 use decomposer::{amended_sentences, sentences_named};
 use domain::{Amendment, Audit, AuditDue, AuditFinding, AuditOutcome, AuditSentence, Plan, SentenceKind, Work};
 use tracing::info;
@@ -42,6 +43,9 @@ pub(super) fn sentences(
     changed: &[usize],
 ) -> Vec<AuditSentence> {
     let mut all = amended_sentences(&plan.goal, works, changed);
+    if let Some(doc) = plan.doc.as_ref().filter(|_| !changed.is_empty()) {
+        add_goals(&mut all, &plan.goal, &goals(&plan.goal, &doc.repo));
+    }
     let Some(last) = last.filter(|_| audit.follows.is_some()) else {
         return all;
     };
@@ -59,6 +63,17 @@ pub(super) fn sentences(
         sentence.was_broken = broken.contains(&sentence.number);
     }
     all
+}
+
+/// Whoever let a change through was asked whether every protected goal still holds. Nobody else
+/// has looked at one that the audit does not know as a goal, so each of `goals` needs a look.
+fn add_goals(all: &mut Vec<AuditSentence>, plan: &str, goals: &[usize]) {
+    let is_known = |number: &usize| all.iter().any(|s| s.number == *number);
+    let missing: Vec<usize> = goals.iter().copied().filter(|number| !is_known(number)).collect();
+    let mut missing = sentences_named(plan, &missing);
+    missing.iter_mut().for_each(|s| s.kind = SentenceKind::Rule);
+    let rules = all.iter().take_while(|s| s.kind == SentenceKind::Rule).count();
+    all.splice(rules..rules, missing);
 }
 
 /// Whether `finding` of the round before is taken over. Not one without a proof: nothing can

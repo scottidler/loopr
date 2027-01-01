@@ -14,7 +14,7 @@ use crate::items::{ItemKind, Opening, PlanItem, begins_with_a_mark, is_closed_fe
 use crate::section::is_observation;
 use protected::Reading;
 
-pub use protected::protected;
+pub use protected::{goals, protected};
 
 /// A plan with changes in it.
 #[derive(Debug, Clone, PartialEq, Eq)]

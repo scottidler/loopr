@@ -82,6 +82,35 @@ pub fn protected(plan: &str, repo: &str, items: &[usize]) -> Vec<usize> {
     protected
 }
 
+/// The goals and non-goals of `plan`, a planning doc for `repo`, as [`protected`] knows them,
+/// in the order of the plan. The final audit knows fewer: to it, "Goals for riki" is a heading
+/// like any other. Empty for a doc that cannot be read.
+#[tracing::instrument(level = "debug", skip_all, fields(plan_len = plan.len()))]
+pub fn goals(plan: &str, repo: &str) -> Vec<usize> {
+    let reading = match Reading::of(plan, repo) {
+        Ok(reading) => reading,
+        Err(refused) => {
+            tracing::warn!(%refused, "decomposer: the goals of this plan cannot be read");
+            return Vec::new();
+        }
+    };
+    let is_a_goal = |item: &&PlanItem| {
+        let rows = reading.rows_of(item);
+        // No branch can break a record, and a person does the steps.
+        let is_for_a_branch = ![Row::Observed, Row::OperatorStep].iter().any(|row| rows.contains(row));
+        item.kind != ItemKind::Heading && rows.contains(&Row::Goal) && is_for_a_branch
+    };
+    let goals: Vec<usize> = reading
+        .doc
+        .items
+        .iter()
+        .filter(is_a_goal)
+        .map(|item| item.number)
+        .collect();
+    tracing::debug!(goals = goals.len(), "decomposer: goals ok");
+    goals
+}
+
 impl Reading {
     pub fn of(plan: &str, repo: &str) -> Result<Self, Refused> {
         let doc = read_doc(plan, repo)?;

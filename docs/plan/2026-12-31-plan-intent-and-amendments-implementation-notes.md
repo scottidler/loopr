@@ -1104,7 +1104,7 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
     "break": "Codex is asked whatever the first one says",
     "file": "crates/agents/src/auditor/amendment.rs",
     "old": "} else if says_keeps {",
-    "new": "let second = if says_keeps || !checks.is_empty() {",
+    "new": "} else if says_keeps || !checks.is_empty() {",
     "run": "cargo test -p agents --lib auditor::codex::amendment",
     "tests": [
       "one_changes_keeps_a_change_out_with_the_words_of_both"
@@ -1338,6 +1338,11 @@ Findings 2 and 6 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md` (6 i
 ### After the focused review of Phase 6: an answer about the old plan
 Finding 1 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a failing test first: the Plan completed with a defect that only the old words allowed.
 - After a change, a finding that is taken over loses an opinion that released it: `crates/loopr/src/daemon/runner/audit/repeat.rs:run`. It is asked about like a new one, and when nobody answers, the Plan stalls and names it. The record does not say which item a quote was from, so every such opinion goes, and not only those about a changed item.
+### After the focused review of Phase 6: the goals that only the guard knows
+Finding 3 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a failing test first.
+- `decomposer::amendment::goals` gives the items with the row `Goal`, and `repeat.rs:sentences` adds the ones that the audit does not have, as `SentenceKind::Rule`. So `conclude_round` asks for a look of its own at each.
+- Only in the round after a change. What binds in a first round stays what `section_of` knows: to widen it is another decision, for every Plan.
+- It costs nothing on the ten docs in `tests/fixtures`: in the seven that can be changed, both know the same goals. A promise under another name, such as "Constraints", is protected and is no goal, so it is not added.
 ### Tests proven to fail
 
 ```bite
@@ -1904,6 +1909,16 @@ Finding 1 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a fai
     "run": "cargo test -p loopr --test amendment",
     "tests": [
       "a_finding_that_was_released_is_asked_about_again_after_a_change"
+    ]
+  },
+  {
+    "break": "the round after a change has only the goals that the audit knows",
+    "file": "crates/loopr/src/daemon/runner/audit/repeat.rs",
+    "old": "add_goals(&mut all, &plan.goal, &goals(&plan.goal, &doc.repo));",
+    "new": "add_goals(&mut all, &plan.goal, &goals(&plan.goal, &doc.repo)[..0]);",
+    "run": "cargo test -p loopr --lib repeat::tests",
+    "tests": [
+      "after_a_change_every_goal_that_the_guard_knows_is_due"
     ]
   }
 ]

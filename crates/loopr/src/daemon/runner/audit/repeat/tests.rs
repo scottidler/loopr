@@ -147,3 +147,37 @@ fn the_proof_of_a_finding_about_a_changed_item_is_not_taken_over() {
         "an old row does not say what it is about"
     );
 }
+
+/// To the audit, "Goals for riki" is a heading like any other. The guard reads it as goals, and
+/// whoever let the change through has looked at it last.
+#[test]
+fn after_a_change_every_goal_that_the_guard_knows_is_due() {
+    let doc = "# A tool\n\n## Goals\n\n- It prints a list\n\n## Goals for riki\n\n- It is fast\n- Observed on main: it is \
+               slow\n\n## Out of scope here\n\n- A network\n\n## Design\n\n- One file\n\n## Implementation Plan\n\n### Phase 1: \
+               Build it\n\n- Write the file\n- **Success criteria:**\n  - It builds\n";
+    let mut plan = amended(&[&[5]]);
+    plan.goal = doc.to_string();
+    plan.doc = Some(decomposer::read_doc(doc, "acme/tool").unwrap().source("acme/tool"));
+    let (last, mut next) = rounds(Vec::new());
+    next.due = Some(AuditDue::All);
+    next.amendments = 1;
+    let of = |next: &Audit, changed: &[usize]| {
+        let all = sentences(next, &plan, &[], Some(&last), changed);
+        all.iter().map(|s| (s.number, s.kind)).collect::<Vec<_>>()
+    };
+    use SentenceKind::{Amended, Rule};
+    let all = of(&next, &[5]);
+    assert_eq!(
+        all[..3],
+        [(1, Rule), (2, Rule), (4, Rule)],
+        "a goal of its own each: {all:?}"
+    );
+    assert!(
+        all.contains(&(5, Amended)) && all.iter().all(|(number, _)| *number != 3),
+        "{all:?}"
+    );
+    // Without a change, the audit has the goals that it knows, as before.
+    next.amendments = 0;
+    next.follows = None;
+    assert!(of(&next, &[]).iter().all(|(number, _)| ![2, 4].contains(number)));
+}
