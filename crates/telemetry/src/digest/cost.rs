@@ -31,9 +31,11 @@ pub struct ModelRate {
 /// Look up a rate by concrete model id (e.g. `claude-opus-4-7`,
 /// `claude-sonnet-4-6`, `claude-haiku-4-5-20251001`).
 ///
+/// The API can answer with the dated form of an id, which has the same price.
+///
 /// Rates as of [`RATES_AS_OF`].
 pub fn rate_for(model: &str) -> Option<ModelRate> {
-    match model {
+    match undated(model) {
         "claude-opus-5-6" => Some(ModelRate {
             input_per_million_micros: 4_000_000,
             output_per_million_micros: 20_000_000,
@@ -64,7 +66,7 @@ pub fn rate_for(model: &str) -> Option<ModelRate> {
             cache_write_per_million_micros: 3_750_000,
             cache_read_per_million_micros: 300_000,
         }),
-        m if m.starts_with("claude-haiku-4-5") => Some(ModelRate {
+        "claude-haiku-4-5" => Some(ModelRate {
             input_per_million_micros: 1_000_000,
             output_per_million_micros: 5_000_000,
             cache_write_per_million_micros: 1_250_000,
@@ -72,6 +74,20 @@ pub fn rate_for(model: &str) -> Option<ModelRate> {
         }),
         _ => None,
     }
+}
+
+/// `model` without the date at its end, as in `claude-haiku-4-5-20251001`.
+fn undated(model: &str) -> &str {
+    match model.rsplit_once('-') {
+        Some((id, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => id,
+        _ => model,
+    }
+}
+
+/// The model that a call is priced by: the one that answered, and when its name has
+/// no price, the one that was asked. A call that counts as free would lift every cap.
+pub fn priced_model<'a>(answered: Option<&'a str>, asked: &'a str) -> &'a str {
+    answered.filter(|model| rate_for(model).is_some()).unwrap_or(asked)
 }
 
 /// Compute the U.S. micro-dollar cost of one LLM call given the model
@@ -115,6 +131,35 @@ mod tests {
         assert!(rate_for("claude-opus-4-7").is_some());
         assert!(rate_for("claude-sonnet-4-6").is_some());
         assert!(rate_for("claude-haiku-4-5-20251001").is_some());
+    }
+
+    #[test]
+    fn only_a_date_may_follow_the_id_of_a_priced_model() {
+        for (dated, id) in [
+            ("claude-sonnet-4-6-20260115", "claude-sonnet-4-6"),
+            ("claude-opus-5-6-20261101", "claude-opus-5-6"),
+        ] {
+            assert_eq!(
+                cost_micros(dated, 1_000, 1_000, 0, 0),
+                cost_micros(id, 1_000, 1_000, 0, 0)
+            );
+            assert!(cost_micros(dated, 1_000, 1_000, 0, 0) > 0, "{dated}");
+        }
+        for invented in [
+            "claude-haiku-4-50",
+            "claude-haiku-4-5-2025",
+            "claude-haiku-4-5-latest-1",
+        ] {
+            assert!(rate_for(invented).is_none(), "{invented}");
+        }
+    }
+
+    #[test]
+    fn a_call_is_priced_by_the_model_that_was_asked_when_the_answering_one_has_no_price() {
+        let asked = "claude-sonnet-5-6";
+        assert_eq!(priced_model(Some("claude-opus-5-6"), asked), "claude-opus-5-6");
+        assert_eq!(priced_model(Some("not-a-model"), asked), asked);
+        assert_eq!(priced_model(None, asked), asked);
     }
 
     #[test]

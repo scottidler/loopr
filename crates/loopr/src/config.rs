@@ -569,7 +569,9 @@ fn deep_merge(base: &mut serde_yaml::Value, overlay: serde_yaml::Value) {
 }
 
 /// Set `val` at the nested `path` inside `root`, creating intermediate
-/// mappings as needed. Used by the generic env-override pass.
+/// mappings as needed. A mapping is merged into the one that is there, so that
+/// the keys it does not name stay, as with a file. Used by the generic
+/// env-override pass.
 fn set_at_path(root: &mut serde_yaml::Value, path: &[String], val: serde_yaml::Value) {
     let Some((head, rest)) = path.split_first() else {
         return;
@@ -582,7 +584,12 @@ fn set_at_path(root: &mut serde_yaml::Value, path: &[String], val: serde_yaml::V
     };
     let key = serde_yaml::Value::String(head.clone());
     if rest.is_empty() {
-        map.insert(key, val);
+        match map.get_mut(&key) {
+            Some(there) if there.is_mapping() && val.is_mapping() => deep_merge(there, val),
+            _ => {
+                map.insert(key, val);
+            }
+        }
         return;
     }
     if !map.get(&key).map(serde_yaml::Value::is_mapping).unwrap_or(false) {

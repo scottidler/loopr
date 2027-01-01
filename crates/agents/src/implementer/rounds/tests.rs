@@ -972,6 +972,23 @@ async fn tool_loop_commit_hook_that_changes_a_file_clears_recorded_runs() {
     }
 }
 
+/// The configured one is the default, Sonnet 5.6: $0.10 for this many tokens.
+#[tokio::test]
+async fn a_reply_of_a_model_without_a_price_counts_at_the_price_of_the_configured_one() {
+    let cost = Usage {
+        model: Some("claude-sonnet-5-6-preview".to_string()),
+        cache_read_input_tokens: 1_000_000,
+        ..Usage::default()
+    };
+    let config = ImplementerConfig {
+        per_work_cost_cap_usd: Some(0.05),
+        ..ImplementerConfig::default()
+    };
+    let model = Model::default().then_with(asks([bash("echo 1")]), cost);
+    let played = play_with(model, config, &[], real_tools(), |_| {}).await;
+    assert!(played.reason().contains("cost cap"), "{}", played.reason());
+}
+
 /// A reply that cannot be used was paid for too.
 #[tokio::test]
 async fn tool_loop_counts_an_unusable_reply_in_the_cost_cap() {

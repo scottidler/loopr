@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use telemetry::digest::cost::{cost_micros, rate_for};
+use telemetry::digest::cost::{cost_micros, priced_model, rate_for};
 use telemetry::digest::process::ProcessSnapshot;
 
 use crate::call::CallContext;
@@ -64,9 +64,12 @@ impl CostSink {
     /// worker via `spawn_blocking`, so a slow/synced `.loopr/` disk can't
     /// stall the tokio runtime mid-LLM-call. The handle is awaited so the
     /// write completes (and its outcome is logged) before the call returns.
-    async fn append(&self, usage: &Usage) {
+    ///
+    /// The line names the model that answered. Its price is [`priced_model`].
+    async fn append(&self, usage: &Usage, asked: &str) {
         let cc = CallContext::current();
         let model = usage.model.as_deref().unwrap_or("unknown");
+        let priced = priced_model(usage.model.as_deref(), asked);
         // Phase 4: warn once per distinct unknown model id, not once
         // per call — a long run against an unrecognized model must not
         // spam costs.jsonl's warnings, but must not go silent forever
@@ -74,7 +77,7 @@ impl CostSink {
         // held across it. Mutex poison (mirrors `record`'s handling
         // below) fails open — still warn, since we can't tell whether
         // this id was warned before.
-        let should_warn = rate_for(model).is_none()
+        let should_warn = rate_for(priced).is_none()
             && match self.warned_unknown_models.lock() {
                 Ok(mut warned) => warned.insert(model.to_string()),
                 Err(_) => {
@@ -89,7 +92,7 @@ impl CostSink {
             );
         }
         let micros = cost_micros(
-            model,
+            priced,
             usage.input_tokens,
             usage.output_tokens,
             usage.cache_creation_input_tokens,
@@ -164,10 +167,10 @@ impl<L> MeteredLlmClient<L> {
     /// Async because the cost-ledger append hops onto `spawn_blocking`;
     /// the snapshot record stays a synchronous `Mutex` lock (no `.await`
     /// held across it — see `record`).
-    async fn meter(&self, usage: &Usage) {
-        record(&self.snapshot, usage);
+    async fn meter(&self, usage: &Usage, asked: &str) {
+        record(&self.snapshot, usage, asked);
         if let Some(sink) = &self.costs {
-            sink.append(usage).await;
+            sink.append(usage, asked).await;
         }
     }
 }
@@ -180,9 +183,10 @@ impl<L: LlmClient + Send + Sync> LlmClient for MeteredLlmClient<L> {
         tool: ToolSchema,
         model: Option<&str>,
     ) -> Result<(ToolCall, Usage), LlmError> {
+        let asked = model.unwrap_or(self.inner.model());
         match self.inner.complete_with_tool(system, user, tool, model).await {
             Ok((tc, usage)) => {
-                self.meter(&usage).await;
+                self.meter(&usage, asked).await;
                 Ok((tc, usage))
             }
             Err(e) => {
@@ -191,7 +195,7 @@ impl<L: LlmClient + Send + Sync> LlmClient for MeteredLlmClient<L> {
                 // success path; record their usage so the expensive
                 // failures reach the cost counters (Phase 1 remediation).
                 if let Some(usage) = e.billed_usage() {
-                    self.meter(usage).await;
+                    self.meter(usage, asked).await;
                 }
                 Err(e)
             }
@@ -204,14 +208,15 @@ impl<L: LlmClient + Send + Sync> LlmClient for MeteredLlmClient<L> {
         messages: &[Message],
         model: Option<&str>,
     ) -> Result<(String, Usage), LlmError> {
+        let asked = model.unwrap_or(self.inner.model());
         match self.inner.complete_free(system, messages, model).await {
             Ok((raw, usage)) => {
-                self.meter(&usage).await;
+                self.meter(&usage, asked).await;
                 Ok((raw, usage))
             }
             Err(e) => {
                 if let Some(usage) = e.billed_usage() {
-                    self.meter(usage).await;
+                    self.meter(usage, asked).await;
                 }
                 Err(e)
             }
@@ -225,13 +230,14 @@ impl<L: LlmClient + Send + Sync> LlmClient for MeteredLlmClient<L> {
         tools: &[ToolSchema],
         model: Option<&str>,
     ) -> Result<(Turn, Usage), LlmError> {
+        let asked = model.unwrap_or(self.inner.model());
         let result = self.inner.converse(system, messages, tools, model).await;
         let billed = match &result {
             Ok((_, usage)) => Some(usage),
             Err(e) => e.billed_usage(),
         };
         if let Some(usage) = billed {
-            self.meter(usage).await;
+            self.meter(usage, asked).await;
         }
         result
     }
@@ -243,14 +249,14 @@ impl<L: LlmClient + Send + Sync> LlmClient for MeteredLlmClient<L> {
 
 /// Lock the snapshot, record the per-call counts, drop the lock.
 /// Prices by the call's OWN `usage.model` (Phase 4 of the
-/// verified-swarm doc) — `"unknown"` when the inner client didn't set
-/// one (stub/test responses), never the snapshot's configured/primary
+/// verified-swarm doc), or by the model that was `asked` when that one has
+/// no price ([`priced_model`]), never by the snapshot's configured/primary
 /// model. Mutex poison is non-fatal: a poisoned lock means a previous
 /// holder panicked, and the digest is already going to render
 /// `abnormal_exit` — the metering counters are tolerable to lose. Emit
 /// `tracing::warn!` and return.
-fn record(snapshot: &Arc<Mutex<ProcessSnapshot>>, usage: &Usage) {
-    let model = usage.model.as_deref().unwrap_or("unknown");
+fn record(snapshot: &Arc<Mutex<ProcessSnapshot>>, usage: &Usage, asked: &str) {
+    let model = priced_model(usage.model.as_deref(), asked);
     match snapshot.lock() {
         Ok(mut snap) => snap.record_llm_call(
             model,
@@ -445,12 +451,32 @@ mod pricing_tests {
     #[test]
     fn record_prices_by_usage_model_not_snapshot_model() {
         let snapshot = Arc::new(Mutex::new(ProcessSnapshot::new("claude-sonnet-4-6")));
-        record(&snapshot, &usage_for("claude-opus-4-7", 1_000_000, 1_000_000));
+        record(
+            &snapshot,
+            &usage_for("claude-opus-4-7", 1_000_000, 1_000_000),
+            "unknown",
+        );
         let snap = snapshot.lock().unwrap();
         let expected_opus = telemetry::digest::cost::cost_micros("claude-opus-4-7", 1_000_000, 1_000_000, 0, 0);
         let wrong_sonnet = telemetry::digest::cost::cost_micros("claude-sonnet-4-6", 1_000_000, 1_000_000, 0, 0);
         assert_eq!(snap.llm_cost_micros, expected_opus);
         assert_ne!(snap.llm_cost_micros, wrong_sonnet);
+    }
+
+    #[tokio::test]
+    async fn a_call_whose_model_has_no_price_costs_what_the_asked_one_does() {
+        let usage = usage_for("claude-sonnet-5-6-preview", 1_000_000, 1_000_000);
+        let asked = "claude-sonnet-5-6";
+        let snapshot = Arc::new(Mutex::new(ProcessSnapshot::new("claude-opus-5-6")));
+        record(&snapshot, &usage, asked);
+        assert_eq!(snapshot.lock().unwrap().llm_cost_micros, 12_000_000);
+
+        let dir = tempfile::TempDir::new().unwrap();
+        CostSink::new(dir.path(), "pc-unpriced").append(&usage, asked).await;
+        let body = std::fs::read_to_string(dir.path().join("costs.jsonl")).unwrap();
+        let line: serde_json::Value = serde_json::from_str(body.trim()).unwrap();
+        assert_eq!(line["model"], "claude-sonnet-5-6-preview");
+        assert_eq!(line["cost_usd"], 12.0);
     }
 
     /// Two-model run: each call through the free `record()` fn prices
@@ -459,8 +485,10 @@ mod pricing_tests {
     async fn cost_sink_append_prices_two_models_independently() {
         let dir = tempfile::TempDir::new().unwrap();
         let sink = CostSink::new(dir.path(), "pc-two-model");
-        sink.append(&usage_for("claude-sonnet-4-6", 1_000_000, 1_000_000)).await;
-        sink.append(&usage_for("claude-opus-4-7", 1_000_000, 1_000_000)).await;
+        sink.append(&usage_for("claude-sonnet-4-6", 1_000_000, 1_000_000), "unknown")
+            .await;
+        sink.append(&usage_for("claude-opus-4-7", 1_000_000, 1_000_000), "unknown")
+            .await;
 
         let body = std::fs::read_to_string(dir.path().join("costs.jsonl")).unwrap();
         let lines: Vec<serde_json::Value> = body.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -546,7 +574,7 @@ mod pricing_tests {
         let dir = tempfile::TempDir::new().unwrap();
         let sink = CostSink::new(dir.path(), "pc-unknown");
         for _ in 0..3 {
-            sink.append(&usage_for("not-a-real-model", 10, 20)).await;
+            sink.append(&usage_for("not-a-real-model", 10, 20), "unknown").await;
         }
         drop(_guard);
 

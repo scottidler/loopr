@@ -2240,3 +2240,211 @@ None.
   }
 ]
 ```
+
+## Phase 1: The models and the config, after the review by Codex
+
+### Design decisions
+
+- `rate_for` takes the date off the end of an id, for every model. Any other ending has no price.
+- `priced_model` is the one place that says which model a call is priced by: the one that answered, or the one that was asked. The ledger, the counter of the run, the cap of a Work, the audit and the span all use it.
+- The line in `costs.jsonl` still names the model that answered.
+- A mapping from `LOOPR_<SECTION>__<KEY>` is merged into the one that is there, as a file is.
+
+### Deviations
+
+- The price table accepted every id that begins with `claude-haiku-4-5`. Now only that id and its dated form.
+
+### Tradeoffs
+
+None.
+
+### Open questions
+
+None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a request carries a key named temperature",
+    "file": "crates/llm/src/anthropic/converse.rs",
+    "old": "    model: &'a str,\n",
+    "new": "    #[serde(rename = \"temperature\")]\n    model: &'a str,\n",
+    "run": "cargo test -p llm --test anthropic no_request_has_a_temperature",
+    "tests": [
+      "no_request_has_a_temperature"
+    ]
+  },
+  {
+    "break": "the error of max-tokens names another model",
+    "file": "crates/llm/src/config.rs",
+    "old": "Haiku 4.5 cannot write a longer",
+    "new": "Haiku 5.5 cannot write a longer",
+    "run": "cargo test -p llm --lib the_error_of_a_too_high_max_tokens",
+    "tests": [
+      "the_error_of_a_too_high_max_tokens_names_haiku_4_5_and_no_default_tier"
+    ]
+  },
+  {
+    "break": "an unknown key of llm is accepted",
+    "file": "crates/llm/src/config.rs",
+    "old": "#[serde(rename_all = \"kebab-case\", deny_unknown_fields, default)]",
+    "new": "#[serde(rename_all = \"kebab-case\", default)]",
+    "run": "cargo test -p llm --lib yaml_with_a_temperature_is_refused",
+    "tests": [
+      "yaml_with_a_temperature_is_refused"
+    ]
+  },
+  {
+    "break": "an unknown key of llm is accepted at load",
+    "file": "crates/llm/src/config.rs",
+    "old": "#[serde(rename_all = \"kebab-case\", deny_unknown_fields, default)]",
+    "new": "#[serde(rename_all = \"kebab-case\", default)]",
+    "run": "cargo test -p loopr --lib a_config_with_a_temperature_is_refused_at_load",
+    "tests": [
+      "a_config_with_a_temperature_is_refused_at_load"
+    ]
+  },
+  {
+    "break": "a default tier has no price",
+    "file": "crates/telemetry/src/digest/cost.rs",
+    "old": "\"claude-haiku-5-5\" => Some",
+    "new": "\"claude-haiku-5-x\" => Some",
+    "run": "cargo test -p llm --lib every_default_tier_has_a_price",
+    "tests": [
+      "every_default_tier_has_a_price"
+    ]
+  },
+  {
+    "break": "the Director is on the primary tier",
+    "file": "crates/loopr/src/config.rs",
+    "old": "  director: { model: advisor }",
+    "new": "  director: { model: primary }",
+    "run": "cargo test -p loopr --lib one_change_of_a_tier_moves_every_role",
+    "tests": [
+      "one_change_of_a_tier_moves_every_role"
+    ]
+  },
+  {
+    "break": "without a config the Director has the primary model",
+    "file": "crates/loopr/src/config.rs",
+    "old": "  director: { model: advisor }",
+    "new": "  director: { model: primary }",
+    "run": "cargo test -p loopr --lib without_any_config_the_roles_are_the_same",
+    "tests": [
+      "without_any_config_the_roles_are_the_same"
+    ]
+  },
+  {
+    "break": "the Reviewer keeps its default when the tiers move",
+    "file": "crates/loopr/src/config.rs",
+    "old": "  reviewer: { model: primary }\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib a_role_that_names_a_model_keeps_it",
+    "tests": [
+      "a_role_that_names_a_model_keeps_it"
+    ]
+  },
+  {
+    "break": "the replacement may be the first reviewer",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "if self.replacement == self.reviewers[0] {",
+    "new": "if self.replacement.is_empty() {",
+    "run": "cargo test -p loopr --lib a_models_block_with_one_model_for_primary_and_advisor",
+    "tests": [
+      "a_models_block_with_one_model_for_primary_and_advisor_stops_the_daemon"
+    ]
+  },
+  {
+    "break": "Haiku is accepted for the roles",
+    "file": "crates/loopr/src/config.rs",
+    "old": "contains(\"haiku\")",
+    "new": "contains(\"no-such-model\")",
+    "run": "cargo test -p loopr --lib a_models_block_with_haiku_as_primary",
+    "tests": [
+      "a_models_block_with_haiku_as_primary_stops_the_daemon"
+    ]
+  },
+  {
+    "break": "the prices are not checked when the audit is off",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "if rate_for(model).is_none() {",
+    "new": "if rate_for(model).is_none() && self.enabled {",
+    "run": "cargo test -p loopr --lib a_models_block_with_an_unpriced_tier",
+    "tests": [
+      "a_models_block_with_an_unpriced_tier_of_the_audit_stops_the_daemon"
+    ]
+  },
+  {
+    "break": "the template names the old advisor",
+    "file": "crates/loopr/src/commands/init.rs",
+    "old": "#     advisor: claude-opus-5-6",
+    "new": "#     advisor: claude-opus-4-7",
+    "run": "cargo test -p loopr --lib template_models_block_holds_the_default_tiers",
+    "tests": [
+      "template_models_block_holds_the_default_tiers_and_no_temperature"
+    ]
+  },
+  {
+    "break": "the Reviewer needs no price",
+    "file": "crates/loopr/src/config.rs",
+    "old": "            (\"agents.reviewer.model\", &agents.reviewer.model),\n            (\"agents.director",
+    "new": "            (\"agents.director",
+    "run": "cargo test -p loopr --lib a_role_with_an_unpriced_model",
+    "tests": [
+      "a_role_with_an_unpriced_model_is_refused_by_name"
+    ]
+  },
+  {
+    "break": "a dated id has no price",
+    "file": "crates/telemetry/src/digest/cost.rs",
+    "old": "    match undated(model) {",
+    "new": "    match model {",
+    "run": "cargo test -p telemetry --lib only_a_date_may_follow",
+    "tests": [
+      "only_a_date_may_follow_the_id_of_a_priced_model"
+    ]
+  },
+  {
+    "break": "a name without a price counts as free",
+    "file": "crates/telemetry/src/digest/cost.rs",
+    "old": "answered.filter(|model| rate_for(model).is_some()).unwrap_or(asked)",
+    "new": "answered.unwrap_or(asked)",
+    "run": "cargo test -p telemetry --lib a_call_is_priced_by_the_model",
+    "tests": [
+      "a_call_is_priced_by_the_model_that_was_asked_when_the_answering_one_has_no_price"
+    ]
+  },
+  {
+    "break": "the ledger and the run count it as free",
+    "file": "crates/telemetry/src/digest/cost.rs",
+    "old": "answered.filter(|model| rate_for(model).is_some()).unwrap_or(asked)",
+    "new": "answered.unwrap_or(asked)",
+    "run": "cargo test -p llm --features stub --lib a_call_whose_model_has_no_price",
+    "tests": [
+      "a_call_whose_model_has_no_price_costs_what_the_asked_one_does"
+    ]
+  },
+  {
+    "break": "the Work counts it as free",
+    "file": "crates/telemetry/src/digest/cost.rs",
+    "old": "answered.filter(|model| rate_for(model).is_some()).unwrap_or(asked)",
+    "new": "answered.unwrap_or(asked)",
+    "run": "cargo test -p agents --lib a_reply_of_a_model_without_a_price",
+    "tests": [
+      "a_reply_of_a_model_without_a_price_counts_at_the_price_of_the_configured_one"
+    ]
+  },
+  {
+    "break": "a mapping from the environment replaces the role",
+    "file": "crates/loopr/src/config.rs",
+    "old": "val.is_mapping() => deep_merge(there, val),",
+    "new": "val.is_mapping() => *there = val,",
+    "run": "cargo test -p loopr --lib a_mapping_from_the_environment",
+    "tests": [
+      "a_mapping_from_the_environment_keeps_the_tier_of_its_role"
+    ]
+  }
+]
+```

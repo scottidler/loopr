@@ -6,7 +6,7 @@ use context::{AuditJob, ContextBuilder};
 use domain::{Audit, AuditSentence};
 use llm::{CallContext, LlmClient, MessageContent, StopReason, ToolSchema, Turn, Usage};
 use serde_json::Value;
-use telemetry::digest::cost::{cost_micros, rate_for};
+use telemetry::digest::cost::{cost_micros, priced_model};
 use tracing::{info, warn};
 
 use super::report::{Reports, read_command, read_report, tools};
@@ -343,12 +343,9 @@ pub(super) fn can_pay(audit: &Audit, max_spent_micros: u64, reserve: u64) -> boo
     audit.spent_micros() + reserve <= max_spent_micros
 }
 
-/// By the model that answered. When its name has no price, by the one that was asked:
-/// a call that counts as free would lift the limit.
 pub(super) fn price(usage: &Usage, asked: &str) -> u64 {
-    let answered = usage.model.as_deref().filter(|model| rate_for(model).is_some());
     cost_micros(
-        answered.unwrap_or(asked),
+        priced_model(usage.model.as_deref(), asked),
         usage.input_tokens,
         usage.output_tokens,
         usage.cache_creation_input_tokens,

@@ -666,14 +666,15 @@ fn record_result<T>(
 
 /// Record the per-call token + cost fields on the active span. The
 /// `cost_micros` figure uses the model the API actually ran
-/// (`usage.model`, falling back to the configured `effective_model`)
+/// (`usage.model`, falling back to the configured `effective_model` when it
+/// has no price)
 /// against the shared digest rate table, so the span and the per-process
 /// digest agree on cost. Cache fields are recorded here too (the single
 /// place usage lands on the span).
 fn record_usage_span(span: &tracing::Span, effective_model: &str, usage: &Usage) {
     let model = usage.model.as_deref().unwrap_or(effective_model);
     let cost = telemetry::digest::cost::cost_micros(
-        model,
+        telemetry::digest::cost::priced_model(usage.model.as_deref(), effective_model),
         usage.input_tokens,
         usage.output_tokens,
         usage.cache_creation_input_tokens,

@@ -1078,6 +1078,23 @@ fn one_change_of_a_tier_moves_every_role() {
 }
 
 #[test]
+fn a_mapping_from_the_environment_keeps_the_tier_of_its_role() {
+    let _g = load_guard();
+    let dir = target_with(OTHER_TIERS);
+
+    unsafe { std::env::set_var("LOOPR_AGENTS__IMPLEMENTER", "{max-iterations: 7}") };
+    let result = Config::load(dir.path());
+    unsafe { std::env::remove_var("LOOPR_AGENTS__IMPLEMENTER") };
+
+    let cfg = result.expect("load");
+    assert_eq!(cfg.agents.implementer.max_iterations, 7);
+    assert_eq!(
+        role_models(&cfg),
+        models_of_the_tiers("claude-sonnet-4-6", "claude-opus-4-7")
+    );
+}
+
+#[test]
 fn a_role_that_names_a_model_keeps_it() {
     let g = load_guard();
     let named = "llm:\n  model: claude-opus-4-8\nagents:\n  director:\n    model: claude-sonnet-4-5\n\
