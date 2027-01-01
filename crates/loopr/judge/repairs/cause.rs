@@ -109,7 +109,7 @@ impl Trial {
             },
             context: &InlineContextBuilder::new(),
             desk: &Desk,
-            config: question_config(&config, &DirectorConfig::default().model, others),
+            config: question_config(&config, &DirectorConfig::default().model, &audit, others),
         };
         let audited = audited_plan(plan, works, &audit);
         let history = past.shown(works, audits, config.max_repairs);

@@ -1178,6 +1178,13 @@ Holes of the trial's version that are closed, each with a test:
 ### Open questions
 - After a change, the Director of a later question sees the findings of the earlier rounds beside the new text, and nothing in its message says that the plan was changed in between, but for its own earlier answer. The prompt was measured, so I did not touch it. Does it need a line?
 - No test has Codex switched on in the whole way through a daemon. `agents` tests the check with Codex, and the whole way runs with the default.
+### After the live test: the money of a change
+- `AuditConfig::limit_usd` is the one reader of `max-cost-usd` and `change-cost-usd`, and every limit takes the audit instead of its round: `crates/agents/src/auditor/config.rs`. So a new limit cannot forget the changes.
+- The number of changes is `Audit.amendments` of the last round and not that of the Plan. They are the same wherever money is asked for, because a newer change begins another round before anything else.
+- The check of a change does not count the $5 that the change would bring: nobody knows yet whether it is applied. An earlier change counts.
+- The summary of a Plan reads no cap. It has the words of the stall, which name the sum and both keys.
+- `without_a_look_of_its_own_at_each_goal_and_at_the_changed_table_the_plan_stalls` uses up $15 and not $10 now, so its scripted report is twice as long.
+- The break about the text of the Plan names `take`, where Phase 7 had moved that line.
 ### Tests proven to fail
 
 ```bite
@@ -1487,7 +1494,7 @@ Holes of the trial's version that are closed, each with a test:
   {
     "break": "an applied change does not reach the text of the Plan",
     "file": "crates/loopr/src/daemon/runner/audit/amend.rs",
-    "old": "        plan.goal = applied.text;\n",
+    "old": "    plan.goal = applied.text;\n",
     "new": "",
     "run": "cargo test -p loopr --test amendment",
     "tests": [
@@ -1572,6 +1579,46 @@ Holes of the trial's version that are closed, each with a test:
     "run": "cargo test -p loopr --test amendment",
     "tests": [
       "a_repair_after_a_change_cannot_remove_a_test_and_the_stall_names_both"
+    ]
+  },
+  {
+    "break": "an applied change brings no money",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "self.max_cost_usd + audit.amendments as f64 * self.change_cost_usd",
+    "new": "self.max_cost_usd + 0.0 * self.change_cost_usd",
+    "run": "cargo test -p loopr --lib config::tests",
+    "tests": [
+      "each_applied_change_brings_money_for_its_round"
+    ]
+  },
+  {
+    "break": "the round after a change has the money of a Plan without one",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "micros(self.limit_usd(audit) - kept)",
+    "new": "micros(self.max_cost_usd - kept)",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "a_change_brings_the_money_for_its_round_and_for_what_follows"
+    ]
+  },
+  {
+    "break": "the next round after a change is not paid",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "micros(self.limit_usd(audit)).saturating_sub(spent)",
+    "new": "micros(self.max_cost_usd).saturating_sub(spent)",
+    "run": "cargo test -p loopr --lib step::tests",
+    "tests": [
+      "a_change_to_the_plan_pays_for_a_repair_after_it"
+    ]
+  },
+  {
+    "break": "the check of a change does not know of an earlier one",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "micros(self.limit_usd(audit) - self.next_round_cost_usd)",
+    "new": "micros(self.max_cost_usd - self.next_round_cost_usd)",
+    "run": "cargo test -p agents --lib auditor::amendment",
+    "tests": [
+      "the_check_has_the_money_for_answers_and_leaves_the_next_round"
     ]
   }
 ]

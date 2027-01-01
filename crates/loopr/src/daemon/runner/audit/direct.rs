@@ -69,7 +69,7 @@ async fn ask_and_save<L: LlmClient + Send + Sync + 'static>(
         llm: &*ctx.llm,
         context: &*ctx.context_builder,
         desk: &CostDesk { desk, plan, seen, tip },
-        config: question_config(config, &ctx.director_config.model, others),
+        config: question_config(config, &ctx.director_config.model, seen, others),
     };
     let audited = audited_plan(plan, works, seen);
     let history = past.shown(works, audits, config.max_repairs);
@@ -99,9 +99,10 @@ async fn ask_and_save<L: LlmClient + Send + Sync + 'static>(
         Ok(Err(NoDirection::OutOfMoney)) => {
             return stall(format!(
                 "the money does not last to ask the Director what follows the repair that failed: \
-                 `audit.max-cost-usd` is ${}, and `audit.next-round-cost-usd` keeps ${} of it. With a higher \
+                 the audits may cost {}, and `audit.next-round-cost-usd` keeps ${} of it. With a higher \
                  `audit.max-cost-usd` and a restart of the daemon, a revival goes on",
-                config.max_cost_usd, config.next_round_cost_usd
+                config.limit_in_words(seen),
+                config.next_round_cost_usd
             ));
         }
         Err(_) => {
@@ -132,14 +133,14 @@ async fn ask_and_save<L: LlmClient + Send + Sync + 'static>(
     Ok(None)
 }
 
-/// What `ask_director` may use with `model`, when the other audits of the Plan have spent
-/// `others`, in millionths of a dollar.
-pub fn question_config(config: &AuditConfig, model: &str, others: u64) -> AuditorConfig {
+/// What `ask_director` may use with `model` for a question about `audit`, when the other
+/// audits of the Plan have spent `others`, in millionths of a dollar.
+pub fn question_config(config: &AuditConfig, model: &str, audit: &Audit, others: u64) -> AuditorConfig {
     AuditorConfig {
         model: model.to_string(),
         max_rounds: 1,
         max_time: None,
-        max_spent_micros: config.allowance_with_a_question_micros(others),
+        max_spent_micros: config.allowance_with_a_question_micros(audit, others),
         diff_byte_cap: config.diff_byte_cap,
     }
 }

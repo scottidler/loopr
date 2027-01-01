@@ -244,7 +244,10 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #     codex-program: codex
 #
 #   All audits of a Plan together may cost `max-cost-usd`. That counts against
-#   `budgets.per-run-cost-usd` too. The question to the Director is
+#   `budgets.per-run-cost-usd` too. Each change to the plan that is applied, by loopr
+#   or by you, adds `change-cost-usd`: the round after it looks at everything again,
+#   and a repair can follow. So with `max-amendments: 1` and no change of yours, the
+#   audits of a Plan cost at most the sum of the two. The question to the Director is
 #   in it. `next-round-cost-usd` has to be left for the audit after a repair: the
 #   first audit leaves it, unless `max-repairs` is 0, and with less than that no
 #   repair is ordered and the Plan stalls. Codex is not in it:
@@ -255,6 +258,7 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   answered, the Plan stalls and goes on after a higher limit and a revival:
 #
 #     max-cost-usd: 10
+#     change-cost-usd: 5
 #     next-round-cost-usd: 3
 #
 #   Every audit also runs `reviewer.check-commands` and

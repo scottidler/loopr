@@ -306,8 +306,8 @@ fn the_audit_is_in_the_template_with_its_defaults() {
     );
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     let lines = format!(
-        "#     max-cost-usd: {}\n#     next-round-cost-usd: {}\n",
-        defaults.max_cost_usd, defaults.next_round_cost_usd
+        "#     max-cost-usd: {}\n#     change-cost-usd: {}\n#     next-round-cost-usd: {}\n",
+        defaults.max_cost_usd, defaults.change_cost_usd, defaults.next_round_cost_usd
     );
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     assert!(super::CONFIG_TEMPLATE.contains("\n# audit:\n"));

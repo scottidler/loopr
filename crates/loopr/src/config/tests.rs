@@ -938,6 +938,8 @@ fn the_reviewer_and_the_money_of_the_audit_are_read_and_nonsense_is_refused() {
         ("max-cost-usd: -1", "max-cost-usd"),
         ("max-cost-usd: .inf", "max-cost-usd"),
         ("max-cost-usd: 3", "next-round-cost-usd"),
+        ("change-cost-usd: -1", "change-cost-usd"),
+        ("change-cost-usd: .inf", "change-cost-usd"),
         ("next-round-cost-usd: -1", "next-round-cost-usd"),
         ("next-round-cost-usd: .nan", "next-round-cost-usd"),
     ] {
@@ -1002,29 +1004,62 @@ fn the_replacement_leaves_at_least_half_for_the_first_reviewer() {
     assert_eq!(audit.replacement_micros(0), 0);
 }
 
+fn audit_of(round: u32, amendments: usize) -> domain::Audit {
+    let mut audit = domain::Audit::new(domain::PlanId::new(), round, None, "c1".to_string());
+    audit.amendments = amendments;
+    audit
+}
+
 #[test]
 fn the_first_audit_leaves_money_for_the_one_after_a_repair() {
     let audit = agents::auditor::AuditConfig::default();
-    assert_eq!(audit.allowance_micros(1, 0), 7_000_000);
-    assert_eq!(audit.allowance_micros(2, 6_500_000), 3_500_000);
-    assert_eq!(audit.allowance_micros(2, 11_000_000), 0);
+    assert_eq!(audit.allowance_micros(&audit_of(1, 0), 0), 7_000_000);
+    assert_eq!(audit.allowance_micros(&audit_of(2, 0), 6_500_000), 3_500_000);
+    assert_eq!(audit.allowance_micros(&audit_of(2, 0), 11_000_000), 0);
     let without_repairs = agents::auditor::AuditConfig {
         max_repairs: 0,
         ..agents::auditor::AuditConfig::default()
     };
-    assert_eq!(without_repairs.allowance_micros(1, 0), 10_000_000);
+    assert_eq!(without_repairs.allowance_micros(&audit_of(1, 0), 0), 10_000_000);
 }
 
 /// A first audit that spent all that it may leaves the second one $3. That one may spend
 /// them, and the question about it may not.
 #[test]
 fn a_repair_and_its_question_leave_the_money_of_the_next_audit() {
+    let (audit, last) = (agents::auditor::AuditConfig::default(), audit_of(2, 0));
+    assert_eq!(audit.allowance_micros(&last, 7_000_000), 3_000_000);
+    assert!(audit.next_round_is_paid(&last, 7_000_000));
+    assert!(!audit.next_round_is_paid(&last, 7_000_001) && !audit.next_round_is_paid(&last, 11_000_000));
+    assert_eq!(audit.allowance_with_a_question_micros(&last, 4_000_000), 3_000_000);
+    assert_eq!(audit.allowance_with_a_question_micros(&last, 8_000_000), 0);
+}
+
+/// $5 per change, and every limit knows of them.
+#[test]
+fn each_applied_change_brings_money_for_its_round() {
     let audit = agents::auditor::AuditConfig::default();
-    assert_eq!(audit.allowance_micros(2, 7_000_000), 3_000_000);
-    assert!(audit.next_round_is_paid(7_000_000));
-    assert!(!audit.next_round_is_paid(7_000_001) && !audit.next_round_is_paid(11_000_000));
-    assert_eq!(audit.allowance_with_a_question_micros(4_000_000), 3_000_000);
-    assert_eq!(audit.allowance_with_a_question_micros(8_000_000), 0);
+    let (one, two) = (audit_of(4, 1), audit_of(5, 2));
+    assert_eq!((audit.limit_usd(&one), audit.limit_usd(&two)), (15.0, 20.0));
+    assert_eq!(audit.allowance_micros(&one, 4_000_000), 11_000_000);
+    assert_eq!(audit.allowance_with_a_question_micros(&one, 4_000_000), 8_000_000);
+    assert!(audit.next_round_is_paid(&one, 12_000_000) && !audit.next_round_is_paid(&one, 12_000_001));
+    assert!(audit.next_round_is_paid(&two, 17_000_000));
+    assert_eq!(
+        audit.limit_in_words(&audit_of(3, 0)),
+        "`audit.max-cost-usd`, which is $10"
+    );
+    assert_eq!(
+        audit.limit_in_words(&one),
+        "$15, which is $10 (`audit.max-cost-usd`) and $5 for the applied change to the plan (`audit.change-cost-usd`)"
+    );
+    assert!(audit.limit_in_words(&two).contains("$20") && audit.limit_in_words(&two).contains("each of the 2 applied"));
+    let none = agents::auditor::AuditConfig {
+        change_cost_usd: 0.0,
+        ..audit
+    };
+    none.validate().expect("a change may bring nothing");
+    assert_eq!(none.limit_usd(&two), 10.0);
 }
 
 /// In the target's own config they end the start, and the user's file is left out.

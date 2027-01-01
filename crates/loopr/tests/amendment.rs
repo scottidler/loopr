@@ -753,7 +753,7 @@ async fn without_a_look_of_its_own_at_each_goal_and_at_the_changed_table_the_pla
         .directing([design(DESIGN, NEW_DESIGN)])
         .checking([keeps()]);
     // The report of the look at the branch uses up what is left.
-    *models.report_tokens.lock().unwrap() = 1_000_000;
+    *models.report_tokens.lock().unwrap() = 2_000_000;
     let daemon = case.start_with(&models, limit(1)).await;
     let ended = case.ends(&daemon, PlanStatus::Stalled).await;
     let [_, second] = &ended.audits[..] else {
@@ -779,6 +779,36 @@ async fn without_a_look_of_its_own_at_each_goal_and_at_the_changed_table_the_pla
     let ended = case.ends(&daemon, PlanStatus::Complete).await;
     assert_eq!(ended.audits.len(), 2);
     assert!(ended.audits[1].sentences.iter().all(|s| s.was_audited_alone()));
+    daemon.stop().await;
+}
+
+/// The rounds before have spent all that a Plan without a change may cost. The round after the
+/// change and the question to the Director about it are paid all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_brings_the_money_for_its_round_and_for_what_follows() {
+    let Some(case) = case().await else { return };
+    let mut first = blocked(&case, vec![misses(DESIGN, "table"), misses(GOAL, "no such words")]);
+    first.reviewer("claude-opus-5-6", ReviewerJob::Sentences).spent_micros = 10_000_000;
+    save(&case, &[&first], &[given_up(&first)]).await;
+    leave(&case, |plan| {
+        change_the_text(plan, DESIGN, NEW_DESIGN, AppliedBy::Author)
+    })
+    .await;
+    let give_up = json!({ "cause": "it", "answer": "give-up" });
+    let models = Models::default().directing([give_up]);
+    let daemon = case.start_with(&models, limit(1)).await;
+    let ended = case.ends(&daemon, PlanStatus::Stalled).await;
+    models.assert_used_up();
+    let [_, second] = &ended.audits[..] else {
+        panic!("{:?}", ended.audits)
+    };
+    assert_eq!((second.outcome, second.amendments), (Some(AuditOutcome::Reviewed), 1));
+    assert!(second.sentences.iter().all(|s| s.was_audited_alone()));
+    assert!(
+        ended.reason.starts_with("the Director has given up"),
+        "{}",
+        ended.reason
+    );
     daemon.stop().await;
 }
 

@@ -67,8 +67,12 @@ pub struct AuditConfig {
     /// How many replies the first reviewer has for one goal, or for one group of
     /// other sentences. The last one is for its report.
     pub sentence_rounds: u32,
-    /// What all audits of a Plan may cost together, in U.S. dollars.
+    /// What all audits of a Plan may cost together, in U.S. dollars, while nobody has changed
+    /// the plan. See [`Self::limit_usd`].
     pub max_cost_usd: f64,
+    /// What each applied change to the plan adds to that, whoever made it. The round after a
+    /// change looks at everything again, and a repair can follow it.
+    pub change_cost_usd: f64,
     /// How much of that has to be there for the audit after a repair, its questions about
     /// findings included. The first audit leaves it, and so does a question to the
     /// Director. With less, no repair is ordered.
@@ -106,6 +110,7 @@ impl Default for AuditConfig {
             max_amendments: None,
             sentence_rounds: 20,
             max_cost_usd: 10.0,
+            change_cost_usd: 5.0,
             next_round_cost_usd: 3.0,
             diff_byte_cap: 100_000,
             max_repairs: 3,
@@ -194,6 +199,10 @@ impl AuditConfig {
         if self.diff_byte_cap < MIN_DIFF_BYTES {
             return refused(format!("diff-byte-cap must be at least {MIN_DIFF_BYTES}"));
         }
+        let change = self.change_cost_usd;
+        if !(change.is_finite() && change >= 0.0) {
+            return refused(format!("change-cost-usd must be at least 0, got {change}"));
+        }
         let (all, next) = (self.max_cost_usd, self.next_round_cost_usd);
         if !(all.is_finite() && all > 0.0) {
             return refused(format!("max-cost-usd must be more than 0, got {all}"));
@@ -206,22 +215,44 @@ impl AuditConfig {
         Ok(())
     }
 
-    /// What the audit of `round` may have spent, in millionths of a dollar, when the
-    /// other audits of the Plan have spent `others`. A later one may spend what the first
-    /// one has left.
-    pub fn allowance_micros(&self, round: u32, others: u64) -> u64 {
-        let kept = if round == 1 && self.max_repairs > 0 { self.next_round_cost_usd } else { 0.0 };
-        micros(self.max_cost_usd - kept).saturating_sub(others)
+    /// What all audits of a Plan may cost together, in U.S. dollars, when `audit` is the last
+    /// one: it has the number of changes to the plan. The one place that reads the two keys.
+    pub fn limit_usd(&self, audit: &Audit) -> f64 {
+        self.max_cost_usd + audit.amendments as f64 * self.change_cost_usd
     }
 
-    /// The same after a question to the Director about an audit.
-    pub fn allowance_with_a_question_micros(&self, others: u64) -> u64 {
-        micros(self.max_cost_usd - self.next_round_cost_usd).saturating_sub(others)
+    /// The same for a person: the sum, and the keys that it comes from.
+    pub fn limit_in_words(&self, audit: &Audit) -> String {
+        let (max, change) = (self.max_cost_usd, self.change_cost_usd);
+        let for_changes = match audit.amendments {
+            0 => return format!("`audit.max-cost-usd`, which is ${max}"),
+            1 => "the applied change".to_string(),
+            number => format!("each of the {number} applied changes"),
+        };
+        format!(
+            "${}, which is ${max} (`audit.max-cost-usd`) and ${change} for {for_changes} to the plan \
+             (`audit.change-cost-usd`)",
+            self.limit_usd(audit)
+        )
     }
 
-    /// Whether the audit after a repair can be paid, when all audits have spent `spent`.
-    pub fn next_round_is_paid(&self, spent: u64) -> bool {
-        micros(self.max_cost_usd).saturating_sub(spent) >= micros(self.next_round_cost_usd)
+    /// What `audit` may have spent, in millionths of a dollar, when the other audits of the
+    /// Plan have spent `others`. A later round may spend what the first one has left.
+    pub fn allowance_micros(&self, audit: &Audit, others: u64) -> u64 {
+        let leaves_a_round = audit.round == 1 && self.max_repairs > 0;
+        let kept = if leaves_a_round { self.next_round_cost_usd } else { 0.0 };
+        micros(self.limit_usd(audit) - kept).saturating_sub(others)
+    }
+
+    /// The same after a question about `audit` that is asked before a repair.
+    pub fn allowance_with_a_question_micros(&self, audit: &Audit, others: u64) -> u64 {
+        micros(self.limit_usd(audit) - self.next_round_cost_usd).saturating_sub(others)
+    }
+
+    /// Whether the audit after a repair of `audit` can be paid, when all audits have spent
+    /// `spent`.
+    pub fn next_round_is_paid(&self, audit: &Audit, spent: u64) -> bool {
+        micros(self.limit_usd(audit)).saturating_sub(spent) >= micros(self.next_round_cost_usd)
     }
 
     /// What the look of `replacement` may cost, in millionths of a dollar, when the audit has

@@ -81,7 +81,7 @@ impl Due {
     /// `others` is what the other audits of the Plan have spent, in millionths of a
     /// dollar.
     pub fn of(audit: &Audit, config: &AuditConfig, others: u64) -> Self {
-        let allowance = config.allowance_micros(audit.round, others);
+        let allowance = config.allowance_micros(audit, others);
         let branch = !branch_was_audited(audit);
         // A reviewer that was cut short after its last look has nothing left to do.
         let sentences = audit.sentences.iter().any(|s| audit.needs_own_look(s));
@@ -134,7 +134,7 @@ where
     C: ContextBuilder,
     D: AuditDesk,
 {
-    let allowance = deps.config.allowance_micros(audit.round, others);
+    let allowance = deps.config.allowance_micros(audit, others);
     let round = Round {
         target,
         plan,

@@ -288,6 +288,21 @@ fn row_3_without_the_money_for_the_next_audit_it_stalls() {
     }
 }
 
+/// The author's or loopr's: the audit has the number of them.
+#[test]
+fn a_change_to_the_plan_pays_for_a_repair_after_it() {
+    let (mut audit, failed) = after_a_failed_repair(&["it deletes"]);
+    audit.amendments = 1;
+    spent(&mut audit, 12_000_000);
+    let now = |audit: &Audit| next(std::slice::from_ref(audit), std::slice::from_ref(&failed), TIP);
+    assert_eq!(now(&audit), Step::Ask(audit.clone()));
+    spent(&mut audit, 12_100_000);
+    let reason = stalls(now(&audit));
+    let words = "the audits have cost $12.10 of $15, which is $10 (`audit.max-cost-usd`) and $5 for the applied \
+                 change to the plan (`audit.change-cost-usd`), and $3 of it have to be there";
+    assert!(reason.contains(words), "{reason}");
+}
+
 #[test]
 fn row_4_a_repair_of_the_director_is_ordered_once() {
     let (mut audit, failed) = after_a_failed_repair(&["it deletes"]);

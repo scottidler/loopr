@@ -102,8 +102,8 @@ fn after_a_finding(plan: &Plan, audits: &[Audit], last: &Audit, works: &[Work], 
         });
     }
     let spent = audits.iter().map(Audit::spent_micros).sum();
-    if !config.next_round_is_paid(spent) {
-        return stall(money_is_short(config, spent));
+    if !config.next_round_is_paid(last, spent) {
+        return stall(money_is_short(config, last, spent));
     }
     match answer {
         Some((at, _)) => Step::Repair {
@@ -254,13 +254,13 @@ fn words_of_an_end(direction: &Direction) -> Option<String> {
     Some(words)
 }
 
-fn money_is_short(config: &AuditConfig, spent: u64) -> String {
+fn money_is_short(config: &AuditConfig, last: &Audit, spent: u64) -> String {
     format!(
-        "no money is left for another repair: the audits have cost ${:.2} of `audit.max-cost-usd`, which is ${}, and \
+        "no money is left for another repair: the audits have cost ${:.2} of {}, and \
          ${} of it have to be there for the audit after a repair (`audit.next-round-cost-usd`). With a higher \
          `audit.max-cost-usd` and a restart of the daemon, a revival goes on",
         spent as f64 / 1_000_000.0,
-        config.max_cost_usd,
+        config.limit_in_words(last),
         config.next_round_cost_usd
     )
 }

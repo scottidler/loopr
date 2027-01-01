@@ -60,7 +60,7 @@ where
 {
     let config = deps.config;
     let model = config.replacement.as_str();
-    let allowance = config.allowance_with_a_question_micros(others);
+    let allowance = config.allowance_with_a_question_micros(audit, others);
     let of_the_model = deps.deps_of(model, 1, None, config.allowance_of_an_answer(audit, model, allowance));
     let first = match assemble(deps.context, plan, proposal, false) {
         Ok(assembled) => check_with_a_model(&assembled, proposal, audit, &of_the_model).await?,
@@ -133,7 +133,7 @@ where
         None if spent_on(audit, model, |job| job == JOB) == before && is_out_of_money(audit, model) => {
             AmendmentCheck::NotAsked {
                 why: "the money does not last for the question: `audit.answers-cost-usd` limits it, and \
-                      `audit.next-round-cost-usd` has to be left of `audit.max-cost-usd`"
+                      `audit.next-round-cost-usd` has to be left of what the audits may cost"
                     .to_string(),
             }
         }

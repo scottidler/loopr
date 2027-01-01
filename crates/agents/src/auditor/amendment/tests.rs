@@ -262,10 +262,11 @@ fn an_empty_list_and_a_missing_reviewer_are_no_yes() {
 #[tokio::test]
 async fn the_check_has_the_money_for_answers_and_leaves_the_next_round() {
     let config = AuditConfig::default();
-    let about = |others: u64, answered: u64| {
+    let about = |others: u64, answered: u64, changes: usize| {
         let config = config.clone();
         async move {
             let (model, mut audit) = (Model::new([Ok(keeps())]), an_audit());
+            audit.amendments = changes;
             audit.reviewer(MEASURED_CHECKER, ReviewerJob::Branch).spent_micros = 2_500_000;
             audit.reviewer(MEASURED_CHECKER, ReviewerJob::Confirmation).spent_micros = answered;
             let checks = ask_on(&model, &config, &mut audit, nobody_needs_them(), &Desk::new([]), others).await;
@@ -273,18 +274,20 @@ async fn the_check_has_the_money_for_answers_and_leaves_the_next_round() {
         }
     };
     assert_eq!(
-        about(3_000_000, 0).await,
+        about(3_000_000, 0, 0).await,
         (AmendmentCheck::Keeps, 1),
         "its look does not count"
     );
     for (others, answered) in [(4_450_000, 0), (0, 950_000)] {
-        let (check, calls) = about(others, answered).await;
+        let (check, calls) = about(others, answered, 0).await;
         assert!(
             matches!(&check, AmendmentCheck::NotAsked { why } if why.contains("`audit.answers-cost-usd`")),
             "{check:?}"
         );
         assert_eq!(calls, 0);
     }
+    // An earlier change has brought its $5.
+    assert_eq!(about(4_450_000, 0, 1).await, (AmendmentCheck::Keeps, 1));
 }
 
 #[tokio::test]
