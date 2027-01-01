@@ -225,7 +225,7 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   `replacement` says about findings and about changes may cost
 #   `answers-cost-usd` per audit, apart from its look:
 #
-#     max-amendments: 0
+#     max-amendments: 1
 #     answers-cost-usd: 1
 #
 #   loopr needs no other vendor. Codex is an extra: with

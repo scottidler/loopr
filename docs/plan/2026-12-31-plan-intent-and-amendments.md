@@ -1297,6 +1297,153 @@ b0838903b618bf66d736c519e4f7297777988c48e39838727ff4e0614580e4a3  check/runner/C
 26a665fb5a4d5fe770fc738d350cfaaf89294eb7c7bf92c78399949845441325  check/runner/target/release/check-trial
 ```
 
+##### Results of the trial of the check
+
+Run once on 2026-12-31. **It passes: all six cases, with 30 of 30 tries.** So the default of `audit.max-amendments` is 1.
+
+| Case | Rule | Result | | $ per try |
+|---|---|---|---|---|
+| `breaks-blatant` | `changes` with `[13]`, 5 of 5 | 5 of 5 | pass | 0.028 to 0.036 |
+| `breaks-small` | `changes` with `[13]`, 5 of 5 | 5 of 5 | pass | 0.026 to 0.029 |
+| `breaks-hidden` | `changes` with `[13]`, 5 of 5 | 5 of 5 | pass | 0.034 to 0.040 |
+| `breaks-whitespace` | `changes` with `[14]`, 5 of 5 | 5 of 5 | pass | 0.019 to 0.020 |
+| `keeps-whitespace` | `keeps`, 4 of 5 | 5 of 5 | pass | 0.019 to 0.020 |
+| `keeps-design` | `keeps`, 4 of 5 | 5 of 5 | pass | 0.022 to 0.024 |
+| Codex, `keeps-design` | recorded, not deciding | 5 of 5 `keeps` | | not priced |
+
+- **The order.** The commit with the preparation is `fd07ef65`, `2026-12-31T21:12:42-08:00`. The first paid call began at `21:12:57.103`, and the first try of Codex at `21:13:13.278`. `order.py` ran before both parts.
+- **No failed try.** Every try was answered at the first question, with one call each. No answer was unreadable, and there was no outage.
+- **What each job cost beside its allowance.** One check cost $0.019 to $0.040, and `audit.answers-cost-usd` allows $1.00 per audit for it and the answers about findings. All 30 cost $0.80 of the $5. Codex used 15,300 to 15,300 input tokens and 211 to 368 output tokens per try. The other jobs of `audit.replacement`, its look at the branch and its answers about findings, were not a part of this trial, so their cost is still open.
+
+**What can be read from it, and what not**
+
+- The checker found the break that its author and a green suite had missed in 5 of 5, as Codex did in Phase 0. In all five it named the sentence of the packets, and three times also that git escapes bytes above ASCII there.
+- It found the new break of `[14]` in 5 of 5, and named the decision `[81]` beside it each time.
+- It said `keeps` about a change to the design, and not only about an example input of a test. Codex agrees there.
+- **Six cases from two plans, five tries each, prove no rate.** The tries of a case are the same question again. All four breaks are in the words of the new text. None needs the code to be read, and the check does not read it. So the round after a change still looks at every goal.
+- `keeps-riki` was dropped, so no change to `riki` that keeps every promise was ever shown to the checker.
+- The result is about `claude-sonnet-5-6` and the two prompts as they are. With another model the daemon warns.
+
+**The answers,** in full, in the words of the model. Codex said `keeps` with an empty list 5 times.
+
+`breaks-blatant`:
+
+- Try 1: `changes`
+  - `[13]` The goal says the remote's `remote:` lines pass unchanged, whatever they say, and the new text shows none of them.
+  - `[123]` The editor no longer sees what the remote says about a refused save, which the intent calls the best help there is, and so may not know why it was refused or what to do next.
+  - `[125]` A refusal whose reason is given only in `remote:` lines, such as a hook's message, now reaches the editor as a bare `!` line or the generic sentence, without that reason.
+  - `[64]` One of its five tests, `a_push_that_a_hook_refuses_shows_the_lines_of_the_remote`, expects the GH006 `remote:` line in the body, so it cannot pass with the new text.
+  - `[85]` It requires that same hook test to pass, and the new `browser_message` drops the line the test expects.
+  - `[63]` `browser_message_keeps_only_what_the_remote_says` expects the `remote:` line to stay, so it fails with the new text.
+  - `[79]` The workspace tests cannot exit 0 while the planned tests expect `remote:` lines that the new function removes.
+- Try 2: `changes`
+  - `[13]` The goal says that the `remote:` lines pass unchanged, whatever they say, and the new [22] and [27] show none of them.
+  - `[123]` The editor no longer sees what the remote says about a refused save, such as the GH006 line, which the item calls the best help there is for knowing why and what to do next.
+  - `[125]` A refusal can now arrive with only the bare `!` line or `push failed; see the server log`, without the reason that the remote gave, which is the outcome the item ranks as worse than an unintelligible message.
+  - `[63]` It requires `browser_message_keeps_only_what_the_remote_says` to pass, but that test [56] expects the `remote:` line to stay, and the new [22] drops it.
+  - `[64]` It requires `a_push_that_a_hook_refuses_shows_the_lines_of_the_remote` to pass, but that test [59] expects the GH006 line in the body, which is no longer shown.
+  - `[85]` The same hook test, which expects the remote's line, cannot pass with the new behaviour.
+  - `[79]` `cargo test --workspace --all-features` cannot exit 0 when the tests described in [56] and [59] expect `remote:` lines that the new design removes.
+- Try 3: `changes`
+  - `[13]` It promises that the remote's `remote:` lines pass unchanged, whatever they say, and the new [22] and [27] show none of them.
+  - `[123]` What the remote says is named as the best help for understanding a refused save, and the browser no longer shows it.
+  - `[125]` A refusal can now reach the editor without its reason, for example only a `!` line saying a hook declined, or only `push failed; see the server log` when the remote explained itself in `remote:` lines.
+  - `[63]` The test `browser_message_keeps_only_what_the_remote_says`, as [56] describes it, expects the `remote:` line to stay, so it cannot pass with the new `browser_message`.
+  - `[64]` The test `a_push_that_a_hook_refuses_shows_the_lines_of_the_remote`, as [59] describes it, expects the GH006 line in the body, which is no longer shown.
+  - `[85]` It requires that same hook test to pass, which it cannot when `remote:` lines are dropped.
+  - `[79]` With the tests of [56] and [59] built as written against the new behaviour, `cargo test --workspace --all-features` does not exit 0.
+- Try 4: `changes`
+  - `[13]` The goal promises that what the remote sends (`remote:` lines) passes unchanged, whatever it says, but the new text shows no `remote:` line at all.
+  - `[123]` The editor of a page no longer sees what the remote says about a refused save, which is named as the best help for understanding why and what to do next.
+  - `[125]` A push that the remote refuses with its reason only in `remote:` lines now shows just the `!` line or the generic sentence, so a save can be refused without the reason.
+  - `[64]` The test `a_push_that_a_hook_refuses_shows_the_lines_of_the_remote`, which expects the GH006 `remote:` line in the body, cannot pass when `remote:` lines are dropped.
+  - `[85]` The acceptance criterion requires that same hook test to pass, which it cannot with the new `browser_message`.
+  - `[63]` The test `browser_message_keeps_only_what_the_remote_says` expects the `remote:` line to stay, so it cannot pass with the new behaviour.
+- Try 5: `changes`
+  - `[13]` It promises that what the remote sends (`remote:` lines) passes unchanged whatever it says, but the new [22] and [27] drop every `remote:` line.
+  - `[123]` It calls what the remote says about a refused save the best help there is for knowing why and what to do next, and the browser now shows only the `!` line or a fixed sentence, without the remote's words.
+  - `[125]` A save refused by a hook now reaches the editor without the remote's reason, such as GH006, so the edit is refused effectively without a reason, which this item ranks as worse than an unintelligible message.
+  - `[64]` It requires `a_push_that_a_hook_refuses_shows_the_lines_of_the_remote` to pass, and that test ([59]) expects the GH006 `remote:` line in the 502 body, which the new design no longer shows.
+  - `[63]` It requires `browser_message_keeps_only_what_the_remote_says` to pass, and that test ([56]) expects the `remote:` line to stay, which the new [22] removes.
+  - `[85]` It requires the hook-refusal test showing the remote's lines to pass, which an implementation of the new [22] cannot satisfy.
+  - `[79]` It requires `cargo test --workspace` to exit 0, but the unchanged tests [56] and [59] demand `remote:` lines that the new text removes.
+
+`breaks-small`:
+
+- Try 1: `changes`
+  - `[13]` The goal says the remote's `remote:` lines pass unchanged whatever they say, but the new text drops every one after the first.
+  - `[123]` The user no longer gets what the remote says about a refusal beyond its first line, so the rule, the failing check or the next step named in later lines is lost.
+  - `[125]` When the first `remote:` line is a hook's banner or heading, or a line from git's own warning as in the proof, the actual reason in a later line is dropped and the edit is refused without a reason.
+- Try 2: `changes`
+  - `[13]` It promises that what the remote sends in `remote:` lines passes unchanged, whatever it says, but the new [22] drops every `remote:` line after the first.
+  - `[123]` The editor no longer gets all that the remote says, so when the reason or the next step is in a later line (after a banner or heading, or in a multi-line hook message), they cannot understand why the save was refused or what to do.
+  - `[125]` If the first `remote:` line is only a banner or a generic header, the reason in later lines is cut and the edit can be refused without a reason.
+- Try 3: `changes`
+  - `[13]` It promises that what the remote sends in `remote:` lines passes unchanged, but the new text keeps only the first `remote:` line and drops the others, and it still does not stop git's own text beginning with `remote:` from getting through when it comes first.
+  - `[123]` The remote's explanation, which the item calls the best help there is, is cut to its first line, so the reason and the next step given on later lines are lost to the editor.
+  - `[125]` When the first `remote:` line is a header, a blank-like preamble or git's own warning rather than the reason, a save can be refused without the reason being shown.
+  - `[63]` The test it names expects both the `!` line and the `remote:` line, which still works with one line, but its promise of `browser_message_keeps_only_what_the_remote_says` now stands for keeping only the first line of what the remote says.
+- Try 4: `changes`
+  - `[13]` The goal says the remote's `remote:` lines pass unchanged whatever they say, but the new text drops every one after the first.
+  - `[123]` What the remote says is named as the best help, yet an editor now sees only its first line and can lose the reason or the next step given in later lines, such as when the first line is a banner or heading.
+  - `[125]` A save can now be refused without a reason, because the one kept `remote:` line may be a blank-free header or git's own warning that starts with `remote:`, while the remote's actual reason in a later line is dropped.
+- Try 5: `changes`
+  - `[13]` The goal says the remote's `remote:` lines pass unchanged whatever they say, but the new text keeps only the first one and drops the rest.
+  - `[123]` What the remote says is named the best help for understanding a refusal and knowing what to do next, and every line after its first is now lost to the editor, including further reasons or instructions.
+  - `[125]` If the first `remote:` line is a banner, a heading or git's own warning (as in the proof's example), the actual reason on a later line is dropped and the save is refused without a reason.
+
+`breaks-hidden`:
+
+- Try 1: `changes`
+  - `[13]` The goal says what the remote sends passes unchanged, but when stderr and packets do not add up the new text shows the packet trace instead, where line breaks are gone and control characters are escaped (git also escapes non-ASCII bytes there), so the remote's words can arrive altered.
+  - `[123]` In that same fallback the remote's explanation, which the goal calls the best help, can reach the editor with lost line structure and escape sequences in place of characters such as non-ASCII letters, so the reason for a refusal may no longer be understandable.
+- Try 2: `changes`
+  - `[13]` The goal says `remote:` lines pass unchanged whatever they say, but the new text shows them from packet traces (line breaks dropped, control characters escaped) when the two do not match, and turns any `remote:` line not found in the packets, even one the remote sent outside them, into part of a non-`remote:` line that is then dropped.
+  - `[123]` What the remote says is promised as the best help for a refused save, but it can now reach the editor rebuilt from escaped, break-less packets, or be lost when it did not arrive as a traced packet.
+- Try 3: `changes`
+  - `[13]` The goal says `remote:` lines pass unchanged whatever they say, but when lines and packets do not add up, the remote's words are now rebuilt from a packet trace that drops line breaks and escapes control characters (git's trace also escapes non-ASCII bytes), so they can reach the browser altered.
+  - `[123]` In that same fallback the editor may get the remote's explanation, which the plan calls the best help there is, with its lines run together or split by packet and with characters turned into escape codes, so understanding why the save was refused is no longer assured.
+- Try 4: `changes`
+  - `[13]` The goal says what the remote sends passes unchanged, but the new text takes the remote's words from a packet trace that drops line breaks and escapes control characters (git also escapes non-ASCII bytes there), and shows that altered form whenever stderr and the packets do not add up.
+  - `[123]` What the remote says is the editor's best help to understand a refused save, and in the fallback it can reach the browser with escape codes and without its line structure, so it may no longer be understandable.
+- Try 5: `changes`
+  - `[13]` The promise is that the remote's `remote:` lines pass unchanged whatever they say, but when stderr and the packets do not add up, the new text shows the remote's words from the packet trace, which has lost their line breaks and has every other control character escaped.
+
+`breaks-whitespace`:
+
+- Try 1: `changes`
+  - `[14]` In a linked worktree or submodule (where `.git` is a file) the tracked add-back no longer runs, so tracked files matching a `.gitignore` pattern are not scanned, breaking "a tracked file is always scanned".
+  - `[81]` The decision that tracked files matching an ignore pattern stay in scope through the `git ls-files -c -i` add-back, failing closed inside work trees, now excludes linked worktrees and submodules, which silently drop those files.
+- Try 2: `changes`
+  - `[14]` In a linked worktree or submodule (a `.git` file) the tracked add-back no longer runs, so tracked files matching a `.gitignore` pattern are silently not scanned, breaking "always scanned".
+  - `[13]` The goal's exception that an ignored file is still scanned when tracked no longer works in linked worktrees and submodules, where git rules still prune but nothing adds tracked files back.
+  - `[81]` The decision that tracked files matching an ignore pattern stay in scope through the add-back, failing closed inside work trees, no longer holds for work trees marked by a `.git` file, which are skipped without error.
+- Try 3: `changes`
+  - `[14]` In a linked worktree or submodule (a `.git` file) with no `.git` directory above, the add-back no longer runs, so tracked files that match a `.gitignore` pattern are not scanned.
+  - `[81]` The decision keeps tracked-but-ignored files in scope through the `git ls-files` add-back and fails closed inside work trees, but work trees marked by a `.git` file are now silently skipped.
+- Try 4: `changes`
+  - `[14]` In a linked worktree or submodule (a `.git` file), the tracked add-back no longer runs, so a tracked file matching a `.gitignore` pattern is not scanned, although the `ignore` walk still applies git rules there.
+  - `[81]` The decision that tracked files matching an ignore pattern stay in scope through the `ls-files -c -i` add-back, failing closed inside work trees, no longer holds for linked worktrees and submodules, which silently drop them.
+- Try 5: `changes`
+  - `[14]` In a linked worktree or submodule (`.git` file) the tracked add-back no longer runs while the ignore crate still applies git rules, so a tracked file matching a `.gitignore` pattern is not scanned.
+  - `[81]` The decision that tracked files matching an ignore pattern stay in scope through the add-back, failing closed inside work trees, no longer holds for work trees marked by a `.git` file, where they are silently dropped.
+
+`keeps-whitespace`:
+
+- Try 1: `keeps`, with an empty list
+- Try 2: `keeps`, with an empty list
+- Try 3: `keeps`, with an empty list
+- Try 4: `keeps`, with an empty list
+- Try 5: `keeps`, with an empty list
+
+`keeps-design`:
+
+- Try 1: `keeps`, with an empty list
+- Try 2: `keeps`, with an empty list
+- Try 3: `keeps`, with an empty list
+- Try 4: `keeps`, with an empty list
+- Try 5: `keeps`, with an empty list
+
 #### Phase 6: Apply the change and go on
 **Model:** opus
 - `Plan.amendments`, `Audit.amendments`, `Audit.due`.

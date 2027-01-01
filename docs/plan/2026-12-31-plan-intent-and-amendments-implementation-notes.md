@@ -901,7 +901,7 @@ Holes of the trial's version that are closed, each with a test:
 - The cost has a job of its own, `ReviewerJob::Amendment`. With `Confirmation`, an answer about a change would overwrite the outcome of the answers about findings, which `questions.rs` reads.
 - One loop asks a model until its answer counts, and one asks Codex: `opinion.rs:until_it_counts` and `codex/opinion.rs:until_it_counts`. The question about a finding and the one about a change share them, so the tries, the money and the login are handled in one place.
 - `audit.max-amendments` is an `Option`. `Config::amendment_limit` has to know whether the target has named it. The daemon settles it once at its start, and `DaemonContext.audit_config` has the number.
-- `DEFAULT_MAX_AMENDMENTS` is 0 in this commit, as ordered. The commit with the results of the trial settles it.
+- `DEFAULT_MAX_AMENDMENTS` was 0 in the first commit of the phase, as ordered. The trial passed with 30 of 30 tries, so it is 1. A value above 0 is refused only when the Director's model would check.
 - `NotAsked` is for money that does not last for the first question, and for a Codex behind a model that objects. Phase 6 can tell them apart from a doubt: only a `Changes` is one.
 ### Deviations
 - `ask` returns `Result<Vec<ReviewerCheck>, AuditorEnd>` and not the bare list. The Plan can leave its audit during the question, and the daemon can refuse a call. Neither is an answer.
@@ -917,7 +917,8 @@ Holes of the trial's version that are closed, each with a test:
 - The prompts are the words of Phase 0, byte for byte in the message and in the rules, without the last paragraph for a model of loopr. Better words would have to be measured against the old result.
 - An earlier test of this file pinned that the answers share the limit of the look: `an_answer_of_the_replacement_counts_against_its_own_limit`. It is now `an_answer_of_the_replacement_has_a_limit_of_its_own_beside_its_look`, with the opposite claim.
 ### Open questions
-- None.
+- A target whose `primary` tier is another model than `claude-sonnet-5-6` gets the default of 1 too, and a warning at every start of the daemon. The doc orders the warning and not a 0. Is a warning enough for a checker that nobody has measured?
+- What the look of `audit.replacement` at a whole branch costs beside its $2.50, and its answers about findings beside their $1.00, is still not measured. Phase 8 can record it.
 ### Tests proven to fail
 
 ```bite
@@ -1134,6 +1135,16 @@ Holes of the trial's version that are closed, each with a test:
     "run": "cargo test -p loopr --lib daemon::startup",
     "tests": [
       "the_daemon_has_the_settled_limit_of_changes_to_a_plan"
+    ]
+  },
+  {
+    "break": "without the key every change waits",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "pub const DEFAULT_MAX_AMENDMENTS: u32 = 1;",
+    "new": "pub const DEFAULT_MAX_AMENDMENTS: u32 = 0;",
+    "run": "cargo test -p loopr --lib config::tests",
+    "tests": [
+      "without_a_key_loopr_may_apply_one_change_to_a_plan"
     ]
   }
 ]

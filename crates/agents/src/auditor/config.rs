@@ -22,9 +22,10 @@ const MIN_DIFF_BYTES: usize = 1000;
 /// of the replacement. Without Codex it is that last one.
 const LOOKS_WITH_CODEX: u64 = 3;
 
-/// `audit.max-amendments` when the config does not name it. The trial in
-/// `docs/plan/2026-12-31-plan-intent-and-amendments.md`, Phase 5, decides it.
-pub const DEFAULT_MAX_AMENDMENTS: u32 = 0;
+/// `audit.max-amendments` when the config does not name it. The checker has passed the trial in
+/// `docs/plan/2026-12-31-plan-intent-and-amendments.md`, Phase 5. A second change in one Plan is
+/// a sign that the plan needs its author.
+pub const DEFAULT_MAX_AMENDMENTS: u32 = 1;
 
 /// The only model whose check of a change was ever measured, in the same trial.
 pub const MEASURED_CHECKER: &str = "claude-sonnet-5-6";

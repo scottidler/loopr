@@ -1094,6 +1094,33 @@ fn the_limit_of_changes_to_a_plan_needs_another_model_than_the_directors() {
     assert_eq!((apart.changes, apart.warning), (2, None));
 }
 
+/// The checker has passed its trial, so a target that says nothing gets one change per Plan.
+#[test]
+fn without_a_key_loopr_may_apply_one_change_to_a_plan() {
+    let _g = load_guard();
+    let limit = |body: &str| {
+        let cfg = Config::load(target_with(body).path()).expect("load");
+        cfg.amendment_limit().expect("the daemon starts")
+    };
+    let silent = limit("");
+    assert_eq!((silent.changes, silent.warning), (1, None));
+    // The model of the trial is the one of the default.
+    assert_eq!(llm::ModelTiers::default().primary, agents::auditor::MEASURED_CHECKER);
+    let other_model = limit(OTHER_TIERS);
+    assert_eq!(other_model.changes, 1);
+    assert!(
+        other_model
+            .warning
+            .expect("a warning")
+            .contains("claude-sonnet-4-6 checks")
+    );
+    assert_eq!(
+        limit("audit:\n  max-amendments: 0\n").changes,
+        0,
+        "every change waits for the author"
+    );
+}
+
 #[test]
 fn a_checker_that_was_never_measured_brings_a_warning() {
     let _g = load_guard();
