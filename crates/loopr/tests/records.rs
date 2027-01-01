@@ -333,7 +333,7 @@ async fn records_in_the_branch_of_the_plan_stall_it_until_they_are_gone() {
         reason.contains(&format!("The branch {} has loopr's records", case.branch)),
         "{reason}"
     );
-    assert!(reason.contains("A new Plan from the current commit can."), "{reason}");
+    assert!(reason.contains("A new Plan can: first check out"), "{reason}");
     assert!(!reason.contains("plan override"), "{reason}");
     daemon.stop().await;
 

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
-use worktree::RecordsPlace;
+use worktree::InGit;
 
 #[derive(Error, Debug)]
 pub enum LooprError {
@@ -67,8 +67,8 @@ pub enum LooprError {
     )]
     CorruptionGate { count: usize },
 
-    #[error("{}", place.explain(target, "loopr does not start"))]
-    RecordsInGit { target: PathBuf, place: RecordsPlace },
+    #[error("{}", found.explain(target, "loopr does not start"))]
+    RecordsInGit { target: PathBuf, found: InGit },
 }
 
 fn parent_hint(path: &Path) -> String {

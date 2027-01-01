@@ -40,9 +40,9 @@ pub(crate) fn refuse_tracked(target: &Path) -> Result<(), LooprError> {
     }
     match records_in_git(target, &["HEAD"]) {
         Ok(None) => Ok(()),
-        Ok(Some(place)) => Err(LooprError::RecordsInGit {
+        Ok(Some(found)) => Err(LooprError::RecordsInGit {
             target: target.to_path_buf(),
-            place,
+            found,
         }),
         Err(e) => Err(LooprError::DaemonStartup(format!(
             "it cannot be told whether git tracks loopr's records: {e}"

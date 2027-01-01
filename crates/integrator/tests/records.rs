@@ -127,7 +127,7 @@ impl Case {
         let before = state();
         let refused = self.integrate().await.unwrap_err();
         assert!(
-            matches!(&refused, IntegrationError::RecordsInGit { place, .. } if *place == expected),
+            matches!(&refused, IntegrationError::RecordsInGit { found, .. } if found.place == expected),
             "{refused}"
         );
         assert!(refused.to_string().contains("loopr merges nothing"), "{refused}");
@@ -149,7 +149,7 @@ async fn records_in_the_index_are_refused_before_a_merge_is_aborted() {
     // What a crash in the middle of a merge leaves. To abort it is a reset.
     let merge_head = case.repo().join(".git/MERGE_HEAD");
     std::fs::write(&merge_head, format!("{}\n", git(case.repo(), &["rev-parse", "HEAD"]))).unwrap();
-    case.is_refused(RecordsPlace::Index).await;
+    case.is_refused(RecordsPlace::Staged).await;
     assert!(merge_head.exists());
 }
 

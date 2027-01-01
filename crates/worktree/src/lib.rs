@@ -31,7 +31,7 @@ pub use error::WorktreeError;
 pub use excludes::{ensure_loopr_excludes, records_ignored};
 pub use handle::Worktree;
 pub use info::WorktreeInfo;
-pub use records::{RecordsPlace, records_in_change, records_in_git};
+pub use records::{GitHas, InGit, RecordsPlace, for_a_shell, records_in_change, records_in_git};
 pub use review::{audit_checkout, remove_review_checkout, remove_review_checkouts, review_checkout};
 pub use setup::{KeptPart, KeptReason, RemovedPart, SetupReport, TakenAway, remove_taskstore_setup};
 

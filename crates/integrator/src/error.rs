@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use domain::{BundleStatus, WorkStatus};
 use store::{BundleUpdateError, StoreError};
-use worktree::RecordsPlace;
+use worktree::InGit;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IntegrationError {
@@ -55,8 +55,8 @@ pub enum IntegrationError {
     IntegrationBranchMissing { branch: String },
 
     /// Nothing was written. No retry helps before git has let go of the records.
-    #[error("{}", place.explain(target, "loopr merges nothing"))]
-    RecordsInGit { target: PathBuf, place: RecordsPlace },
+    #[error("{}", found.explain(target, "loopr merges nothing"))]
+    RecordsInGit { target: PathBuf, found: InGit },
 
     #[error("working tree is dirty; refusing to integrate onto {branch}")]
     DirtyWorkingTree { branch: String },

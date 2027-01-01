@@ -146,7 +146,7 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
 /// The error, and how the Plan goes on when it can.
 fn why_it_stalls(error: &IntegrationError, plan_id: &PlanId) -> String {
     match error {
-        IntegrationError::RecordsInGit { place, .. } if place.can_be_untracked() => {
+        IntegrationError::RecordsInGit { found, .. } if found.place.can_be_untracked() => {
             format!("{error}\nThen let the Plan go on:\n    loopr plan override {plan_id} --to active")
         }
         _ => error.to_string(),
