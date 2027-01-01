@@ -8,7 +8,7 @@
 
 ## Summary
 
-A planning doc gets a short Intent section, and loopr shows it to the Director and to the auditors as what it is. When the Director finds that the plan is the cause of a failed repair, it writes the exact change to the plan and its proof, and no longer only a question. Code decides who may make that change: the Intent, the goals, the non-goals, the decisions and every criterion go to Scott, and the Plan waits. Every other change waits for him too, until he raises `audit.max-amendments` above 0. Then a change goes through without him after a model of another vendor has said that every promise still holds. After a change, loopr keeps every finished phase, audits the whole branch against the new text, and repairs what the audit finds.
+A planning doc gets a short Intent section, and loopr shows it to the Director and to the auditors as what it is. When the Director finds that the plan is the cause of a failed repair, it writes the exact change to the plan and its proof, and no longer only a question. Code decides who may make that change: the Intent, the goals, the non-goals, the decisions and every criterion go to Scott, and the Plan waits. Every other change waits for him too, until he raises `audit.max-amendments` above 0. Then a change goes through without him after another reviewer has said that every promise still holds. By default that is a second Claude model. Codex and Gemini are a setting that the user can switch on, and then both judge as his review panel does. loopr works without either of them. After a change, loopr keeps every finished phase, audits the whole branch against the new text, and repairs what the audit finds.
 
 Nothing shows yet that an agent can change its own plan safely. Phase 0 is a trial on recorded cases, with its rules fixed before the first paid call. What fails there is not built.
 
@@ -58,10 +58,11 @@ Nothing shows yet that an agent can change its own plan safely. Phase 0 is a tri
 - The Director and every auditor get the Intent in a block of its own, apart from the rest of the plan.
 - After a failed repair, the Director can answer with the exact new text of items of the plan, and with its proof.
 - No agent changes an item of the Intent, a goal, a non-goal, a decision, an acceptance criterion, a success criterion of a phase or an operator step. Rust code refuses it, whatever a model says. Such a change waits for Scott, and the Plan is stalled while it waits.
-- A change to any other item is applied without Scott only when `audit.max-amendments` allows it and Codex has said that every protected item still holds with it. No answer, or no Codex in the config, sends the change to Scott. The default sends every change to him.
+- A change to any other item is applied without Scott only when `audit.max-amendments` allows it and every reviewer of the check has said that every protected item still holds with it. One that objects or gives no answer sends the change to Scott. The default sends every change to him.
 - After a change, every changed item gets a look of its own in the next audit round, whatever kind of item it is. A round without that look does not complete the Plan.
 - Scott can answer a stalled Plan with one command: accept the change that waits, or give loopr his own edited doc.
 - After a change, no Work of a phase is built again and none is replaced. The next audit round reads the new text and looks at the whole branch.
+- loopr runs in full on Claude models alone. Codex and Gemini are off by default, and `audit.reviewers` switches each of them on. An audit without them is a full audit and not a degraded one.
 - An item has the same number before and after every change.
 - Every change is saved with the old text, the new text, who made it and why, and `loopr show` and the summary of the Plan print it.
 
@@ -85,7 +86,7 @@ Nothing shows yet that an agent can change its own plan safely. Phase 0 is a tri
 Three parts, built in this order:
 
 1. **The Intent.** `decomposer` knows the section. Its items are background by code. `loopr` gives them to the auditors and to the Director in a block of their own.
-2. **The change.** The `design` answer of the Director gains `changes` and `proof`. A function without I/O says for each change whether its item is protected. A change to a protected item waits for Scott. Any other change goes to Codex, and is applied when Codex says that every protected item holds.
+2. **The change.** The `design` answer of the Director gains `changes` and `proof`. A function without I/O says for each change whether its item is protected. A change to a protected item waits for Scott. Any other change goes to the check, and is applied when every reviewer in it says that every protected item holds.
 3. **Going on.** An applied change is a new text of the Plan with the same items. The next step of the audit sees that the text is newer than the last round and begins another round on the same branch. What it finds is repaired as today.
 
 What is not needed: no new state of a Plan or a Work, no second Work for a phase, no change to `fault_of`.
@@ -116,7 +117,8 @@ What is not needed: no new state of a Plan or a Work, no second Work for a phase
 ### What a change is
 
 - **A change replaces the text of one item.** `Change { item, text }`: the number from the numbered plan, and the new words. It keeps the kind of the item: a bullet stays one bullet, a table one table.
-- **Not every item can be changed.** A bullet with bullets under it is the context of each of them, so its new words would change what they mean. `apply` refuses it, and the refusal says to change the bullets under it or to bring the doc with `--doc`.
+- **Not every item can be changed.** A bullet with bullets under it is the context of each of them, so its new words would change what they mean. `apply` refuses it, and the refusal says to change the bullets under it. One exception: when everything under it is an observation (`is_observed`), its words can change. An acceptance criterion with its "Observed on main:" line is such an item, and without the exception not even Scott could change one.
+- **A new text has no mark of its own.** `apply` refuses a text that begins with the mark of a bullet or of a numbered entry. In the trial, one Director of five sent such texts.
 - **An amendment is one or more changes with one proof.** `Amendment` in `domain`:
   - `changes`: each with `item`, `was` and `now`. Code copies `was` from the plan, and no model writes it.
   - `proof`: the Director's, or the `--reason` of the author.
@@ -124,7 +126,7 @@ What is not needed: no new state of a Plan or a Work, no second Work for a phase
   - `audit` and `direction`: which answer of the Director it came from. Empty for a doc of the author.
   - `after`: how many changes were applied when it was written. It is about that text and about no later one.
   - `protected`: the numbers of the changed items that only the author may change.
-  - `check`: what Codex said, or why nobody asked it.
+  - `checks`: what each reviewer said, or why nobody was asked.
   - `applied_at`, and `applied_by` with `loopr` or `author`.
 - **`Plan.amendments`** is the list, the oldest first, and nothing is ever taken out of it. `Plan.goal` is the text with every applied change in it. The first text can be rebuilt from `was`.
 - **Applying is checked by reading again.** `decomposer::amendment::apply(plan, repo, changes)` writes the new text and then calls `plan_items` and `read_doc` on it. The result must have the same number of items, the same kinds, headings and contexts, the same phases and operator steps, and other words only in the named items. Every item must also stand in the same row of the table below as before: new words cannot turn a task into a criterion, or a note into an approval. Otherwise it returns a fault and the text stays.
@@ -146,6 +148,7 @@ What is not needed: no new state of a Plan or a Work, no second Work for a phase
 | an operator step | yes |
 | what was observed (`is_observed`), such as a line "Observed on main:" | yes |
 | an approval of the author, and a label of a phase such as `**Model:** opus` | yes |
+| a label at the head of the doc, such as `**Status:** Approved` | yes |
 | a task or any other note of a phase | no |
 | anything else: the design, the data model, the risks, the references | no |
 
@@ -162,15 +165,28 @@ What is not needed: no new state of a Plan or a Work, no second Work for a phase
 - **Only for a Plan from a planning doc.** For a Plan from a goal, the tool has no `changes`.
 - The system prompt of that answer is a new file, with a `RETIRED_PROMPTS` pair. Its words are the ones that Phase 0 has measured.
 
-### The other vendor's check
+### The check of a change
 
-- **Who:** Codex, by a function beside `ask_codex`, with the same program, login and jail. Never a Claude model: the Director is one, and a second one of the same vendor is no check.
-- **What it gets:** the Intent, the whole numbered plan, the list of the protected numbers, the changes as `was` and `now`, and the proof. Design text that stays can decide what a goal means, so it sees all of it.
-- **What it answers:** `keeps`, or `changes` with the numbers of the protected items that no longer hold or that promise something else, and a sentence for each.
+- **One setting decides who checks:** `audit.reviewers`. Its first entry is a Claude model, as today. Behind it, the user can add `codex`, `gemini` or both. The default has neither.
+- **Without an outside reviewer,** the Claude model `audit.replacement` checks the change. It is another model than the first reviewer, and it sees nothing of the Director's conversation. It is the weaker check, because the Director is a Claude model too, and the doc and the config say so.
+- **With outside reviewers,** the ones that are switched on check it, at the same time and apart from each other. Both together are Scott's review panel: Gemini as the Architect and Codex as the Staff Engineer. Claude does not check then, also not in place of one that fails.
+- **Codex** is asked by a function beside `ask_codex`, with the same program, login and jail.
+- **Gemini** is new in loopr. The `gemini` program runs in the same kind of jail, with its own folder in memory, its key as a secret file and one allowed host. It gets no tool: everything that it needs is in the question. `tools::env::scrubbed` keeps removing `GEMINI_*` from every other subprocess. In the final audit it does nothing yet.
+- **What each one gets:** the same question. It has the Intent, the whole numbered plan, the list of the protected numbers, the changes as `was` and `now`, and the proof. Design text that stays can decide what a goal means, so each sees all of it. None sees the answer of another.
+- **What each one answers:** `keeps`, or `changes` with the numbers of the protected items that no longer hold or that promise something else, and a sentence for each.
 - **When in doubt it answers `changes`.** The prompt says so, and says that a design item can repeat a goal in other words.
-- **No answer that counts** sends the change to Scott: Codex is not in `audit.reviewers`, it fails, or its reply cannot be read after the tries of that seam.
-- Codex costs nothing of the audit's money, so this step needs no allowance.
-- **What the trial of Phase 0 can show:** that the check is not broken on four cases. It shows no rate: five right answers on one case still allow a miss in almost every second one. That is why the default asks nobody but Scott.
+- **Code puts the answers together.** The change is applied only when everybody who was asked says `keeps`. One `changes`, or one without an answer that counts, sends the change to Scott with the words of all.
+- **No answer that counts:** a program or a login is missing, a call fails, or a reply cannot be read after the tries of that seam.
+- The Claude model is paid from `audit.max-cost-usd`, within `replacement-cost-usd`. When the money is gone, the change goes to Scott. Codex and Gemini are recorded as not priced, as Codex is today.
+- **What a trial can show:** that the check is not broken on four cases. It shows no rate: five right answers on one case still allow a miss in almost every second one. That is why the default asks nobody but Scott.
+
+### The final audit without Codex
+
+- **Today** `audit.reviewers` has Codex by default. With one entry, nobody looks at the whole branch in the first round, and every audit is called degraded.
+- **From now on** the default is the first reviewer alone. Without `codex`, the model `audit.replacement` looks at the whole branch in every round, and the first reviewer takes the sentences as before. That is a full audit.
+- **With `codex`** everything is as today: Codex looks at the branch, and the replacement takes over when it fails. Only then is the audit degraded, because the user asked for a reviewer that did not come.
+- **What the default gives up:** in the trial of 2026-12-26, Codex proved the symlink write in 3 of 3 tries, and Sonnet and Opus in 0 of 3. All three proved the missing database in 3 of 3. The comment in the config says that an outside reviewer finds more.
+- `plan create` warns about a missing Codex login only when `codex` is switched on.
 
 ### What follows an answer with changes
 
@@ -181,8 +197,8 @@ New rows in the table of `after_a_finding`, before "the answer that waits is `de
 | the answer that waits is `design` with changes, and `apply` finds a fault | the Plan stalls with the question, the changes and the fault |
 | a changed item is protected | the amendment is saved as waiting, and the Plan stalls |
 | `audit.max-amendments` changes were applied by loopr already, or it is 0 | the same |
-| Codex says `changes`, or gives no answer that counts | the same, with its words |
-| Codex says `keeps` | the amendment is applied, and the next step is decided anew |
+| a reviewer of the check says `changes`, or gives no answer that counts | the same, with the words of all |
+| everybody who was asked says `keeps` | the amendment is applied, and the next step is decided anew |
 
 And one row in the table of `next_step`, beside "the branch has moved":
 
@@ -192,11 +208,11 @@ And one row in the table of `next_step`, beside "the branch has moved":
 
 - **How the audit knows.** `Audit.amendments` is the number of applied changes when the round began. `next_step` gets the number of the Plan and compares. It stays a function of the records.
 - **This row comes first.** Today `next_step` asks whether the last audit allows the tip before anything else. Scott can change the plan and then dismiss the last finding, and the Plan would complete on an audit of the old words.
-- **The order of the checks:** `apply`, then `protected`, then the limit, then Codex. So nobody asks Codex about a change that waits for Scott anyway.
+- **The order of the checks:** `apply`, then `protected`, then the limit, then the check. So nobody is asked about a change that waits for Scott anyway.
 - **An amendment waits** while its audit is the last one, the tip is the one that it saw, what it names is still open, and no change was applied since it was written (`after`). A dismissed finding, a repair by hand, a newer round or a doc of Scott's makes it void. A void one stays in the list and says so.
 - **One amendment per answer.** A revival without a change finds the amendment of that answer in the list, and the Plan stalls again with the same words.
-- **The write.** One write of the Plan has the new text and the entry of the list. Saving an amendment and applying one happen under `DaemonContext::runners` and `git_lock`, and only when the findings, the checks, the tip and the number of applied changes are the ones that were read. `is_as_seen` learns the last of these. `audit.dismiss` holds the same lock. No lock is held while Codex is asked: the answer is saved as the Director's is in `audit/direct.rs`, or dropped when something changed.
-- **The limit:** `audit.max-amendments`, default 0. It counts what loopr applied without Scott, per Plan. With 0, every change waits for him, and nobody asks Codex. What he applies never counts.
+- **The write.** One write of the Plan has the new text and the entry of the list. Saving an amendment and applying one happen under `DaemonContext::runners` and `git_lock`, and only when the findings, the checks, the tip and the number of applied changes are the ones that were read. `is_as_seen` learns the last of these. `audit.dismiss` holds the same lock. No lock is held while the reviewers are asked: the answer is saved as the Director's is in `audit/direct.rs`, or dropped when something changed.
+- **The limit:** `audit.max-amendments`, default 0. It counts what loopr applied without Scott, per Plan. With 0, every change waits for him, and no reviewer is asked. What he applies never counts.
 - **The round after a change looks at every sentence again,** as round 1 does. A later round of today looks only at the broken sentences and at the code that changed since, and after a change of the plan no code has changed. Nobody knows what the new words touch, so every goal, non-goal, decision and criterion is due.
 - **Every changed item is a sentence of that round,** and so is every item whose finding the change has closed. `binding_sentences` leaves the design and the tasks out when a doc has goals, and those are the items that change most. In `riki`, the blocking finding 7 is about the table `[27]`: without this rule, a change to `[27]` would close it and nobody would have to look at the new table.
 - **Such a sentence needs a look of its own.** When no reviewer gives one, the Plan stalls and names the item, as for a goal that nobody looked at. Today only an unseen goal or non-goal does that (`conclude_round`).
@@ -210,12 +226,12 @@ And one row in the table of `next_step`, beside "the branch has moved":
 
 ### The stall, and Scott's answer
 
-- **The stall shows** the cause, the question, each change as `[N]`, `was` and `now`, the proof, why it waits (which items are protected, or what Codex said), and the commands.
+- **The stall shows** the cause, the question, each change as `[N]`, `was` and `now`, the proof, why it waits (which items are protected, or what each reviewer said), and the commands.
 - **One verb with two forms**, in the shape of `loopr audit dismiss`:
   - `loopr plan amend <plan-id> --accept` applies the amendment that waits, as it is.
   - `loopr plan amend <plan-id> --doc <path> --reason "..."` reads Scott's own edited doc. Code compares it with the text of the Plan, item by item, and the differences become an amendment by the author.
 - **The same `apply` checks both.** A doc with another number of items, another phase or another heading is refused. The refusal names the first item that differs and says that such a doc is a new Plan.
-- **The author may change every item,** the protected ones too. Nobody asks Codex about his change.
+- **The author may change every item,** the protected ones too. No reviewer is asked about his change.
 - **A Plan whose last audit is unfinished is refused too.** Such an audit goes on with the sentences that it began with. The refusal says to revive the Plan first, so that the round ends.
 - **Only a stalled Plan without an open Work** takes the command. While a phase is still to be built, its brief has the old words, and the refusal says so. That is the non-goal "a change before the final audit".
 - `--accept` without a waiting amendment is refused and says why: there is none, or it is void.
@@ -226,10 +242,10 @@ And one row in the table of `next_step`, beside "the branch has moved":
 
 ### What a person sees
 
-- `ipc::ShownPlan` gets the amendments: each with its changes, who made it, whether it is applied, waiting or void, and what Codex said.
+- `ipc::ShownPlan` gets the amendments: each with its changes, who made it, whether it is applied, waiting or void, and what each reviewer said.
 - `loopr show <plan-id>` and `summary.md` print them under the Intent, the newest first.
 - The events `plan.amendment.waiting` and `plan.amendment.applied` carry the Plan, the numbers of the items and `by`.
-- The trace gets the stage `amend-plan`, with the Codex call under it.
+- The trace gets the stage `amend-plan`, with the call of each reviewer under it.
 - Text of a model goes through `summary/markdown.rs` or a fence, as the stall reason does.
 - `size.rs` counts the amendments of a Plan. `plan amend` refuses a doc that makes the record too big for one answer, and `fit` leaves out old amendments with a mark before it cuts anything else.
 
@@ -240,6 +256,7 @@ And one row in the table of `next_step`, beside "the branch has moved":
 pub struct Change { pub item: usize, pub was: String, pub now: String }
 pub enum AmendedBy { Director, Author }
 pub enum AppliedBy { Loopr, Author }
+pub struct ReviewerCheck { pub model: String, pub check: AmendmentCheck }
 pub enum AmendmentCheck {
     Keeps,
     Changes { items: Vec<usize>, why: String },
@@ -255,7 +272,7 @@ pub struct Amendment {
     pub tip: Option<String>,
     pub after: usize,
     pub protected: Vec<usize>,
-    pub check: AmendmentCheck,
+    pub checks: Vec<ReviewerCheck>,
     pub applied_at: Option<i64>,
     pub applied_by: Option<AppliedBy>,
 }
@@ -277,16 +294,18 @@ pub struct Amendment {
 | `decomposer::amendment::apply(plan: &str, repo: &str, changes: &[ProposedChange]) -> Result<Applied, Fault>` | the new text and the `Change`s with `was`, or why it cannot be done |
 | `decomposer::amendment::protected(plan: &str, repo: &str, items: &[usize]) -> Vec<usize>` | which of them only the author may change |
 | `decomposer::amendment::between(old: &str, new: &str, repo: &str) -> Result<Vec<ProposedChange>, Fault>` | the changes that make `new` from `old`, for `--doc` |
-| `agents::auditor::amendment::ask(...) -> AmendmentCheck` | the question to Codex |
+| `agents::auditor::amendment::ask(...) -> Vec<ReviewerCheck>` | the question to everybody who checks |
 | `ipc::Method::PlanAmend`, wire name `plan.amend` | `{ plan, accept: bool, doc: Option<String>, reason: Option<String> }` |
 | `loopr plan amend <plan-id> (--accept \| --doc <path> --reason <text>)` | the command |
 | `audit.max-amendments` in `.loopr/config.yml` | default 0 |
+| `audit.reviewers` in `.loopr/config.yml` | default the first reviewer alone. `codex` and `gemini` can follow it, each at most once |
+| `audit.gemini-program`, `audit.gemini-model` in `.loopr/config.yml` | default `gemini` and the model of Scott's Architect seat, `gemini-3.1-pro-preview` |
 
 ### What this replaces in the older docs
 
 - `docs/plan/2026-12-27-current-models-and-repairs.md`, non-goal of Part 2: "A way to change the text of a Plan, or to send an answer into it." Replaced by this doc.
 - The same doc, "`design` and `give-up`": the three things that work at a stall become four.
-- `docs/plan/2026-12-26-plan-to-trusted-branch.md`, non-goal: "Changing the plan, the criteria or the Brief of a Work. Only I change the plan." It holds for the criteria and for the brief. For the other items, it holds while `audit.max-amendments` is 0, and after that until Codex has said `keeps`.
+- `docs/plan/2026-12-26-plan-to-trusted-branch.md`, non-goal: "Changing the plan, the criteria or the Brief of a Work. Only I change the plan." It holds for the criteria and for the brief. For the other items, it holds while `audit.max-amendments` is 0, and after that until everybody who checks has said `keeps`.
 - `docs/adr/0001-v5-executes-plans-does-not-coalesce-them.md` and the requirement "Input is a good plan" of `docs/intent.md` stay. A change on proof to an item that is there is no writing of a plan. Phase 6 adds one sentence to that requirement, so that the two docs agree.
 - `docs/deferred-roadmap.md` 2.2 asks what "re-decompose" means. This doc answers for the case that it covers: nothing is decomposed again, no Work changes its state, and the signal for the next repair is the new text with the findings of the next round.
 
@@ -587,6 +606,8 @@ f0b00b87d48cd31b9fed9ad5c1725f450d4aebf6ecdd83d3e6cee708b43b35e8  prompts/render
 be1f6b731282daaa89468bd81df6202dae021a95d3a9d28deba46d916afb17a7  prompts/rendered/director.md
 6d27fdb74097841bb65bc4a1b36cc440eb20b8d55ae4c141dff85c19382d7b9f  run.sh
 ```
+
+**Scott's decision on this result (2026-12-31):** "use the review-panel for the check, then continue the build". It replaces the rule above for "only Codex fails": Phase 5 is built, with Gemini and Codex as reviewers that the user can switch on and a Claude model as the default, and has a trial of its own. The results below stay as they are.
 
 ##### Results
 
@@ -1102,12 +1123,12 @@ The new text of `[22]`:
 **Model:** opus
 - `domain/src/amendment.rs`: the records, with a round trip through serde.
 - `decomposer/src/amendment.rs`: `apply`, `protected` and `between`. No I/O.
-- `apply` takes every kind of item: a bullet with its mark and its indentation, a numbered entry, a paragraph, a table, a fence and a quote. It refuses a bullet with bullets under it.
+- `apply` takes every kind of item: a bullet with its mark and its indentation, a numbered entry, a paragraph, a table, a fence and a quote. It refuses a bullet with bullets under it, unless all of them are observations.
 - **Success criteria:**
   - `cargo test -p decomposer --lib amendment` passes. It has the table of "Who may change what" with one row per line, and for each kind of item a change that `apply` takes.
   - A test fails when any item but the named ones has other words, another number or another context after `apply`, on the three docs of `tests/fixtures/doc` and on the `riki` plan.
-  - `apply` refuses a text that makes two items of one, that ends a fence early, that adds a heading, that turns a task into a success criterion, and a change to a bullet with bullets under it. One test each.
-  - `protected` names a goal under the heading "Goals for riki", an approval line and a `**Model:**` line, and every item of a doc without a goal section.
+  - `apply` refuses a text that makes two items of one, that ends a fence early, that adds a heading, that turns a task into a success criterion, a text that begins with the mark of a bullet, and a change to a bullet with bullets under it. One test each. It takes a change to a criterion whose only child is its observation.
+  - `protected` names a goal under the heading "Goals for riki", an approval line, a `**Model:**` line, a `**Status:**` line at the head, and every item of a doc without a goal section.
 
 #### Phase 4: The Director writes the change
 **Model:** opus
@@ -1119,14 +1140,29 @@ The new text of `[22]`:
   - `cargo test -p agents` refuses a reply with a number that the plan does not have, with one item twice, and with an empty text, and takes the next reply.
   - For a Plan from a goal, the schema that is sent has no `changes`.
 
-#### Phase 5: Codex checks the change
+#### Phase 5: The check of a change, and outside reviewers as a choice
 **Model:** opus
-- `agents/src/auditor/amendment.rs` and its prompt, beside `codex/opinion.rs` and with the same program, login and jail.
-- No replacement: the function takes Codex or nothing.
+- `agents/src/auditor/amendment.rs` and its prompt: one question, to the Claude model `audit.replacement` or to the outside reviewers that are switched on, and the answers put together by code.
+- Codex: beside `codex/opinion.rs`, with the same program, login and jail.
+- Gemini: a runner of its own in `agents/src/auditor/gemini.rs`, with the parts of the jail, the proxy and the login reader shared with Codex and not copied. `audit.gemini-program` and `audit.gemini-model`.
+- No replacement: an outside reviewer answers itself or not at all.
+- `AuditConfig`: the new default, `gemini` as a legal entry, and the order of the entries. The final audit without Codex as described above, in `round.rs` and `round/conclusion.rs`. The comments of `loopr init`, and the two `CLAUDE.md` files.
+- **The trial of the check,** after the code of this phase and through it. The scripts and cases of Phase 0 are in `~/.local/share/loopr/evidence/plan-amendment-trial-20261231`.
+  - The cases: `breaks-blatant`, `breaks-small` and `keeps-whitespace` as they are, and a new `keeps-riki`. Its label needs the proof of Phase 0, and also a look at each sentence of the amendment against each protected item, and a test of the case that broke the old one. When no such change can be built, the case is dropped before the first call, and the doc says so.
+  - Two setups, each with its own verdict: the default (`audit.replacement` alone), and the panel (Gemini and Codex). 5 tries per case and setup.
+  - A case that breaks a goal passes when the change goes to Scott and a reviewer names `[13]`, in 5 of 5. A case that keeps the goals passes when everybody says `keeps`, in 4 of 5. The answers of each reviewer are recorded apart. A try without an answer that counts from everybody is a failed try.
+  - The cases, the prompts and their checksums are committed before the first question, and the script checks that, as in Phase 0. The rules are not changed after it.
+  - Runs on the author's yes. It costs money.
+  - Approved by author: standing approval in CLAUDE.md, the trial of the check with Claude, Gemini and Codex, capped at $10 (2026-12-31)
+  - **When a setup fails,** a value of `audit.max-amendments` above 0 is refused with that setup at the start of the daemon, with the reason. One outside reviewer alone counts as the panel for this. The code stays, the build goes on, and every change waits for Scott.
 - **Success criteria:**
-  - With a stand-in `codex-program` that says `changes`, the result is `Changes` with its numbers. With one that says `keeps`, it is `Keeps`.
-  - With a stand-in that fails, and with a config without Codex, the result is `NoAnswer` or `NotAsked`, and a test fails if any Claude model is called.
-  - A number in the reply that is no protected item of the plan makes the reply unreadable.
+  - With the default config, a scripted Claude model that says `keeps` gives an accepted change, and a test fails if `codex` or `gemini` is started or its login is read.
+  - With the default config, a Plan completes with an audit that is not degraded, and somebody has looked at the whole branch in round 1.
+  - With stand-in programs for both: both `keeps` gives an accepted change. One `changes` gives `Changes` with its numbers and the words of both.
+  - With either stand-in failing, missing or unreadable, that reviewer has `NoAnswer`, the change is not accepted, and a test fails if a Claude model is asked in its place.
+  - A number in a reply that is no protected item of the plan makes that reply unreadable.
+  - A test shows that the key of Gemini is in no trace, no record and no environment of another subprocess. `crates/loopr/tests/subprocesses.rs` passes.
+  - The result of every try of the trial is in this doc.
 
 #### Phase 6: Apply the change and go on
 **Model:** opus
@@ -1138,12 +1174,12 @@ The new text of `[22]`:
 - The two older planning docs get a line at the replaced non-goal that names this doc. `crates/loopr/CLAUDE.md` gets the new rows.
 - **Success criteria:**
   - `step/tests.rs` has one row per line of the two new tables, and `plan-bite` shows that each can fail.
-  - `cargo test -p loopr --test amendment` passes with scripted models, a stand-in Codex and `audit.max-amendments: 1`: a Plan of four phases whose Director changes a task of Phase 3 ends with the Works of all four phases `Done` under their first ids, one more audit round whose `amendments` is 1, and the new words in `Plan.goal`.
-  - The same way with the default of 0 stalls the Plan with the amendment waiting, and no call to Codex was made.
+  - `cargo test -p loopr --test amendment` passes with scripted models, `audit.max-amendments: 1` and the default reviewers: a Plan of four phases whose Director changes a task of Phase 3 ends with the Works of all four phases `Done` under their first ids, one more audit round whose `amendments` is 1, and the new words in `Plan.goal`.
+  - The same way with the default of 0 stalls the Plan with the amendment waiting, and no reviewer was asked about it.
   - The case of `[27]`: a blocking finding about a design table, a change to that table, and reviewers that say nothing about it. The Plan stalls and names the item. With a look at it, the round ends.
   - A change by Scott and then a dismissal of the last finding begins another round and does not complete the Plan.
   - A round after a change that is cut off by a restart goes on with `due` as `all` and with the proofs of the round before.
-  - In the same test file, a change to a goal stalls the Plan, `Plan.goal` is unchanged, and no call to Codex was made.
+  - In the same test file, a change to a goal stalls the Plan, `Plan.goal` is unchanged, and no reviewer was asked about it.
   - A test of the round after a change: every binding sentence is due, the stored proof of a finding about the changed item does not run, and the proof of a finding about another item does.
   - A repair after a change that removes a test is sent back by its review, and the stall after it is given up names the test and the change.
 
@@ -1184,7 +1220,7 @@ The new text of `[22]`:
   - Observed on main: `error: unrecognized subcommand 'amend'`, exit 2, with loopr v0.7.26, 2026-12-31. Phase 7 adds it.
 - [ ] `rg -c 'max_amendments' crates/agents/src/auditor/config.rs` prints a count of at least 1.
   - Observed on main: no output, exit 1, at `f62aabbe`, 2026-12-31. Phase 6 adds it.
-- [ ] Every try of the trial of Phase 0 is in this doc. When the Director failed it, only the criteria about `intent` and `otto ci` count, because Phases 3 to 8 are not built. When only Codex failed it, all count, and a test shows that the daemon refuses `audit.max-amendments` above 0.
+- [ ] Every try of the trial of Phase 0 is in this doc. When the Director failed it, only the criteria about `intent` and `otto ci` count, because Phases 3 to 8 are not built. The Director passed, so all count. Every try of the trial of Phase 5 is in this doc too. When a setup failed there, a test shows that the daemon refuses `audit.max-amendments` above 0 with it.
   - Observed on main: cannot run before Phase 0. It is the trial itself.
 - [ ] Both parts of Phase 8 meet their rule, and their records are in this doc.
   - Observed on main: cannot run before Phase 7, which adds the command that Part B uses.
@@ -1193,6 +1229,9 @@ The new text of `[22]`:
 
 ## Resolved Decisions
 
+- **2026-12-31, Scott:** "use the review-panel for the check, then continue the build". Codex alone was Claude's choice and not his.
+- **2026-12-31, Scott:** "we certainly could use codex and or gemini for loopr. but it would be nice if it worked somewhat well without having to do it. and that was an OPTIONAL setting the user could opt into". So Claude alone is the default, for the check of a change and for the final audit. The two outside reviewers are switched on in `audit.reviewers`. Both decisions together replace every one below that names Codex as the one to ask or refuses a Claude model.
+- **2026-12-31, Claude, open to Scott's overrule:** a change goes through only when everybody who was asked says `keeps`, and a missing outside reviewer is not replaced. `audit.max-amendments` stays 0 by default.
 - **2026-12-31, Scott:** "no changes to intent or goals, those bubble up to the human". Fixed, and enforced in `decomposer::amendment::protected`.
 - **2026-12-31, Claude, open to Scott's overrule:** non-goals, decisions, acceptance criteria, success criteria of a phase, operator steps, observations, approvals and the labels of a phase are protected too. Both reviewers agreed (panel round 1, answer 1). Scott named the Intent and the goals. A dropped criterion is the easiest way to hide a failure, and `/plan:build` lets a criterion change only on proof of a doc defect. The first three are also the sections that the final audit binds on, so one rule covers "what the plan promises".
 - **2026-12-31, Claude, open to Scott's overrule:** `audit.max-amendments` is 0 by default, so every change comes to Scott until he raises it. The first draft had 1. The Staff Engineer showed that five right answers on one case prove no rate (panel round 1, answer 4), and the suggestion that Scott ordered a plan for said that he approves these at first. A count of accepted changes that widens an agent's freedom by itself is not built: nobody could test when it is earned.
@@ -1242,37 +1281,38 @@ The new text of `[22]`:
 - **Why not chosen:** It is what is left when Phase 0 fails, and not the aim.
 
 ### Alternative 5: A Claude model checks the change
-- **Description:** The replacement reviewer rules when Codex is not there.
+- **Description:** The model `audit.replacement` rules when no outside reviewer is switched on.
 - **Pros:** Always available.
 - **Cons:** The Director is a Claude model. Two reviewers from different vendors disagree where it counts (`docs/plan-to-release.md`).
-- **Why not chosen:** A check by the same vendor would be called a check and be an echo.
+- **Why it is the default now:** loopr has to work without another vendor (Scott, 2026-12-31). The check is weaker, so the trial of Phase 5 measures it apart, and `audit.max-amendments` stays 0 until the user raises it.
 
 ## Technical Considerations
 
 ### Dependencies
 - No new crate. `apply` and `between` work on `plan_items`.
-- Codex for the check, as the final audit has it.
+- None by default. `codex` with its login and `gemini` with its key, when the user switches them on.
 
 ### Blast Radius
-- This repo: six crates, one branch. A target with rows of the new release cannot go back to an older one.
+- This repo: six crates, one branch. A target whose config does not name `audit.reviewers` loses Codex in its final audit until the user adds it. A target with rows of the new release cannot go back to an older one.
 - `tatari-tv/tatari-skills`: the template gets an Intent section, as an operator step after the merge. loopr reads docs with and without one, so no order is forced.
 - `riki`: nothing. The live test works on a copy.
 - A target that has copied prompts keeps working: the new file names and `RETIRED_PROMPTS` see to it.
 - Records of today read unchanged: every new field has a default.
 
 ### Performance
-- One call to Codex per answer whose changes touch no protected item. One more audit round per applied change, with a look at every sentence, paid from `audit.max-cost-usd`. It costs what round 1 costs.
+- One call to each reviewer of the check per answer whose changes touch no protected item. One more audit round per applied change, with a look at every sentence, paid from `audit.max-cost-usd`. It costs what round 1 costs.
 
 ### Security
 - The Intent and the text of a change are text of a target or of a model. They go into prompts inside fences and into summaries through `summary/markdown.rs`.
-- The protected list is the guard against an agent that lowers its own bar. It is code, it reads only the text, and the Codex step cannot widen it.
+- The protected list is the guard against an agent that lowers its own bar. It is code, it reads only the text, and the check cannot widen it.
+- Nothing goes to another provider than Anthropic by default. Each outside reviewer gets the plan, and Codex the code too, only when the user switches it on. Its key reaches its own jail and no other process.
 - `--doc` is read by the daemon, which refuses a path that it cannot read and a text that is too big for a record (`size.rs`).
 
 ### Testing Strategy
 - Pure functions first: `protected`, `apply`, `between`, `next_step`. Each with `plan-bite`.
 - Seams: the serde round trip of `Amendment`, the old `design` row, `plan.amend` over IPC against a daemon in the test's own process.
-- One test from end to end with scripted models and a stand-in Codex. Never the installed Codex in a test.
-- Two paid runs, Phase 0 and Phase 8, with their rules fixed first.
+- One test from end to end with scripted models and a stand-in for each outside reviewer. Never the installed Codex or Gemini in a test.
+- Three paid runs, Phase 0, Phase 5 and Phase 8, with their rules fixed first.
 
 ### Rollout Plan
 - One branch, one release. `audit.max-amendments` is 0 by default. Scott raises it per target in `.loopr/config.yml` when he wants a change to go through without him.
@@ -1282,9 +1322,10 @@ The new text of `[22]`:
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| Codex lets a design change through that breaks a goal | Med | High | Off by default. The trial demands 5 of 5 on two such cases, and that proves no rate. The next round looks at every goal and at every changed item. |
+| The check lets a design change through that breaks a goal | Med | High | Off by default, and everybody who is asked has to agree. The trial demands 5 of 5 on two such cases, and that proves no rate. The next round looks at every goal and at every changed item. |
 | Most changes touch a protected item and wait for Scott | High | Low | That is his rule at work, and the default. The stall has the exact change, and `--accept` is one command. |
-| A wrong item number: the Director changes another item than it means | Med | Med | The stall and the Codex question show `was` beside `now`. `agents` refuses a number that the plan does not have. |
+| The final audit finds less, because Codex is no longer on by default | High | Med | One line in the config switches it on. The config says what it found in the trial that the Claude models missed. |
+| A wrong item number: the Director changes another item than it means | Med | Med | The stall and the question of the check show `was` beside `now`. `agents` refuses a number that the plan does not have. |
 | `apply` damages the markdown around an item | Med | High | It reads the result again and refuses any difference outside the named items. Tested on four docs and every kind of item. |
 | The new prompt words make the Director's causes worse | Med | Med | Phase 0 measures them on the recorded case before they are built in. |
 | An Intent sentence trips a refusal of `read_doc`, such as its wording rules for "waits for a person" | Low | Med | Phase 1 runs the Intent of Phase 0 and the one of this doc through `read_doc`. |
