@@ -1579,8 +1579,8 @@ Holes of the trial's version that are closed, each with a test:
   {
     "break": "the stall after a repair says nothing about the change",
     "file": "crates/loopr/src/daemon/runner/audit/step.rs",
-    "old": "let gone = tests_of_the_old_words(plan, audits, works).unwrap_or_default();",
-    "new": "let gone = String::new();",
+    "old": "let gone = tests_of_the_old_words(plan, audits, works);",
+    "new": "let gone: Option<String> = None;",
     "run": "cargo test -p loopr --test amendment",
     "tests": [
       "a_repair_after_a_change_cannot_remove_a_test_and_the_stall_names_both"
@@ -1639,8 +1639,8 @@ Holes of the trial's version that are closed, each with a test:
   {
     "break": "every finding is one of the last round",
     "file": "crates/loopr/src/daemon/runner/audit/step/named.rs",
-    "old": "round_behind(rest).or_else(|| round_before(&tokens[..at])).unwrap_or(last)",
-    "new": "round_behind(rest).or_else(|| round_before(&tokens[..at])).map_or(last, |_| last)",
+    "old": ".or_else(|| round_before(&tokens[..at]))\n            .unwrap_or(last);",
+    "new": ".or_else(|| round_before(&tokens[..at]))\n            .map_or(last, |_| last);",
     "run": "cargo test -p loopr --lib step::",
     "tests": [
       "a_finding_is_found_in_the_ways_that_the_director_names_one"
