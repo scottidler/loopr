@@ -178,6 +178,7 @@ What is not needed: no new state of a Plan or a Work, no second Work for a phase
 - **Code puts the answers together.** The change is applied only when every reviewer that the config names for the check has said `keeps`. An empty list is no yes. One `changes`, or one without an answer that counts, sends the change to Scott with the words of all.
 - **No answer that counts:** a program or a login is missing, a call fails, or a reply cannot be read after the tries of that seam. It is no doubt about a promise, so a revival of the Plan asks again. Only `changes` stays until Scott has answered.
 - **The money.** Its answers and the check have an allowance of their own, `audit.answers-cost-usd`, default 1.0, for one audit and out of `audit.max-cost-usd`. Until now they shared `replacement-cost-usd` with its look at the branch, and a look at full price would leave nothing for them. The check leaves `next-round-cost-usd`, as a question to the Director does. When less than that is left, nothing is applied, and the change goes to Scott with that reason. Codex is recorded as not priced, as today.
+- **The round after a change has money of its own.** Each applied change adds `audit.change-cost-usd`, default 5.0, to what the audits of this Plan may spend. In the live test the round after a change cost $4.08, and after three rounds for $3.62 no repair could be paid. So a Plan that gets a change would stall for money, and the change would have been for nothing. With the default limit of one change by loopr, the audits of a Plan cost at most $15 instead of $10. A change by the author adds the same.
 - **When `audit.replacement` is the model of the Director,** nobody else would check the change. `Config` sees that after the tiers are resolved, because `AuditConfig` does not know the Director. With `audit.max-amendments` set above 0 in the config, the daemon refuses to start and says why. Without the key, the limit is 0 and the daemon warns, so that a target of today still starts.
 - **What stands behind the check:** code protects the words of every promise. Whether a promise still holds with new words in a design item or a task is the answer of the reviewer, and it can be wrong. So the round after a change gives every goal, every non-goal and every changed item a look of its own, and `audit.max-amendments` limits how often it can happen.
 
@@ -237,6 +238,8 @@ And one row in the table of `next_step`, beside "the branch has moved":
 ### The stall, and Scott's answer
 
 - **The stall shows** the cause, the question, each change as `[N]`, `was` and `now`, the proof, why it waits (which items are protected, or what each reviewer said), and the commands.
+- **The stall also shows** the text of each finding that the cause or the proof names, and not only its number. When the plan was changed before the round that stalls, it says so. It says that a repair after a change may not remove a test, and that the author removes such a test on the branch.
+- **The command waits for the daemon.** The daemon applies a change under `git_lock`, which a merge with its tests can hold for minutes. So `plan amend` has no time limit of its own: it prints that it waits for a merge, and then the result. When the daemon ends, it says so at once. On Ctrl-C, it says that the change may still be applied. With `transport.client-request-secs`, it reported a failure and the change went through. Ordered by Scott (2026-12-31).
 - **One verb with two forms**, in the shape of `loopr audit dismiss`:
   - `loopr plan amend <plan-id> --accept` applies the amendment that waits, as it is.
   - `loopr plan amend <plan-id> --doc <path> --reason "..."` reads Scott's own edited doc. Code compares it with the text of the Plan, item by item, and the differences become an amendment by the author.
@@ -308,6 +311,7 @@ pub struct Amendment {
 | `ipc::Method::PlanAmend`, wire name `plan.amend` | `{ plan, accept: bool, doc: Option<String>, reason: Option<String> }` |
 | `loopr plan amend <plan-id> (--accept \| --doc <path> --reason <text>)` | the command |
 | `audit.max-amendments` in `.loopr/config.yml` | default 1, or 0 when the trial of Phase 5 fails |
+| `audit.change-cost-usd` in `.loopr/config.yml` | default 5.0, added to `audit.max-cost-usd` for each applied change |
 | `audit.answers-cost-usd` in `.loopr/config.yml` | default 1.0, for the answers and the check of `audit.replacement` in one audit |
 | `audit.reviewers` in `.loopr/config.yml` | default the first reviewer alone. `codex` can follow it, as today |
 
@@ -1482,11 +1486,12 @@ Run once on 2026-12-31. **It passes: all six cases, with 30 of 30 tries.** So th
 - On a copy of the `riki` evidence, never on `~/repos/scottidler/riki`. The recorded Plan has no Intent, and gets none: that would be new items.
 - **Part A:** the store of the copy is set back to the row of round 3 in `audits.jsonl` with `directions: []`, and the Plan to `Auditing`. The recorded Plan as it ended would stall on its old answer before anybody is asked. Then the new loopr goes on. Whatever the Director answers is recorded. It passes when the Plan ends in one of these: stalled with a waiting amendment whose changes are shown, or with a change applied and another round begun.
 - **Part B:** on the recorded Plan as it ended, stalled. `loopr plan amend --doc` with the replacement text of answer A in the recorded question of the Director, as far as it replaces the words of items. It is trial text on the copy and no decision about `riki`. Then `plan override --to active`. It passes when another round begins on the new text and the four Works of the phases keep their ids and `Done`.
+- **Part C, added after Parts A and B:** loopr applies a change without the author, with paid models. In Parts A and B the change touched a goal or came from the author, so the check was never asked in a live run. Part C is on a copy of a recorded run whose plan has a flaw in an item that promises nothing, such as `[32]` of the whitespace plan (`keeps-design`). What has to be made by hand to bring the Plan to the Director's question is written down before the run. The Director is asked first. When its own answer touches a promise, that is recorded, and a second run begins with `keeps-design` as its stored answer. It passes when the check is asked and says `keeps`, the change is applied with nobody at the keyboard, and another round begins on the new text. How that round and a repair after it end is recorded, with the money beside `audit.change-cost-usd`.
 - Whether the branch completes is recorded and does not decide.
 - The rules and the doc of Part B are in this doc before the first paid call.
 - Runs on the author's yes. It costs money.
 - Approved by author: standing approval in CLAUDE.md, the live test of an amended Plan, capped at $20 (2026-12-31)
-- **Success criteria:** both parts meet their rule, and the cost, the answers and the records of every run are in this doc.
+- **Success criteria:** all three parts meet their rule, and the cost, the answers and the records of every run are in this doc.
 
 ##### Preparation of the live test
 
@@ -1758,13 +1763,15 @@ The commit before the last repair is 88ce5909587e256a30f3ebd4ead08fe625573708
   - Observed on main: no output, exit 1, at `f62aabbe`, 2026-12-31. Phase 6 adds it.
 - [ ] Every try of the trial of Phase 0 is in this doc. When the Director failed it, only the criteria about `intent` and `otto ci` count, because Phases 3 to 8 are not built. The Director passed, so all count. Every try of the trial of Phase 5 is in this doc too. When it failed, a test shows that the daemon refuses `audit.max-amendments` above 0.
   - Observed on main: cannot run before Phase 0. It is the trial itself.
-- [ ] Both parts of Phase 8 meet their rule, and their records are in this doc.
+- [ ] All three parts of Phase 8 meet their rule, and their records are in this doc.
   - Observed on main: cannot run before Phase 7, which adds the command that Part B uses.
 - [ ] `otto ci` exits 0.
   - Observed on main: `otto ci` exits 0 with "Workspace CI passed", at `f62aabbe`, 2026-12-31.
 
 ## Resolved Decisions
 
+- **2026-12-31, Scott:** `plan amend` waits for the daemon instead of reporting a timeout while the change goes through.
+- **2026-12-31, Claude, open to Scott's overrule, after the live test:** an applied change brings $5 for its own audit round, and Part C shows a change that nobody has to accept. Left as it is: the first reviewer can report the same defect under several sentences, as eight of 15 findings in Part B did. That is older than this plan.
 - **2026-12-31, Scott:** "use the review-panel for the check, then continue the build". His panel, Gemini and Codex, reviews this plan in his own process. It is not copied into loopr.
 - **2026-12-31, Scott:** "loopr is tyring to achieve a simlar thing, but we are trying to it without having me (HITL) and probably not needing 3 total llm providers". So Gemini is no part of loopr, and a change that touches no promise does not wait for him.
 - **2026-12-31, Scott:** "we certainly could use codex and or gemini for loopr. but it would be nice if it worked somewhat well without having to do it. and that was an OPTIONAL setting the user could opt into". So Claude alone is the default, for the check of a change and for the final audit, and Codex is switched on in `audit.reviewers`. These three decisions replace every one below that names Codex as the one to ask, refuses a Claude model, or sends every change to Scott by default.
