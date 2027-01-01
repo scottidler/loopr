@@ -2,7 +2,7 @@
 
 **Author:** Scott Idler
 **Date:** 2027-01-01
-**Status:** Approved
+**Status:** Implemented
 **Review Passes Completed:** 5/5
 **Crates touched:** worktree, store, integrator, loopr
 
@@ -151,17 +151,17 @@ Do not switch by hand to an older branch that still has the records: git would o
 
 ## Acceptance Criteria
 
-- [ ] In a new git repo with one commit, `loopr init` leaves `git status --porcelain` empty, `.git/hooks` without a new hook, and no `merge.taskstore-merge` in the config.
+- [x] In a new git repo with one commit, `loopr init` leaves `git status --porcelain` empty, `.git/hooks` without a new hook, and no `merge.taskstore-merge` in the config.
   - Observed on main: `?? .gitattributes` and `?? .loopr/`, five hooks (`post-checkout post-merge post-rebase pre-commit pre-push`), and both config keys.
-- [ ] `loopr init` on a target that v0.7.27 has set up, with nothing edited since, takes all of that away.
+- [x] `loopr init` on a target that v0.7.27 has set up, with nothing edited since, takes all of that away.
   - Observed on main: `[preserved] git-hooks: taskstore hooks + merge driver already installed`, and `git status --porcelain` still prints `?? .gitattributes`.
-- [ ] `loopr daemon start` on a target with committed records exits with an error that has `git -C <target> rm -r --cached`.
+- [x] `loopr daemon start` on a target with committed records exits with an error that has `git -C <target> rm -r --cached`.
   - Observed on main: `daemon started`, exit 0.
-- [ ] `rg -n -i 'merge.driver|gitattributes' docs/vision.md` prints only lines of the amendment dated 2027-01-01, and `rg -c 'git-tracked' crates/loopr/src/error.rs` prints nothing.
+- [x] `rg -n -i 'merge.driver|gitattributes' docs/vision.md` prints only lines of the amendment dated 2027-01-01, and `rg -c 'git-tracked' crates/loopr/src/error.rs` prints nothing.
   - Observed on main: 8 lines, none of an amendment, and `1`.
-- [ ] A Plan whose branch has records stalls with the message, and the records on disk keep their bytes: the daemon tests of Phase 2.
+- [x] A Plan whose branch has records stalls with the message, and the records on disk keep their bytes: the daemon tests of Phase 2.
   - Observed on main: cannot run yet, Phase 2 builds the tests. In a scratch repo `git checkout` of such a branch changed the file from `r1 r2 r3` to `r1`, with exit 0.
-- [ ] A live Plan in a new repo ends `complete` with no commit by hand between `loopr init` and the end.
+- [x] A live Plan in a new repo ends `complete` with no commit by hand between `loopr init` and the end.
   - Observed on main: the same small plan stalled with `working tree is dirty; refusing to integrate onto loopr/plan-pl-0m1t3`, and was complete only after a commit of `.gitattributes` by hand.
 
 ## Resolved Decisions
