@@ -290,7 +290,7 @@ pub struct Amendment {
 
 - `Plan.amendments: Vec<Amendment>`, with a serde default for the Plans of today.
 - `Audit.amendments: usize`, with a serde default of 0.
-- `Audit.due: Due`, with `All` and `Broken`. Absent in a stored row, it is read from `follows`.
+- `Audit.due: AuditDue`, with `All` and `Broken`. Absent in a stored row, it is read from `follows`.
 - `Audit.sentences` of the round after a change has the changed items too, as `SentenceKind::Amended`.
 - An older daemon cannot read a row with these fields (`deny_unknown_fields`), as with every field before. There is no way back to an older release for a target with such rows.
 - `DirectionAnswer::Design { question, changes: Vec<ProposedChange>, proof: String }`, where `ProposedChange` is `{ item, text }`.
