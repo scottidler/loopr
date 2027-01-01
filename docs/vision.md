@@ -739,4 +739,3 @@ Sections edited: "Crate Layout" table, "store" crate contract, Target Repo Layou
 
 - **a11 - Git ignores `.loopr/taskstore/`.** This replaces the rule that the records are committed. `loopr init` installs no git hook, no merge driver and no `.gitattributes` line, and takes away what an older loopr installed. Why: that setup came from `taskstore` and has named `.taskstore/` since the records moved to `.loopr/taskstore/`, so it did nothing for them. The untracked `.gitattributes` stalled the first merge of a new repo.
 - **a11 - loopr does not work where git tracks the records.** `loopr init`, the start of the daemon and the integrator refuse it. Why: a rollback or a switch of branches could lose records. loopr prints the commands that untrack them and runs none.
-

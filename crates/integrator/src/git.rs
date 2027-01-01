@@ -353,8 +353,8 @@ pub(crate) async fn merge_no_ff(
 /// Such a command deletes every file that is in the index and not in that
 /// commit. loopr's records can have got into the index since `records::refuse`
 /// has looked, by a validation command or by the user. So they are taken out of
-/// it first, and the files stay. No commit has them, or `refuse` would have
-/// stopped the integration. When they cannot be taken out, `args` does not run.
+/// it first, and the files stay. The commit that it goes back to has none, or
+/// `refuse` would have stopped the integration. When they cannot be taken out, `args` does not run.
 async fn roll_back(target: &Path, args: &[&str], git_timeout: Duration) -> Result<CapturedOutput, IntegrationError> {
     let unstage = [
         "rm",
