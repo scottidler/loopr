@@ -755,3 +755,39 @@ async fn a_stall_during_the_audit_holds_and_keeps_the_result() {
     let audits = left.audits().await;
     assert_eq!((audits.len(), audits[0].outcome), (1, Some(AuditOutcome::Reviewed)));
 }
+
+/// A change that only waits is a write as well.
+#[tokio::test]
+async fn a_change_that_was_saved_halfway_is_not_called_gone() {
+    let left = Left::new().await;
+    let audit = left
+        .audited(1, Some(AuditOutcome::Reviewed), vec![blocking("it deletes")])
+        .await;
+    let (plan, audits) = (left.plan().await, [audit]);
+    let decided = Decided {
+        ctx: &left.ctx,
+        plan: &plan,
+        works: &[],
+        audits: &audits,
+        audit: &audits[0],
+        tip: &left.tip,
+    };
+    let index = rusqlite::Connection::open(left.dir.path().join(".loopr/taskstore/taskstore.db")).unwrap();
+    index
+        .execute_batch(
+            "CREATE TRIGGER no_plans BEFORE INSERT ON records WHEN NEW.collection = 'plans' \
+             BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        .unwrap();
+    let Ok(Some(Ended::GaveUp(why))) = decided.wait(a_change(None)).await else {
+        panic!("it did not stall")
+    };
+    for words in [
+        "could not be saved, or only halfway",
+        "a restart of the daemon brings it",
+        "loopr daemon stop\n",
+        &format!("loopr plan override {} --to active", plan.id),
+    ] {
+        assert!(why.contains(words), "{words}: {why}");
+    }
+}

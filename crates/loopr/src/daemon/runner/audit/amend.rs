@@ -13,8 +13,8 @@ use agents::auditor::{AuditorEnd, RoundDeps};
 use agents::proof::Checkouts;
 use decomposer::amendment::{Applied, apply, protected};
 use domain::{
-    Amendment, AmendmentCheck, AppliedBy, Audit, DirectionAnswer, Plan, PlanStatus, ReviewerCheck, Role, TargetKind,
-    Work, now_millis,
+    Amendment, AmendmentCheck, AppliedBy, Audit, DirectionAnswer, Plan, PlanId, PlanStatus, ReviewerCheck, Role,
+    TargetKind, Work, now_millis,
 };
 use llm::{CallContext, LlmClient, StageRun};
 use store::{PlanUpdateError, PlanUpdateSink};
@@ -153,11 +153,11 @@ impl<L: LlmClient + Send + Sync + 'static> Decided<'_, L> {
     /// Write `amendment`, and the new text with it when it is applied. The error is why the
     /// Plan stalls.
     async fn save(&self, amendment: Amendment) -> Result<Saved, String> {
+        let id = &self.plan.id;
         let failed = |why: String| {
             format!(
-                "the change to the plan could not be saved: {why}. The plan has its old words. After \
-                 `loopr plan override {} --to active` the change is looked at again",
-                self.plan.id
+                "the change to the plan was not saved: {why}. Nothing was written, and the plan has its old words. \
+                 After `loopr plan override {id} --to active` the change is looked at again"
             )
         };
         let ctx = self.ctx;
@@ -177,7 +177,11 @@ impl<L: LlmClient + Send + Sync + 'static> Decided<'_, L> {
         match write(ctx, plan, self.works.to_vec(), &amendment, Role::Reactor).await {
             Ok(plan) => Ok(Saved::Yes(Box::new(plan))),
             Err(PlanUpdateError::Stale { .. }) => Ok(self.dropped()),
-            Err(e) => Err(failed(e.to_string())),
+            Err(e) => Err(format!(
+                "the change to the plan could not be saved, or only halfway: {e}. {}. To go on:\n    loopr daemon \
+                 stop\n    loopr plan override {id} --to active",
+                words_of_a_failed_write(id)
+            )),
         }
     }
 
@@ -258,6 +262,15 @@ pub(crate) async fn write<L: LlmClient + Send + Sync + 'static>(
     info!(plan_id = %plan.id, audit_id = ?amendment.audit, items = ?amendment.items(), is_applied, "a change to the plan is saved");
     ctx.summary_fanout.emit_amendment_event(&plan.id, amendment);
     Ok(plan)
+}
+
+/// What a write of a change that failed leaves. The store writes its file before its index, and
+/// a daemon reads the file only when it starts.
+pub(crate) fn words_of_a_failed_write(plan_id: &PlanId) -> String {
+    format!(
+        "This daemon goes on with the plan as it was. The file of the store can have the change all the same, and then \
+         a restart of the daemon brings it. `loopr show {plan_id}` says afterwards which words the plan has"
+    )
 }
 
 /// Why there is nothing to save.

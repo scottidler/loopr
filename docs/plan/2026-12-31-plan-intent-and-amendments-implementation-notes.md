@@ -1326,6 +1326,9 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
 ### After the implementation audit: a repair with the old words
 - The Work of a repair is made under `git_lock` and `runners`, from the Plan that is read there: `crates/loopr/src/daemon/runner/audit.rs:order_repair`. Before, its brief came from the Plan as the step had read it, and only the audit and the tip were compared. Now the status and the number of applied changes are compared too, as for a change (`amend.rs:save`).
 - The files of the audited commit are listed under the locks now. That is one `git` call without the network, and a commit does not change.
+### After the implementation audit: a write that fails halfway
+- "The plan has its old words" stands only where nothing was written: `crates/loopr/src/daemon/runner/audit/amend.rs:save`. After a write that failed, the stall and the answer of `plan amend` take their words from `words_of_a_failed_write`: a restart can bring the change.
+- It is not repaired. loopr could compare the file with the index after the error, as `works_only_in_the_file` does for Works. The index has just refused a write then, so it would say the same again.
 ### Tests proven to fail
 
 ```bite
@@ -1843,6 +1846,16 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
     "tests": [
       "a_repair_is_not_ordered_for_a_plan_that_has_changed_since"
     ]
+  },
+  {
+    "break": "a write that failed is called undone in the stall",
+    "file": "crates/loopr/src/daemon/runner/audit/amend.rs",
+    "old": "            Err(e) => Err(format!(\n                \"the change to the plan could not be saved, or only halfway",
+    "new": "            Err(e) if !e.to_string().is_empty() => Err(failed(e.to_string())),\n            Err(e) => Err(format!(\n                \"the change to the plan could not be saved, or only halfway",
+    "run": "cargo test -p loopr --lib runner::audit",
+    "tests": [
+      "a_change_that_was_saved_halfway_is_not_called_gone"
+    ]
   }
 ]
 ```
@@ -1988,6 +2001,16 @@ Scott's order of 2026-12-31: the command waits for the daemon. It answers the op
     "new": "LooprError::ClientIo(why)",
     "run": "cargo test -p loopr --lib transport::tests",
     "tests": ["an_order_without_a_limit_ends_with_the_daemon"]
+  },
+  {
+    "break": "the answer after a failed write does not say that a restart can bring the change",
+    "file": "crates/loopr/src/daemon/runner/audit/amend.rs",
+    "old": "The file of the store can have the change all the same, and then \\\n         a restart of the daemon brings it.",
+    "new": "",
+    "run": "cargo test -p loopr --lib transport::handler::tests::amend",
+    "tests": [
+      "a_write_that_fails_halfway_says_that_a_restart_can_bring_the_change"
+    ]
   }
 ]
 ```

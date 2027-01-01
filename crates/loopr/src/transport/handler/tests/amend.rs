@@ -339,3 +339,33 @@ async fn the_daemon_takes_one_of_the_two_forms_and_a_reason_only_with_a_doc() {
     }
     assert_eq!(json!(saved(&ctx, &records.plan).await), json!(records.plan));
 }
+
+/// The store writes its file before its index, so the daemon and the file can disagree about the
+/// words. Nobody may be told that the change is gone.
+#[tokio::test]
+async fn a_write_that_fails_halfway_says_that_a_restart_can_bring_the_change() {
+    let (dir, ctx, records) = case(|_| {}).await;
+    let index = rusqlite::Connection::open(dir.path().join(".loopr/taskstore/taskstore.db")).unwrap();
+    index
+        .execute_batch(
+            "CREATE TRIGGER no_plans BEFORE INSERT ON records WHEN NEW.collection = 'plans' \
+             BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        .unwrap();
+    let refused = accept(&ctx, &records.plan).await.unwrap_err();
+    for words in [
+        "could not be saved, or only halfway",
+        "This daemon goes on with the plan as it was",
+        "a restart of the daemon brings it",
+        "`loopr daemon stop`",
+        &format!("`loopr show {}`", records.plan.id),
+    ] {
+        assert!(refused.contains(words), "{words}: {refused}");
+    }
+    assert_eq!(saved(&ctx, &records.plan).await.goal, DOC);
+    index.execute_batch("DROP TRIGGER no_plans").unwrap();
+    drop((ctx, index));
+    let store = store::Store::open(dir.path()).await.unwrap();
+    let plan = store.plans().get(&records.plan.id).await.unwrap();
+    assert_eq!(plan.goal, DOC.replace(TASK, "Print no table"), "the restart brings it");
+}

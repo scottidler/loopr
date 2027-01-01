@@ -14,7 +14,7 @@ use llm::StageRun;
 use store::PlanUpdateError;
 
 use super::*;
-use crate::daemon::runner::{put_into, take, tip_of, write_amendment};
+use crate::daemon::runner::{put_into, take, tip_of, words_of_a_failed_write, write_amendment};
 use crate::summary::amendment::shown;
 
 #[instrument(
@@ -382,6 +382,7 @@ async fn save<L>(
 where
     L: LlmClient + Send + Sync + 'static,
 {
+    let id = plan.id.clone();
     match write_amendment(ctx, plan, works, amendment, Role::Director).await {
         Ok(plan) => {
             // `shown` has the newest first.
@@ -399,7 +400,11 @@ where
                 PlanUpdateError::Stale { .. } => {
                     RpcError::InvalidRequest("the Plan was written meanwhile. Run the command again".to_string())
                 }
-                PlanUpdateError::Update(why) => RpcError::Internal(format!("the change could not be saved: {why}")),
+                PlanUpdateError::Update(why) => RpcError::Internal(format!(
+                    "the change could not be saved, or only halfway: {why}. {}. `loopr daemon stop` ends this daemon, \
+                     and the next command starts another one",
+                    words_of_a_failed_write(&id)
+                )),
             })
         }
     }

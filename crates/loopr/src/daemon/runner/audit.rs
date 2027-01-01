@@ -24,7 +24,7 @@ use store::StoreError;
 use tracing::{info, instrument};
 
 use self::amend::Decided;
-pub(crate) use self::amend::{put_into, take, write as write_amendment};
+pub(crate) use self::amend::{put_into, take, words_of_a_failed_write, write as write_amendment};
 pub use self::direct::{Past, question_config};
 use self::fix::fix_for;
 pub(super) use self::reviewers::Auditors;
