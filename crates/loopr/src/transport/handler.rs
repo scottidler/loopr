@@ -502,6 +502,7 @@ async fn handle_record_get<L: LlmClient + Send + Sync + 'static>(
                 Ok(plan) => match audits_of(ctx, &pid).await {
                     Ok(audits) => RecordResult::Plan(ShownPlan {
                         audits,
+                        intent: size::intent_texts(&plan.goal),
                         plan,
                         left_out: None,
                     }),

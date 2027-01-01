@@ -107,6 +107,8 @@ pub struct AuditedPlan {
     pub numbered: String,
     /// The text of each item. `[N]` is `items[N - 1]`.
     pub items: Vec<String>,
+    /// The items of the Intent of the plan, which rank its goals. Empty without one.
+    pub intent: Vec<String>,
     /// The numbers of the items of the Intent. No finding rests on one.
     pub intent_items: BTreeSet<usize>,
     /// The titles of the Works that were given up.
@@ -280,6 +282,7 @@ fn request<'a>(
     let config = checkouts.config();
     AuditRequest {
         plan: &plan.numbered,
+        intent: &plan.intent,
         base_commit: audit.base_commit.as_deref(),
         head_commit: &audit.head_commit,
         changes,

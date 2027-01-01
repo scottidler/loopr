@@ -25,6 +25,7 @@ fn plan() -> AuditedPlan {
             "It never writes **outside** of\nits `own` folder".to_string(),
             "a table".to_string(),
         ],
+        intent: vec!["it is short".to_string()],
         intent_items: Default::default(),
         given_up: Vec::new(),
         dismissed: Vec::new(),
@@ -324,4 +325,18 @@ async fn nobody_is_asked_for_a_plan_that_has_left_its_audit() {
     };
     let end = ask_model(&plan(), &mut room.audit, &[0], &deps).await;
     assert_eq!(end, AuditorEnd::PlanLeft);
+}
+
+#[tokio::test]
+async fn the_other_reviewer_reads_the_intent_of_the_plan() {
+    let yes = [
+        answer(2, "yes", "It never writes outside of its own folder"),
+        answer(3, "yes", "It never writes outside of its own folder"),
+    ];
+    let (_, model) = asked([answers(&yes)], RICH).await;
+    let told = model.asked.lock().unwrap()[0].clone();
+    assert!(
+        told.contains("# What this plan is for") && told.contains("- it is short"),
+        "{told}"
+    );
 }

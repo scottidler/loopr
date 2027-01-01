@@ -59,6 +59,20 @@ pub fn dynamic_fence(content: &str) -> String {
     out
 }
 
+/// The items of the Intent of a plan as a list, for a fence: the prompts and the
+/// summary of the Plan show the same one.
+pub fn intent_list(items: &[String]) -> String {
+    let items = items.iter().map(|item| format!("- {}", Block::hanging(item).as_str()));
+    items.collect::<Vec<_>>().join("\n")
+}
+
+/// The block "What this plan is for". `None` without an Intent, and a template leaves
+/// the block out then.
+fn intent_block(items: &[String]) -> Option<Block> {
+    let list = (!items.is_empty()).then(|| intent_list(items))?;
+    Some(Block::trusted(dynamic_fence(&list).trim_end()))
+}
+
 /// `text` with its control characters and every other line break escaped, so that
 /// a name cannot start a line of the prompt. Nothing else changes, because a
 /// model copies names.

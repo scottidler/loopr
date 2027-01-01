@@ -118,11 +118,13 @@ impl<L: LlmClient + Send + Sync + 'static> Auditors<'_, L> {
 
 /// The plan as everybody sees it who is asked about `audit`.
 pub fn audited_plan(plan: &Plan, works: &[Work], audit: &Audit) -> AuditedPlan {
+    let intent = intent_of(&plan.goal);
     AuditedPlan {
         text: plan.goal.clone(),
         numbered: numbered_plan(&plan.goal),
         items: items_of(&plan.goal),
-        intent_items: intent_of(&plan.goal).into_iter().map(|item| item.number).collect(),
+        intent_items: intent.iter().map(|item| item.number).collect(),
+        intent: intent.into_iter().map(|item| item.text).collect(),
         given_up: given_up(works),
         dismissed: dismissed(audit),
     }

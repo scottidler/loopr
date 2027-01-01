@@ -23,6 +23,7 @@ mod background;
 mod chat;
 mod collision;
 mod dismiss;
+mod intent;
 mod late;
 mod long;
 

@@ -676,6 +676,7 @@ fn record_result_plan_roundtrip() {
     let before = RecordResult::Plan(ShownPlan {
         left_out: None,
         audits: vec![audit.clone()],
+        intent: Vec::new(),
         plan: plan.clone(),
     });
     let text = serde_json::to_string(&before).unwrap();
@@ -692,6 +693,24 @@ fn record_result_plan_roundtrip() {
         }
         other => panic!("expected Plan, got {other:?}"),
     }
+}
+
+/// `loopr show` prints the fields in this order.
+#[test]
+fn the_intent_of_a_shown_plan_stands_above_its_goals() {
+    let shown = |intent: &[&str]| {
+        let plan = RecordResult::Plan(ShownPlan {
+            audits: Vec::new(),
+            intent: intent.iter().map(ToString::to_string).collect(),
+            plan: domain::Plan::new("the goals".to_string()),
+            left_out: None,
+        });
+        serde_json::to_string(&plan).unwrap()
+    };
+    let with = shown(&["it is short"]);
+    let (intent, goals) = (with.find("it is short").unwrap(), with.find("the goals").unwrap());
+    assert!(intent < goals, "{with}");
+    assert!(!shown(&[]).contains("intent"), "no key without one");
 }
 
 #[test]

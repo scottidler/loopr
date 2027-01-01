@@ -5,13 +5,15 @@ use serde::Serialize;
 use tracing::instrument;
 
 use crate::implementer::CHARS_PER_TOKEN;
-use crate::{AssembledContext, Block, ContextError, InlineContextBuilder};
+use crate::{AssembledContext, Block, ContextError, InlineContextBuilder, intent_block};
 
 /// What `build_for_opinion` tells a reviewer about the findings of another one.
 #[derive(Debug, Clone)]
 pub struct OpinionRequest<'a> {
     /// The plan, with a number in front of each item.
     pub plan: &'a str,
+    /// The items of the Intent of the plan. Empty without one.
+    pub intent: &'a [String],
     pub claims: &'a [Claim<'a>],
     /// The titles of the Works that were given up.
     pub given_up: &'a [String],
@@ -45,6 +47,7 @@ struct RulesCtx {
 
 #[derive(Serialize)]
 struct ClaimsCtx<'a> {
+    intent: Option<Block>,
     plan: Block,
     given_up: &'a [String],
     claims: Vec<ClaimCtx<'a>>,
@@ -80,12 +83,13 @@ impl InlineContextBuilder {
             new: &claim.new,
         });
         let message = ClaimsCtx {
+            intent: intent_block(request.intent),
             plan: Block::fenced(request.plan),
             given_up: request.given_up,
             claims: claims.collect(),
         };
         let system_prompt = self.loader.render("agents/auditor/opinion.pmt", &rules)?;
-        let message = self.loader.render("agents/auditor/claims.pmt", &message)?;
+        let message = self.loader.render("agents/auditor/findings.pmt", &message)?;
         let token_estimate = (system_prompt.len() + message.len()) / CHARS_PER_TOKEN;
         Ok(AssembledContext {
             system_prompt,

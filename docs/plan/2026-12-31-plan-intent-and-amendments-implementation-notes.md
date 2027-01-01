@@ -208,3 +208,126 @@ None. The phase changes only files under `docs/`.
   }
 ]
 ```
+
+## Phase 2: Show the Intent
+### Design decisions
+- The block is one partial, `crates/context/prompts/partials/intent.pmt`, for all three messages, so they cannot differ. Its wording is the one of the block that the Director got in the trial of Phase 0.
+- Inside the fence each item is a list entry, with its other lines indented: `crates/context/src/lib.rs:intent_list`. The summary shows the same list through `summary/markdown.rs:intent`.
+- The new files are `agents/auditor/merged.pmt`, `agents/auditor/findings.pmt` and `agents/director/history.pmt`, each with its pair in `RETIRED_PROMPTS`.
+- `ShownPlan.intent` stands before `plan`, so `loopr show` prints it above the goals, and has no key without an Intent: `crates/ipc/src/records.rs`.
+- `size::intent_texts` reads the items for `record.get`, the summary and the size check: `crates/loopr/src/size.rs`. `why_too_big` counts them twice, because the answer has them twice.
+- The summary has "## Intent" above the planning doc and the goals: `summary/plan.rs:render_plan`.
+
+### Deviations
+- None.
+
+### Tradeoffs
+- The summary shows the Intent twice, in its own section and inside "## Goal", which is the whole text of the plan. Cutting it out of "## Goal" would change the plan as it is shown.
+- `fit` can cut a long item of the Intent but never leaves items out: they are few, and the size check refuses a plan whose record cannot fit.
+- Byte equality without an Intent was checked once, by rendering the three messages and their system prompts before and after the change and comparing the files: six pairs, all equal. The tests pin that there is no block, and the exact branch message of the auditor in `auditor/tests.rs`.
+
+### Open questions
+- None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the auditors get no block",
+    "file": "crates/context/prompts/agents/auditor/merged.pmt",
+    "old": "{{> intent}}",
+    "new": "",
+    "run": "cargo test -p context --test intent",
+    "tests": ["each_message_shows_the_intent_above_the_plan"]
+  },
+  {
+    "break": "a system prompt has the words of the Intent",
+    "file": "crates/context/src/opinion.rs",
+    "old": "self.loader.render(\"agents/auditor/opinion.pmt\", &rules)?;",
+    "new": "self.loader.render(\"agents/auditor/opinion.pmt\", &rules)? + &request.intent.concat();",
+    "run": "cargo test -p context --test intent",
+    "tests": ["the_system_prompts_are_the_same_with_and_without_an_intent"]
+  },
+  {
+    "break": "a plan without an Intent gets an empty block",
+    "file": "crates/context/src/lib.rs",
+    "old": "let list = (!items.is_empty()).then(|| intent_list(items))?;",
+    "new": "let list = intent_list(items);",
+    "run": "cargo test -p context --test intent",
+    "tests": ["a_plan_without_an_intent_has_no_block"]
+  },
+  {
+    "break": "the Intent goes into a message without a fence",
+    "file": "crates/context/src/lib.rs",
+    "old": "Some(Block::trusted(dynamic_fence(&list).trim_end()))",
+    "new": "Some(Block::trusted(items.join(\"\\n\")))",
+    "run": "cargo test -p context --test foreign_text",
+    "tests": ["no_text_of_the_intent_opens_a_section_of_a_question"]
+  },
+  {
+    "break": "the auditors are given no Intent",
+    "file": "crates/agents/src/auditor.rs",
+    "old": "intent: &plan.intent,",
+    "new": "intent: &[],",
+    "run": "cargo test -p agents --lib intent",
+    "tests": ["the_reviewer_reads_the_intent_of_the_plan"]
+  },
+  {
+    "break": "the other reviewer is given no Intent",
+    "file": "crates/agents/src/auditor/opinion.rs",
+    "old": "intent: &plan.intent,",
+    "new": "intent: &[],",
+    "run": "cargo test -p agents --lib intent",
+    "tests": ["the_other_reviewer_reads_the_intent_of_the_plan"]
+  },
+  {
+    "break": "the Director is given no Intent",
+    "file": "crates/agents/src/auditor/direction.rs",
+    "old": "intent: &plan.intent,",
+    "new": "intent: &[],",
+    "run": "cargo test -p agents --lib intent",
+    "tests": ["the_director_reads_the_intent_of_the_plan"]
+  },
+  {
+    "break": "the daemon fills in no words of the Intent",
+    "file": "crates/loopr/src/daemon/runner/audit/reviewers.rs",
+    "old": "intent: intent.into_iter().map(|item| item.text).collect(),",
+    "new": "intent: Vec::new(),",
+    "run": "cargo test -p loopr --lib the_audited_plan",
+    "tests": ["the_audited_plan_has_the_words_of_its_intent"]
+  },
+  {
+    "break": "record.get sends no Intent",
+    "file": "crates/loopr/src/transport/handler.rs",
+    "old": "intent: size::intent_texts(&plan.goal),",
+    "new": "intent: Vec::new(),",
+    "run": "cargo test -p loopr --lib intent",
+    "tests": ["record_get_plan_has_the_items_of_its_intent"]
+  },
+  {
+    "break": "the size check counts the Intent once",
+    "file": "crates/loopr/src/size.rs",
+    "old": "intent: intent_texts(&plan.goal),",
+    "new": "intent: Vec::new(),",
+    "run": "cargo test -p loopr --lib intent",
+    "tests": ["the_intent_counts_twice"]
+  },
+  {
+    "break": "the summary has no section for the Intent",
+    "file": "crates/loopr/src/summary/plan.rs",
+    "old": "if !items.is_empty() {",
+    "new": "if items.len() > usize::MAX - 1 {",
+    "run": "cargo test -p loopr --lib intent",
+    "tests": ["render_plan_shows_the_intent_above_the_goals"]
+  },
+  {
+    "break": "a shown Plan without an Intent has an empty key",
+    "file": "crates/ipc/src/records.rs",
+    "old": "#[serde(default, skip_serializing_if = \"Vec::is_empty\")]\n    pub intent: Vec<String>,",
+    "new": "#[serde(default)]\n    pub intent: Vec<String>,",
+    "run": "cargo test -p ipc the_intent",
+    "tests": ["the_intent_of_a_shown_plan_stands_above_its_goals"]
+  }
+]
+```

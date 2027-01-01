@@ -34,7 +34,7 @@ An empty Bundle becomes the Work's newest one and hides the work of an earlier a
 
 ## No finding on the Intent
 
-`auditor/report.rs:read_report` refuses a finding whose sentence is in `AuditedPlan.intent_items`, as it refuses a number that the plan does not have, and the reviewer is told. Whoever builds an `AuditedPlan` that a finding is read against fills the numbers from `decomposer::intent_of`: this crate does not read the plan itself.
+`auditor/report.rs:read_report` refuses a finding whose sentence is in `AuditedPlan.intent_items`, as it refuses a number that the plan does not have, and the reviewer is told. Whoever builds an `AuditedPlan` that a finding is read against fills the numbers from `decomposer::intent_of`: this crate does not read the plan itself. `AuditedPlan.intent` has the texts of the same items, and they go into the `intent` of every request to `context`: the audit, the question about a finding and the question to the Director.
 
 ## What the Reviewer is shown
 

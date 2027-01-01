@@ -8,13 +8,15 @@ use serde::Serialize;
 use tracing::instrument;
 
 use crate::implementer::CHARS_PER_TOKEN;
-use crate::{AssembledContext, Block, ContextError, InlineContextBuilder};
+use crate::{AssembledContext, Block, ContextError, InlineContextBuilder, intent_block};
 
 /// What `build_for_auditor` tells a reviewer of the final audit.
 #[derive(Debug, Clone)]
 pub struct AuditRequest<'a> {
     /// The plan, with a number in front of each item.
     pub plan: &'a str,
+    /// The items of the Intent of the plan. Empty without one.
+    pub intent: &'a [String],
     pub base_commit: Option<&'a str>,
     pub head_commit: &'a str,
     pub changes: &'a AuditChanges,
@@ -77,6 +79,7 @@ struct WholeCtx<'a> {
 
 #[derive(Serialize)]
 struct BranchCtx<'a> {
+    intent: Option<Block>,
     plan: Block,
     base_commit: Option<&'a str>,
     head_commit: &'a str,
@@ -131,6 +134,7 @@ impl InlineContextBuilder {
             AuditChanges::None => (None, None),
         };
         let branch = BranchCtx {
+            intent: intent_block(request.intent),
             plan: Block::fenced(request.plan),
             base_commit: request.base_commit,
             head_commit: request.head_commit,
@@ -154,7 +158,7 @@ impl InlineContextBuilder {
             };
             self.loader.render("agents/auditor/whole.pmt", &whole)
         };
-        let branch = self.loader.render("agents/auditor/branch.pmt", &branch)?;
+        let branch = self.loader.render("agents/auditor/merged.pmt", &branch)?;
         let (system_prompt, own) = match request.job {
             AuditJob::Sentences { sentences, rounds } => {
                 let own = SentencesCtx {

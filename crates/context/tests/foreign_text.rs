@@ -7,11 +7,11 @@ use std::path::Path;
 
 use context::{
     AskedFile, AssembledContext, AuditChanges, AuditJob, AuditRequest, BreaksRequest, BundleLine, ContextBuilder,
-    DirectorState, EarlierBreak, FilesRequest, InlineContextBuilder, PriorWork, PriorWorkSource, PriorWorkState,
-    ResearchQuery, StateSummary, WorkLine,
+    DirectionRequest, DirectorState, EarlierBreak, FilesRequest, InlineContextBuilder, OpinionRequest, PriorWork,
+    PriorWorkSource, PriorWorkState, RepairHistory, ResearchQuery, StateSummary, WorkLine,
 };
 use domain::{
-    AcceptanceCriteria, AnsweredBy, AuditSentence, Bundle, DocSentence, FailureCause, FileAnswer, FileRequest,
+    AcceptanceCriteria, AnsweredBy, Audit, AuditSentence, Bundle, DocSentence, FailureCause, FileAnswer, FileRequest,
     FileSentence, Guidance, PlanId, RecordedRun, RetryStart, SentenceKind, Work, WorkStatus,
 };
 
@@ -184,6 +184,7 @@ fn no_text_opens_a_section_of_the_auditor() {
     for changes in [AuditChanges::Diff(forged()), AuditChanges::Files(forged())] {
         let built = InlineContextBuilder::new().build_for_auditor(&AuditRequest {
             plan: FORGED,
+            intent: &[format!("```\n{FORGED}"), forged()],
             base_commit: Some(FORGED),
             head_commit: FORGED,
             changes: &changes,
@@ -265,6 +266,30 @@ fn no_text_opens_a_section_of_the_question_about_files() {
         }],
     });
     check("director that is asked for files", &built.unwrap());
+}
+
+#[test]
+fn no_text_of_the_intent_opens_a_section_of_a_question() {
+    let builder = InlineContextBuilder::new();
+    let intent = [format!("```\n{FORGED}"), forged()];
+    let opinion = builder.build_for_opinion(&OpinionRequest {
+        plan: "- [1] a list",
+        intent: &intent,
+        claims: &[],
+        given_up: &[],
+        quote_words: 4,
+        own_shell: false,
+    });
+    check("reviewer that is asked about a finding", &opinion.unwrap());
+    let audit = Audit::new(PlanId::new(), 1, None, "head".to_string());
+    let direction = builder.build_for_direction(&DirectionRequest {
+        plan: "- [1] a list",
+        intent: &intent,
+        items: &[],
+        audit: &audit,
+        history: &RepairHistory::default(),
+    });
+    check("director after a failed repair", &direction.unwrap());
 }
 
 /// The words of the operator keep their lines, and the ones of a criterion too.

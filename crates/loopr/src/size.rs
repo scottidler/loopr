@@ -2,7 +2,7 @@
 //! [`ipc::MAX_LINE_BYTES`], and `loopr show` sends a whole record. So a Plan that would not
 //! fit is refused before it is saved, and what grows later is shortened, visibly.
 
-use decomposer::plan_items;
+use decomposer::{intent_of, plan_items};
 use domain::{BackgroundItem, Plan};
 use ipc::{RecordResult, ShownPlan};
 use serde_json::Value;
@@ -22,6 +22,11 @@ const CUT: &str = " [... cut, the record in .loopr/taskstore has all of it]";
 /// What the reason of a background item is counted with before the model has written it.
 const REASON_BYTES: usize = 200;
 
+/// The items of the Intent, as an answer shows them beside the Plan.
+pub fn intent_texts(plan: &str) -> Vec<String> {
+    intent_of(plan).into_iter().map(|item| item.text).collect()
+}
+
 /// Why `plan` cannot be created: its whole record would not fit. Each of its items counts
 /// as background, because only the model says which ones are.
 pub fn why_too_big(plan: &Plan) -> Option<String> {
@@ -37,6 +42,7 @@ pub fn why_too_big(plan: &Plan) -> Option<String> {
     plan.background = Some(background.collect());
     let record = RecordResult::Plan(ShownPlan {
         audits: Vec::new(),
+        intent: intent_texts(&plan.goal),
         plan,
         left_out: None,
     });

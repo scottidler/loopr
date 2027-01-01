@@ -229,6 +229,7 @@ impl Room {
             text: "- sentence 1".to_string(),
             numbered: "- [1] sentence 1".to_string(),
             items: (1..=9).map(|number| format!("sentence {number}")).collect(),
+            intent: vec!["it is short".to_string()],
             intent_items: Default::default(),
             given_up: Vec::new(),
             dismissed: Vec::new(),
@@ -351,6 +352,20 @@ async fn every_group_has_its_own_conversation_and_folder() {
     // After every call, with every finding, and after every conversation.
     let calls = [1, 2, 3, 3, 3, 4, 5, 5, 5].map(|calls| calls * CALL_MICROS);
     assert_eq!(*desk.spent.lock().unwrap(), calls);
+}
+
+#[tokio::test]
+async fn the_reviewer_reads_the_intent_of_the_plan() {
+    let Some(mut room) = Room::new(&[SentenceKind::Rule]).await else {
+        return;
+    };
+    let model = Model::new([bash("true"), report(json!([]))]);
+    room.run(&model).await;
+    let told = model.told(0);
+    assert!(
+        told.contains("# What this plan is for") && told.contains("- it is short"),
+        "{told}"
+    );
 }
 
 #[tokio::test]

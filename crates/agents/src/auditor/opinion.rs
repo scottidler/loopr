@@ -166,6 +166,7 @@ pub(super) fn assemble<C: ContextBuilder>(
     });
     let request = OpinionRequest {
         plan: &plan.numbered,
+        intent: &plan.intent,
         claims: &claims.collect::<Vec<_>>(),
         given_up: &plan.given_up,
         quote_words: QUOTE_WORDS,

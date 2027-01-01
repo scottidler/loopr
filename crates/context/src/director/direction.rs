@@ -9,13 +9,15 @@ use serde::Serialize;
 use tracing::instrument;
 
 use crate::implementer::{CHARS_PER_TOKEN, InlineContextBuilder};
-use crate::{AssembledContext, AuditChanges, Block, ContextError};
+use crate::{AssembledContext, AuditChanges, Block, ContextError, intent_block};
 
 /// What `build_for_direction` tells the Director.
 #[derive(Debug, Clone)]
 pub struct DirectionRequest<'a> {
     /// The plan, with a number in front of each item.
     pub plan: &'a str,
+    /// The items of the Intent of the plan. Empty without one.
+    pub intent: &'a [String],
     /// The text of each item. `[N]` is `items[N - 1]`.
     pub items: &'a [String],
     /// The one that is asked about. It is finished, and it blocks.
@@ -67,6 +69,7 @@ pub enum LastBundle {
 
 #[derive(Serialize)]
 struct RoundsCtx<'a> {
+    intent: Option<Block>,
     plan: Block,
     audits: Vec<AuditCtx<'a>>,
     changes: Vec<ChangesCtx>,
@@ -174,6 +177,7 @@ impl InlineContextBuilder {
         audits.push(request.audit);
         let changes = history.earlier.iter().zip(&audits[1..]);
         let message = RoundsCtx {
+            intent: intent_block(request.intent),
             plan: fenced(request.plan),
             audits: audits
                 .iter()
@@ -206,7 +210,7 @@ impl InlineContextBuilder {
         let system_prompt = self
             .loader
             .render("agents/director/direction.pmt", &serde_json::json!({}))?;
-        let message = self.loader.render("agents/director/rounds.pmt", &message)?;
+        let message = self.loader.render("agents/director/history.pmt", &message)?;
         let token_estimate = (system_prompt.len() + message.len()) / CHARS_PER_TOKEN;
         tracing::Span::current().record("token_estimate", token_estimate);
         Ok(AssembledContext {

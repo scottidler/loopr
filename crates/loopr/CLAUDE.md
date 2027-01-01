@@ -302,6 +302,10 @@ The newest Bundle (highest attempt number in `branch_name`):
 - **What a model or a check wrote is data.** It goes into a Bundle summary only through `summary/markdown.rs` or a fence of `context::dynamic_fence`, so that it opens no heading and closes no fence. The stalled reason of a Plan and the attempts of a Work do the same. The goal, the background, titles and criteria do not do this yet.
 - `loopr logs trace` shows a `break` line as what it is: a failed check is wanted there, and only a weak test is in capital letters.
 
+## What a person sees of the Intent
+
+`summary.md` of the Plan has a section "Intent" above the planning doc and the goals, fenced (`summary/markdown.rs:intent`), and `loopr show <plan-id>` has `intent` before the Plan (`ipc::ShownPlan`). Both read the items from `Plan.goal` with `size::intent_texts`: nothing is stored. Without an Intent there is neither. `size::why_too_big` counts the items a second time, because the answer has them twice.
+
 ## What a person sees of the attempts
 
 - `summary.md` of a Work has a section "Attempts" (`summary/attempts.rs`): per failed attempt the cause, the Bundle, the command for its trace, the changed files, the guidance and the reason. It is not there for a Work that never failed and has no guidance.

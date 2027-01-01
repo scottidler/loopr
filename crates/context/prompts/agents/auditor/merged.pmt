@@ -40,6 +40,9 @@ The old code is there to read, but it could not be built, so no proof can tell a
 {{old_unusable}}
 {{/if}}
 
+{{#if intent}}
+{{> intent}}
+{{/if}}
 # The plan
 
 Loopr put the numbers in brackets in front of the items.

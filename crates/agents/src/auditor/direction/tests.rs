@@ -351,3 +351,13 @@ async fn the_director_reads_the_change_between_the_audits_or_its_files() {
         );
     }
 }
+
+#[tokio::test]
+async fn the_director_reads_the_intent_of_the_plan() {
+    let (_, _, model) = asked([Ok(repair(json!([])))], RICH).await;
+    let told = &model.asked()[0];
+    assert!(
+        told.contains("# What this plan is for") && told.contains("- it is short"),
+        "{told}"
+    );
+}

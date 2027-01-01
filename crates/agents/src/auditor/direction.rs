@@ -87,6 +87,7 @@ where
 {
     let request = DirectionRequest {
         plan: &plan.numbered,
+        intent: &plan.intent,
         items: &plan.items,
         audit,
         history,

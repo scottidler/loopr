@@ -1,7 +1,7 @@
 //! Text of a model or of a check is data. These put it into a summary so that
 //! it cannot pass for a heading and cannot close a code fence.
 
-use context::{dynamic_fence, one_line};
+use context::{dynamic_fence, intent_list, one_line};
 
 /// Prose on one line, behind a list marker or a label.
 pub(super) fn inline(text: &str) -> String {
@@ -38,6 +38,11 @@ fn lines(text: &str) -> impl Iterator<Item = String> + '_ {
 /// A text of several lines, fenced and with its control characters escaped.
 pub(super) fn block(text: &str) -> String {
     dynamic_fence(&lines(text).collect::<Vec<_>>().join("\n"))
+}
+
+/// The items of the Intent of a plan, fenced.
+pub(super) fn intent(items: &[String]) -> String {
+    block(&intent_list(items))
 }
 
 /// The edit as removed and added lines, fenced, under a list item.

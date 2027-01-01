@@ -22,6 +22,7 @@ fn sentence(number: usize, text: &str) -> AuditSentence {
 fn request<'a>(changes: &'a AuditChanges, sentences: &'a [AuditSentence]) -> AuditRequest<'a> {
     AuditRequest {
         plan: "- [1] a list",
+        intent: &[],
         base_commit: Some("c0"),
         head_commit: "c1",
         changes,

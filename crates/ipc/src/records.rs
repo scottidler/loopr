@@ -189,6 +189,10 @@ impl From<Work> for ShownWork {
 pub struct ShownPlan {
     /// The last round first. Empty before the audit.
     pub audits: Vec<ShownAudit>,
+    /// The items of the Intent of the plan, which rank its goals. It is before `plan`, so
+    /// that a person reads it above the goals.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intent: Vec<String>,
     pub plan: Plan,
     /// What did not fit into the answer. `None` when everything is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]

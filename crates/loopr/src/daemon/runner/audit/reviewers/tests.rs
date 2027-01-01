@@ -28,3 +28,13 @@ fn the_audited_plan_has_the_numbers_of_its_intent() {
     assert_eq!(audited.intent_items.into_iter().collect::<Vec<_>>(), [1]);
     assert_eq!(audited.items, ["it is short", "a list"]);
 }
+
+/// Every reviewer and the Director are shown them.
+#[test]
+fn the_audited_plan_has_the_words_of_its_intent() {
+    let audit = Audit::new(PlanId::new(), 1, None, "head".to_string());
+    let plan = Plan::new("## Intent\n- it is short\n- it is plain\n\n## Goals\n- a list\n".to_string());
+    assert_eq!(audited_plan(&plan, &[], &audit).intent, ["it is short", "it is plain"]);
+    let plan = Plan::new("## Goals\n- a list\n".to_string());
+    assert!(audited_plan(&plan, &[], &audit).intent.is_empty());
+}

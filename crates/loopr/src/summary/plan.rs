@@ -9,7 +9,8 @@ use std::path::Path;
 
 use domain::{Audit, BackgroundItem, Plan, PlanRule, PlanStatus, SourceDoc, Work};
 
-use crate::summary::markdown::{block, code, inline};
+use crate::size::intent_texts;
+use crate::summary::markdown::{block, code, inline, intent};
 use crate::summary::work::push_rule_items;
 use crate::summary::{atomic_write, audit, records_root};
 
@@ -49,6 +50,11 @@ pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str
     }
 
     audit::render(&mut s, audits.as_deref().unwrap_or_default());
+
+    let items = intent_texts(&plan.goal);
+    if !items.is_empty() {
+        let _ = writeln!(s, "## Intent\n{}", intent(&items));
+    }
 
     if let Some(doc) = &plan.doc {
         push_doc(&mut s, doc);
@@ -441,6 +447,17 @@ mod tests {
             out.contains("**Final audit:** it cannot be read: disk\\\\n# full\n"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn render_plan_shows_the_intent_above_the_goals() {
+        let mut p = sample_plan();
+        p.goal = "## Goals\n- a list\n".to_string();
+        assert!(!render_plan(&p, &[], Ok(&[])).contains("## Intent"));
+        p.goal = "## Goals\n- a list\n\n## Intent\n- it is ``` short\n- it is plain\n".to_string();
+        let out = render_plan(&p, &[], Ok(&[]));
+        let section = "## Intent\n````\n- it is ``` short\n- it is plain\n````\n\n## Goal\n";
+        assert!(out.contains(section), "{out}");
     }
 
     #[test]

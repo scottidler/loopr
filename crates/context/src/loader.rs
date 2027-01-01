@@ -41,7 +41,7 @@ pub fn baked_prompts() -> &'static Dir<'static> {
 /// with the file that took its place. `loopr init` copies prompts into the
 /// target and that copy wins, so the new ones got new names. A copy of an old
 /// one is not read.
-const RETIRED_PROMPTS: [(&str, Option<&str>); 11] = [
+const RETIRED_PROMPTS: [(&str, Option<&str>); 14] = [
     (
         "agents/implementer/system.pmt",
         Some("agents/implementer/instructions.pmt"),
@@ -59,6 +59,9 @@ const RETIRED_PROMPTS: [(&str, Option<&str>); 11] = [
     ("agents/reviewer/user.pmt", Some("agents/reviewer/bundle.pmt")),
     ("decompose/work/system.pmt", Some("decompose/work/rules.pmt")),
     ("decompose/work/user.pmt", Some("decompose/work/plan.pmt")),
+    ("agents/auditor/branch.pmt", Some("agents/auditor/merged.pmt")),
+    ("agents/auditor/claims.pmt", Some("agents/auditor/findings.pmt")),
+    ("agents/director/rounds.pmt", Some("agents/director/history.pmt")),
 ];
 
 /// A file in an override layer that is no longer read.

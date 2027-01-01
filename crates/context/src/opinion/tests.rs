@@ -22,6 +22,7 @@ fn it_shows_the_plan_and_each_finding_with_its_proof() {
     let claims = [claim(2), claim(5)];
     let request = OpinionRequest {
         plan: "- [4] a table",
+        intent: &[],
         claims: &claims,
         given_up: &given_up,
         quote_words: 4,

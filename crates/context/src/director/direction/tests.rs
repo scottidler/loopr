@@ -91,6 +91,7 @@ fn items() -> Vec<String> {
 fn rendered(audit: &Audit, history: &RepairHistory<'_>) -> String {
     let request = DirectionRequest {
         plan: "- [1] No path\n- [2] A reason",
+        intent: &[],
         items: &items(),
         audit,
         history,
@@ -339,6 +340,7 @@ fn the_rules_ask_for_the_cause_first_and_for_the_neighbouring_inputs() {
     let first = first();
     let request = DirectionRequest {
         plan: "",
+        intent: &[],
         items: &[],
         audit: &first,
         history: &RepairHistory::default(),

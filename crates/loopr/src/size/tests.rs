@@ -15,6 +15,7 @@ fn record(background: Vec<BackgroundItem>, audits: Vec<ShownAudit>) -> Value {
     plan.background = Some(background);
     json!(RecordResult::Plan(ShownPlan {
         audits,
+        intent: Vec::new(),
         plan,
         left_out: None
     }))
@@ -121,4 +122,12 @@ fn a_record_of_many_short_texts_does_not_fit() {
     let mut work = domain::Work::new(PlanId::new(), "w".to_string());
     work.files = vec!["src/a.rs".to_string(); MAX_RECORD_BYTES / 8];
     assert!(!fit(&mut json!(RecordResult::Work(Box::new(work.into())))));
+}
+
+/// `loopr show` sends the Intent once more, beside the Plan.
+#[test]
+fn the_intent_counts_twice() {
+    let half = "x".repeat(MAX_RECORD_BYTES / 5);
+    assert_eq!(why_too_big(&Plan::new(format!("## Notes\n- {half}\n- {half}\n"))), None);
+    assert!(why_too_big(&Plan::new(format!("## Intent\n- {half}\n- {half}\n"))).is_some());
 }

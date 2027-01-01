@@ -1,3 +1,6 @@
+{{#if intent}}
+{{> intent}}
+{{/if}}
 # The plan
 
 Loopr put the numbers in brackets in front of the items.

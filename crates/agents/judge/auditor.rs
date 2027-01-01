@@ -341,6 +341,7 @@ impl Run<'_> {
             text: plan.to_string(),
             numbered: numbered_plan(plan),
             items: plan_items(plan).into_iter().map(|item| item.text).collect(),
+            intent: intent_of(plan).into_iter().map(|item| item.text).collect(),
             intent_items: intent_of(plan).into_iter().map(|item| item.number).collect(),
             // All Works of the recorded Plans ended as done.
             given_up: Vec::new(),
