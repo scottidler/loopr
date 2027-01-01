@@ -90,6 +90,11 @@ pub(super) async fn run(audit: &mut Audit, last: &Audit, changed: &[usize], chec
         finding.proof = Some(proof);
         finding.repeats = Some(last.id.clone());
         finding.repeats_finding = Some(number);
+        // Words of the plan have released it, and they can be the ones that are gone. So the
+        // other reviewer is asked again. What the operator has dismissed stays so.
+        if !changed.is_empty() {
+            finding.opinion.take_if(|opinion| !opinion.demanded);
+        }
         // What blocked stays open until its proof holds, and the rest was judged.
         finding.broken_on = None;
         finding.judge();

@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use domain::{
     AmendedBy, Amendment, AmendmentCheck, AppliedBy, Audit, AuditDue, AuditFinding, AuditLook, AuditOutcome, Change,
-    Direction, DirectionAnswer, Plan, PlanStatus, Proof, ProofRun, ProofRuns, ReviewerJob, ReviewerOutcome, Role,
-    SentenceKind, TargetKind, Work, WorkStatus,
+    Direction, DirectionAnswer, Opinion, Plan, PlanStatus, Proof, ProofRun, ProofRuns, ReviewerJob, ReviewerOutcome,
+    Role, SentenceKind, TargetKind, Work, WorkStatus,
 };
 use ipc::{DaemonEvent, MethodName, PlanAmendResult, ShownPlan};
 use loopr::config::Config;
@@ -851,6 +851,50 @@ async fn a_restart_goes_on_with_all_that_is_due_and_with_the_proofs_of_the_round
         (again.sentence, again.repeats_finding, again.blocking),
         (Some(GOAL), Some(2), true)
     );
+    daemon.stop().await;
+}
+
+/// Another reviewer has released a proven defect with words of the plan. They are gone now, and
+/// the quote does not say which item it was from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finding_that_was_released_is_asked_about_again_after_a_change() {
+    let Some(case) = case().await else { return };
+    let mut released = misses(GOAL, "no such words");
+    released.proof.as_mut().unwrap().old = runs(10);
+    released.found_by = Some("claude-opus-5-6".to_string());
+    released.opinion = Some(Opinion {
+        by: "claude-sonnet-5-6".to_string(),
+        demanded: false,
+        quote: "a list and a table".to_string(),
+        why: "the table says what it prints".to_string(),
+    });
+    released.judge();
+    assert!(!released.blocking);
+    let mut overruled = misses(GOAL, "no other words");
+    overruled.dismissed = Some("I do not want them".to_string());
+    let first = blocked(&case, vec![released, overruled]);
+    save(&case, &[&first], &[given_up(&first)]).await;
+    leave(&case, |plan| {
+        change_the_text(plan, DESIGN, NEW_DESIGN, AppliedBy::Author)
+    })
+    .await;
+    let models = Models::default()
+        .answering([answer(1, "yes", "tool.sh prints a list")])
+        .directing([json!({ "cause": "it", "answer": "give-up" })]);
+    let daemon = case.start_with(&models, limit(1)).await;
+    let ended = case.ends(&daemon, PlanStatus::Stalled).await;
+    models.assert_used_up();
+    assert_eq!(*models.asked.lock().unwrap(), ["claude-sonnet-5-6"]);
+    let [again, still_overruled] = &ended.audits[1].findings[..] else {
+        panic!("{:?}", ended.audits[1].findings)
+    };
+    assert!(again.blocking && again.opinion.as_ref().unwrap().demanded);
+    assert_eq!(
+        again.proof.as_ref().unwrap().script,
+        first.findings[0].proof.as_ref().unwrap().script
+    );
+    // The word of the author holds: its item has the words that he read.
+    assert_eq!(still_overruled.dismissed, first.findings[1].dismissed);
     daemon.stop().await;
 }
 

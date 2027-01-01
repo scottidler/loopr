@@ -1103,7 +1103,7 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
   {
     "break": "Codex is asked whatever the first one says",
     "file": "crates/agents/src/auditor/amendment.rs",
-    "old": "let second = if says_keeps {",
+    "old": "} else if says_keeps {",
     "new": "let second = if says_keeps || !checks.is_empty() {",
     "run": "cargo test -p agents --lib auditor::codex::amendment",
     "tests": [
@@ -1335,6 +1335,9 @@ Findings 2 and 6 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md` (6 i
 - An entry names the answer of the Director and the number of changes. Only `keeps` and `changes` are kept. One that gave no answer is asked again after a revival, and one that gave an answer before it is not.
 - After the answers the money is counted again, in `crates/loopr/src/daemon/runner/audit/amend.rs:ask`, with the limit from before the change. Why such a change waits is read off its answers (`summary/amendment.rs:why_it_waits`): only the money keeps one back that everybody agrees to.
 - `--accept` applies it at once: the author may spend what loopr may not.
+### After the focused review of Phase 6: an answer about the old plan
+Finding 1 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a failing test first: the Plan completed with a defect that only the old words allowed.
+- After a change, a finding that is taken over loses an opinion that released it: `crates/loopr/src/daemon/runner/audit/repeat.rs:run`. It is asked about like a new one, and when nobody answers, the Plan stalls and names it. The record does not say which item a quote was from, so every such opinion goes, and not only those about a changed item.
 ### Tests proven to fail
 
 ```bite
@@ -1891,6 +1894,16 @@ Findings 2 and 6 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md` (6 i
     "run": "cargo test -p loopr --test amendment",
     "tests": [
       "a_keeps_that_leaves_too_little_for_the_next_round_applies_nothing"
+    ]
+  },
+  {
+    "break": "an opinion about the old plan still releases a finding",
+    "file": "crates/loopr/src/daemon/runner/audit/repeat.rs",
+    "old": "finding.opinion.take_if(|opinion| !opinion.demanded);",
+    "new": "finding.opinion.take_if(|_| false);",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "a_finding_that_was_released_is_asked_about_again_after_a_change"
     ]
   }
 ]
