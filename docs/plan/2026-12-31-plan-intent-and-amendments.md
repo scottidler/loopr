@@ -164,6 +164,7 @@ What is not needed: no new state of a Plan or a Work, no second Work for a phase
 - **An answer without a change is today's answer.** The Director could not write the change, for example when the plan needs a new design. The Plan stalls with the question.
 - **The prompt** asks for the smallest change that removes the cause, for the number of each item, and for a proof that a command or a stored finding can show. It says who decides about a protected item, and that a change to one is welcome: it reaches Scott with the proof.
 - `agents` refuses a reply whose change names a number that the plan does not have, that names one item twice, whose text is empty, or that has changes and no proof. That is one of its three tries.
+- **`apply` is asked inside the tries too** (Phase 6). `loopr` gives the reader a function that calls it, because `agents` does not depend on `decomposer`. A fault of `apply` goes back to the Director with its sentence, and only a change that `apply` takes counts as an answer. Otherwise a change that the Director could correct by itself would stall the Plan. `apply` is called again when the change is applied.
 - **Only for a Plan from a planning doc.** For a Plan from a goal, the tool has no `changes`.
 - The system prompt of that answer is a new file, with a `RETIRED_PROMPTS` pair. Its words are the ones that Phase 0 has measured, but for two sentences. "The work stops until the plan is changed" becomes that a change which touches no promise is checked and applied, and that any other waits for the operator. And an item with bullets under it can be changed when all of them are observations. The two new sentences are not measured, and the doc says so here.
 
@@ -293,7 +294,7 @@ pub struct Amendment {
 - `Audit.sentences` of the round after a change has the changed items too, as `SentenceKind::Amended`.
 - An older daemon cannot read a row with these fields (`deny_unknown_fields`), as with every field before. There is no way back to an older release for a target with such rows.
 - `DirectionAnswer::Design { question, changes: Vec<ProposedChange>, proof: String }`, where `ProposedChange` is `{ item, text }`.
-- All of it kebab-case in JSON, as the other records.
+- In JSON, the fields are snake_case and the variants kebab-case, as in the other records.
 
 ### API Design
 
@@ -1182,6 +1183,7 @@ The new text of `[22]`:
 **Model:** opus
 - `Plan.amendments`, `Audit.amendments`, `Audit.due`.
 - Every reader of `Audit.follows` reads `due` for what is due. The changed items and the items of closed findings become sentences of the round, and a round without a look at one of them stalls the Plan.
+- `apply` inside the three tries of the Director, as "The Director's answer" says.
 - The new rows of `after_a_finding` and of `next_step`, and the step that saves or applies an amendment under both locks.
 - The words of the stall, the events, the trace stage, `ShownPlan`, and the summary.
 - The sentence for `docs/intent.md`, under "Input is a good plan": "On proof, loopr can change the words of an item of a plan that promises nothing. Only the author changes the Intent, a goal, a non-goal, a decision or a criterion."
@@ -1193,6 +1195,7 @@ The new text of `[22]`:
   - The same way with `audit.max-amendments: 0` stalls the Plan with the amendment waiting, and no reviewer was asked about it.
   - The case of `[27]`: a blocking finding about a design table, a change to that table, and reviewers that say nothing about it. The Plan stalls and names the item. With a look at it, the round ends.
   - After a change, `audit.replacement` finishes its look at the branch, and the money is gone before the first reviewer has looked at a goal. The Plan stalls and does not complete.
+  - A Director whose first change is refused by `apply` gets its sentence, and its second one counts. After three that `apply` refuses, the Plan stalls with the last fault.
   - A change that waits only for want of an answer is checked again after a revival. One with `changes` is not.
   - A change by Scott and then a dismissal of the last finding begins another round and does not complete the Plan.
   - A round after a change that is cut off by a restart goes on with `due` as `all` and with the proofs of the round before.
