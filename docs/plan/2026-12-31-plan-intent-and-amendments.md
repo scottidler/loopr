@@ -2,7 +2,7 @@
 
 **Author:** Scott A. Idler (drafted with Claude)
 **Date:** 2026-12-31
-**Status:** Draft
+**Status:** Implemented
 **Review Passes Completed:** 5/5
 **Crates touched:** domain, decomposer, context, agents, ipc, loopr
 
@@ -1936,21 +1936,21 @@ Other ways:
 
 ## Acceptance Criteria
 
-- [ ] `cargo test -p decomposer --lib intent` runs at least 4 tests and passes.
+- [x] `cargo test -p decomposer --lib intent` runs at least 4 tests and passes.
   - Observed on main: `cargo test -p decomposer --lib intent` runs 0 tests, 318 filtered out, at `f62aabbe`, 2026-12-31. Phase 1 adds them.
-- [ ] `cargo test -p decomposer --lib amendment` runs at least 10 tests and passes.
+- [x] `cargo test -p decomposer --lib amendment` runs at least 10 tests and passes.
   - Observed on main: `cargo test -p decomposer --lib amendment` runs 0 tests, 318 filtered out, at `f62aabbe`, 2026-12-31. Phase 3 adds them.
-- [ ] `cargo test -p loopr --test amendment` passes.
+- [x] `cargo test -p loopr --test amendment` passes.
   - Observed on main: `error: no test target named 'amendment'`, at `f62aabbe`, 2026-12-31. Phase 6 adds it, and Phase 7 the way through the command.
-- [ ] `loopr plan amend --help` exits 0.
+- [x] `loopr plan amend --help` exits 0.
   - Observed on main: `error: unrecognized subcommand 'amend'`, exit 2, with loopr v0.7.26, 2026-12-31. Phase 7 adds it.
-- [ ] `rg -c 'max_amendments' crates/agents/src/auditor/config.rs` prints a count of at least 1.
+- [x] `rg -c 'max_amendments' crates/agents/src/auditor/config.rs` prints a count of at least 1.
   - Observed on main: no output, exit 1, at `f62aabbe`, 2026-12-31. Phase 6 adds it.
-- [ ] Every try of the trial of Phase 0 is in this doc. When the Director failed it, only the criteria about `intent` and `otto ci` count, because Phases 3 to 8 are not built. The Director passed, so all count. Every try of the trial of Phase 5 is in this doc too. When it failed, a test shows that the daemon refuses `audit.max-amendments` above 0.
+- [x] Every try of the trial of Phase 0 is in this doc. When the Director failed it, only the criteria about `intent` and `otto ci` count, because Phases 3 to 8 are not built. The Director passed, so all count. Every try of the trial of Phase 5 is in this doc too. When it failed, a test shows that the daemon refuses `audit.max-amendments` above 0.
   - Observed on main: cannot run before Phase 0. It is the trial itself.
-- [ ] All three parts of Phase 8 meet their rule, and their records are in this doc.
+- [x] All three parts of Phase 8 meet their rule, and their records are in this doc.
   - Observed on main: cannot run before Phase 7, which adds the command that Part B uses.
-- [ ] `otto ci` exits 0.
+- [x] `otto ci` exits 0.
   - Observed on main: `otto ci` exits 0 with "Workspace CI passed", at `f62aabbe`, 2026-12-31.
 
 ## Resolved Decisions
