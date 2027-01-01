@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 
 use crate::tests::repo::Repo;
 
@@ -87,10 +87,31 @@ fn a_hook_of_the_user_gets_its_bytes_back() {
     for user in ["#!/bin/sh\nmake lint\n", "#!/bin/sh\nmake lint", ""] {
         let repo = Repo::new();
         let report = round_trip(&repo, PRE_COMMIT, user);
-        assert_eq!(taken(&report, PRE_COMMIT), Some(TakenAway::EndOfHook), "{user:?}");
+        assert_eq!(
+            taken(&report, PRE_COMMIT),
+            Some(TakenAway::EndOfHook { is_executable: true }),
+            "{user:?}"
+        );
         let mode = fs::metadata(repo.path().join(PRE_COMMIT)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755, "the mode that taskstore set stays");
     }
+}
+
+/// Somebody has switched it off since then.
+#[test]
+fn a_hook_that_is_not_executable_is_not_called_that() {
+    let repo = Repo::new();
+    repo.write(PRE_COMMIT, "#!/bin/sh\nmake lint\n");
+    install(repo.path());
+    fs::set_permissions(repo.path().join(PRE_COMMIT), fs::Permissions::from_mode(0o644)).unwrap();
+    let report = remove(&repo);
+    assert_eq!(
+        taken(&report, PRE_COMMIT),
+        Some(TakenAway::EndOfHook { is_executable: false })
+    );
+    assert!(!report.to_string().contains("executable"), "{report}");
+    let mode = fs::metadata(repo.path().join(PRE_COMMIT)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644);
 }
 
 #[test]
@@ -156,6 +177,34 @@ fn attributes_that_are_tracked_with_the_line_stay() {
     assert_eq!(repo.git(&["status", "--porcelain", "--", ATTRIBUTES]), "");
     // The rest of the setup is not held back by it.
     assert_eq!(repo.read(PRE_COMMIT), None);
+}
+
+/// The merge of a Plan refuses a tree with a staged change, so it does harm.
+#[test]
+fn attributes_that_are_only_staged_stay_and_are_called_staged() {
+    let unborn = Repo::unborn();
+    let (new, changed) = (Repo::new(), Repo::new());
+    changed.commit(ATTRIBUTES, "*.png binary\n");
+    for repo in [unborn, new, changed] {
+        install(repo.path());
+        let (content, before) = (repo.read(ATTRIBUTES), repo.git(&["ls-files", "--stage"]));
+        repo.git(&["add", ATTRIBUTES]);
+        let staged = repo.git(&["ls-files", "--stage"]);
+        assert_ne!(staged, before);
+        let report = remove(&repo);
+        assert_eq!(kept(&report, ATTRIBUTES), Some(KeptReason::Staged));
+        assert!(
+            report.to_string().contains("staged and not committed"),
+            "the user is told: {report}"
+        );
+        assert_eq!(repo.read(ATTRIBUTES), content);
+        assert_eq!(repo.git(&["ls-files", "--stage"]), staged);
+
+        // What the report says to do. Out of the index, ours goes at the next start.
+        repo.git(&["reset", "--quiet", "--", ATTRIBUTES]);
+        assert!(taken(&remove(&repo), ATTRIBUTES).is_some());
+        assert_eq!(repo.git(&["status", "--porcelain", "--", ATTRIBUTES]), "");
+    }
 }
 
 #[test]
