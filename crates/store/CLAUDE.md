@@ -40,7 +40,7 @@ The crate exposes three `*UpdateSink` traits — `BundleUpdateSink`, `WorkUpdate
 
 `BundlesStore::list_tolerant(&[Filter])` and `WorksStore::list_tolerant(&[Filter])` forward to `taskstore_async::AsyncStore::list_tolerant`, which reads the JSONL files directly (bypassing the SQLite cache) and returns `ListResult<T> { records, corruption }`. Per-row failures surface as `CorruptionEntry` instead of either failing the whole list or silently dropping at `sync()`. `StoreError::Corruption` is reserved for future failure modes that don't have a per-row fallback; the current daemon uses `list_tolerant`'s data-as-corruption shape exclusively. Recovery path: `git -C <target> checkout HEAD -- .loopr/taskstore/` (the JSONL files are git-tracked; SQLite is just a cache).
 
-`WorksStore::list_by_parent_id_in_file` reads the Works of a Plan from the JSONL file. It has more than `list_by_parent_id` when a write reached the file and failed in SQLite. `Store::open` rebuilds the index of the Works, because taskstore learns the indexed fields from its first successful write.
+`WorksStore::list_by_parent_id_in_file` reads the Works of a Plan from the JSONL file. It has more than `list_by_parent_id` when a write reached the file and failed in SQLite. `Store::open` rebuilds the index of every record, because taskstore learns the indexed fields from its first successful write. Without it, a deleted `taskstore.db` hides every record that is listed by its parent.
 
 ## Dependencies
 

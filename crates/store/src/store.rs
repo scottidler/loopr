@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use domain::{Audit, Bundle, CheckRun, OperatorNote, Plan, Review, Tick, Work};
 use taskstore_async::{AsyncStore, OpenOptions};
 use tokio::sync::Mutex;
 use tracing::{instrument, warn};
@@ -95,6 +96,22 @@ async fn close_on_open_err(inner: AsyncStore, err: StoreError) -> StoreError {
     err
 }
 
+/// taskstore learns which fields it indexes from its first write that succeeds. Until then a
+/// new SQLite file has the rows of the JSONL files without an index, and a list by a parent
+/// finds none. That file is a cache and in no git: it is new in a clone, or after somebody
+/// has deleted it. A record with an indexed field needs its line here.
+async fn rebuild_indexes(inner: &AsyncStore) -> Result<(), StoreError> {
+    inner.rebuild_indexes::<Plan>().await?;
+    inner.rebuild_indexes::<Work>().await?;
+    inner.rebuild_indexes::<Bundle>().await?;
+    inner.rebuild_indexes::<CheckRun>().await?;
+    inner.rebuild_indexes::<Review>().await?;
+    inner.rebuild_indexes::<Tick>().await?;
+    inner.rebuild_indexes::<Audit>().await?;
+    inner.rebuild_indexes::<OperatorNote>().await?;
+    Ok(())
+}
+
 impl Store {
     /// Open the store rooted at the given target directory. The on-disk
     /// location is `<target>/.loopr/taskstore/` (see `TASKSTORE_SUBPATH`).
@@ -157,11 +174,8 @@ impl Store {
                 .await);
             }
         }
-        // taskstore learns which fields it indexes from its first write that succeeds. When
-        // the first Works reached only the JSONL file, it reads them at this open without
-        // the index, and `list_by_parent_id` would find none.
-        if let Err(e) = inner.rebuild_indexes::<domain::Work>().await {
-            return Err(close_on_open_err(inner, e.into()).await);
+        if let Err(e) = rebuild_indexes(&inner).await {
+            return Err(close_on_open_err(inner, e).await);
         }
         Ok(Self {
             inner,

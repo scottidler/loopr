@@ -1683,3 +1683,79 @@ Holes of the trial's version that are closed, each with a test:
   }
 ]
 ```
+
+## Phase 8: The live test
+### Design decisions
+- `Store::open` makes the index of every kind of record again, and not that of the Works alone: `crates/store/src/store.rs:rebuild_indexes`. Found in the first rehearsal, before any paid call. Setting the store back removed the SQLite file, and the daemon then saw no audit of the Plan and began round 1 again. The file is a cache and in no git, so every clone of a target has the same fault, and a Plan there loses its count of repairs and the money that its audits have spent. It is older than this branch.
+### Deviations
+- None.
+### Tradeoffs
+- None.
+### Open questions
+- None.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the index of Bundle is not made again at the open",
+    "file": "crates/store/src/store.rs",
+    "old": "    inner.rebuild_indexes::<Bundle>().await?;\n",
+    "new": "",
+    "run": "cargo test -p store --test reopen",
+    "tests": [
+      "every_record_is_found_by_its_parent_after_the_cache_was_deleted"
+    ]
+  },
+  {
+    "break": "the index of CheckRun is not made again at the open",
+    "file": "crates/store/src/store.rs",
+    "old": "    inner.rebuild_indexes::<CheckRun>().await?;\n",
+    "new": "",
+    "run": "cargo test -p store --test reopen",
+    "tests": [
+      "every_record_is_found_by_its_parent_after_the_cache_was_deleted"
+    ]
+  },
+  {
+    "break": "the index of Review is not made again at the open",
+    "file": "crates/store/src/store.rs",
+    "old": "    inner.rebuild_indexes::<Review>().await?;\n",
+    "new": "",
+    "run": "cargo test -p store --test reopen",
+    "tests": [
+      "every_record_is_found_by_its_parent_after_the_cache_was_deleted"
+    ]
+  },
+  {
+    "break": "the index of Tick is not made again at the open",
+    "file": "crates/store/src/store.rs",
+    "old": "    inner.rebuild_indexes::<Tick>().await?;\n",
+    "new": "",
+    "run": "cargo test -p store --test reopen",
+    "tests": [
+      "every_record_is_found_by_its_parent_after_the_cache_was_deleted"
+    ]
+  },
+  {
+    "break": "the index of Audit is not made again at the open",
+    "file": "crates/store/src/store.rs",
+    "old": "    inner.rebuild_indexes::<Audit>().await?;\n",
+    "new": "",
+    "run": "cargo test -p store --test reopen",
+    "tests": [
+      "every_record_is_found_by_its_parent_after_the_cache_was_deleted"
+    ]
+  },
+  {
+    "break": "the index of OperatorNote is not made again at the open",
+    "file": "crates/store/src/store.rs",
+    "old": "    inner.rebuild_indexes::<OperatorNote>().await?;\n",
+    "new": "",
+    "run": "cargo test -p store --test reopen",
+    "tests": [
+      "every_record_is_found_by_its_parent_after_the_cache_was_deleted"
+    ]
+  }
+]
+```
