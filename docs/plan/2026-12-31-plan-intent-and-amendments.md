@@ -250,13 +250,13 @@ And one row in the table of `next_step`, beside "the branch has moved":
 - **The stall also shows** the text of each finding that the cause or the proof names, and not only its number. When the plan was changed before the round that stalls, it says so. It says that a repair after a change may not remove a test, and that the author removes such a test on the branch.
 - **The command waits for the daemon.** The daemon applies a change under `git_lock`, which a merge with its tests can hold for minutes. So `plan amend` has no time limit of its own: it prints that it waits for a merge, and then the result. When the daemon ends, it says so at once. On Ctrl-C, it says that the change may still be applied. With `transport.client-request-secs`, it reported a failure and the change went through. Ordered by Scott (2026-12-31).
 - **One verb with two forms**, in the shape of `loopr audit dismiss`:
-  - `loopr plan amend <plan-id> --accept` applies the amendment that waits, as it is.
+  - `loopr plan amend <plan-id> --accept <n>` applies the amendment with that number, as it is, when it waits. The number is the one that Scott has read: the stall prints the whole command with it, and `loopr show` and the summary have it in front of each change. It counts from 1 and stays, because nothing is taken out of the list. After a lost answer, a round can have run and another change can wait. It has another number, so the same command never applies words that he has not read.
   - `loopr plan amend <plan-id> --doc <path> --reason "..."` reads Scott's own edited doc. Code compares it with the text of the Plan, item by item, and the differences become an amendment by the author.
 - **The same `apply` checks both.** A doc with another number of items, another phase or another heading is refused. The refusal names the first item that differs and says that such a doc is a new Plan.
 - **The author may change every item that `apply` can change,** the protected ones too. No reviewer is asked about his change.
 - **A Plan whose last audit is unfinished is refused too.** Such an audit goes on with the sentences that it began with. The refusal says to revive the Plan first, so that the round ends.
 - **Only a stalled Plan without an open Work** takes the command. While a phase is still to be built, its brief has the old words, and the refusal says so. That is the non-goal "a change before the final audit".
-- `--accept` without a waiting amendment is refused and says why: there is none, or it is void.
+- `--accept` with the number of a change that does not wait is refused and says why: there is no such change, or it is void. The answer names the one that waits, when there is one.
 - **It starts nothing.** `loopr plan override <plan-id> --to active` revives the Plan, as after `work allow`. The reason of the stall names both commands in their order.
 - **A second `--accept`** of the same amendment changes nothing and says so.
 - **When Scott does not want the change,** he uses what is there today: a repair by hand, `audit dismiss`, his own doc with `--doc`, or `--to abandoned`. Each makes the waiting amendment void.
@@ -317,8 +317,8 @@ pub struct Amendment {
 | `decomposer::amendment::protected(plan: &str, repo: &str, items: &[usize]) -> Vec<usize>` | which of them only the author may change |
 | `decomposer::amendment::between(old: &str, new: &str, repo: &str) -> Result<Vec<ProposedChange>, Fault>` | the changes that make `new` from `old`, for `--doc` |
 | `agents::auditor::amendment::ask(...) -> Vec<ReviewerCheck>` | the question to everybody who checks |
-| `ipc::Method::PlanAmend`, wire name `plan.amend` | `{ plan, accept: bool, doc: Option<String>, reason: Option<String> }` |
-| `loopr plan amend <plan-id> (--accept \| --doc <path> --reason <text>)` | the command |
+| `ipc::Method::PlanAmend`, wire name `plan.amend` | `{ plan, accept: Option<usize>, doc: Option<String>, reason: Option<String> }` |
+| `loopr plan amend <plan-id> (--accept <n> \| --doc <path> --reason <text>)` | the command |
 | `audit.max-amendments` in `.loopr/config.yml` | default 1, or 0 when the trial of Phase 5 fails |
 | `audit.change-cost-usd` in `.loopr/config.yml` | default 5.0, added to `audit.max-cost-usd` for each applied change |
 | `audit.answers-cost-usd` in `.loopr/config.yml` | default 1.0, for the answers and the check of `audit.replacement` in one audit |
@@ -1486,7 +1486,7 @@ Run once on 2026-12-31. **It passes: all six cases, with 30 of 30 tries.** So th
 **Model:** sonnet
 - `ipc::Method::PlanAmend`, the command, and `transport/handler/amend.rs` in the shape of `dismiss.rs`.
 - **Success criteria:**
-  - `crates/loopr/src/transport/handler/tests.rs`: `--accept` on a stalled Plan applies the waiting amendment and starts nothing; a second one changes nothing and says so; `--accept` on a void one is refused. After `--doc`, an amendment of the Director that waited is void.
+  - `crates/loopr/src/transport/handler/tests.rs`: `--accept` on a stalled Plan applies the waiting amendment and starts nothing; a second one changes nothing and says so; `--accept` on a void one is refused. With the number of an older change, the one that waits is not applied, and the answer names it. After `--doc`, an amendment of the Director that waited is void.
   - `--doc` with a changed goal is applied as an amendment by the author. `--doc` with an added bullet is refused, and the refusal has the words "a new Plan".
   - Both forms are refused for a Plan with an open Work, for a Plan whose last audit is unfinished and for a Plan from a goal, each with its reason.
   - `cargo test -p loopr --test amendment` has the whole way: stall, `plan amend --accept`, `plan override --to active`, another audit round, and no new Work for a phase.

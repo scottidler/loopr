@@ -223,6 +223,7 @@ fn written(
 
 /// Why the Plan stalls with `amendment`, which came from `direction`.
 pub(super) fn words_of_a_change(direction: &Direction, amendment: &Amendment, plan: &Plan, audits: &[Audit]) -> String {
+    let number = plan.number_of(amendment);
     let mut words = words_of_an_end(direction, audits).unwrap_or_default();
     words.push_str("\nIt gives the plan new words:");
     for change in &amendment.changes {
@@ -234,7 +235,7 @@ pub(super) fn words_of_a_change(direction: &Direction, amendment: &Amendment, pl
         ));
     }
     words.push_str(&format!(
-        "\nIts proof:\n{}\nThis change waits for you: {}.",
+        "\nIts proof:\n{}\nThis is change {number}, and it waits for you: {}.",
         indented(&amendment.proof),
         why_it_waits(amendment)
     ));
@@ -242,7 +243,7 @@ pub(super) fn words_of_a_change(direction: &Direction, amendment: &Amendment, pl
         words.push_str(&format!("\n- {}", checked(check)));
     }
     words.push_str(&format!(
-        "\n`loopr plan amend {0} --accept` applies it, and after that `loopr plan override {0} --to active` goes on. \
+        "\n`loopr plan amend {0} --accept {number}` applies it, and after that `loopr plan override {0} --to active` goes on. \
          {NO_TEST_IS_REMOVED}",
         plan.id
     ));

@@ -533,9 +533,9 @@ fn change_row_2_one_of_a_protected_item_is_saved_and_waits() {
     let id = &changed.plan.id;
     let words = format!(
         "\n[1] was:\n    It sells\n[1] would be:\n    It sells a little\n[2] was:\n    | a |\n    |---|\n    | b |\n\
-         [2] would be:\n    | a |\n    |---|\n    | c |\nIts proof:\n    finding 1\nThis change waits for you: only you \
-         can change [1], because the plan promises or records something there.\n\
-         `loopr plan amend {id} --accept` applies it, and after that `loopr plan override {id} --to active` goes on. \
+         [2] would be:\n    | a |\n    |---|\n    | c |\nIts proof:\n    finding 1\nThis is change 1, and it waits for you: \
+         only you can change [1], because the plan promises or records something there.\n\
+         `loopr plan amend {id} --accept 1` applies it, and after that `loopr plan override {id} --to active` goes on. \
          No repair of loopr removes a test. When one holds the code to the old words, remove it on the branch of the \
          Plan yourself\n\
          The last audit ("
@@ -593,7 +593,7 @@ fn change_row_4_an_objection_stays_and_a_missing_answer_is_asked_for_again() {
     let mut changed = Changed::by_the_director(&[TABLE]);
     changed.save(&[objects.clone(), unpaid.clone()]);
     let reason = stalls(changed.next());
-    let words = "This change waits for you: a reviewer says that the plan does not keep its promises with it.\n\
+    let words = "This is change 1, and it waits for you: a reviewer says that the plan does not keep its promises with it.\n\
                  - sonnet: the plan does not keep [1]: [1] it sells\\nless\n- sonnet: not asked: no money\n`loopr plan amend";
     assert!(reason.contains(words), "{reason}");
     for checks in [vec![silent.clone()], vec![unpaid], vec![AmendmentCheck::Keeps, silent]] {
@@ -789,7 +789,9 @@ fn a_stall_with_a_second_change_says_once_that_no_repair_removes_a_test() {
     changed.plan.amendments.push(second);
     let reason = stalls(changed.next());
     assert!(
-        reason.contains("This change waits for you") && reason.contains("was changed before round 2"),
+        reason.contains("This is change 2, and it waits for you")
+            && reason.contains("--accept 2`")
+            && reason.contains("was changed before round 2"),
         "{reason}"
     );
     assert_eq!(

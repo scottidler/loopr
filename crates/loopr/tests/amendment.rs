@@ -348,7 +348,7 @@ async fn with_a_limit_of_0_and_for_a_goal_the_plan_stalls_and_nobody_is_asked() 
         let ended = case.ends(&daemon, PlanStatus::Stalled).await;
         models.assert_used_up();
         assert!(models.checked.lock().unwrap().is_empty());
-        for words in [why, "May there be none?", text, "finding 1", "--accept"] {
+        for words in [why, "May there be none?", text, "finding 1", "--accept 1`"] {
             assert!(ended.reason.contains(words), "{words}: {}", ended.reason);
         }
         let plan = plan_of(&case, &daemon).await;
@@ -358,11 +358,13 @@ async fn with_a_limit_of_0_and_for_a_goal_the_plan_stalls_and_nobody_is_asked() 
         let waiting = named(&mut events, "plan.amendment.waiting");
         assert_eq!((waiting.len(), &waiting[0]["items"]), (1, &json!([item])));
         let shown = case.show(&daemon).await;
+        let first = &shown.amendments[0];
         assert!(
-            shown.amendments[0].state.starts_with("waits for you"),
-            "{:?}",
-            shown.amendments
+            first.number == 1 && first.state.starts_with("waits for you"),
+            "{first:?}"
         );
+        let summary = case.summary("plans", case.plan_id().as_ref(), "### Change 1, by").await;
+        assert!(summary.contains("**State:** waits for you"), "{summary}");
 
         stalls_again(&case, &daemon, &ended.reason).await;
         assert_eq!(
@@ -461,7 +463,7 @@ async fn a_change_that_the_plan_cannot_take_goes_back_to_the_director() {
     daemon.stop().await;
 }
 
-/// Stall, `plan amend --accept`, `plan override --to active`, another round.
+/// Stall, `plan amend --accept 1`, `plan override --to active`, another round.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_author_accepts_the_change_that_waits_and_the_plan_completes() {
     let Some((case, first)) = after_a_failed_repair(vec![misses(TASK, "table")]).await else {
@@ -473,7 +475,7 @@ async fn the_author_accepts_the_change_that_waits_and_the_plan_completes() {
     case.ends(&daemon, PlanStatus::Stalled).await;
     let mut events = daemon.ctx.events.subscribe();
 
-    let params = json!({ "plan": case.plan_id().to_string(), "accept": true, "doc": null, "reason": null });
+    let params = json!({ "plan": case.plan_id().to_string(), "accept": 1, "doc": null, "reason": null });
     let answer = case.ask(&daemon, MethodName::PlanAmend, params).await.unwrap();
     let said: PlanAmendResult = serde_json::from_value(answer).unwrap();
     assert_eq!((said.items, said.changed), (vec![TASK], true));
@@ -532,10 +534,10 @@ impl DuringAMerge {
         })
     }
 
-    /// `loopr plan amend --accept`, once it has said that it waits.
+    /// `loopr plan amend --accept 1`, once it has said that it waits.
     async fn accept(&self) -> tokio::process::Child {
         let id = self.case.plan_id().to_string();
-        let mut command = command(self.case.repo(), &["-o", "json", "plan", "amend", &id, "--accept"]);
+        let mut command = command(self.case.repo(), &["-o", "json", "plan", "amend", &id, "--accept", "1"]);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = tokio::process::Command::from(command).spawn().unwrap();
         let mut told = BufReader::new(child.stderr.as_mut().unwrap()).lines();

@@ -437,14 +437,14 @@ fn an_amendment_is_accepted_or_brought_as_a_doc_with_a_reason() {
         })
     };
     assert_eq!(
-        amend(&["--accept"]).unwrap(),
-        ("pl-abc12".to_string(), true, None, None)
+        amend(&["--accept", "2"]).unwrap(),
+        ("pl-abc12".to_string(), Some(2), None, None)
     );
     assert_eq!(
         amend(&["--doc", "a.md", "--reason", "so"]).unwrap(),
         (
             "pl-abc12".to_string(),
-            false,
+            None,
             Some("a.md".into()),
             Some("so".to_string())
         )
@@ -453,8 +453,10 @@ fn an_amendment_is_accepted_or_brought_as_a_doc_with_a_reason() {
         &[][..],
         &["--doc", "a.md"],
         &["--reason", "so"],
-        &["--accept", "--reason", "so"],
-        &["--accept", "--doc", "a.md", "--reason", "so"],
+        &["--accept"],
+        &["--accept", "it"],
+        &["--accept", "2", "--reason", "so"],
+        &["--accept", "2", "--doc", "a.md", "--reason", "so"],
     ] {
         assert!(amend(refused).is_err(), "{refused:?}");
     }

@@ -21,7 +21,7 @@ use crate::summary::amendment::shown;
     name = "ipc.plan_amend",
     level = "info",
     skip_all,
-    fields(request_id = id, plan_id = %params.plan, accept = params.accept),
+    fields(request_id = id, plan_id = %params.plan, accept = ?params.accept),
 )]
 pub(super) async fn handle_plan_amend<L>(
     id: u64,
@@ -45,18 +45,22 @@ where
 
 /// Which of the two forms the operator has used.
 enum Form {
-    Accept,
-    Doc { text: String, reason: String },
+    /// The number of the change that he has read.
+    Accept(usize),
+    Doc {
+        text: String,
+        reason: String,
+    },
 }
 
 fn form_of(params: PlanAmendParams) -> Result<Form, RpcError> {
     let refused = |why: &str| Err(RpcError::InvalidParams(why.to_string()));
     match (params.accept, params.doc, params.reason) {
-        (true, None, None) => Ok(Form::Accept),
-        (true, Some(_), _) => refused("give `--accept` or `--doc`, not both"),
-        (true, None, Some(_)) => refused("`--reason` belongs to `--doc`. The change that waits has its proof"),
-        (false, None, _) => refused("give `--accept`, or `--doc <path>` with `--reason`"),
-        (false, Some(text), reason) => {
+        (Some(number), None, None) => Ok(Form::Accept(number)),
+        (Some(_), Some(_), _) => refused("give `--accept <n>` or `--doc`, not both"),
+        (Some(_), None, Some(_)) => refused("`--reason` belongs to `--doc`. The change that waits has its proof"),
+        (None, None, _) => refused("give `--accept <n>`, or `--doc <path>` with `--reason`"),
+        (None, Some(text), reason) => {
             let reason = reason.unwrap_or_default().trim().to_string();
             if reason.is_empty() {
                 return refused("`--doc` needs a `--reason`, and it is empty");
@@ -107,7 +111,7 @@ where
     }
     let taking = Taking { plan, works, audits };
     match form {
-        Form::Accept => accept(ctx, taking).await,
+        Form::Accept(number) => accept(ctx, taking, number).await,
         Form::Doc { text, reason } => own_words(ctx, taking, &text, reason).await,
     }
 }
@@ -168,7 +172,9 @@ fn goes_on(plan: &Plan) -> String {
     )
 }
 
-async fn accept<L>(ctx: &Arc<DaemonContext<L>>, taking: Taking) -> Result<PlanAmendResult, RpcError>
+/// Apply change `number`, when it is the one that waits. Another one can wait by now, with words
+/// that the author has not read.
+async fn accept<L>(ctx: &Arc<DaemonContext<L>>, taking: Taking, number: usize) -> Result<PlanAmendResult, RpcError>
 where
     L: LlmClient + Send + Sync + 'static,
 {
@@ -182,40 +188,48 @@ where
     let Some(last) = audits.last() else {
         return refused(format!("{id} has had no final audit, so no change waits"));
     };
-    let newest = plan.amendments.last();
-    // Of this round: one that was accepted before an earlier round is not what is asked for.
-    if let Some(done) = newest.filter(|a| a.applied_at.is_some() && a.audit.as_ref() == Some(&last.id)) {
-        return Ok(PlanAmendResult {
-            plan_id: id.to_string(),
-            items: done.items(),
-            changed: false,
-            notes: vec!["the change is applied already, so nothing was written".to_string()],
-            next: goes_on(&plan),
-        });
-    }
-
     let or_else = format!(
         "Give your own words with `loopr plan amend {id} --doc <path> --reason \"...\"`, or go on with `loopr plan \
          override {id} --to active`"
     );
-    let not_applied: Vec<&Amendment> = plan.amendments.iter().filter(|a| a.applied_at.is_none()).collect();
-    if not_applied.is_empty() {
-        return refused(format!("no change waits for you: there is none. {or_else}"));
-    }
     let tip = tip_of(ctx, &plan).await.map_err(RpcError::Internal)?;
     let standing = |a: &Amendment| plan.standing_of(a, &audits, Some(&tip));
-    let waiting = not_applied.iter().rev();
-    let Some(waiting) = waiting.copied().find(|a| standing(a) == AmendmentStanding::Waiting) else {
-        let why = match not_applied.last().map(|a| standing(a)) {
-            Some(AmendmentStanding::Void(why)) => why,
-            _ => "it is applied",
-        };
-        return refused(format!(
-            "no change waits for you: the last one is void, because {why}. {or_else}"
-        ));
+    let waits = |a: &Amendment| standing(a) == AmendmentStanding::Waiting;
+    let what_waits = plan.amendments.iter().rposition(waits).map(|at| {
+        format!(
+            "Change {0} waits for you: read it with `loopr show {id}`, and `loopr plan amend {id} --accept {0}` \
+             applies it",
+            at + 1
+        )
+    });
+    let or_what_waits = || {
+        what_waits
+            .clone()
+            .unwrap_or(format!("No change waits for you. {or_else}"))
     };
+    let named = number.checked_sub(1).and_then(|at| plan.amendments.get(at));
+    let Some(named) = named else {
+        return refused(format!("the plan has no change {number}. {}", or_what_waits()));
+    };
+    match standing(named) {
+        AmendmentStanding::Waiting => {}
+        AmendmentStanding::Applied => {
+            let mut notes = vec![format!("change {number} is applied already, so nothing was written")];
+            notes.extend(what_waits);
+            return Ok(PlanAmendResult {
+                plan_id: id.to_string(),
+                items: named.items(),
+                changed: false,
+                notes,
+                next: goes_on(&plan),
+            });
+        }
+        AmendmentStanding::Void(why) => {
+            return refused(format!("change {number} is void, because {why}. {}", or_what_waits()));
+        }
+    }
 
-    let mut amendment = waiting.clone();
+    let mut amendment = named.clone();
     let mut stage = stage_of(ctx, &plan, &amendment);
     if let Err(why) = put_into(&mut plan, last, &amendment) {
         stage.fail(&why);

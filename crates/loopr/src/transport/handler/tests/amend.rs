@@ -136,13 +136,18 @@ async fn send(ctx: &Ctx, params: serde_json::Value) -> Result<PlanAmendResult, S
     }
 }
 
+/// The first change is the one of the Director in `ready`.
 async fn accept(ctx: &Ctx, plan: &Plan) -> Result<PlanAmendResult, String> {
-    let params = json!({ "plan": plan.id.to_string(), "accept": true, "doc": null, "reason": null });
+    accept_number(ctx, plan, 1).await
+}
+
+async fn accept_number(ctx: &Ctx, plan: &Plan, number: usize) -> Result<PlanAmendResult, String> {
+    let params = json!({ "plan": plan.id.to_string(), "accept": number, "doc": null, "reason": null });
     send(ctx, params).await
 }
 
 async fn own_words(ctx: &Ctx, plan: &Plan, doc: &str) -> Result<PlanAmendResult, String> {
-    let params = json!({ "plan": plan.id.to_string(), "accept": false, "doc": doc, "reason": " it is so\n" });
+    let params = json!({ "plan": plan.id.to_string(), "accept": null, "doc": doc, "reason": " it is so\n" });
     send(ctx, params).await
 }
 
@@ -176,8 +181,53 @@ async fn accept_applies_the_change_that_waits_and_starts_nothing() {
 
     let again = accept(&ctx, &records.plan).await.unwrap();
     assert!(!again.changed);
-    assert!(again.notes[0].contains("applied already"), "{:?}", again.notes);
+    assert_eq!(again.notes, ["change 1 is applied already, so nothing was written"]);
     assert_eq!(json!(saved(&ctx, &records.plan).await), json!(plan));
+}
+
+/// The answer to the first command got lost, and a round has run since. The author has read the
+/// first change, and not the one that waits now.
+#[tokio::test]
+async fn accept_applies_only_the_change_with_the_number_that_the_author_has_read() {
+    for (became, why) in [
+        (
+            None,
+            "change 1 is void, because the text of the plan was changed after it was written.",
+        ),
+        (Some(1), "change 1 is applied already"),
+    ] {
+        let (_dir, ctx, records) = case(|records| {
+            let mut first = records.plan.amendments[0].clone();
+            (first.audit, first.applied_at) = (Some(domain::AuditId::new()), became);
+            first.after = usize::from(became.is_none());
+            records.plan.amendments[0].after = usize::from(became.is_some());
+            records.plan.amendments.insert(0, first);
+        })
+        .await;
+        let id = records.plan.id.to_string();
+        let said = match accept_number(&ctx, &records.plan, 1).await {
+            Ok(said) => {
+                assert!(!said.changed);
+                said.notes.join(" ")
+            }
+            Err(refused) => refused,
+        };
+        let waits = format!(
+            "Change 2 waits for you: read it with `loopr show {id}`, and `loopr plan amend {id} --accept 2` applies it"
+        );
+        assert!(said.contains(why) && said.contains(&waits), "{said}");
+        for unknown in [0, 3] {
+            let refused = accept_number(&ctx, &records.plan, unknown).await.unwrap_err();
+            let no_such = format!("the plan has no change {unknown}. Change 2 waits");
+            assert!(refused.contains(&no_such), "{refused}");
+        }
+        assert_eq!(json!(saved(&ctx, &records.plan).await), json!(records.plan));
+        let said = accept_number(&ctx, &records.plan, 2).await.unwrap();
+        assert!(said.changed);
+        let plan = saved(&ctx, &records.plan).await;
+        assert_eq!(plan.goal, DOC.replace(TASK, "Print no table"));
+        assert!(plan.amendments[1].applied_at.is_some());
+    }
 }
 
 #[tokio::test]
@@ -185,7 +235,7 @@ async fn accept_without_a_change_that_waits_is_refused_and_says_why() {
     let (_dir, ctx, records) = case(|records| records.plan.amendments.clear()).await;
     let refused = accept(&ctx, &records.plan).await.unwrap_err();
     assert!(
-        refused.contains("there is none") && refused.contains("--doc"),
+        refused.contains("the plan has no change 1. No change waits for you.") && refused.contains("--doc"),
         "{refused}"
     );
 
@@ -193,7 +243,7 @@ async fn accept_without_a_change_that_waits_is_refused_and_says_why() {
     let (_dir, ctx, records) = case(|records| records.audit.findings[0].dismissed = Some("no".to_string())).await;
     let refused = accept(&ctx, &records.plan).await.unwrap_err();
     assert!(
-        refused.contains("void, because what it is about is not open any more"),
+        refused.contains("change 1 is void, because what it is about is not open any more. No change waits for you"),
         "{refused}"
     );
     assert_eq!(saved(&ctx, &records.plan).await.goal, DOC);
@@ -327,11 +377,11 @@ async fn the_daemon_takes_one_of_the_two_forms_and_a_reason_only_with_a_doc() {
     let (_dir, ctx, records) = case(|_| {}).await;
     let plan = records.plan.id.to_string();
     for (accept, doc, reason, why) in [
-        (true, Some(DOC), None, "not both"),
-        (true, None, Some("so"), "belongs to `--doc`"),
-        (false, None, None, "give `--accept`"),
-        (false, Some(DOC), None, "needs a `--reason`"),
-        (false, Some(DOC), Some(" \n"), "needs a `--reason`"),
+        (Some(1), Some(DOC), None, "not both"),
+        (Some(1), None, Some("so"), "belongs to `--doc`"),
+        (None, None, None, "give `--accept <n>`"),
+        (None, Some(DOC), None, "needs a `--reason`"),
+        (None, Some(DOC), Some(" \n"), "needs a `--reason`"),
     ] {
         let params = json!({ "plan": plan, "accept": accept, "doc": doc, "reason": reason });
         let refused = send(&ctx, params).await.unwrap_err();

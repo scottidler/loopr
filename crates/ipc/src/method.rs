@@ -273,8 +273,9 @@ pub struct AuditDismissResult {
 #[serde(deny_unknown_fields)]
 pub struct PlanAmendParams {
     pub plan: String,
-    /// Apply the change that waits.
-    pub accept: bool,
+    /// Apply the change with this number. It is the one that the operator has read, as
+    /// `ShownAmendment.number` has it, so that no other change can take its place.
+    pub accept: Option<usize>,
     /// The whole text of the operator's copy of the doc.
     pub doc: Option<String>,
     /// Why the words of `doc` differ.

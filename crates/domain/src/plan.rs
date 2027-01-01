@@ -168,6 +168,18 @@ impl Plan {
         self.amendments.iter().filter(|a| a.applied_at.is_some())
     }
 
+    /// The number of `amendment` as a person reads it: from 1, the oldest first. Nothing is taken
+    /// out of the list, so it stays. One that is not saved yet has the next number.
+    pub fn number_of(&self, amendment: &Amendment) -> usize {
+        let answer = |a: &Amendment| a.audit.clone().zip(a.direction);
+        let is_the_same = |known: &Amendment| match answer(amendment) {
+            None => known == amendment,
+            its_answer => answer(known) == its_answer,
+        };
+        let at = self.amendments.iter().position(is_the_same);
+        at.unwrap_or(self.amendments.len()) + 1
+    }
+
     /// What became of `amendment`, one of this Plan. `audits` are all of the Plan, the first
     /// round first, and `tip` is the last commit of its branch. Without it, nobody asks
     /// whether the branch has moved.

@@ -1497,7 +1497,7 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
   {
     "break": "the plan can complete on an audit of the old words",
     "file": "crates/loopr/src/daemon/runner/audit/step.rs",
-    "old": "if plan.applied_amendments().count() > last.amendments {",
+    "old": "    if has_an_unseen_change {",
     "new": "if false {",
     "run": "cargo test -p loopr --lib step::tests",
     "tests": [
@@ -1517,8 +1517,8 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
   {
     "break": "every change since the start counts as new",
     "file": "crates/loopr/src/daemon/runner/audit/repeat.rs",
-    "old": "let seen = reviewed.map_or(0, |a| a.amendments);",
-    "new": "let seen = reviewed.map_or(0, |_| 0);",
+    "old": "reviewed.map_or(0, |a| a.amendments)",
+    "new": "reviewed.map_or(0, |_| 0)",
     "run": "cargo test -p loopr --lib repeat::tests",
     "tests": [
       "only_what_changed_since_the_last_look_is_a_changed_item"
@@ -1688,7 +1688,7 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
   {
     "break": "the plan completes on an audit of the old words",
     "file": "crates/loopr/src/daemon/runner/audit/step.rs",
-    "old": "if plan.applied_amendments().count() > last.amendments {",
+    "old": "    if has_an_unseen_change {",
     "new": "if false {",
     "run": "cargo test -p loopr --test amendment",
     "tests": [
@@ -1830,8 +1830,8 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
   {
     "break": "a repair is ordered although the plan has new words",
     "file": "crates/loopr/src/daemon/runner/audit.rs",
-    "old": "        && changes(&now) == changes(plan);",
-    "new": "        && changes(&now) >= changes(plan);",
+    "old": "&& changes(&now) == changes(plan);",
+    "new": "&& changes(&now) >= changes(plan);",
     "run": "cargo test -p loopr --lib runner::audit",
     "tests": [
       "a_repair_is_not_ordered_for_a_plan_that_has_changed_since"
@@ -1840,8 +1840,8 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
   {
     "break": "a repair is ordered for a stalled Plan",
     "file": "crates/loopr/src/daemon/runner/audit.rs",
-    "old": "        && now.status == PlanStatus::Auditing\n",
-    "new": "",
+    "old": "&& now.status == PlanStatus::Auditing && changes",
+    "new": "&& changes",
     "run": "cargo test -p loopr --lib runner::audit",
     "tests": [
       "a_repair_is_not_ordered_for_a_plan_that_has_changed_since"
@@ -1886,6 +1886,11 @@ Scott's order of 2026-12-31: the command waits for the daemon. It answers the op
 - The notice comes after one second, on stderr. Stdout has the answer alone.
 - A daemon that ends in an orderly way answers a command that still waits, before its drain of the connections, that the plan was not changed: `handler/amend.rs:amend`. One that was killed closes the socket, and the command then cannot know whether the change was applied. It says to run the command again, which tells.
 - Ctrl-C does not take the order back. The daemon has it, and `handle_client` finishes an order without its client.
+### After the implementation audit: the number of a change
+- `--accept` takes the number of the change that the author has read. It is the place in `Plan.amendments`, counted from 1, as `loopr show` and the summary had it already: `crates/domain/src/plan.rs:number_of`. An audit id would have been a second name for the same change, and two answers about one audit would share it.
+- An entry is replaced only by one of the same answer, when its reviewers are asked again. Its words are the same then, so its number never means other words.
+- A change that is applied already answers `changed: false`, whichever round it came from. Before, only one of the last audit did. When another one waits, the answer names it.
+- The params of `plan.amend` have `accept` as a number now. No release has the method, so the protocol version stays.
 ### Tests proven to fail
 
 ```bite
@@ -1901,8 +1906,8 @@ Scott's order of 2026-12-31: the command waits for the daemon. It answers the op
   {
     "break": "a void change is taken for one that waits",
     "file": "crates/loopr/src/transport/handler/amend.rs",
-    "old": "find(|a| standing(a) == AmendmentStanding::Waiting)",
-    "new": "find(|a| a.applied_at.is_none())",
+    "old": "    match standing(named) {\n        AmendmentStanding::Waiting => {}",
+    "new": "    match standing(named) {\n        AmendmentStanding::Waiting => {}\n        AmendmentStanding::Void(_) => {}",
     "run": "cargo test -p loopr --lib transport::handler::tests::amend",
     "tests": ["accept_without_a_change_that_waits_is_refused_and_says_why"]
   },
@@ -2010,6 +2015,27 @@ Scott's order of 2026-12-31: the command waits for the daemon. It answers the op
     "run": "cargo test -p loopr --lib transport::handler::tests::amend",
     "tests": [
       "a_write_that_fails_halfway_says_that_a_restart_can_bring_the_change"
+    ]
+  },
+  {
+    "break": "accept applies whatever waits",
+    "file": "crates/loopr/src/transport/handler/amend.rs",
+    "old": "let named = number.checked_sub(1).and_then(|at| plan.amendments.get(at));",
+    "new": "let named = plan.amendments.iter().rfind(|a| waits(a)).or(number.checked_sub(1).and_then(|at| plan.amendments.get(at)));",
+    "run": "cargo test -p loopr --lib transport::handler::tests::amend",
+    "tests": [
+      "accept_applies_only_the_change_with_the_number_that_the_author_has_read"
+    ]
+  },
+  {
+    "break": "the stall prints the number of another change",
+    "file": "crates/domain/src/plan.rs",
+    "old": "at.unwrap_or(self.amendments.len()) + 1",
+    "new": "at.unwrap_or(self.amendments.len()) + 2",
+    "run": "cargo test -p loopr --lib step::",
+    "tests": [
+      "change_row_2_one_of_a_protected_item_is_saved_and_waits",
+      "a_stall_with_a_second_change_says_once_that_no_repair_removes_a_test"
     ]
   }
 ]

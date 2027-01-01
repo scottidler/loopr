@@ -251,7 +251,7 @@ pub enum PlanCmd {
         to: PlanOverrideTo,
     },
     /// Change the words of items of a stalled Plan: apply the change that waits for you
-    /// (`--accept`), or give your own words (`--doc`). It starts nothing:
+    /// (`--accept <n>`), or give your own words (`--doc`). It starts nothing:
     /// `loopr plan override <plan-id> --to active` goes on with the Plan. While loopr merges, it
     /// waits for the end of that.
     ///
@@ -262,9 +262,10 @@ pub enum PlanCmd {
     Amend {
         /// Target Plan id, e.g. `pl-abc12`.
         plan_id: String,
-        /// Apply the change that waits, as the reason of the stall shows it.
-        #[arg(long, group = "how")]
-        accept: bool,
+        /// Apply the change with this number, which waits for you. The reason of the stall and
+        /// `loopr show <plan-id>` have its words and its number.
+        #[arg(long, value_name = "N", group = "how")]
+        accept: Option<usize>,
         /// Your copy of the plan's text, with other words in some of its items.
         #[arg(long, value_name = "PATH", group = "how", requires = "reason")]
         doc: Option<PathBuf>,

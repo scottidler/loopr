@@ -547,7 +547,7 @@ fn work_allow_command(
     name = "client.plan_amend_command",
     level = "info",
     skip_all,
-    fields(target = %target.display(), plan_id = %params.plan, accept = params.accept, subcommand = "plan-amend"),
+    fields(target = %target.display(), plan_id = %params.plan, accept = ?params.accept, subcommand = "plan-amend"),
     err,
 )]
 fn plan_amend_command(
