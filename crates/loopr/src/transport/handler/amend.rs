@@ -85,8 +85,18 @@ where
     let form = form_of(params)?;
 
     // Both are held from the first read to the write, as for the change that loopr applies.
-    let _git = ctx.git_lock.lock().await;
-    let _runners = ctx.runners.lock().await;
+    let locks = async { (ctx.git_lock.lock().await, ctx.runners.lock().await) };
+    let shutdown = ctx.shutdown();
+    // The command waits without a limit, so it has to hear that nobody will carry it out.
+    let (_git, _runners) = tokio::select! {
+        biased;
+        () = shutdown.wait() => {
+            return Err(RpcError::Internal(
+                "the daemon ends, and the plan was not changed. Run the command again".to_string(),
+            ));
+        }
+        locks = locks => locks,
+    };
     let plan = ctx.store.plans().get(&id).await.map_err(map_store_error)?;
     let works = ctx.store.works().list_by_parent_id(&id).await;
     let works = works.map_err(map_store_error)?;

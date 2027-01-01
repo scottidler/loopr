@@ -8,6 +8,7 @@
 //! future stage's concern.
 
 use std::path::Path;
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::UnixStream;
@@ -77,7 +78,8 @@ impl IpcClient {
         };
         let params_json =
             serde_json::to_value(params).map_err(|e| LooprError::HandshakeFailed(format!("serialize params: {e}")))?;
-        let (resp, _events) = self.request_impl("system.handshake", params_json).await?;
+        let limit = Some(self.timeouts.request);
+        let (resp, _events) = self.request_impl("system.handshake", params_json, limit).await?;
         if let Some(err) = resp.error {
             return Err(LooprError::HandshakeFailed(err.to_string()));
         }
@@ -96,8 +98,19 @@ impl IpcClient {
         method: MethodName,
         params: serde_json::Value,
     ) -> Result<(DaemonResponse, Vec<DaemonEvent>), LooprError> {
-        let method_str: &'static str = method.into();
-        self.request_impl(method_str, params).await
+        let limit = Some(self.timeouts.request);
+        self.request_impl(method.into(), params, limit).await
+    }
+
+    /// The same without `client-request-secs`, for an order that the daemon can carry out only
+    /// after something that it does already. It ends with the answer, or with the connection.
+    #[tracing::instrument(name = "client.request_without_limit", level = "debug", skip_all, fields(method = ?method), err)]
+    pub async fn request_without_limit(
+        &mut self,
+        method: MethodName,
+        params: serde_json::Value,
+    ) -> Result<(DaemonResponse, Vec<DaemonEvent>), LooprError> {
+        self.request_impl(method.into(), params, None).await
     }
 
     /// Untyped request: escape hatch for methods that have not been
@@ -109,7 +122,8 @@ impl IpcClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<(DaemonResponse, Vec<DaemonEvent>), LooprError> {
-        self.request_impl(method, params).await
+        let limit = Some(self.timeouts.request);
+        self.request_impl(method, params, limit).await
     }
 
     /// Open a long-lived subscription to the daemon's live event stream
@@ -202,6 +216,7 @@ impl IpcClient {
         &mut self,
         method: &str,
         params: serde_json::Value,
+        limit: Option<Duration>,
     ) -> Result<(DaemonResponse, Vec<DaemonEvent>), LooprError> {
         let id = self.next_id;
         self.next_id += 1;
@@ -217,7 +232,6 @@ impl IpcClient {
         // where the daemon accepted the connection but its read side has
         // hung (kernel send buffer eventually fills; `framed.send` blocks)
         // as well as the more common dead-daemon-doesn't-reply case.
-        let request_budget = self.timeouts.request;
         let framed = &mut self.framed;
         let body = async move {
             framed
@@ -252,11 +266,14 @@ impl IpcClient {
                 }
             }
         };
-        match tokio::time::timeout(request_budget, body).await {
+        let Some(limit) = limit else {
+            return body.await;
+        };
+        match tokio::time::timeout(limit, body).await {
             Ok(res) => res,
             Err(_elapsed) => Err(LooprError::ClientIo(format!(
                 "request timed out after {}s",
-                request_budget.as_secs()
+                limit.as_secs()
             ))),
         }
     }

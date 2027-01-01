@@ -29,10 +29,16 @@ where
 
 /// `loopr -C <target> <args>` with a data dir of its own.
 pub fn loopr(target: &Path, args: &[&str]) -> Output {
+    command(target, args).output().unwrap()
+}
+
+/// The same, still to be started.
+pub fn command(target: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_loopr"));
     let own = target.join(".loopr/xdg");
     command.env("XDG_DATA_HOME", &own).env("XDG_CONFIG_HOME", &own);
-    command.arg("-C").arg(target).args(args).output().unwrap()
+    command.arg("-C").arg(target).args(args);
+    command
 }
 
 /// A process that the command takes for the daemon of `target`, because the one of the

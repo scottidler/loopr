@@ -555,7 +555,16 @@ fn plan_amend_command(
     params: &ipc::PlanAmendParams,
     output_format: Option<output::Format>,
 ) -> Result<(), LooprError> {
-    let result: ipc::PlanAmendResult = transport::ipc_call(target, ipc::MethodName::PlanAmend, params)?;
+    let again = "Run the same command again: it says so when nothing is left to change";
+    let words = transport::WaitingWords {
+        notice: "waiting for loopr: a change to a plan waits while loopr merges, and the tests after a merge can take \
+                 minutes. Ctrl-C ends this command and not the change"
+            .to_string(),
+        interrupted: format!("the daemon has the command, so the change may still be applied. {again}"),
+        no_answer: format!("The daemon may have applied the change before. {again}"),
+    };
+    let result: ipc::PlanAmendResult =
+        transport::ipc_call_that_waits(target, ipc::MethodName::PlanAmend, params, &words)?;
     let fmt = output::Format::resolve(output_format);
     let rendered = output::render(&result, fmt).map_err(|e| LooprError::ClientIo(format!("render plan.amend: {e}")))?;
     println!("{rendered}");

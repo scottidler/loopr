@@ -158,6 +158,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
   - `--accept` applies the entry that waits by `Plan::standing_of`, through `put_into` as loopr would. One that the last audit's answer has applied already answers `changed: false`.
   - `--doc` takes the changes from `decomposer::amendment::between` and applies them with `apply`, also to protected items. Its entry has no audit, so each one stands beside the others, and a change that waited is void.
   - Nobody is asked about a change of the author, and it does not count against `audit.max-amendments`.
+  - The command waits for its answer without a limit (`transport.rs:ipc_call_that_waits`), because a merge with its tests holds `git_lock` for minutes. It says on stderr that it waits, and after Ctrl-C that the change may still be applied. A daemon that ends answers at once that nothing was changed. No other command waits like that.
   - Both forms hold `git_lock` and `runners` from the first read to the write, and write through `audit/amend.rs:write`, which loopr's own change uses too. Never write `Plan.amendments` anywhere else.
 - **What a look is worth** is decided in `agents::auditor::conclude_round`. The Plan stalls when no reviewer finished, or when nobody looked at a goal, at a non-goal, or at anything at all. One end without `Finished` is enough: the money of the first reviewer ran out after its own look at every goal and non-goal. Everything else that is less than two full looks is a line in `Audit.degraded`, and the Plan completes. A stall leaves the audit unfinished, so a revival goes on with the rest.
 - **Codex is off by default,** and an audit without it is a full one. Two places set `audit.reviewers`: `AuditConfig::default()`, and `ROLE_TIERS`, which wins in production. Change both.
@@ -366,7 +367,7 @@ Every wait that could hang on a peer or on disk is bounded. Defaults live on `Tr
 
 ```yaml
 transport:
-  client-request-secs: 10    # IpcClient::request_impl wall-clock cap
+  client-request-secs: 10    # IpcClient::request_impl wall-clock cap, but for plan.amend
   server-idle-secs: 15       # handle_client read silence (pinned Sleep, not reset on broadcasts)
   server-write-secs: 10      # framed.send response + broadcast paths
   daemon-startup-secs: 60    # build_context (Store::open + worktree::reconcile)

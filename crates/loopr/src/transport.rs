@@ -11,6 +11,7 @@ pub(crate) mod handler;
 pub(crate) mod server;
 
 use std::path::Path;
+use std::pin::pin;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -160,6 +161,79 @@ where
     P: Serialize,
     R: DeserializeOwned,
 {
+    call(target, method, params, None)
+}
+
+/// The same for an order that can wait for something that the daemon does already, such as a
+/// merge with its tests. A limit would report a failure while the order is still carried out,
+/// so there is none for the answer. The connection and the handshake keep theirs.
+pub fn ipc_call_that_waits<P, R>(
+    target: &Path,
+    method: ipc::MethodName,
+    params: &P,
+    words: &WaitingWords,
+) -> Result<R, LooprError>
+where
+    P: Serialize,
+    R: DeserializeOwned,
+{
+    call(target, method, params, Some(words))
+}
+
+/// What a person reads about an order without a limit.
+#[derive(Debug, Clone)]
+pub struct WaitingWords {
+    /// On stderr, when the answer does not come at once.
+    pub notice: String,
+    /// After Ctrl-C.
+    pub interrupted: String,
+    /// Behind the error, when the connection ends without an answer.
+    pub no_answer: String,
+}
+
+/// How long an answer counts as one that comes at once.
+const AT_ONCE: Duration = Duration::from_secs(1);
+
+impl WaitingWords {
+    async fn until<T>(&self, answer: impl Future<Output = Result<T, LooprError>>) -> Result<T, LooprError> {
+        let interrupt = async {
+            if let Err(e) = tokio::signal::ctrl_c().await {
+                tracing::warn!(error = %e, "ctrl-c cannot be heard; it ends the command without a word");
+                std::future::pending::<()>().await;
+            }
+        };
+        let (mut answer, mut interrupt) = (pin!(answer), pin!(interrupt));
+        let mut notice = pin!(tokio::time::sleep(AT_ONCE));
+        let mut is_told = false;
+        loop {
+            tokio::select! {
+                biased;
+                answer = &mut answer => {
+                    return answer.map_err(|e| match e {
+                        LooprError::ClientIo(why) => LooprError::ClientIo(format!("{why}. {}", self.no_answer)),
+                        e => e,
+                    });
+                }
+                () = &mut interrupt => return Err(LooprError::Interrupted(self.interrupted.clone())),
+                () = &mut notice, if !is_told => {
+                    eprintln!("{}", self.notice);
+                    is_told = true;
+                }
+            }
+        }
+    }
+}
+
+fn call<P, R>(
+    target: &Path,
+    method: ipc::MethodName,
+    params: &P,
+    waiting: Option<&WaitingWords>,
+) -> Result<R, LooprError>
+where
+    P: Serialize,
+    R: DeserializeOwned,
+{
     let timeouts = match Config::load(target) {
         Ok(cfg) => ClientTimeouts::from(&cfg.transport),
         Err(e) => {
@@ -176,7 +250,10 @@ where
         client.handshake(None).await?;
         let params_value = serde_json::to_value(params)
             .map_err(|e| LooprError::ClientIo(format!("serialize {method} params: {e}")))?;
-        let (resp, _events) = client.request(method, params_value).await?;
+        let (resp, _events) = match waiting {
+            None => client.request(method, params_value).await?,
+            Some(words) => words.until(client.request_without_limit(method, params_value)).await?,
+        };
         if let Some(err) = resp.error {
             return Err(LooprError::Rpc(err));
         }
@@ -186,3 +263,6 @@ where
         serde_json::from_value(result_value).map_err(|e| LooprError::ClientIo(format!("decode {method}: {e}")))
     })
 }
+
+#[cfg(test)]
+mod tests;

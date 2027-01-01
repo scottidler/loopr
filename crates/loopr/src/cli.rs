@@ -252,7 +252,8 @@ pub enum PlanCmd {
     },
     /// Change the words of items of a stalled Plan: apply the change that waits for you
     /// (`--accept`), or give your own words (`--doc`). It starts nothing:
-    /// `loopr plan override <plan-id> --to active` goes on with the Plan.
+    /// `loopr plan override <plan-id> --to active` goes on with the Plan. While loopr merges, it
+    /// waits for the end of that.
     ///
     /// Only for a Plan from a planning doc, after all its Works and its last audit have
     /// ended. A change gives an item other words and never adds, removes or moves one: a

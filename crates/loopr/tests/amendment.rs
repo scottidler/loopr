@@ -6,6 +6,9 @@
 
 mod common;
 
+use std::process::Stdio;
+use std::time::Duration;
+
 use domain::{
     AmendedBy, Amendment, AmendmentCheck, AppliedBy, Audit, AuditDue, AuditFinding, AuditLook, AuditOutcome, Change,
     Direction, DirectionAnswer, Plan, PlanStatus, Proof, ProofRun, ProofRuns, ReviewerJob, Role, SentenceKind,
@@ -16,7 +19,10 @@ use loopr::config::Config;
 use serde_json::{Value, json};
 use store::Store;
 
+use tokio::io::{AsyncBufReadExt, BufReader};
+
 use common::audited::Daemon;
+use common::command::{Sentinel, command};
 use common::repaired::*;
 
 const REPO: &str = "acme/tool";
@@ -497,6 +503,128 @@ async fn the_author_accepts_the_change_that_waits_and_the_plan_completes() {
         .await;
     assert!(summary.contains("applied by the author"), "{summary}");
     daemon.stop().await;
+}
+
+/// A stalled Plan with a change that waits, a daemon that answers the command, and somebody
+/// who holds the lock of a merge for longer than the command waits for any other answer.
+struct DuringAMerge {
+    case: Case,
+    daemon: Daemon<Models>,
+    merge: tokio::sync::OwnedMutexGuard<()>,
+    sentinel: Sentinel,
+}
+
+impl DuringAMerge {
+    async fn new() -> Option<Self> {
+        let (case, _) = after_a_failed_repair(vec![misses(TASK, "table")]).await?;
+        let models = Models::default().directing([design(TASK, NEW_TASK)]);
+        let daemon = case.start_with(&models, limit(0)).await;
+        case.ends(&daemon, PlanStatus::Stalled).await;
+        let config = case.repo().join(".loopr/config.yml");
+        std::fs::write(config, "transport:\n  client-request-secs: 1\n").unwrap();
+        let sentinel = Sentinel::new(case.repo());
+        let merge = std::sync::Arc::clone(&daemon.ctx.git_lock).lock_owned().await;
+        Some(Self {
+            case,
+            daemon,
+            merge,
+            sentinel,
+        })
+    }
+
+    /// `loopr plan amend --accept`, once it has said that it waits.
+    async fn accept(&self) -> tokio::process::Child {
+        let id = self.case.plan_id().to_string();
+        let mut command = command(self.case.repo(), &["-o", "json", "plan", "amend", &id, "--accept"]);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = tokio::process::Command::from(command).spawn().unwrap();
+        let mut told = BufReader::new(child.stderr.as_mut().unwrap()).lines();
+        let first = tokio::time::timeout(Duration::from_secs(20), told.next_line()).await;
+        let first = first.expect("it says that it waits").unwrap().unwrap();
+        assert!(first.starts_with("waiting for loopr: "), "{first}");
+        child
+    }
+}
+
+async fn ended(child: tokio::process::Child) -> (bool, String, String) {
+    let output = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await;
+    let output = output.expect("the command ends").unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (output.status.success(), text(&output.stdout), text(&output.stderr))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_command_waits_for_a_merge_and_then_has_the_result() {
+    let Some(during) = DuringAMerge::new().await else {
+        return;
+    };
+    let mut child = during.accept().await;
+    // More than `client-request-secs`, from the moment when it began to wait.
+    let more = tokio::time::timeout(Duration::from_millis(1500), child.wait()).await;
+    assert!(more.is_err(), "it has given up: {more:?}");
+    assert_eq!(plan_of(&during.case, &during.daemon).await.goal, DOC);
+    drop(during.merge);
+    let (is_done, said, told) = ended(child).await;
+    assert!(is_done, "{told}");
+    let said: PlanAmendResult = serde_json::from_str(&said).unwrap();
+    assert_eq!((said.items, said.changed), (vec![TASK], true));
+    assert!(plan_of(&during.case, &during.daemon).await.goal.contains(NEW_TASK));
+
+    // Every other command keeps its limit.
+    let runners = during.daemon.ctx.runners.lock().await;
+    let id = during.case.plan_id().to_string();
+    let other = command(during.case.repo(), &["plan", "override", &id, "--to", "abandoned"]);
+    let other = tokio::process::Command::from(other).output().await.unwrap();
+    let told = String::from_utf8_lossy(&other.stderr);
+    assert!(
+        !other.status.success() && told.contains("request timed out after 1s"),
+        "{told}"
+    );
+    drop(runners);
+    drop(during.sentinel);
+    during.daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_ctrl_c_the_command_says_that_the_change_may_still_be_applied() {
+    let Some(during) = DuringAMerge::new().await else {
+        return;
+    };
+    let child = during.accept().await;
+    let pid = child.id().unwrap().try_into().unwrap();
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+    let (is_done, _, told) = ended(child).await;
+    assert!(!is_done && told.contains("the change may still be applied"), "{told}");
+    assert_eq!(plan_of(&during.case, &during.daemon).await.goal, DOC);
+    // And it is.
+    drop(during.merge);
+    common::audited::wait_until("the change is applied", async || {
+        plan_of(&during.case, &during.daemon).await.goal.contains(NEW_TASK)
+    })
+    .await;
+    drop(during.sentinel);
+    during.daemon.stop().await;
+}
+
+/// It is told at once, and not after the drain of the connections.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_daemon_that_ends_says_so_to_a_command_that_waits() {
+    let Some(during) = DuringAMerge::new().await else {
+        return;
+    };
+    let child = during.accept().await;
+    let begun = std::time::Instant::now();
+    let (_, (is_done, _, told)) = tokio::join!(during.daemon.stop(), ended(child));
+    assert!(
+        !is_done && told.contains("the daemon ends, and the plan was not changed"),
+        "{told}"
+    );
+    assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
+    let store = Store::open(during.case.repo()).await.unwrap();
+    let plan = store.plans().get(during.case.plan_id()).await.unwrap();
+    assert!(plan.goal == DOC && plan.amendments[0].applied_at.is_none());
+    store.close().await.unwrap();
+    drop((during.sentinel, during.merge));
 }
 
 // ---------- What changes around it ----------

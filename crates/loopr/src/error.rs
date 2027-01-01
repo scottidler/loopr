@@ -33,6 +33,10 @@ pub enum LooprError {
     #[error("ipc client error: {0}")]
     ClientIo(String),
 
+    /// The operator has ended the command, and not what the daemon does for it.
+    #[error("interrupted: {0}")]
+    Interrupted(String),
+
     #[error("daemon startup failed: {0}")]
     DaemonStartup(String),
 

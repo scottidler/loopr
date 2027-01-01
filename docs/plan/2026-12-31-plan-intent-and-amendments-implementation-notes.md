@@ -1597,6 +1597,12 @@ Holes of the trial's version that are closed, each with a test:
 - A doc is measured with `size::why_too_big` only for `--doc`. The entry that waits was saved already, and `size::fit` cuts what an answer cannot hold.
 ### Open questions
 - The client gives up after `transport.client-request-secs`, and `plan.amend` waits for `git_lock`, which a validation after a merge of another Plan can hold for longer. The daemon still carries the command out. A second `--accept` then says that the change is applied already, and a second `--doc` that there is nothing to change.
+### After the live test
+Scott's order of 2026-12-31: the command waits for the daemon. It answers the open question above.
+- `crates/loopr/src/transport.rs:ipc_call_that_waits` is the one way without a limit, and only `plan amend` uses it. The connection and the handshake keep `client-request-secs`, so a daemon that hangs before it has the order still ends the command.
+- The notice comes after one second, on stderr. Stdout has the answer alone.
+- A daemon that ends in an orderly way answers a command that still waits, before its drain of the connections, that the plan was not changed: `handler/amend.rs:amend`. One that was killed closes the socket, and the command then cannot know whether the change was applied. It says to run the command again, which tells.
+- Ctrl-C does not take the order back. The daemon has it, and `handle_client` finishes an order without its client.
 ### Tests proven to fail
 
 ```bite
@@ -1680,6 +1686,38 @@ Holes of the trial's version that are closed, each with a test:
     "new": "amendment.applied_by = Some(AppliedBy::Loopr);",
     "run": "cargo test -p loopr --test amendment",
     "tests": ["the_author_accepts_the_change_that_waits_and_the_plan_completes"]
+  },
+  {
+    "break": "the command gives up after client-request-secs",
+    "file": "crates/loopr/src/transport/client.rs",
+    "old": "self.request_impl(method.into(), params, None).await",
+    "new": "self.request_impl(method.into(), params, Some(self.timeouts.request)).await",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": ["the_command_waits_for_a_merge_and_then_has_the_result"]
+  },
+  {
+    "break": "after Ctrl-C nobody says what becomes of the change",
+    "file": "crates/loopr/src/transport.rs",
+    "old": "LooprError::Interrupted(self.interrupted.clone())",
+    "new": "LooprError::Interrupted(String::new())",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": ["after_ctrl_c_the_command_says_that_the_change_may_still_be_applied"]
+  },
+  {
+    "break": "a daemon that ends lets the command wait for the merge",
+    "file": "crates/loopr/src/transport/handler/amend.rs",
+    "old": "() = shutdown.wait() => {",
+    "new": "() = shutdown.wait(), if false => {",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": ["a_daemon_that_ends_says_so_to_a_command_that_waits"]
+  },
+  {
+    "break": "the error of a lost daemon does not say what to do",
+    "file": "crates/loopr/src/transport.rs",
+    "old": "LooprError::ClientIo(format!(\"{why}. {}\", self.no_answer))",
+    "new": "LooprError::ClientIo(why)",
+    "run": "cargo test -p loopr --lib transport::tests",
+    "tests": ["an_order_without_a_limit_ends_with_the_daemon"]
   }
 ]
 ```
