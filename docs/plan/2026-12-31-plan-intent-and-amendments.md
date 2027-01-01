@@ -1833,6 +1833,102 @@ fcd0f85ea9c8bcc9e9b5181641afeb808c685a94014c2d271167d393e8fe22e7  part-c/c2/targ
 5bfc68add3bb00d2c05e6063869ec644efdd9e26a031e56d0048f452c1fd398f  part-c/c2/target/.loopr/taskstore/works.jsonl
 ```
 
+##### Results of Part C
+
+Run on 2026-12-31. **It meets its rule, with the stored answer and not with the Director's own.** loopr asked for the check, `claude-sonnet-5-6` said `keeps`, loopr applied the change to `[32]`, and round 2 began on the new text. Nobody gave an order. Asked by itself, the Director ordered another repair and no change, and I think that it was right. The Plan does not complete: it ends `Stalled`, with a second change that waits for the author.
+
+| Run | Result | What happened |
+|---|---|---|
+| `c1`, the Director is asked | no pass | its answer is `repair`. The driver ended the run there, as written down before |
+| `c2`, with `keeps-design` as the stored answer | pass | `keeps`, applied by loopr with no protected item, round 2 with one amendment. The two Works of the phases are `Done` under their old ids |
+
+- **The order.** The commit with the preparation is `178d5bc0f`, `2026-12-31T23:32:48-08:00`. `c1` began at `23:32:48.381` and ended at `23:33:38`. `c2` began at `23:33:53` with a cap of $14.77 and ended at `23:54:19`. `order.py` ran before both.
+- **The cost: $4.97.** `c1` $0.23, `c2` $4.74. With Parts A and B it is $9.36 of the $20. No cap was reached, and there was no outage.
+- **Before and after a fix.** Both runs came before the one fix that they led to: the last stall said twice that no repair removes a test. It is there once now, with a test. It changes words of a stall, and nothing that the rule looks at.
+- After both runs no daemon or container of them was there.
+
+**`c1`, what the Director answered.** `repair`, at the first call, for $0.10. Its cause:
+
+````
+Both attempts repaired the wrong place. The trouble begins in `collect_files_counted`: it replaces the root `-` with `./-` so that the `ignore` crate does not read stdin, and then lets that internal spelling leak into everything after it: the `exclude-paths` match, the tracked add-back and the reported paths. v0.2.0 matched and printed `-/...`. Both attempts left the leak and tried to compensate in `is_excluded_path`, which gets only a pattern list and a path. There, a `./` that the walker added cannot be told from a `./` that belongs to the user's own root (`.`, `./-`, `./sub`). Cutting it always loses matches such as `./gen` under `.`; trying both spellings adds matches such as `gen` under `.`. No rule inside that shared function can be right for both cases, because the needed fact, that this root was rewritten, exists only in `collect_files_counted`. The plan is not the cause: item [32] asks for the rewrite only before building the walker, and does not forbid translating the paths back.
+````
+
+Its guidance is in the record: give the spelling back in `collect_files_counted`, leave `is_excluded_path` alone, and nine cases to test, both broken ones among them. It is the change that the evidence of `keeps-design` builds. So the case is no plan that is the cause. `[32]` leaves something out, and a repair can add it. The trial of Phase 5 asked only whether the new words keep the promises, and not whether they were needed.
+
+**`c2`, the change.** The check took 6 seconds and cost $0.026. Its answer is `keeps` with an empty list. The change was applied 30 milliseconds after the answer, and round 2 began with 23 sentences. Each goal, each non-goal and `[32]` had a look of its own. The finding about `[17]` is still there, because its script ran again on the same code. That is right: the change orders what nobody has built yet.
+
+**Round 2 ends with 65 blocking findings, and by my count they are 17 defects.** All 65 have a script that loopr ran. Three other hidden tests were known to fail on this branch. Here are the defects:
+
+| Defect | Findings |
+|---|---|
+| a relative root, such as the default `.`, in a subdirectory of a repo: no add-back | 2, 17, 24, 26, 31, 34, 41, 42, 46, 47, 53, 61, 62 |
+| the root `-` does not get its spelling back, `[32]` as it is now | 1, 11, 23, 25, 30, 37, 43, 50, 52, 63 |
+| the add-back follows a symlink, and the fixer writes through it | 3, 15, 21, 28, 32, 35, 44, 48, 55, 64 |
+| a tracked file that was deleted counts as a walk error | 4, 29, 33, 36, 45, 49, 65 |
+| a nested repo or a submodule has no add-back | 5, 18, 27, 51, 54 |
+| `core.excludesFile` of the repo is not read | 8, 12, 39, 58 |
+| a file name that is no UTF-8 | 6, 20, 56 |
+| braces in a pattern | 10, 38, 57 |
+| `info/exclude` behind a `.git` file | 9, 14 |
+| one finding each: `GIT_DIR` (7), an anchored global pattern (13), `core.ignorecase` (16), a tracked file that only the crate hides (19), a folder that is a symlink (22), a `.gitignore` that is one (40), a named root under `/gen/**` (59), a parse error of the global file (60) | 8 |
+
+It is what Part B showed, and more of it: the conversations of the first reviewer do not know of each other, and each proves the same again. The three largest groups are 33 of the 65.
+
+**Then the Director was asked again,** as the last repair had failed, for $0.57 in 104 seconds. It answered `design`, with new words for 29 items. It says that the findings about the root `-` need a repair and no change. Its cause for the others:
+
+````
+Nothing has been merged since audit 1: both audits saw commit ee3fadd. The only repair tried to guess the spelling of the root `-` in `is_excluded_path`, which sees every root. Item [32] has since been corrected, but no repair has run on the new text, so the `-` findings are simply not built yet.
+
+The other findings begin in the plan, at [23], [24] and [26]. The plan lets two different authorities decide what git ignores, and patches the gap between them:
+
+1. The `ignore` crate decides what is hidden. It is only an approximation of git. It expands braces, follows a `.gitignore` that is a symlink, does not read `core.excludesFile` or `core.ignorecase` from the repo config, misses `info/exclude` behind a `gitdir:` file, matches global patterns against the current directory, and loses parse errors of the global file (findings 8, 9, 10, 12, 13, 14, 16, 38, 39, 40, 57, 58, 60). No setting in table [24] repairs this, and the crate cannot be changed in this repo.
+2. `git ls-files -c -i` adds files back from the index. The index is not a walk: it holds symlinks, deleted files, gitlinks and paths behind linked folders, and it covers only one repo. So the add-back breaks the subset goal, and misses nested repos and every tracked file that the crate hides but git does not (findings 3, 4, 5, 15, 18, 19, 22, 55).
+
+A repair that keeps to the plan could fix the lexical `.git` search, the lossy decoding, `GIT_DIR` and the file type checks, but the first group would stay. The direction has to be turned round: today's walk gives the candidates, and git alone says which of them to take away.
+````
+
+Its question:
+
+````
+May git itself, instead of the `ignore` crate, decide what is ignored? The walk would then visit what it visits today, and only the untracked files that git lists as ignored are taken away. I recommend this: the result is a subset of today's walk by construction, and no tracked file needs to be added back.
+
+Your yes also covers these points:
+1. A malformed pattern in an ignore file no longer makes `--check` fail. Git's reading counts ([34], [54], [83]).
+2. A nested repo that the repo around it ignores as a whole, such as a clone below `target/`, is skipped with its tracked files ([14]). Otherwise such clones would fail the lint.
+3. When `git` fails in a work tree, nothing of that work tree is scanned, and it counts as a walk error ([29]).
+4. Ignored trees are still listed, though not read, so the walk does not get faster through pruning ([110]).
+
+Other ways:
+- Keep the crate's rules, and lower goals [13], [14] and [19] and the safety property in [3] to "what the `ignore` crate takes for ignored". The add-back would still need a repair for symlinks, deleted files and nested repos, and the gate could skip dirty files that git does not ignore.
+- Keep the crate's rules and add back all files that `git ls-files -c -o --exclude-standard` lists. That closes the coverage holes, but files that git ignores and the crate does not would still be rewritten.
+````
+
+- `apply` took all 29 changes. Five of them are protected: the goal `[14]` and the decisions `[78]`, `[81]`, `[82]` and `[83]`. So it waits for the author, and nobody was asked about it. `audit.max-amendments` is used up too.
+- The texts are in `c2/out/end.txt` and in the store of the run. I did not copy 29 items with their old and new words. They are about `whitespace`, which has its own repo and its own decision. Nothing of it was taken there.
+
+**How it ends.** No repair ran after the change, although two of three were left. The answer `design` ends the run, also for the defects that a repair could reach. The stall has the cause, the question, each change, the proof, why it waits, both commands, the sentence about tests, and "The plan was changed before round 2: [32]". Its text is 55,578 characters long, and 65 findings and 29 items make it hard to read.
+
+**What each job cost, beside what it may cost**
+
+| Job | Model | Cost | Allowed | |
+|---|---|---|---|---|
+| `c1`: the question to the Director | `claude-opus-5-6` | $0.10 | $7.00 | fits |
+| `c1`: a pass of the running Director, and the repair that the driver cut off | `claude-opus-5-6`, `claude-sonnet-5-6` | $0.13 | no part of an audit | |
+| `c2`: the check of the change | `claude-sonnet-5-6` | $0.03 | `answers-cost-usd`, $1.00 | fits |
+| `c2`: the look at the whole branch | `claude-sonnet-5-6` | $0.29 | `replacement-cost-usd`, $2.50 | fits |
+| `c2`: the first reviewer, 23 sentences | `claude-opus-5-6` | $3.76 | what is left of $15.00 | 54 calls, its answers about findings included |
+| `c2`: the answers about findings | both | $0.10 | `answers-cost-usd` for the one of `claude-sonnet-5-6` | fits |
+| `c2`: the question to the Director | `claude-opus-5-6` | $0.57 | what is left above $3.00 | fits |
+| `c2`: round 2 in all, without the question | | $4.15 | | |
+
+**What it says about `audit.change-cost-usd`.** The round after the change cost $4.15, and in Part B $4.08. So $5 pays for that round and not for a repair with its round. The audits of this Plan stand at $4.74 of $15. Round 1 was made by hand and cost nothing, so this run did not need the $5: with $10, $5.26 would have been left. In Part B they would have been the difference between a stall and a repair: $7.70 of $15, and not of $10.
+
+**What Part C did not show**
+
+- **No Director has written a change that loopr applied.** The three questions to it in Parts A and C gave a change to a goal, a repair, and 29 items with a goal among them. The stored answer shows the way behind it, and nothing about how often that way is taken.
+- **No repair after a change has run.** Both Plans with an applied change have stalled right after their round.
+- One plan, and one run each.
+
 ### Operator steps, after the merge
 
 - `/plan:release`.

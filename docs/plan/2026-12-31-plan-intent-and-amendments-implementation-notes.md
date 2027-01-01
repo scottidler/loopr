@@ -1836,6 +1836,23 @@ Scott's order of 2026-12-31: the command waits for the daemon. It answers the op
 - Eight of the 15 blocking findings of round 4 are one missing option. The conversations of the first reviewer do not know what the others have found, and each proves it again. That is so in every audit, and it costs money each time. Should a later conversation see the findings of the earlier ones?
 - loopr has still never applied a change by itself with paid models. The one recorded case touches a goal in 6 of 6 answers. Is the trial of the check enough for a default of 1, or should a case that touches no promise run live first?
 - The stall of a round after a change does not say that the plan was changed. `loopr show` and the summary do.
+### Part C
+#### Design decisions
+- The target is the run `whitespace-run-20261226-160305` and not the one that the evidence of `keeps-design` was built on. It has the numbers of the goals in its Works and a background, so less is made by hand. The same two hidden tests fail on it.
+- The failed repair is code and not only words. Both attempts were built, and each of the two refusals says what I measured: `hand/prove.sh` and `hand/proof.txt` in `~/.local/share/loopr/evidence/whitespace-amended-20261231`.
+- `c1` ends at a `repair`. loopr could order two of them, and no change would have followed.
+- One cap for both runs: `start.sh` gives `c2` what `c1` has left of $15.
+#### Deviations
+- The doc lets the second run begin when the Director's own answer touches a promise. I wrote before the first paid call that it begins after every `c1` without a change that loopr applied. The answer was `repair`, so the narrow words would have left Part C without a result.
+- The fix of the sentence that stood twice in the stall is in Phase 6, where that text belongs.
+#### Tradeoffs
+- The rule holds when round 2 begins, and the rehearsal with a scripted `keeps` met it. I kept it as the doc has it. The results say how the round ended.
+- I did not run a third time with the $10.64 that are left. Each run starts once, and another one would have been a search for a better result.
+#### Open questions
+- No Director has written a change that loopr could apply by itself, in any paid run so far: a goal in 6 of 6 answers of `riki`, `repair` in `c1`, and 29 items with a goal and four decisions in `c2`. Is the default of 1 still worth its check and its $5?
+- A `design` answer ends the run also for the findings that it does not claim. In `c2` the Director said that ten findings only need a repair, and two repairs were left. Should loopr order that repair before it stalls?
+- 65 findings are 17 defects, and 15 were 5 in Part B. The round costs about $4 each time, most of it for proofs of what is known. Should a later conversation see what the earlier ones have found? It is older than this plan, and the doc leaves it.
+- A stall with 65 findings and 29 changed items has 55,578 characters. Should it group the findings by their sentence?
 ### Tests proven to fail
 
 ```bite
