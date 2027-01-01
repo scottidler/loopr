@@ -54,6 +54,8 @@ pub enum Fault {
     OpenFence(usize),
     #[error("The new text of [{0}] opens a comment (<!--) and does not close it")]
     OpenComment(usize),
+    #[error("The new text of [{0}] underlines a line with = or -, and that makes a heading of it")]
+    UnderlinedHeading(usize),
     #[error("[{item}] is what [{under}] stands under. Change the items under it, or bring a new plan")]
     HasItemsUnder { item: usize, under: usize },
     #[error("[{0}] would have another number in its list")]
@@ -185,6 +187,9 @@ fn new_words(
     if !keep && leaves_a_comment_open(&words) && !leaves_a_comment_open(&item.text) {
         return Err(Fault::OpenComment(number));
     }
+    if !keep && underlined(&words) > underlined(&item.text) {
+        return Err(Fault::UnderlinedHeading(number));
+    }
     if item.text.strip_prefix(opening.number) == Some(&words) {
         return Err(Fault::SameText(number));
     }
@@ -223,6 +228,14 @@ fn hides_something(c: char) -> bool {
 
 fn leaves_a_comment_open(text: &str) -> bool {
     text.rsplit_once("<!--").is_some_and(|(_, rest)| !rest.contains("-->"))
+}
+
+/// How many lines of `text` Markdown reads as the underline of a heading. Loopr reads them as
+/// words of the paragraph.
+fn underlined(text: &str) -> usize {
+    let lines = text.lines().map(|line| line.trim_start_matches(['>', ' ']).trim_end());
+    let is_one = |line: &str| !line.is_empty() && ['=', '-'].iter().any(|mark| line.chars().all(|c| c == *mark));
+    lines.skip(1).filter(|line| is_one(line)).count()
 }
 
 /// Every item that has the text of item `number` in its context.

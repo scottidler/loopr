@@ -49,6 +49,8 @@ pub(super) struct Standing {
     pub rows: BTreeSet<Row>,
     /// What the final audit takes it for.
     section: Option<Section>,
+    /// A goal and a non-goal are one section, and they say the opposite.
+    is_non_goal: bool,
 }
 
 /// A planning doc with what [`PlanDoc`] does not say about its headings.
@@ -116,6 +118,7 @@ impl Reading {
         Standing {
             rows: self.rows_of(item),
             section: self.section_of(item),
+            is_non_goal: is_non_goal(item, &self.doc.items),
         }
     }
 

@@ -382,6 +382,11 @@ Ordered by Scott on 2027-01-01, for the findings M1 and M2 of `~/.cache/review-p
   - Left out: "verified" and "verification" inside a longer title (with them, 227 items stand under such a heading, for example "Phase 5: Release and verification"), "metric" alone (definitions and modules), and parts of words: "objectively" and "objective-c" are no promises.
 - The protected items of the fixture plans before and after these words, without headings: claude 45 of 124, riki 54 of 190, second-brain 53 of 166, eratosthenes 45 of 134, lokr 77 of 187, riki-git-output 48 of 126, whitespace 32 of 114. Every number is the same. `read_doc` refuses the other three, so all their items are protected.
 - A goal whose label is in the item itself ("**Goal:** it is fast") is repeated only by an item with the label in it. The same words without the label are free, as before. That is for the check.
+### After the focused review of Phase 3
+Findings 1 and 4 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`.
+- Finding 1, a goal that becomes a non-goal under a label of seven words, is the class of M1, and the fix of M1 closes its first half: the audit's reading is a row, so the item is the author's. On the code before that fix, its test fails for the goal and for the decision.
+- The second half is new. `Standing` has `is_non_goal` beside the section, because both are `Section::Rules`. So no change turns one into the other, also none of the author: that is a new plan, as for every other row.
+- Finding 4: `apply` refuses a new underline of `=` or `-` outside a fence (`amendment.rs:underlined`). An item that has one already can keep it. Three or more `-` were refused before, as words that differ, because loopr ends a paragraph there. They have the new fault now.
 ### Tests proven to fail
 
 ```bite
@@ -733,6 +738,26 @@ Ordered by Scott on 2027-01-01, for the findings M1 and M2 of `~/.cache/review-p
     "run": "cargo test -p decomposer --lib amendment::protected",
     "tests": [
       "a_design_that_only_has_such_a_word_in_it_stays_free"
+    ]
+  },
+  {
+    "break": "a goal and a non-goal are one thing",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "is_non_goal: is_non_goal(item, &self.doc.items),",
+    "new": "is_non_goal: false && is_non_goal(item, &self.doc.items),",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "what_binds_under_a_long_label_is_the_authors_and_stays_what_it_is"
+    ]
+  },
+  {
+    "break": "an underlined heading is taken",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "if !keep && underlined(&words) > underlined(&item.text) {",
+    "new": "if false && underlined(&words) > underlined(&item.text) {",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "a_text_that_underlines_a_heading_is_refused"
     ]
   }
 ]

@@ -288,7 +288,10 @@ fn a_text_that_adds_a_heading_is_refused() {
     ] {
         assert!(change(DOC, "A paragraph", new).is_err(), "{new}");
     }
-    assert_refused("A paragraph", "Another\n---", |f| matches!(f, Fault::OtherWords { .. }));
+    assert_refused("A paragraph", "Another\n---", |f| {
+        matches!(f, Fault::UnderlinedHeading(_))
+    });
+    assert_refused("A paragraph", "Another\n***", |f| matches!(f, Fault::OtherWords { .. }));
 }
 
 #[test]
@@ -570,4 +573,65 @@ fn the_new_doc_has_the_new_words_of_an_operator_step() {
         (after.title, after.repo, after.phases),
         (before.title, before.repo, before.phases)
     );
+}
+
+/// The head of the plan from the review of Phase 3, with this label in front of its first item.
+fn labelled(label: &str) -> String {
+    format!(
+        "# Backup\n\n**1.** {label}: Keep every backup.\n\n## Goals\n\n- List backups.\n\n## Design\n\nStorage \
+         details.\n\n## Implementation Plan\n\n### Phase 1: Build it\n\n- Write the file\n- **Success criteria:**\n  \
+         - It builds\n"
+    )
+}
+
+/// The audit reads the whole text before the colon, however long it is.
+#[test]
+fn what_binds_under_a_long_label_is_the_authors_and_stays_what_it_is() {
+    let goal = "The main goal of this project";
+    for label in [
+        goal,
+        "The final decision of this project",
+        "The main non-goal of this project",
+    ] {
+        let doc = labelled(label);
+        let bound = crate::binding_sentences(&doc, &[]);
+        assert!(bound.iter().any(|s| s.number == 1), "{label}");
+        assert_eq!(protected(&doc, REPO, &[1, 3]), [1], "{label}");
+    }
+    // Both bind as a rule, and they say the opposite. Not even the author turns one into the other.
+    for (from, to) in [
+        (goal, "The main non-goal of this project"),
+        ("The main non-goal of this project", goal),
+    ] {
+        let text = format!("**1.** {to}: Keep every backup.");
+        let proposed = [ProposedChange { item: 1, text }];
+        assert_eq!(
+            apply(&labelled(from), REPO, &proposed).unwrap_err(),
+            Fault::OtherRow(1),
+            "{from}"
+        );
+    }
+}
+
+/// Loopr reads it as a paragraph, and Markdown as a heading.
+#[test]
+fn a_text_that_underlines_a_heading_is_refused() {
+    for (old, new) in [
+        ("A paragraph.", "A paragraph.\n==="),
+        ("A paragraph.", "A paragraph.\n  =  "),
+        ("A paragraph.", "More.\nA paragraph.\n--\nMore."),
+        ("> a quote", "> a quote\n> ==="),
+        ("One file", "One file\n==="),
+    ] {
+        assert!(
+            matches!(change(DOC, old, new), Err(Fault::UnderlinedHeading(_))),
+            "{new:?}: {:?}",
+            change(DOC, old, new)
+        );
+    }
+    // In code it is code, and one that was there is the author's.
+    change(DOC, "code", "```\nA title\n===\n```").unwrap();
+    change(DOC, "A paragraph.", "a == b\n=> c").unwrap();
+    let with_one = DOC.replace("A paragraph.", "A paragraph.\n===");
+    change(&with_one, "A paragraph.", "Another one.\n===").unwrap();
 }

@@ -337,7 +337,8 @@ fn words_of(old: &str, new: &str, fault: &Fault) -> String {
         | Fault::Mark(_)
         | Fault::ControlCharacter(_)
         | Fault::OpenFence(_)
-        | Fault::OpenComment(_) => format!("{fault}\nChange the doc and run the command again"),
+        | Fault::OpenComment(_)
+        | Fault::UnderlinedHeading(_) => format!("{fault}\nChange the doc and run the command again"),
     }
 }
 
