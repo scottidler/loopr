@@ -198,3 +198,64 @@ async fn checkout_does_not_overwrite_an_ignored_file() {
     assert!(refused.to_string().contains("records"), "{refused}");
     assert_eq!(std::fs::read_to_string(td.path().join("records")).unwrap(), "new\n");
 }
+
+/// A merge that stopped at a conflict, and a record that was staged after it began.
+fn conflict_with_a_staged_record() -> TempDir {
+    let td = TempDir::new().unwrap();
+    init_repo(td.path());
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(td.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let commit = |branch: &str| {
+        assert!(git(&["checkout", "-q", "-B", branch, "main~0"]).status.success());
+        std::fs::write(td.path().join("code"), branch).unwrap();
+        assert!(git(&["add", "code"]).status.success());
+        assert!(git(&["commit", "-q", "-m", branch]).status.success());
+    };
+    commit("one");
+    commit("two");
+    assert!(!git(&["merge", "one"]).status.success());
+    std::fs::create_dir_all(td.path().join(".loopr/taskstore")).unwrap();
+    std::fs::write(td.path().join(RECORD), "live\n").unwrap();
+    assert!(git(&["add", "--force", RECORD]).status.success());
+    td
+}
+
+const RECORD: &str = ".loopr/taskstore/works.jsonl";
+
+#[tokio::test]
+async fn no_rollback_deletes_a_staged_record() {
+    for by_abort in [true, false] {
+        let td = conflict_with_a_staged_record();
+        match by_abort {
+            true => super::merge_abort(td.path(), TIMEOUT).await,
+            false => super::reset_hard(td.path(), "HEAD", TIMEOUT).await.unwrap(),
+        }
+        assert!(
+            !super::merge_in_progress(td.path(), TIMEOUT).await.unwrap(),
+            "{by_abort}"
+        );
+        assert_eq!(std::fs::read_to_string(td.path().join("code")).unwrap(), "two");
+        assert_eq!(
+            std::fs::read_to_string(td.path().join(RECORD)).ok().as_deref(),
+            Some("live\n"),
+            "{by_abort}"
+        );
+        assert!(!working_tree_dirty(td.path(), TIMEOUT).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_rollback_does_not_run_while_the_record_is_in_the_index() {
+    let td = conflict_with_a_staged_record();
+    // Another git works in the target.
+    std::fs::write(td.path().join(".git/index.lock"), "").unwrap();
+    let failed = super::reset_hard(td.path(), "HEAD", TIMEOUT).await.unwrap_err();
+    assert!(failed.to_string().contains("so it did not run"), "{failed}");
+    assert!(td.path().join(RECORD).exists());
+}

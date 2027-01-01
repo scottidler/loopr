@@ -16,7 +16,7 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::timeout;
 use tools::env::scrubbed;
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 
 use crate::error::IntegrationError;
 
@@ -347,11 +347,43 @@ pub(crate) async fn merge_no_ff(
     Ok(Ok(sha))
 }
 
-/// Best-effort `git merge --abort`. Errors are swallowed because the
+/// Run a git command that puts the target back to a commit. The only way to
+/// run one: `merge_abort` and `reset_hard` are the two that there are.
+///
+/// Such a command deletes every file that is in the index and not in that
+/// commit. loopr's records can have got into the index since `records::refuse`
+/// has looked, by a validation command or by the user. So they are taken out of
+/// it first, and the files stay. No commit has them, or `refuse` would have
+/// stopped the integration. When they cannot be taken out, `args` does not run.
+async fn roll_back(target: &Path, args: &[&str], git_timeout: Duration) -> Result<CapturedOutput, IntegrationError> {
+    let unstage = [
+        "rm",
+        "-r",
+        "--cached",
+        "--force",
+        "--quiet",
+        "--ignore-unmatch",
+        "--",
+        store::TASKSTORE_SUBPATH,
+    ];
+    let out = run_git(target, &unstage, git_timeout).await?;
+    if !out.status.success() {
+        return Err(IntegrationError::Git(format!(
+            "git {}: loopr's records could not be taken out of the index before it, so it did not run: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    run_git(target, args, git_timeout).await
+}
+
+/// Best-effort `git merge --abort`. Errors are only logged because the
 /// merge may not have reached conflict state (e.g., a subprocess
 /// failure earlier in the sequence would leave no merge to abort).
 pub(crate) async fn merge_abort(target: &Path, git_timeout: Duration) {
-    let _ = run_git(target, &["merge", "--abort"], git_timeout).await;
+    if let Err(e) = roll_back(target, &["merge", "--abort"], git_timeout).await {
+        warn!(error = %e, "integrator.git: merge --abort did not run");
+    }
 }
 
 /// Return `true` if a merge is in progress (MERGE_HEAD resolves) via
@@ -378,7 +410,7 @@ pub(crate) async fn merge_in_progress(target: &Path, git_timeout: Duration) -> R
 /// daemon's worktree-crash-recovery pass at restart owns the repair.
 #[instrument(name = "integrator.git.reset_hard", level = "debug", skip_all, fields(sha = sha), err)]
 pub(crate) async fn reset_hard(target: &Path, sha: &str, git_timeout: Duration) -> Result<(), IntegrationError> {
-    let out = run_git(target, &["reset", "--hard", sha], git_timeout).await?;
+    let out = roll_back(target, &["reset", "--hard", sha], git_timeout).await?;
     if !out.status.success() {
         return Err(IntegrationError::Git(format!(
             "git reset --hard {sha} failed: {}",

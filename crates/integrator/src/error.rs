@@ -54,7 +54,9 @@ pub enum IntegrationError {
     #[error("integration branch {branch} does not exist")]
     IntegrationBranchMissing { branch: String },
 
-    /// Nothing was written. No retry helps before git has let go of the records.
+    /// No merge of this call is left, and no Bundle has failed: each one is as it
+    /// was, or `Integrating` when it was found right before a merge. No retry
+    /// helps before git has let go of the records.
     #[error("{}", found.explain(target, "loopr merges nothing"))]
     RecordsInGit { target: PathBuf, found: InGit },
 

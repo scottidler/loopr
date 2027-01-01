@@ -345,6 +345,23 @@ where
     // naive equality bypasses the guard and a later is_ancestor +
     // merge_commit_sha_for silently grabs the wrong merge commit.
     for (b_original, b) in bundles.iter().zip(bundle_states.iter()) {
+        // `HEAD` is what the merge goes into. The branch can have moved since
+        // the first look, and a hook or the user can have staged records.
+        let again = records::refuse(std::slice::from_ref(b), "HEAD", &deps.target, deps.config.git_timeout).await;
+        match again {
+            Ok(()) => {}
+            Err(err @ IntegrationError::RecordsInGit { .. }) => {
+                // No Bundle has failed. They stay `Integrating`, as after any
+                // crash, and the next call merges them. Only the merges of
+                // this call go: one that landed earlier has its own way in.
+                if outcomes.iter().any(|(_, o)| matches!(o, MergeOutcome::NewMerge { .. })) {
+                    git::reset_hard(&deps.target, &pre_merge, deps.config.git_timeout).await?;
+                }
+                return Err(err);
+            }
+            Err(infra) => return fail_all(&bundle_states, &pre_merge, deps, infra).await,
+        }
+
         let head_commit = match b.head_commit.as_deref() {
             Some(sha) => sha,
             None if b.noop_reason.is_some() => {
