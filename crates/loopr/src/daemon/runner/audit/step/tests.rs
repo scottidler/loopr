@@ -535,7 +535,9 @@ fn change_row_2_one_of_a_protected_item_is_saved_and_waits() {
         "\n[1] was:\n    It sells\n[1] would be:\n    It sells a little\n[2] was:\n    | a |\n    |---|\n    | b |\n\
          [2] would be:\n    | a |\n    |---|\n    | c |\nIts proof:\n    finding 1\nThis change waits for you: only you \
          can change [1], because the plan promises or records something there.\n\
-         `loopr plan amend {id} --accept` applies it, and after that `loopr plan override {id} --to active` goes on\n\
+         `loopr plan amend {id} --accept` applies it, and after that `loopr plan override {id} --to active` goes on. \
+         No repair of loopr removes a test. When one holds the code to the old words, remove it on the branch of the \
+         Plan yourself\n\
          The last audit ("
     );
     assert!(reason.contains(&words), "{reason}");
@@ -676,8 +678,59 @@ fn the_stall_names_a_test_that_can_hold_the_code_to_the_old_words() {
     changed.audit.amendments = 1;
     let reason = stalls(changed.next());
     assert!(reason.contains(shown), "{reason}");
+    assert!(
+        !reason.contains("No repair of loopr removes a test"),
+        "once is enough: {reason}"
+    );
     // A test that the repair of an older round removed says nothing about the change.
     changed.plan.amendments.clear();
     changed.audit.amendments = 0;
     assert!(!stalls(changed.next()).contains("removed these tests"));
+}
+
+/// Of an earlier round, closed, and the open one that the list below has anyway.
+#[test]
+fn the_stall_has_the_text_of_each_finding_that_the_answer_names() {
+    let mut first = found(1, &["it writes outside", "it hangs"]);
+    first.head_commit = "c5".to_string();
+    let merged = work(WorkStatus::Done, Some(&first));
+    let mut last = found(2, &["it deletes", "it prints\ntwice"]);
+    last.plan_id = first.plan_id.clone();
+    last.findings[1].blocking = false;
+    answered(&mut last, design(&[]));
+    last.directions[0].cause = "finding 1 comes back, like finding 2 of audit 1".to_string();
+    let DirectionAnswer::Design { question, .. } = &mut last.directions[0].answer else {
+        panic!("a question")
+    };
+    *question = "May finding 2, or finding 9 of audit 1, stay?".to_string();
+    let audits = [first, last];
+    let reason = stalls(next(&audits, std::slice::from_ref(&merged), TIP));
+    let words = "stay?\nFindings that it names and that are not in the list of the open ones:\n\
+                 - finding 2 of audit 1: it hangs\n- finding 2 of audit 2: it prints\\ntwice\nThe last audit (";
+    assert!(reason.contains(words), "{reason}");
+    assert_eq!(reason.matches("it deletes").count(), 1, "{reason}");
+}
+
+#[test]
+fn the_stall_of_a_round_after_a_change_says_that_the_plan_was_changed() {
+    let mut changed = Changed::by_the_director(&[TABLE]);
+    let (amendment, _) = changed.amendment();
+    applied(&mut changed.plan, amendment, AppliedBy::Loopr);
+    changed.audit.round = 2;
+    changed.audit.amendments = 1;
+    changed.audit.directions.clear();
+    spent(&mut changed.audit, 14_000_000);
+    let reason = stalls(changed.next());
+    let words = format!(
+        "a revival goes on\nThe plan was changed before round 2: [2], in the words of the Director. `loopr show {}` has the \
+         old and the new ones. No repair of loopr removes a test. When one holds the code to the old words, remove it on \
+         the branch of the Plan yourself\nThe last audit (",
+        changed.plan.id
+    );
+    assert!(reason.contains(&words), "{reason}");
+    changed.plan.amendments[0].by = AmendedBy::Author;
+    assert!(stalls(changed.next()).contains("[2], in your words."));
+    // One that only waits changes nothing.
+    changed.plan.amendments[0].applied_at = None;
+    assert!(!stalls(changed.next()).contains("was changed"));
 }

@@ -70,7 +70,7 @@ pub(crate) fn why_it_waits(amendment: &Amendment) -> String {
 }
 
 /// "[2], [5]".
-fn numbers(items: &[usize]) -> String {
+pub(crate) fn numbers(items: &[usize]) -> String {
     let items: Vec<String> = items.iter().map(|item| format!("[{item}]")).collect();
     items.join(", ")
 }

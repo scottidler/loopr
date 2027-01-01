@@ -1185,6 +1185,11 @@ Holes of the trial's version that are closed, each with a test:
 - The summary of a Plan reads no cap. It has the words of the stall, which name the sum and both keys.
 - `without_a_look_of_its_own_at_each_goal_and_at_the_changed_table_the_plan_stalls` uses up $15 and not $10 now, so its scripted report is twice as long.
 - The break about the text of the Plan names `take`, where Phase 7 had moved that line.
+### After the live test: the words of a stall
+- The findings that an answer names are read out of its cause, its question and its proof: `crates/loopr/src/daemon/runner/audit/step/named.rs`. The stall of Part A named "finding 1 of audit 1" in its question, so the question is read too, which the doc does not ask for. They follow the words of the Director, and the ones that the list of the open findings has are left out.
+- The Director sees each finding as "finding N of audit M". Without M it is taken for one of the last round, and the stall prints the round that it took. A wrong guess is seen by its text.
+- "The plan was changed before round N" is said in every stall about a finding since, and not only in the one of round N: `step.rs:words_of_the_last_change`. It names the items and who wrote the words, and `loopr show` has the texts.
+- That no repair removes a test is said with the change that waits, and after a change. When the stall names the tests already, it is said once.
 ### Tests proven to fail
 
 ```bite
@@ -1619,6 +1624,36 @@ Holes of the trial's version that are closed, each with a test:
     "run": "cargo test -p agents --lib auditor::amendment",
     "tests": [
       "the_check_has_the_money_for_answers_and_leaves_the_next_round"
+    ]
+  },
+  {
+    "break": "the findings of an answer are not read",
+    "file": "crates/loopr/src/daemon/runner/audit/step/named.rs",
+    "old": "let lines: String = all.iter().filter_map(text).collect();",
+    "new": "let lines: String = all.iter().skip(99).filter_map(text).collect();",
+    "run": "cargo test -p loopr --lib step::",
+    "tests": [
+      "the_stall_has_the_text_of_each_finding_that_the_answer_names"
+    ]
+  },
+  {
+    "break": "every finding is one of the last round",
+    "file": "crates/loopr/src/daemon/runner/audit/step/named.rs",
+    "old": "round_behind(rest).or_else(|| round_before(&tokens[..at])).unwrap_or(last)",
+    "new": "round_behind(rest).or_else(|| round_before(&tokens[..at])).map_or(last, |_| last)",
+    "run": "cargo test -p loopr --lib step::",
+    "tests": [
+      "a_finding_is_found_in_the_ways_that_the_director_names_one"
+    ]
+  },
+  {
+    "break": "the stall does not say that the plan was changed",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "let newest = plan.applied_amendments().take(last.amendments).last()?;",
+    "new": "let newest = plan.applied_amendments().take(last.amendments).nth(99)?;",
+    "run": "cargo test -p loopr --lib step::",
+    "tests": [
+      "the_stall_of_a_round_after_a_change_says_that_the_plan_was_changed"
     ]
   }
 ]

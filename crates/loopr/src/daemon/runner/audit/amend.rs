@@ -96,7 +96,7 @@ impl<L: LlmClient + Send + Sync + 'static> Decided<'_, L> {
     /// As the next step would say it.
     fn why_it_stalls(&self, amendment: &Amendment, plan: &Plan) -> String {
         let answer = self.audit.directions.last();
-        let words = answer.map(|answer| words_of_a_change(answer, amendment, plan));
+        let words = answer.map(|answer| words_of_a_change(answer, amendment, plan, self.audits));
         why_it_stalls(&words.unwrap_or_default(), plan, self.audits, self.audit, self.works)
     }
 

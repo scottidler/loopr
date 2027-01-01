@@ -12,7 +12,13 @@ use domain::{
     WorkStatus, repairs,
 };
 
-use crate::summary::amendment::{checked, why_it_waits};
+use self::named::named_findings;
+use crate::summary::amendment::{checked, numbers, why_it_waits};
+
+/// The Director can write words that leave no place for a test, and its review asks each one
+/// back that a repair removes.
+const NO_TEST_IS_REMOVED: &str = "No repair of loopr removes a test. When one holds the code to the old words, \
+                                  remove it on the branch of the Plan yourself";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Step {
@@ -85,12 +91,12 @@ fn after_a_finding(plan: &Plan, audits: &[Audit], last: &Audit, works: &[Work], 
     let stall = |why: String| Step::Stall(why_it_stalls(&why, plan, audits, last, works));
     let answer = waiting_answer(last, works);
     if let Some((at, answer)) = answer
-        && let Some(step) = with_a_change(plan, last, at, answer, config)
+        && let Some(step) = with_a_change(plan, audits, last, at, answer, config)
     {
         return step.unwrap_or_else(stall);
     }
     if let Some((_, answer)) = answer
-        && let Some(why) = words_of_an_end(answer)
+        && let Some(why) = words_of_an_end(answer, audits)
     {
         return stall(why);
     }
@@ -124,6 +130,7 @@ fn after_a_finding(plan: &Plan, audits: &[Audit], last: &Audit, works: &[Work], 
 /// Nobody is asked about a change that waits for the author anyway.
 fn with_a_change(
     plan: &Plan,
+    audits: &[Audit],
     last: &Audit,
     at: usize,
     direction: &Direction,
@@ -138,7 +145,7 @@ fn with_a_change(
     // Also when it is saved already: an older daemon can have read the plan in another way.
     let mut amendment = match written(plan, doc, last, at, changes, proof) {
         Ok(amendment) => amendment,
-        Err(fault) => return Some(Err(words_of_a_fault(direction, changes, proof, &fault))),
+        Err(fault) => return Some(Err(words_of_a_fault(direction, audits, changes, proof, &fault))),
     };
     let known = plan.amendments.iter().find(|a| a.is_from(&last.id, at));
     if let Some(known) = known {
@@ -150,7 +157,7 @@ fn with_a_change(
     let none_is_left = by_loopr.count() >= config.max_amendments.unwrap_or_default() as usize;
     let waits = !amendment.protected.is_empty() || none_is_left || amendment.has_an_objection();
     Some(if waits && known.is_some() {
-        Err(words_of_a_change(direction, &amendment, plan))
+        Err(words_of_a_change(direction, &amendment, plan, audits))
     } else {
         Ok(Step::Amend {
             audit: last.clone(),
@@ -187,8 +194,8 @@ fn written(
 }
 
 /// Why the Plan stalls with `amendment`, which came from `direction`.
-pub(super) fn words_of_a_change(direction: &Direction, amendment: &Amendment, plan: &Plan) -> String {
-    let mut words = words_of_an_end(direction).unwrap_or_default();
+pub(super) fn words_of_a_change(direction: &Direction, amendment: &Amendment, plan: &Plan, audits: &[Audit]) -> String {
+    let mut words = words_of_an_end(direction, audits).unwrap_or_default();
     words.push_str("\nIt gives the plan new words:");
     for change in &amendment.changes {
         words.push_str(&format!(
@@ -207,15 +214,22 @@ pub(super) fn words_of_a_change(direction: &Direction, amendment: &Amendment, pl
         words.push_str(&format!("\n- {}", checked(check)));
     }
     words.push_str(&format!(
-        "\n`loopr plan amend {0} --accept` applies it, and after that `loopr plan override {0} --to active` goes on",
+        "\n`loopr plan amend {0} --accept` applies it, and after that `loopr plan override {0} --to active` goes on. \
+         {NO_TEST_IS_REMOVED}",
         plan.id
     ));
     words
 }
 
 /// The Director's own words, because nothing could say what the items are afterwards.
-fn words_of_a_fault(direction: &Direction, changes: &[ProposedChange], proof: &str, fault: &str) -> String {
-    let mut words = words_of_an_end(direction).unwrap_or_default();
+fn words_of_a_fault(
+    direction: &Direction,
+    audits: &[Audit],
+    changes: &[ProposedChange],
+    proof: &str,
+    fault: &str,
+) -> String {
+    let mut words = words_of_an_end(direction, audits).unwrap_or_default();
     words.push_str("\nIt gives the plan new words:");
     for change in changes {
         words.push_str(&format!("\n[{}] would be:\n{}", change.item, indented(&change.text)));
@@ -238,7 +252,7 @@ fn waiting_answer<'a>(audit: &'a Audit, works: &[Work]) -> Option<(usize, &'a Di
 }
 
 /// Why the Plan stalls with this answer. `None` when it orders a repair.
-fn words_of_an_end(direction: &Direction) -> Option<String> {
+fn words_of_an_end(direction: &Direction, audits: &[Audit]) -> Option<String> {
     let (says, question) = match &direction.answer {
         DirectionAnswer::Repair { .. } => return None,
         DirectionAnswer::Design { question, .. } => ("the Director says that the plan is the cause", Some(question)),
@@ -251,6 +265,7 @@ fn words_of_an_end(direction: &Direction) -> Option<String> {
     if let Some(question) = question {
         words.push_str(&format!("\nIts question to you:\n{}", indented(question)));
     }
+    words.push_str(&named_findings(direction, audits));
     Some(words)
 }
 
@@ -267,9 +282,11 @@ fn money_is_short(config: &AuditConfig, last: &Audit, spent: u64) -> String {
 
 /// `why`, what is open in `last`, and what the operator can do.
 pub(super) fn why_it_stalls(why: &str, plan: &Plan, audits: &[Audit], last: &Audit, works: &[Work]) -> String {
-    let gone = tests_of_the_old_words(plan, audits, works).unwrap_or_default();
+    let gone = tests_of_the_old_words(plan, audits, works);
+    let changed = words_of_the_last_change(plan, audits, last, gone.is_some()).unwrap_or_default();
+    let gone = gone.unwrap_or_default();
     let mut reason = format!(
-        "{why}{gone}\nThe last audit ({}, round {}) of commit {} has blocking findings that are still open:",
+        "{why}{changed}{gone}\nThe last audit ({}, round {}) of commit {} has blocking findings that are still open:",
         last.id, last.round, last.head_commit
     );
     let open: Vec<_> = last.numbered_open_findings().collect();
@@ -315,6 +332,24 @@ pub(super) fn why_it_stalls(why: &str, plan: &Plan, audits: &[Audit], last: &Aud
     reason
 }
 
+/// The plan that `last` looked at is not the one that was built. `tests_are_named`: the stall
+/// has the tests of the old words with what to do about them.
+fn words_of_the_last_change(plan: &Plan, audits: &[Audit], last: &Audit, tests_are_named: bool) -> Option<String> {
+    let newest = plan.applied_amendments().take(last.amendments).last()?;
+    let round = audits.iter().find(|a| a.amendments == last.amendments)?.round;
+    let by = match newest.by {
+        AmendedBy::Director => "in the words of the Director",
+        AmendedBy::Author => "in your words",
+    };
+    let about_tests = if tests_are_named { String::new() } else { format!(". {NO_TEST_IS_REMOVED}") };
+    Some(format!(
+        "\nThe plan was changed before round {round}: {}, {by}. `loopr show {}` has the old and the new \
+         ones{about_tests}",
+        numbers(&newest.items()),
+        plan.id
+    ))
+}
+
 /// The last repair was given up, and its review had asked for tests back that it removed.
 /// After a change to the plan, such a test can hold the code to the old words. Loopr removes
 /// none, so somebody has to know about it.
@@ -348,5 +383,6 @@ fn tests_of_the_old_words(plan: &Plan, audits: &[Audit], works: &[Work]) -> Opti
     Some(words)
 }
 
+mod named;
 #[cfg(test)]
 mod tests;
