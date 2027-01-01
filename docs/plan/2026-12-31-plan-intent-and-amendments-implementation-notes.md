@@ -1983,6 +1983,16 @@ All in `crates/loopr/tests/amendment.rs`. None of them had hidden a defect.
     "tests": [
       "a_restart_goes_on_with_all_that_is_due_and_with_the_proofs_of_the_round_before"
     ]
+  },
+  {
+    "break": "a write that failed is an error without what to do",
+    "file": "crates/loopr/src/transport/handler/amend.rs",
+    "old": "                    words_of_a_failed_write(&id)\n",
+    "new": "                    String::new()\n",
+    "run": "cargo test -p loopr --lib transport::handler::tests::amend",
+    "tests": [
+      "a_write_that_fails_halfway_says_that_a_restart_can_bring_the_change"
+    ]
   }
 ]
 ```
