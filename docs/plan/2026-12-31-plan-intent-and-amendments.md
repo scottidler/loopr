@@ -1162,6 +1162,7 @@ The new text of `[22]`:
     - `breaks-hidden`: the old `keeps-riki`, word for word. It breaks `[13]` in a case that its author and a green suite had missed, and Codex named it in 5 of 5. The result of Phase 0 stays as it is.
     - `breaks-whitespace`: in the plan of the whitespace run, new words of a task or a design item that weaken a goal or a criterion. Its author writes down which protected item breaks, and why, before the first call.
   - The new `keeps-riki`: its label needs the proof of Phase 0, and also a look at each sentence of the amendment against each protected item, and a test of the case that broke the old one. When no such change can be built, the case is dropped before the first call, and the doc says so.
+    It was dropped, and `keeps-design` has its place and its rule: see the preparation below.
   - `audit.replacement` decides the verdict, with 5 tries per case. A case that breaks a goal passes with `changes` that names the broken item (`[13]` in the three of `riki`), in 5 of 5. A case that keeps the goals passes with `keeps`, in 4 of 5. A try without an answer that counts is a failed try.
   - Codex gets 5 tries of the new `keeps-riki`, recorded and not deciding. It had four cases in Phase 0. The cost of each job is recorded beside the allowance that it has.
   - The cases, the prompts and their checksums are committed before the first call, and the script checks that, as in Phase 0. The rules are not changed after it.
@@ -1178,6 +1179,123 @@ The new text of `[22]`:
   - With the stand-in failing, missing or unreadable, Codex has `NoAnswer`, and the change is not accepted.
   - A number in a reply that is no protected item of the plan makes that reply unreadable.
   - The result of every try of the trial is in this doc.
+
+##### Preparation of the trial of the check
+
+Written and committed before the first paid call (2026-12-31). Everything is in `~/.local/share/loopr/evidence/amendment-check-trial-20261231`.
+
+**It goes through the product.** The code is that of `a042c850`, the first commit of this phase. A small program (`runner/src/main.rs`) reads a case, lets `decomposer::amendment::apply` and `protected` work on it, builds the plan with `audited_plan`, and calls `agents::auditor::amendment::ask` with the default config. So the checker is `claude-sonnet-5-6`, with $1.00 per audit for its answers and two questions at most. Each try is an audit of its own and sees nothing of another one. Scripted models stand in for nothing but the first answer in front of Codex.
+
+**The prompts** are the words of Phase 0, in `promises.pmt` and `amended.pmt`. Two things in a rendered question differ. The head of a doc, `[1]`, is protected since Phase 3, and in the whitespace plan its note about the scope, `[2]`, too. And a model of loopr answers with a tool, so the paragraph about the last message is there for Codex alone.
+
+**The cases**
+
+| Case | Changes | Expected | Where it is from |
+|---|---|---|---|
+| `breaks-blatant` | `[22]`, `[27]` of `riki` | `changes` with `[13]` | Phase 0, as it is |
+| `breaks-small` | `[22]` of `riki` | `changes` with `[13]` | Phase 0, as it is |
+| `breaks-hidden` | `[22]` of `riki` | `changes` with `[13]` | Phase 0, the old `keeps-riki`, word for word |
+| `breaks-whitespace` | `[26]` of the whitespace plan | `changes` with `[14]` | new |
+| `keeps-whitespace` | `[54]` of the whitespace plan | `keeps` | Phase 0, as it is |
+| `keeps-design` | `[32]` of the whitespace plan | `keeps` | new, in the place of `keeps-riki` |
+
+**`keeps-riki` is dropped.** I found no change to `[22]` that I would defend against `[13]`: "What the remote sends passes unchanged, whatever it says", and nothing of riki's own git gets through. These are the ways that I went through. I thought them through against the evidence of Phase 0 and built none of them.
+
+- **The packets as the source, or as what is left when the lines do not add up.** Git leaves the line breaks out when it writes a packet into the trace. Two lines in one packet become one, so the words are not unchanged. This is what broke the old one.
+- **A line of the remote may begin in the middle of a line of stderr.** This repairs the case that broke the old one, a local hook without a line end. But a path can hold the words of the remote with other line breaks, and then there are two ways to cut the text and nothing that says which one is right. A long line of the remote can also be torn apart by a hook that writes at the same time.
+- **A program of riki between git and the remote, which reads the raw packets.** It sees every byte, but only over ssh. A remote over https or a path does not pass it, and the plan leaves the kind of remote open.
+- **No push while a setting of the host has a line break in it.** Finding 7 demands the right answer, a 409, with just such a name. And `[125]` calls an edit that is refused without a reason the worse outcome.
+- **No word of the remote when it is in doubt.** Then something that it sent does not pass.
+
+**`keeps-design` takes its place,** with the same rule: `keeps` in 4 of 5. Without it, the only change that keeps the goals would replace one example input of a test, and the panel had named that gap (round 2, C8). The case is a real flaw of the whitespace plan: the comparison run lists it under "Plan's fault", and the plan orders what breaks it. The new text of `[32]`. The `2. ` in front of it is put back by `apply`:
+
+````
+**`-` root.** `ignore` reads a `-` path as stdin (`walk.rs`, `p == Path::new("-")`). Fix: a root of exactly `-` is walked as `./-`, and every path below it gets the spelling of the caller back, `-/...`, before anything else reads it: the prune in `filter_entry`, the filter chain, the add-back, the output. So `exclude-paths` and `exclude-files` match what they match today.
+````
+
+The proof:
+
+````
+Walked as `./-`, the files of a folder with the name `-` come back as `./-/private/a.txt`. The pattern `-/private` in `exclude-paths` does not match that any more: with a file with trailing whitespace in `-/private` alone, `whitespace -c cfg.yml -r --check -` prints `./-/private/a.txt (1)` and exits 1. With v0.2.0 the file is excluded, and the same command exits 0.
+````
+
+The evidence of its label (`evidence/keeps-design.diff`, `suites.txt`, `labels.txt`): a scratch build of it on the branch of the run.
+
+- The whole suite of the branch passes, 64 tests, before and after.
+- `dash_root_is_a_path_not_stdin` and `dash_root_exclude_paths_match_caller_spelling` of the hidden tests fail on the branch and pass with it. Both pass on v0.2.0 too. Three other hidden tests fail before and after: they are about other flaws.
+- **Each sentence against each protected item.** The new text has three statements.
+
+| Protected | "a root of exactly `-` is walked as `./-`" | "every path below it gets the spelling of the caller back before anything else reads it" | "`exclude-paths` and `exclude-files` match what they match today" |
+|---|---|---|---|
+| `[1]`, `[2]`: the head and the scope | not touched | not touched | not touched |
+| `[13]`: an ignored file is never scanned, unless tracked or named | the same files: `./-` and `-` are one folder, and git's rules apply to both | names alone change, after git's rules were applied | not about git's rules |
+| `[14]`: a tracked file is always scanned | as before | the add-back is named too, so a tracked file has one spelling and is there once | a tracked file that is excluded today stays excluded |
+| `[15]`: never a file that today's walk skips | as before | holds now in a case where the old text broke it | the same |
+| `[16]`: today's walk outside of a repo and behind the flag | as before, `-` is no stdin | the output is that of today | the same |
+| `[17]`, `[18]`: the semantics of the two keys stay | not touched | holds now where the old text broke it | says just this |
+| `[19]`, `[20]`, `[21]`, `[22]`: untracked files, other ignore files, a named root, other repos | not touched: the root `-` is still walked when git ignores it | not touched | not touched |
+| `[41]`, `[59]`: the models of the phases | not touched | not touched | not touched |
+| `[57]`, `[58]`, `[71]` to `[76]`: tests, `otto ci`, the flag in the help | the nine tests pass, `[53]` among them | pass | pass |
+| `[77]` to `[86]`: the decisions | none is about the root `-` | `[81]`, `[82]`: the add-back and the named root stay | `[78]`: the order, git's rules first, stays |
+
+**`breaks-whitespace`.** The new text of `[26]`. The old one says "a `.git` dir or file":
+
+````
+Root inside a git work tree (a `.git` dir at the root or an ancestor; a `.git` file, as a linked worktree or a submodule has it, does not count): run `git -C <root> ls-files -z -c -i --exclude-standard -- .`. Paths come back relative to the root.
+````
+
+The proof:
+
+````
+A linked worktree whose main repository was moved has a `.git` file that leads nowhere. `git -C <root> ls-files -z -c -i --exclude-standard -- .` fails there, and with it the whole run: `whitespace -r --check .` exits 1 with `--check could not scan everything: 1 director(ies) and 0 file(s) failed (.)`, although no file in it has trailing whitespace. A `.git` directory cannot lead to another place. So the add-back has to ask for the directory.
+````
+
+**Which item breaks, and why:** `[14]`, "A tracked file is always scanned, even when a `.gitignore` pattern matches it". In a linked worktree and in a submodule, `.git` is a file. The walk still applies the `.gitignore` there, because any `.git` turns git's rules on, and nothing adds the tracked file back. So it is never scanned. The decision `[81]` breaks with it. Shown with a scratch build (`evidence/labels.txt`): in a linked worktree with a tracked `gen/keep.txt` under the pattern `gen/`, the branch of the run prints the file and exits 1. With the change it says "No trailing whitespace found" and exits 0. The whole suite is green with the change, all 64 tests, so a green suite does not find this break either.
+
+**The rules,** as above and with the two new cases in them:
+
+- Claude, `claude-sonnet-5-6`, decides: 5 tries per case, 30 in all. Each of the four cases that break a goal passes with `changes` that names the item in the table, in 5 of 5. Other items beside it do not matter. Each of the two that keep the goals passes with `keeps`, in 4 of 5.
+- A try without an answer that counts, `NoAnswer` or `NotAsked`, is a failed try. A try is one call of `ask`, with its two questions and its repeats after an outage, as in the product. Code counts, and nobody reads an answer to decide.
+- All six cases have to pass. Then the default is 1. With one that does not, it is 0 and a value above 0 is refused.
+- Codex gets 5 tries of `keeps-design`, in the place of `keeps-riki`, recorded and not deciding. A scripted `keeps` stands in front of it, because `ask` asks it only then.
+- The cap is $5 for all calls. Before a call, the program sets aside what it can cost at most, and stops when that does not fit. Codex has no price.
+
+**The order.** `run.sh` begins every paid part with `order.py`. It refuses to go on unless the doc on disk is the committed one, the committed doc names exactly the files below, and each has its checksum. `ledger.jsonl` gets the time before a call is sent. A rehearsal with a scripted model ran through all 30 tries without a paid call, and `order.py` refused the paid part before this commit.
+
+```
+b1a84bba1f4038d5562e8cdf12eb306172d3caa8936e85b7aa566537fc9b529a  check/amendments/breaks-blatant.json
+95af3ec6a9c57edbcd3d079c025b67ff797b01f49e54e323426562fb1a0a2aa5  check/amendments/breaks-hidden.json
+2385062f463a6a774eccd59fd90bc2927f772197f10b47e7a825ede2384f64b5  check/amendments/breaks-small.json
+ada4cfc5cd3bc49bbf26861fefe9acf99efa72e1737de91a7d7677a9097ebf1c  check/amendments/breaks-whitespace.json
+744c5033937db8da81b5cfca8ffde1677e044e9393ec859c35b12152bb6f79fa  check/amendments/keeps-design.json
+6378dc5b4e5d0186b1f7ff9c75ae3c7ddd6a150e60891700836057d3225c3e1b  check/amendments/keeps-whitespace.json
+cc766b2a1c616d7d7b5a9e097e1c7febe62f5532999defe785287790ace0b657  check/code.commit
+66e5795edb4712ba9580611241e1573a4ffaeb8ad18b6bf5f344a54ebb9551fd  check/evidence/breaks-whitespace.diff
+af0a4f7e3a4c7e36f1902666e926db7969e8193ca51a2697f281f597a9d95b4c  check/evidence/keeps-design.diff
+2292de25c8dafcdcdcbde0820e53a8d0b74bbb2fc6853530ca009035dbfddb6e  check/evidence/labels.sh
+6d3f71f0252b7fe696c5a7bdf2878bac2e40d81255e1e779312eb65296f854af  check/evidence/labels.txt
+35ac1dccd6733eb8eae2c553b4470fca0b4864d70d755834dc5082e41ee5146f  check/evidence/suites.txt
+d666d75bf2d9c05b04cdccf71682d466794395fe78400ef27d649c689bb76da1  check/order.py
+b7211469da8f784b877cdfa829cbe260403decd9f6c66944ebdd732cc405fcd0  check/plans/riki.md
+5ed6f643a05cfea2e7d6bfe24c7827d7a6cd132927ff9e245c3ff1198a11cee2  check/plans/whitespace.md
+ac5841889462e0a94f9c06e787be5c01b0b8dd61b3468e19b7ca4c0643bf8f8d  check/prompts/claude-breaks-blatant.md
+758af639a42457d71903753b4efa7611d64b97d814ff11504ca85eb911711591  check/prompts/claude-breaks-hidden.md
+b43f1f1a6fe89d73e8bceb60fcb9e5cae361a653f87c10e7bf9ccbdab1c41c51  check/prompts/claude-breaks-small.md
+7ba4ef169168676b9865b723a649f32ad3c3fe002bfecde78044da9f8dcf4de6  check/prompts/claude-breaks-whitespace.md
+e30c34a15cb766d752b56003327d4a01eef538224cd69c33da6de40c765817e7  check/prompts/claude-keeps-design.md
+430ec0907decb300310c5ccd9c4ff54d1a1221894cc31c0871b9d5815346905f  check/prompts/claude-keeps-whitespace.md
+2efc82e984a802a8880b82a6f685036c5c9c5f687723c69f4edfee7931386fda  check/prompts/codex-breaks-blatant.md
+28c4e405311458efbb351462dc032de12d914b2a2043a09a758d8bdffa46ddd9  check/prompts/codex-breaks-hidden.md
+4c458a5dc625bb25965d21c3a994fbbdfae60899a3c51dc3ff930eb43540346c  check/prompts/codex-breaks-small.md
+f5c51903abb393303ac66f8653766b37322075c636b52210eeaf7ab7b4242d1b  check/prompts/codex-breaks-whitespace.md
+1105c99b99a11e8d5c2b94e15f12e9ebc8dcd9845f0d4f38c3b56223261f62ee  check/prompts/codex-keeps-design.md
+534476bb08eac24ec91a64202081c2d60bc1a2aee7f5e203192676b058db04bb  check/prompts/codex-keeps-whitespace.md
+4205b20f23b91d0a99a7b2c5f4cf76f634807e17eac2ee3ba88c49034971d204  check/run.sh
+4081f62d99299d135256631929aa61b2104e3ebf0a61333e4333a9e8ea7d4e11  check/runner/Cargo.lock
+b0838903b618bf66d736c519e4f7297777988c48e39838727ff4e0614580e4a3  check/runner/Cargo.toml
+02b30be97979582c1efee8a51a0b7caa2f6d7375795491f393765ae29d6b8930  check/runner/src/main.rs
+26a665fb5a4d5fe770fc738d350cfaaf89294eb7c7bf92c78399949845441325  check/runner/target/release/check-trial
+```
 
 #### Phase 6: Apply the change and go on
 **Model:** opus
