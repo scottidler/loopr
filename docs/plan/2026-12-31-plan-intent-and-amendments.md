@@ -220,9 +220,11 @@ And one row in the table of `next_step`, beside "the branch has moved":
 
 | What was saved last | Next |
 |---|---|
-| a finished audit, and the plan has an applied change that is newer than its round | another round, before anybody asks whether the audit allows completion |
+| an audit, and the plan has an applied change that no reviewed round has seen | another round, before anybody asks whether the audit allows completion |
+| the same, but `audit.enabled` is false and the round would be skipped | the Plan stalls and says why |
 
 - **How the audit knows.** `Audit.amendments` is the number of applied changes when the round began. `next_step` gets the number of the Plan and compares. It stays a function of the records.
+- **A skipped round is no look.** With `audit.enabled: false`, a round after a change would look at nothing and allow completion, when its last finding was dismissed. So the Plan stalls, and the reason names the changed items and the key. What an audit has found before is not switched off: a round after a blocked one looks at the branch all the same, and that look counts.
 - **This row comes first.** Today `next_step` asks whether the last audit allows the tip before anything else. Scott can change the plan and then dismiss the last finding, and the Plan would complete on an audit of the old words.
 - **The order of the checks:** `apply`, then `protected`, then the limit, then the check. So nobody is asked about a change that waits for Scott anyway.
 - **An amendment waits** while its audit is the last one, the tip is the one that it saw, what it names is still open, and no change was applied since it was written (`after`). A dismissed finding, a repair by hand, a newer round or a doc of Scott's makes it void. A void one stays in the list and says so.
@@ -1472,7 +1474,7 @@ Run once on 2026-12-31. **It passes: all six cases, with 30 of 30 tries.** So th
   - After a change, `audit.replacement` finishes its look at the branch, and the money is gone before the first reviewer has looked at a goal. The Plan stalls and does not complete.
   - A Director whose first change is refused by `apply` gets its sentence, and its second one counts. After three that `apply` refuses, the Plan stalls with the last fault.
   - A change that waits only for want of an answer is checked again after a revival. One with `changes` is not.
-  - A change by Scott and then a dismissal of the last finding begins another round and does not complete the Plan.
+  - A change by Scott and then a dismissal of the last finding begins another round and does not complete the Plan. With `audit.enabled: false` it stalls and names the key.
   - A round after a change that is cut off by a restart goes on with `due` as `all` and with the proofs of the round before.
   - In the same test file, a change to a goal stalls the Plan, `Plan.goal` is unchanged, and no reviewer was asked about it.
   - A test of the round after a change: every binding sentence is due, the stored proof of a finding about the changed item does not run, and the proof of a finding about another item does.

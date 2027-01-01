@@ -642,12 +642,53 @@ fn after_a_change_of_the_plan_comes_another_round_before_anything_else() {
         changed.audit.outcome = Some(AuditOutcome::Skipped);
         assert_eq!(changed.next(), Step::Begin { round: 2 });
         changed.audit.amendments = 1;
+        assert_eq!(
+            changed.next(),
+            Step::Begin { round: 2 },
+            "it was there and was not looked at"
+        );
+        changed.audit.outcome = Some(AuditOutcome::Reviewed);
         assert_eq!(changed.next(), Step::Complete);
     }
     // One that only waits changes no word.
     let mut changed = Changed::by_the_director(&[(1, "It sells a little")]);
     changed.save(&[]);
     changed.audit.findings[0].dismissed = Some("no".to_string());
+    assert_eq!(changed.next(), Step::Complete);
+}
+
+/// Without the audit, a round that looks at nothing would let the new words through.
+#[test]
+fn a_change_that_nobody_has_seen_stalls_when_the_audit_is_switched_off() {
+    let mut changed = Changed::by_the_director(&[TABLE]);
+    let (amendment, _) = changed.amendment();
+    applied(&mut changed.plan, amendment, AppliedBy::Author);
+    changed.config.enabled = false;
+    // What the audit has found is not taken back, so the next round looks at the branch.
+    assert_eq!(changed.next(), Step::Begin { round: 2 });
+
+    changed.audit.findings[0].dismissed = Some("no".to_string());
+    let words = format!(
+        "[2] got new words, and nobody has compared them with the branch. `audit.enabled` is false, so nobody would, and \
+         a Plan does not complete without that look. Set `audit.enabled: true` and restart the daemon. Then `loopr plan \
+         override {} --to active` goes on with another round of the audit",
+        changed.plan.id
+    );
+    assert_eq!(stalls(changed.next()), words);
+    // Also for a round that an earlier daemon has skipped after the change, and for one that it
+    // has begun.
+    changed.audit.amendments = 1;
+    changed.audit.outcome = Some(AuditOutcome::Skipped);
+    assert_eq!(stalls(changed.next()), words);
+    changed.audit.outcome = None;
+    changed.audit.findings.clear();
+    assert_eq!(stalls(changed.next()), words);
+    changed.config.enabled = true;
+    assert!(matches!(changed.next(), Step::BeginAgain(_)));
+
+    // A reviewed round has seen it, and then the switch is the user's as before.
+    changed.config.enabled = false;
+    changed.audit.outcome = Some(AuditOutcome::Reviewed);
     assert_eq!(changed.next(), Step::Complete);
 }
 

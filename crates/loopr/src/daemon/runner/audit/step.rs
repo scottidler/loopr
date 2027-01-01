@@ -13,6 +13,8 @@ use domain::{
 };
 
 use self::named::named_findings;
+use super::is_skipped;
+use super::repeat::changes_seen;
 use crate::summary::amendment::{checked, numbers, why_it_waits};
 
 /// The Director can write words that leave no place for a test, and its review asks each one
@@ -69,11 +71,15 @@ pub(super) fn next_step(plan: &Plan, audits: &[Audit], works: &[Work], tip: &str
     let Some(last) = audits.last() else {
         return Step::Begin { round: 1 };
     };
+    let has_an_unseen_change = plan.applied_amendments().count() > changes_seen(audits);
+    if has_an_unseen_change && nobody_would_look(audits, last, config) {
+        return Step::Stall(words_of_an_unseen_change(plan, audits));
+    }
     if last.outcome.is_none() {
         return Step::BeginAgain(last.clone());
     }
     // Before anybody asks whether the audit allows completion: it is about the old words.
-    if plan.applied_amendments().count() > last.amendments {
+    if has_an_unseen_change {
         return Step::Begin { round: last.round + 1 };
     }
     if last.allows_completion_at(tip) {
@@ -84,6 +90,28 @@ pub(super) fn next_step(plan: &Plan, audits: &[Audit], works: &[Work], tip: &str
         return Step::Begin { round: last.round + 1 };
     }
     after_a_finding(plan, audits, last, works, config)
+}
+
+/// Whether the round that is next, or that goes on, would be skipped.
+fn nobody_would_look(audits: &[Audit], last: &Audit, config: &AuditConfig) -> bool {
+    match last.outcome {
+        Some(_) => is_skipped(config, None, Some(last)),
+        None => is_skipped(config, Some(last), audits.iter().rfind(|a| a.id != last.id)),
+    }
+}
+
+/// A Plan does not complete with words that no reviewer has compared with the branch.
+fn words_of_an_unseen_change(plan: &Plan, audits: &[Audit]) -> String {
+    let unseen = plan.applied_amendments().skip(changes_seen(audits));
+    let items: BTreeSet<usize> = unseen.flat_map(Amendment::items).collect();
+    let items: Vec<usize> = items.into_iter().collect();
+    format!(
+        "{} got new words, and nobody has compared them with the branch. `audit.enabled` is false, so nobody would, \
+         and a Plan does not complete without that look. Set `audit.enabled: true` and restart the daemon. Then \
+         `loopr plan override {} --to active` goes on with another round of the audit",
+        numbers(&items),
+        plan.id
+    )
 }
 
 /// Something in `last` blocks, and it is about the tip of the branch.

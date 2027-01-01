@@ -194,7 +194,7 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   in groups, and has `sentence-rounds` replies each time. A diff of more than
 #   `diff-byte-cap` bytes is replaced by the list of the changed files. With
 #   `enabled: false` nobody looks at the branch, and the Plan completes with an
-#   audit that says \"skipped\":
+#   audit that says \"skipped\". After a change to the plan it stalls instead:
 #
 #     enabled: true
 #     reviewers: [advisor]

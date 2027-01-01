@@ -147,7 +147,7 @@ where
             let why = cut_short.take();
             let last = audits.iter().rfind(|a| a.id != audit.id);
             // Without a look, nothing can be cut short.
-            let counts = !is_skipped(&ctx.audit_config, &audit, last);
+            let counts = !is_skipped(&ctx.audit_config, Some(&audit), last);
             if counts && (why.is_some() || !is_revived) {
                 audit
                     .interruptions
@@ -338,7 +338,7 @@ where
     if let Some(shown) = ctx.summary_fanout.refresh_audit(&plan.id).await {
         ctx.summary_fanout.emit_audit_event("audit.started", &plan.id, &shown);
     }
-    let looked = match is_skipped(&ctx.audit_config, &audit, last) {
+    let looked = match is_skipped(&ctx.audit_config, Some(&audit), last) {
         true => Ok(AuditOutcome::Skipped),
         false => look_within(ctx, plan, works, &mut audit, reviewers).await,
     };
@@ -384,9 +384,12 @@ where
 }
 
 /// Whether nobody looks at the branch. Switching the audit off does not take back what it
-/// has found: such an audit goes on, and so does the one after a repair.
-fn is_skipped(config: &AuditConfig, audit: &Audit, last: Option<&Audit>) -> bool {
-    !config.enabled && audit.findings.is_empty() && !last.is_some_and(Audit::is_blocked)
+/// has found: such an audit goes on, and so does the one after a repair. `audit` is `None` for a
+/// round that has not begun. After a change to the plan that nobody has seen, [`next_step`]
+/// stalls instead of a skipped round.
+fn is_skipped(config: &AuditConfig, audit: Option<&Audit>, last: Option<&Audit>) -> bool {
+    let has_found_nothing = audit.is_none_or(|audit| audit.findings.is_empty());
+    !config.enabled && has_found_nothing && !last.is_some_and(Audit::is_blocked)
 }
 
 /// Why an audit is not finished.

@@ -7,7 +7,7 @@ use std::mem::discriminant;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use domain::{AuditFinding, TargetKind, WorkStatus};
+use domain::{AmendedBy, Amendment, AppliedBy, AuditFinding, Change, TargetKind, WorkStatus};
 use llm::AnthropicClient;
 use tempfile::TempDir;
 
@@ -81,9 +81,17 @@ impl Left {
     }
 
     async fn stalled(&self) {
+        self.changed(|plan| {
+            plan.stall("not now".to_string(), Role::Director).unwrap();
+        })
+        .await;
+    }
+
+    /// Somebody else writes the Plan.
+    async fn changed(&self, change: impl FnOnce(&mut Plan)) {
         let mut plan = self.plan().await;
         let version = plan.updated_at;
-        plan.stall("not now".to_string(), Role::Director).unwrap();
+        change(&mut plan);
         let (role, kind) = (Role::Director, TargetKind::Normal);
         self.ctx.store.plans().update(plan, version, role, kind).await.unwrap();
     }
@@ -123,6 +131,28 @@ impl Left {
     async fn look_with(&self, reviewers: &impl Reviewers) -> Ended {
         let looking = audit(&self.ctx, &self.plan.id, reviewers);
         tokio::time::timeout(Duration::from_secs(10), looking).await.unwrap()
+    }
+}
+
+/// New words for the only item of the Plan, by its author. `applied_at` is `None` for one that
+/// waits.
+fn a_change(applied_at: Option<i64>) -> Amendment {
+    Amendment {
+        changes: vec![Change {
+            item: 1,
+            was: "build it".to_string(),
+            now: "build more".to_string(),
+        }],
+        proof: "it was too little".to_string(),
+        by: AmendedBy::Author,
+        audit: None,
+        direction: None,
+        tip: None,
+        after: 0,
+        protected: Vec::new(),
+        checks: Vec::new(),
+        applied_at,
+        applied_by: applied_at.map(|_| AppliedBy::Author),
     }
 }
 
@@ -276,6 +306,44 @@ async fn switching_the_audit_off_skips_no_finding_and_no_repair() {
         assert_eq!(left.look_with(&Unreliable::new(0, false)).await, Ended::Done);
         assert_eq!(left.audits().await[1].outcome, Some(outcome));
     }
+}
+
+/// The change is there, and the only round before it was clean.
+async fn changed_since_its_audit(config: AuditConfig) -> Left {
+    let left = Left::with(config).await;
+    left.audited(1, Some(AuditOutcome::Reviewed), Vec::new()).await;
+    left.changed(|plan| {
+        plan.goal = "- build more".to_string();
+        plan.amendments.push(a_change(Some(1)));
+    })
+    .await;
+    left
+}
+
+#[tokio::test]
+async fn without_the_audit_a_plan_with_new_words_does_not_complete() {
+    let left = changed_since_its_audit(no_audit()).await;
+    let reviewers = Unreliable::new(0, false);
+    let Ended::GaveUp(why) = left.look_with(&reviewers).await else {
+        panic!("it did not stall")
+    };
+    assert!(
+        why.contains("[1] got new words") && why.contains("`audit.enabled: true`"),
+        "{why}"
+    );
+    assert_eq!(
+        (reviewers.asked.load(Ordering::SeqCst), left.audits().await.len()),
+        (0, 1)
+    );
+
+    let left = changed_since_its_audit(AuditConfig::default()).await;
+    assert_eq!(left.look_with(&reviewers).await, Ended::Done);
+    assert_eq!(left.plan().await.status, PlanStatus::Complete);
+    let audits = left.audits().await;
+    assert_eq!(
+        (audits[1].outcome, audits[1].amendments),
+        (Some(AuditOutcome::Reviewed), 1)
+    );
 }
 
 /// `audit.dismiss` holds the registry, too.

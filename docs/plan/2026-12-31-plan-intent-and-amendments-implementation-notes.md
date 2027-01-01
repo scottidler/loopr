@@ -1301,7 +1301,7 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
 - The commands `plan amend --accept` and `--doc` stand in the stall before Phase 7 adds them. The order of the two phases is the doc's, and both are in one release.
 - The names of the tests that a review asked back are read out of the reason of the failed attempt (`agents::tests_asked_back`), with the words in one place in `reviewer/fix.rs`. A field in the record would be cleaner, and would be one more field for one line of a stall.
 - The summary does not know the tip of the branch, so after a repair by hand it can say that a change waits until something else is written. `loopr show` and the trace know it.
-- After a change, a round with `audit.enabled: false` can still be `SKIPPED`, when nothing blocks any more. The switch is the user's, and the record says it.
+- After a change, a round with `audit.enabled: false` can still be `SKIPPED`, when nothing blocks any more. The switch is the user's, and the record says it. (Closed by the implementation audit, see below.)
 ### Open questions
 - After a change, the Director of a later question sees the findings of the earlier rounds beside the new text, and nothing in its message says that the plan was changed in between, but for its own earlier answer. The prompt was measured, so I did not touch it. Does it need a line?
 - No test has Codex switched on in the whole way through a daemon. `agents` tests the check with Codex, and the whole way runs with the default.
@@ -1318,6 +1318,11 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
 - "The plan was changed before round N" is said in every stall about a finding since, and not only in the one of round N: `step.rs:words_of_the_last_change`. It names the items and who wrote the words, and `loopr show` has the texts.
 - That no repair removes a test is said with the change that waits, and after a change. When the stall names the tests already, it is said once.
 - The live run of Part C had both, a change that loopr had applied and another one that waits, and its stall had the sentence twice. It is there once now.
+### After the implementation audit: a round that looks at nothing
+- After a change that no reviewed round has seen, no round is skipped: `crates/loopr/src/daemon/runner/audit/step.rs:next_step`. With `audit.enabled: false` the Plan stalls before the round is saved, so `plan amend` is not refused for an unfinished audit.
+- "Seen" is the number of changes that the last `Reviewed` round knew (`repeat.rs:changes_seen`), for the step and for the changed items alike. It was the number of the last round of any outcome. So a round that was skipped after the change does not count either, and an old row like that does not complete a Plan.
+- A round after a blocked one looks at the branch also with the switch off, as before. That look counts, so the Plan does not stall there.
+- The test of that row said that a skipped round after the change completes the Plan. It says the opposite now.
 ### Tests proven to fail
 
 ```bite
@@ -1792,6 +1797,28 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
     "run": "cargo test -p loopr --lib step::",
     "tests": [
       "a_stall_with_a_second_change_says_once_that_no_repair_removes_a_test"
+    ]
+  },
+  {
+    "break": "a change that nobody has seen does not stop a skipped round",
+    "file": "crates/loopr/src/daemon/runner/audit/step.rs",
+    "old": "if has_an_unseen_change && nobody_would_look(audits, last, config) {",
+    "new": "if false && has_an_unseen_change && nobody_would_look(audits, last, config) {",
+    "run": "cargo test -p loopr --lib runner::audit",
+    "tests": [
+      "a_change_that_nobody_has_seen_stalls_when_the_audit_is_switched_off",
+      "without_the_audit_a_plan_with_new_words_does_not_complete"
+    ]
+  },
+  {
+    "break": "a skipped round has seen the change",
+    "file": "crates/loopr/src/daemon/runner/audit/repeat.rs",
+    "old": "let reviewed = audits.iter().rfind(|a| a.outcome == Some(AuditOutcome::Reviewed));",
+    "new": "let reviewed = audits.iter().rfind(|a| a.outcome.is_some());",
+    "run": "cargo test -p loopr --lib runner::audit",
+    "tests": [
+      "after_a_change_of_the_plan_comes_another_round_before_anything_else",
+      "only_what_changed_since_the_last_look_is_a_changed_item"
     ]
   }
 ]

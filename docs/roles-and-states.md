@@ -223,7 +223,7 @@ branch with the plan. Not a variant of `Role`.
   applies them only when everybody who was asked says so.
 - FSM edges it authorizes: **none.** The Reactor reads the `Audit` and
   completes the Plan, orders a Work that repairs it, or stalls the Plan.
-- With `audit.enabled: false` nobody looks, and the record says so.
+- With `audit.enabled: false` nobody looks, and the record says so. After a change to the plan that no reviewer has seen, the Plan stalls instead.
 
 ## The Two FSMs
 

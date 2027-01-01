@@ -12,12 +12,20 @@ use decomposer::{amended_sentences, sentences_named};
 use domain::{Amendment, Audit, AuditDue, AuditFinding, AuditOutcome, AuditSentence, Plan, SentenceKind, Work};
 use tracing::info;
 
+/// How many changes to the plan the last round that reviewers have finished knew. A skipped
+/// round has seen none.
+pub(super) fn changes_seen(audits: &[Audit]) -> usize {
+    let reviewed = audits.iter().rfind(|a| a.outcome == Some(AuditOutcome::Reviewed));
+    reviewed.map_or(0, |a| a.amendments)
+}
+
 /// The items that got new words since reviewers have last finished a round, among the changes
 /// that `audit` knows. `earlier` are the audits before it.
 pub(super) fn changed_items(audit: &Audit, plan: &Plan, earlier: &[Audit]) -> Vec<usize> {
-    let reviewed = earlier.iter().rfind(|a| a.outcome == Some(AuditOutcome::Reviewed));
-    let seen = reviewed.map_or(0, |a| a.amendments);
-    let since = plan.applied_amendments().take(audit.amendments).skip(seen);
+    let since = plan
+        .applied_amendments()
+        .take(audit.amendments)
+        .skip(changes_seen(earlier));
     let items: BTreeSet<usize> = since.flat_map(Amendment::items).collect();
     items.into_iter().collect()
 }
