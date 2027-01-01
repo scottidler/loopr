@@ -206,27 +206,15 @@ where
             }
         }
         Step::Repair { audit, direction } => {
-            let fix = match repair_of(&ctx.target, &plan, &works, &audits, &audit, direction).await? {
-                Ok(fix) => fix,
-                Err(why) => return Ok(Some(Ended::GaveUp(why))),
+            let decided = Decided {
+                ctx,
+                plan: &plan,
+                works: &works,
+                audits: &audits,
+                audit: &audit,
+                tip: &tip,
             };
-            let _git = ctx.git_lock.lock().await;
-            // `audit.dismiss` holds it too, so nothing is dismissed while the Work is made.
-            let _dismissals = ctx.runners.lock().await;
-            let stored = ctx.store.audits().get(&audit.id).await.map_err(unreadable)?;
-            if stored.updated_at != audit.updated_at || tip_of(ctx, &plan).await? != tip {
-                return Ok(None);
-            }
-            // It can have been ordered already.
-            if let Some(stall) = repairs_saved_halfway(ctx, plan_id, &works).await? {
-                return Ok(Some(stall));
-            }
-            let id = order_fix(ctx, fix).await?;
-            info!(audit_id = %audit.id, work_id = %id, ?direction, "the audit has blocking findings; a new Work repairs them");
-            if direction.is_some() {
-                trace_order(ctx, plan_id, &id).await;
-            }
-            Ok(None)
+            order_repair(&decided, direction).await
         }
         Step::Complete => {
             let extras = compute_plan_summary_extras(&ctx.store, plan_id, &works).await;
@@ -242,6 +230,50 @@ where
         }
         Step::Stall(reason) => Ok(Some(Ended::GaveUp(reason))),
     }
+}
+
+/// Save the Work that repairs what the audit has found. It is made under both locks, from the
+/// Plan as it is then: the operator can have stalled it and changed its words since the step was
+/// decided. Then nothing is ordered, and the next step is decided anew.
+async fn order_repair<L: LlmClient + Send + Sync + 'static>(
+    decided: &Decided<'_, L>,
+    direction: Option<usize>,
+) -> Result<Option<Ended>, String> {
+    let Decided {
+        ctx,
+        plan,
+        works,
+        audits,
+        audit,
+        tip,
+    } = decided;
+    let _git = ctx.git_lock.lock().await;
+    // `audit.dismiss` and `plan.amend` hold it too, so nothing is dismissed and no word changes
+    // while the Work is made.
+    let _dismissals = ctx.runners.lock().await;
+    let stored = ctx.store.audits().get(&audit.id).await.map_err(unreadable)?;
+    let now = ctx.store.plans().get(&plan.id).await.map_err(unreadable)?;
+    let changes = |plan: &Plan| plan.applied_amendments().count();
+    let is_as_decided =
+        stored.updated_at == audit.updated_at && now.status == PlanStatus::Auditing && changes(&now) == changes(plan);
+    if !is_as_decided || tip_of(ctx, &now).await? != *tip {
+        info!(audit_id = %audit.id, "something has changed since the repair was decided; none is ordered");
+        return Ok(None);
+    }
+    let fix = match repair_of(&ctx.target, &now, works, audits, audit, direction).await? {
+        Ok(fix) => fix,
+        Err(why) => return Ok(Some(Ended::GaveUp(why))),
+    };
+    // It can have been ordered already.
+    if let Some(stall) = repairs_saved_halfway(ctx, &plan.id, works).await? {
+        return Ok(Some(stall));
+    }
+    let id = order_fix(ctx, fix).await?;
+    info!(audit_id = %audit.id, work_id = %id, ?direction, "the audit has blocking findings; a new Work repairs them");
+    if direction.is_some() {
+        trace_order(ctx, &plan.id, &id).await;
+    }
+    Ok(None)
 }
 
 /// The stall for repairs of the Plan that the store has in its file and not in its index.

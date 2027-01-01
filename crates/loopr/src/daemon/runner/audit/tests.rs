@@ -371,6 +371,39 @@ async fn a_finding_that_is_dismissed_meanwhile_gets_no_criterion() {
     assert_eq!(criteria.len(), 2);
 }
 
+/// The step is decided, and then it waits for a merge. Meanwhile the operator stalls the Plan,
+/// and can give it new words and revive it.
+#[tokio::test]
+async fn a_repair_is_not_ordered_for_a_plan_that_has_changed_since() {
+    type Meanwhile = fn(&mut Plan);
+    let new_words: Meanwhile = |plan| {
+        plan.goal = "- build more".to_string();
+        plan.amendments.push(a_change(Some(1)));
+    };
+    let stalls: Meanwhile = |plan| {
+        plan.stall("not now".to_string(), Role::Director).unwrap();
+    };
+    for (meanwhile, audits, status) in [
+        // Another round looks at the branch with the new words.
+        (new_words, 2, PlanStatus::Complete),
+        (stalls, 1, PlanStatus::Stalled),
+    ] {
+        let left = Left::new().await;
+        left.audited(1, Some(AuditOutcome::Reviewed), vec![blocking("it deletes")])
+            .await;
+        let merging = left.ctx.git_lock.lock().await;
+        let reviewers = Unreliable::new(0, false);
+        let mut looking = Box::pin(left.look_with(&reviewers));
+        let waits = tokio::time::timeout(Duration::from_millis(300), &mut looking).await;
+        assert!(waits.is_err(), "the Work was ordered during a merge: {waits:?}");
+        left.changed(meanwhile).await;
+        drop(merging);
+        assert_eq!(looking.await, Ended::Done);
+        assert!(left.fixes().await.is_empty(), "a repair to the old words");
+        assert_eq!((left.audits().await.len(), left.plan().await.status), (audits, status));
+    }
+}
+
 #[tokio::test]
 async fn row_2_findings_without_a_fix_get_one_work() {
     let left = Left::new().await;

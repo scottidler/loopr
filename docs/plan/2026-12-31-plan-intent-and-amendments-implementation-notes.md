@@ -1323,6 +1323,9 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
 - "Seen" is the number of changes that the last `Reviewed` round knew (`repeat.rs:changes_seen`), for the step and for the changed items alike. It was the number of the last round of any outcome. So a round that was skipped after the change does not count either, and an old row like that does not complete a Plan.
 - A round after a blocked one looks at the branch also with the switch off, as before. That look counts, so the Plan does not stall there.
 - The test of that row said that a skipped round after the change completes the Plan. It says the opposite now.
+### After the implementation audit: a repair with the old words
+- The Work of a repair is made under `git_lock` and `runners`, from the Plan that is read there: `crates/loopr/src/daemon/runner/audit.rs:order_repair`. Before, its brief came from the Plan as the step had read it, and only the audit and the tip were compared. Now the status and the number of applied changes are compared too, as for a change (`amend.rs:save`).
+- The files of the audited commit are listed under the locks now. That is one `git` call without the network, and a commit does not change.
 ### Tests proven to fail
 
 ```bite
@@ -1819,6 +1822,26 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
     "tests": [
       "after_a_change_of_the_plan_comes_another_round_before_anything_else",
       "only_what_changed_since_the_last_look_is_a_changed_item"
+    ]
+  },
+  {
+    "break": "a repair is ordered although the plan has new words",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "        && changes(&now) == changes(plan);",
+    "new": "        && changes(&now) >= changes(plan);",
+    "run": "cargo test -p loopr --lib runner::audit",
+    "tests": [
+      "a_repair_is_not_ordered_for_a_plan_that_has_changed_since"
+    ]
+  },
+  {
+    "break": "a repair is ordered for a stalled Plan",
+    "file": "crates/loopr/src/daemon/runner/audit.rs",
+    "old": "        && now.status == PlanStatus::Auditing\n",
+    "new": "",
+    "run": "cargo test -p loopr --lib runner::audit",
+    "tests": [
+      "a_repair_is_not_ordered_for_a_plan_that_has_changed_since"
     ]
   }
 ]
