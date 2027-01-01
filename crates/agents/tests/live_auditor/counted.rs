@@ -50,8 +50,8 @@ fn blocks() -> AuditFinding {
     finding(HOLDS, BROKEN, None)
 }
 
-const OPUS: &str = "claude-opus-4-7";
-const SONNET: &str = "claude-sonnet-4-6";
+const OPUS: &str = "claude-opus-5-6";
+const SONNET: &str = "claude-sonnet-5-6";
 
 fn holds_with(names: &[&str]) -> Shows {
     Shows {

@@ -1270,6 +1270,7 @@ pub(crate) use attempt::NextStatus;
 mod failure;
 pub use failure::Failure;
 
+mod repair;
 mod retry;
 use retry::unfinished_attempt;
 

@@ -39,7 +39,7 @@ pub const MAX_LINE_BYTES: usize = 1 << 20; // 1 MiB
 /// negotiated by `loopr` at Stage 4. See `crates/ipc/docs/design/2026-04-19-protocol.md`.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub use audit::{ShownAudit, ShownFinding, ShownProof};
+pub use audit::{ShownAudit, ShownDirection, ShownFinding, ShownProof};
 pub use envelope::{DaemonEvent, DaemonRequest, DaemonResponse, IpcMessage};
 pub use error::{RpcError, RpcErrorWire};
 pub use frame::{ParseError, decode_line, decode_request_line, encode_line};

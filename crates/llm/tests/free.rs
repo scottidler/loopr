@@ -13,7 +13,6 @@ fn test_config(base_url: String) -> LlmConfig {
     LlmConfig {
         model: "claude-sonnet-4-6".into(),
         max_tokens: 8192,
-        temperature: Some(0.3),
         api_key_env: "ANTHROPIC_API_KEY".into(),
         api_base_url: base_url,
     }
@@ -191,6 +190,34 @@ async fn free_max_tokens_maps_to_truncated() {
     }
 }
 
+/// The text is there, and it is not an answer.
+#[tokio::test]
+async fn free_reply_that_was_refused_or_filled_the_window_is_not_a_whole_one() {
+    for (reason, refused) in [("refusal", true), ("model_context_window_exceeded", false)] {
+        let server = MockServer::start().await;
+        let mut body = text_response("I can");
+        body["stop_reason"] = json!(reason);
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        let client = AnthropicClient::new(test_config(server.uri()), "test-key".into()).unwrap();
+        let err = client
+            .complete_free("s", &[Message::user("q")], None)
+            .await
+            .unwrap_err();
+        let fits = match &err {
+            LlmError::Fatal {
+                reason: FatalReason::Refused { .. },
+            } => refused,
+            LlmError::Truncated { text, limit: 42, .. } => !refused && text == "I can",
+            _ => false,
+        };
+        assert!(fits, "{reason}: {err:?}");
+        assert_eq!(err.billed_usage().unwrap().output_tokens, 42);
+    }
+}
+
 #[tokio::test]
 async fn free_http_500_maps_to_retryable() {
     let server = MockServer::start().await;
@@ -302,23 +329,6 @@ async fn free_empty_system_omits_system_field() {
         body.get("system").is_none(),
         "empty system must be omitted, got: {body}"
     );
-}
-
-#[tokio::test]
-async fn new_rejects_out_of_range_temperature() {
-    // Phase 6 finding 7: a temperature outside [0, 1] is rejected at
-    // construction instead of 400ing every call.
-    let cfg = LlmConfig {
-        temperature: Some(1.5),
-        ..test_config("https://api.anthropic.com".to_string())
-    };
-    match AnthropicClient::new(cfg, "k".into()) {
-        Ok(_) => panic!("expected ConfigInvalid for out-of-range temperature"),
-        Err(LlmError::Fatal {
-            reason: FatalReason::ConfigInvalid(m),
-        }) => assert!(m.contains("temperature"), "got: {m}"),
-        Err(other) => panic!("expected ConfigInvalid, got {other:?}"),
-    }
 }
 
 #[tokio::test]

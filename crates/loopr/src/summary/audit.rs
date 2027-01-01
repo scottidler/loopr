@@ -8,10 +8,10 @@ use std::fmt::Write;
 use context::cut::cut;
 use context::{lines, one_line};
 use domain::{
-    Audit, AuditFinding, AuditOutcome, AuditReviewer, AuditSentence, ProofRuns, ProofVerdict, ReviewerJob,
-    ReviewerOutcome, Work,
+    Audit, AuditFinding, AuditOutcome, AuditReviewer, AuditSentence, Direction, DirectionAnswer, ProofRuns,
+    ProofVerdict, ReviewerJob, ReviewerOutcome, Work, WorkId, repairs,
 };
-use ipc::{ShownAudit, ShownFinding, ShownProof};
+use ipc::{ShownAudit, ShownDirection, ShownFinding, ShownProof};
 
 use crate::summary::markdown::{block, code, inline};
 
@@ -36,6 +36,14 @@ fn shown_one(audit: &Audit, earlier: &[Audit], later: &[Audit], works: &[Work]) 
     if audit.outcome.is_none() {
         judged.iter_mut().for_each(AuditFinding::judge);
     }
+    let mut its_repairs = repairs(std::slice::from_ref(audit), works);
+    its_repairs.retain(|w| w.fixes_audit.as_ref() == Some(&audit.id));
+    let directions = audit.directions.iter().enumerate().map(|(at, direction)| {
+        let work = its_repairs.iter().find(|w| w.direction == Some(at));
+        // Only the last answer about the last audit can still lead to something.
+        let stands = later.is_empty() && at + 1 == audit.directions.len() && direction.is_about_what_is_open(audit);
+        answered(at + 1, direction, work.copied(), stands)
+    });
     let mut shown = ShownAudit {
         verdict: String::new(),
         audit_id: audit.id.clone(),
@@ -45,10 +53,8 @@ fn shown_one(audit: &Audit, earlier: &[Audit], later: &[Audit], works: &[Work]) 
         blocking: Vec::new(),
         red_checks: audit.red_checks().cloned().collect(),
         unanswered: Vec::new(),
-        repaired_by: works
-            .iter()
-            .find(|w| w.fixes_audit.as_ref() == Some(&audit.id))
-            .map(|w| w.id.clone()),
+        repaired_by: its_repairs.iter().map(|w| w.id.clone()).collect(),
+        directions: directions.collect(),
         repaired: Vec::new(),
         dismissed: Vec::new(),
         only_recorded: Vec::new(),
@@ -121,6 +127,45 @@ fn shown_one(audit: &Audit, earlier: &[Audit], later: &[Audit], works: &[Work]) 
     }
     shown.verdict = verdict(audit, &shown);
     shown
+}
+
+/// An answer of the Director in words for a person. `work` is the repair that came of it,
+/// and `stands` whether it can still lead to something.
+fn answered(number: usize, direction: &Direction, work: Option<&Work>, stands: bool) -> ShownDirection {
+    let (decided, guidance, files, question) = match &direction.answer {
+        DirectionAnswer::Repair { guidance, files } => ("one more repair", Some(guidance), files.as_slice(), None),
+        DirectionAnswer::Design { question } => (
+            "no repair: the Director says that the plan is the cause, and asks you the question below",
+            None,
+            Default::default(),
+            Some(question),
+        ),
+        DirectionAnswer::GiveUp => (
+            "no repair: the Director gives up, because it sees none that would help",
+            None,
+            Default::default(),
+            None,
+        ),
+    };
+    let became = match (&direction.answer, work, stands) {
+        (DirectionAnswer::Repair { .. }, None, true) => ". No Work has been ordered from it yet",
+        (DirectionAnswer::Repair { .. }, None, false) => {
+            ". No Work has been ordered from it, and it does not count any more"
+        }
+        (DirectionAnswer::Design { .. } | DirectionAnswer::GiveUp, _, false) => {
+            ". Something has changed since, and it does not count any more"
+        }
+        _ => "",
+    };
+    ShownDirection {
+        number,
+        decided: format!("{decided}{became}"),
+        cause: several_lines(&direction.cause, TEXT_CHARS),
+        guidance: guidance.map(|words| several_lines(words, TEXT_CHARS)),
+        files: files.iter().map(|file| one_line(file)).collect(),
+        question: question.map(|words| several_lines(words, TEXT_CHARS)),
+        work: work.map(|w| w.id.clone()),
+    }
 }
 
 enum Kind {
@@ -274,6 +319,7 @@ fn reviewer(reviewer: &AuditReviewer) -> String {
         ReviewerJob::Branch => "the whole branch in one go",
         ReviewerJob::Fix => "what changed since the round before",
         ReviewerJob::Confirmation => "only asked whether the plan demands a finding, no look at the code",
+        ReviewerJob::Direction => "the Director, only asked what follows a failed repair, no look at the code",
     };
     let end = match &reviewer.outcome {
         None => "not finished".to_string(),
@@ -356,14 +402,24 @@ fn one(s: &mut String, audit: &ShownAudit) {
         audit.round,
         code(&audit.commit)
     );
-    if let Some(work) = &audit.repaired_by {
-        let _ = writeln!(
-            s,
-            "The Work that repairs what blocks: [{work}](../../works/{work}/summary.md)."
-        );
+    let link = |work: &WorkId| format!("[{work}](../../works/{work}/summary.md)");
+    match audit.repaired_by.as_slice() {
+        [] => {}
+        [work] => {
+            let _ = writeln!(s, "The Work that repairs what blocks: {}.", link(work));
+        }
+        works => {
+            let links: Vec<String> = works.iter().map(link).collect();
+            let _ = writeln!(
+                s,
+                "The Works that were ordered to repair what blocks, the oldest first: {}.",
+                links.join(", ")
+            );
+        }
     }
     s.push('\n');
     items(s, "Why it is degraded", &audit.degraded);
+    directions(s, &audit.directions);
     findings(s, "Blocks", &audit.blocking);
     if !audit.red_checks.is_empty() {
         s.push_str("### Red checks (they block, and nobody can overrule them)\n");
@@ -392,6 +448,37 @@ fn one(s: &mut String, audit: &ShownAudit) {
         &audit.earlier_checks,
     );
     items(s, "It was cut short", &audit.interruptions);
+}
+
+fn directions(s: &mut String, directions: &[ShownDirection]) {
+    if directions.is_empty() {
+        return;
+    }
+    s.push_str("### What the Director said after a repair failed\n");
+    for direction in directions {
+        let _ = writeln!(s, "- **Answer {}:** {}", direction.number, inline(&direction.decided));
+        if let Some(work) = &direction.work {
+            let _ = writeln!(
+                s,
+                "  - The Work that came of it: [{work}](../../works/{work}/summary.md)"
+            );
+        }
+        if !direction.files.is_empty() {
+            let files: Vec<String> = direction.files.iter().map(|file| code(file)).collect();
+            let _ = writeln!(
+                s,
+                "  - Files that the repair may change beside those of the one before: {}",
+                files.join(", ")
+            );
+        }
+        let _ = writeln!(s, "\nWhy the last repair has failed:\n\n{}", block(&direction.cause));
+        if let Some(guidance) = &direction.guidance {
+            let _ = writeln!(s, "What the next repair is told:\n\n{}", block(guidance));
+        }
+        if let Some(question) = &direction.question {
+            let _ = writeln!(s, "The question of the Director to you:\n\n{}", block(question));
+        }
+    }
 }
 
 fn items(s: &mut String, title: &str, items: &[String]) {

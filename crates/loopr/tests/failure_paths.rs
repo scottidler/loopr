@@ -685,7 +685,7 @@ async fn create_plan<L: LlmClient + Send + Sync + 'static>(
 }
 
 /// Wraps a `ScriptedLlm` so Director calls (model =
-/// `Some("claude-opus-4-7")`) emit a recovery-aware action: `accept_bundle`
+/// `Some("claude-opus-5-6")`) emit a recovery-aware action: `accept_bundle`
 /// for a Reviewed Bundle, else `retry_work` for a Blocked Work,
 /// else `done`. Implementer / Reviewer / decomposer calls forward to the
 /// inner stub (which applies prompt-content keying then model-FIFO).
@@ -732,7 +732,7 @@ impl LlmClient for FailureDirectorAwareLlm {
         messages: &[Message],
         model: Option<&str>,
     ) -> Result<(String, Usage), LlmError> {
-        if model == Some("claude-opus-4-7") {
+        if model == Some("claude-opus-5-6") {
             let last_user = messages.iter().rev().find(|m| matches!(m.role, MessageRole::User));
             let user_text = last_user
                 .and_then(|m| {

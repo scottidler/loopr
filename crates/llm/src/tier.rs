@@ -31,9 +31,9 @@ pub struct ModelTiers {
 impl Default for ModelTiers {
     fn default() -> Self {
         Self {
-            primary: "claude-sonnet-4-6".to_string(),
-            lightweight: "claude-haiku-4-5".to_string(),
-            advisor: "claude-opus-4-7".to_string(),
+            primary: "claude-sonnet-5-6".to_string(),
+            lightweight: "claude-haiku-5-5".to_string(),
+            advisor: "claude-opus-5-6".to_string(),
         }
     }
 }

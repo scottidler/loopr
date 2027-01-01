@@ -118,6 +118,9 @@ impl WorkSpawner for RecordingSpawner {
     fn retry_work(&self, _plan_id: &PlanId, _work_id: WorkId, _attempt: u32, _guidance: domain::Guidance) {}
     fn override_work(&self, _work_id: WorkId, _target_status: domain::WorkStatus, _reason: String) {}
     fn assign_work(&self, _work_id: WorkId) {}
+    async fn give_up_repair(&self, _repair: domain::Work, _why: domain::GivenUp) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 // ---------- Scenario ----------

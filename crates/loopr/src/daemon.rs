@@ -736,6 +736,7 @@ where
     config.integrator.validate()?;
     let audit = config.audit.validate();
     audit.map_err(|e| LooprError::DaemonStartup(e.to_string()))?;
+    config.validate_prices()?;
 
     // Before the first subprocess: the name can be one that the rule for
     // secrets does not know, such as `MY_KEY`.

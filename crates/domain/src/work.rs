@@ -197,9 +197,15 @@ pub struct Work {
     #[serde(default)]
     pub rule_items: Vec<crate::RuleItems>,
     /// The audit whose blocking findings this Work fixes. `None` on every Work
-    /// of the decomposition. An audit has at most one.
+    /// of the decomposition. An audit can have several: the next one is ordered when the
+    /// one before was given up.
     #[serde(default)]
     pub fixes_audit: Option<crate::AuditId>,
+    /// The answer of the Director that ordered this repair, as its place in
+    /// `Audit.directions` of that audit. `None` on the first repair of a Plan, which
+    /// needs no question.
+    #[serde(default)]
+    pub direction: Option<usize>,
     /// The paths that the phase of this Work names, sorted by the decomposer. Empty
     /// for a Plan from a goal, and on rows from before the field.
     #[serde(default)]
@@ -251,6 +257,7 @@ impl Work {
             rules: Vec::new(),
             rule_items: Vec::new(),
             fixes_audit: None,
+            direction: None,
             sorted_paths: Vec::new(),
             unsorted_paths: Vec::new(),
             file_requests: Vec::new(),

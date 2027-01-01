@@ -8,13 +8,17 @@ use std::sync::Arc;
 use agents::{DirectorConfig, DirectorDeps, DirectorError, Shutdown, WorkSpawner, run_director};
 use context::InlineContextBuilder;
 use domain::{
-    Bundle, BundleId, ChangedFile, ChangedFiles, FileState, Guidance, Plan, PlanId, Review, Work, WorkId, WorkStatus,
+    Bundle, BundleId, ChangedFile, ChangedFiles, FileState, GivenUp, Guidance, Plan, PlanId, Review, Work, WorkId,
+    WorkStatus,
 };
 use llm::LlmClient;
 use store::Store;
 
 use crate::order::{Decision, decision};
 use crate::paid::{Budget, Call, Calls, Paid};
+
+/// The model of the recorded measurements, not the default of the day.
+pub const DIRECTOR_MODEL: &str = "claude-opus-4-7";
 
 /// A Work that is Blocked, and the records that the Director reads for it.
 #[derive(Clone)]
@@ -40,6 +44,9 @@ impl WorkSpawner for NoSpawner {
     fn retry_work(&self, _: &PlanId, _: WorkId, _: u32, _: Guidance) {}
     fn override_work(&self, _: WorkId, _: WorkStatus, _: String) {}
     fn assign_work(&self, _: WorkId) {}
+    async fn give_up_repair(&self, _: Work, _: GivenUp) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// `records` is an empty folder for the store. The traces of the failed attempts
@@ -74,6 +81,7 @@ where
         config: DirectorConfig {
             max_iterations: 1,
             max_restarts: 0,
+            model: DIRECTOR_MODEL.to_string(),
             ..DirectorConfig::default()
         },
         target,

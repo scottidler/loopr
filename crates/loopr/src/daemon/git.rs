@@ -47,6 +47,17 @@ pub async fn tip_of(target: &Path, branch: &str) -> Result<String, std::io::Erro
     commit_of(target, &format!("refs/heads/{branch}")).await
 }
 
+/// Whether the repo still has `commit`, a full hash. Without a branch, git can remove it.
+pub async fn has_commit(target: &Path, commit: &str) -> Result<bool, std::io::Error> {
+    let found = scrubbed(Command::new("git"))
+        .arg("-C")
+        .arg(target)
+        .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
+        .output()
+        .await?;
+    Ok(found.status.success())
+}
+
 /// Every file of `commit`, relative to the repository.
 pub async fn files_of(target: &Path, commit: &str) -> Result<Vec<String>, std::io::Error> {
     let listed = scrubbed(Command::new("git"))

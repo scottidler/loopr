@@ -1,4 +1,4 @@
-//! What the branch changed, for the first message of an audit.
+//! What the branch changed, for the first message of an audit and for the Director.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -10,7 +10,7 @@ use tools::env::scrubbed;
 
 /// The diff from `base` to `head`, or one line per file when it has more than `cap`
 /// bytes. Loopr's own files are left out: they say what the reviews thought.
-pub(super) async fn changes(target: &Path, base: Option<&str>, head: &str, cap: usize) -> Result<AuditChanges, String> {
+pub async fn changes(target: &Path, base: Option<&str>, head: &str, cap: usize) -> Result<AuditChanges, String> {
     let Some(base) = base else {
         return Ok(AuditChanges::None);
     };

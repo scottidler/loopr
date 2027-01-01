@@ -24,7 +24,7 @@ use common::{init_git_repo, test_trace_path};
 /// `content` is the list of blocks.
 fn reply(content: Value, stop_reason: &str, input: u32, output: u32) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
-        "model": "claude-sonnet-4-6",
+        "model": "claude-sonnet-5-6",
         "content": content,
         "stop_reason": stop_reason,
         "usage": { "input_tokens": input, "output_tokens": output },
@@ -252,21 +252,21 @@ async fn trace_command_shows_exactly_the_calls_tools_and_files_of_the_script() {
 
 const EXPECTED: &str = "\
 decomposer - - - stage decompose started
-decomposer - - t1 call claude-sonnet-4-6: ok, tool_use (in 100 out 1 tokens, _s)
+decomposer - - t1 call claude-sonnet-5-6: ok, tool_use (in 100 out 1 tokens, _s)
 decomposer - - t1 stage decompose ok: 1 Works (_s)
 implementer <wk> a1 - stage implement started
-implementer <wk> a1 t1 call claude-sonnet-4-6: ok, tool_use (in 200 out 2 tokens, _s)
+implementer <wk> a1 t1 call claude-sonnet-5-6: ok, tool_use (in 200 out 2 tokens, _s)
 implementer <wk> a1 t1 tool write VERSION.md: ok (_s)
 implementer <wk> a1 t1 tool bash test -f VERSION.md: ok (_s)
 implementer <wk> a1 t1 turn ended
           created: VERSION.md
-implementer <wk> a1 t2 call claude-sonnet-4-6: ok, tool_use (in 300 out 3 tokens, _s)
+implementer <wk> a1 t2 call claude-sonnet-5-6: ok, tool_use (in 300 out 3 tokens, _s)
 implementer <wk> a1 t2 tool read VERSION.md: ok (_s)
 implementer <wk> a1 t2 tool glob *.md: ok (_s)
 implementer <wk> a1 t2 turn ended
           read: VERSION.md
           matched: VERSION.md
-implementer <wk> a1 t3 call claude-sonnet-4-6: ok, tool_use (in 350 out 5 tokens, _s)
+implementer <wk> a1 t3 call claude-sonnet-5-6: ok, tool_use (in 350 out 5 tokens, _s)
 implementer <wk> a1 t3 tool propose_bundle: Bundle created (_s)
 implementer <wk> a1 t3 turn ended, no files
 implementer <wk> a1 t3 stage implement ok: Bundle <bd> (_s)
@@ -277,7 +277,7 @@ implementer <wk> a1 t3 attempt ended with a Bundle
           branch: <loopr/wk>, base <sha>, head <sha>
 reviewer <wk> a1 - stage review started
 reviewer <wk> a1 t1 check `test -f VERSION.md`: ok (_s)
-reviewer <wk> a1 t1 call claude-sonnet-4-6: ok, end_turn (in 400 out 4 tokens, _s)
+reviewer <wk> a1 t1 call claude-sonnet-5-6: ok, end_turn (in 400 out 4 tokens, _s)
 reviewer <wk> a1 t1 stage review ok: accept (_s)
 ";
 

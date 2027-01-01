@@ -157,13 +157,17 @@ async fn a_reply_that_was_cut_off_is_one_that_cannot_be_read() {
     );
 }
 
-/// The cost cap, a key that is wrong, a schema that the API does not take.
+/// The cost cap, a key that is wrong, a schema that the API does not take, a refusal.
 #[tokio::test]
 async fn an_error_that_no_prompt_can_change_ends_it_at_once() {
     for reason in [
         FatalReason::ConfigInvalid("the cost cap is reached".to_string()),
         FatalReason::BadRequest("the API does not take the strict schema".to_string()),
         FatalReason::Auth("no".to_string()),
+        FatalReason::Refused {
+            message: "the model refused to answer".to_string(),
+            usage: Usage::default(),
+        },
     ] {
         let says = format!("{reason:?}");
         let (made, _) = split(

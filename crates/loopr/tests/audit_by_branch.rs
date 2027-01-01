@@ -19,12 +19,12 @@ use common::audited::{Target, wait_until};
 use common::codex::{CLEAN, Codex};
 
 const GOAL: &str = "## Goals\n- a list\n- a table\n";
-const OPUS: &str = "claude-opus-4-7";
-const SONNET: &str = "claude-sonnet-4-6";
+const OPUS: &str = "claude-opus-5-6";
+const SONNET: &str = "claude-sonnet-5-6";
 
 /// 4,000 output tokens of Opus, and of Sonnet.
-const OPUS_MICROS: u64 = 100_000;
-const SONNET_MICROS: u64 = 60_000;
+const OPUS_MICROS: u64 = 80_000;
+const SONNET_MICROS: u64 = 40_000;
 
 /// The models of loopr. Each runs one command per conversation and then reports.
 #[derive(Clone, Default)]
@@ -127,13 +127,14 @@ async fn codex_looks_before_anybody_spends_money() {
 async fn sonnet_looks_when_codex_cannot_and_the_audit_is_degraded() {
     type Change = fn(&mut Config);
     let missing: Change = |config| config.audit.codex_program = PathBuf::from("no-such-codex");
-    let too_slow: Change = |config| config.audit.timeout_secs = 2;
+    // The scripted model that looks instead has the same limit, also on a busy machine.
+    let too_slow: Change = |config| config.audit.timeout_secs = 15;
     let nothing: Change = |_| {};
     let unreadable = CLEAN.replace("findings", "defects");
     let cases = [
         (CLEAN, missing, "codex is not installed"),
         ("exit 3", nothing, "Its second try: it ended with exit 3"),
-        ("sleep 60", too_slow, "it was not done after 2 seconds, its time limit"),
+        ("sleep 60", too_slow, "it was not done after 15 seconds, its time limit"),
         (&unreadable, nothing, "Its second try: its report cannot be read"),
     ];
     for (stand_in, change, why) in cases {
@@ -198,7 +199,7 @@ async fn without_any_reviewer_the_plan_stalls_until_one_can_look() {
         "{first}"
     );
     assert!(
-        second.contains("covers [1], [2]: claude-opus-4-7: ") && second.contains("no key"),
+        second.contains("covers [1], [2]: claude-opus-5-6: ") && second.contains("no key"),
         "{second}"
     );
 }

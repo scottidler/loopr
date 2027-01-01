@@ -256,6 +256,8 @@ async fn a_phase_without_attempts_left_should_be_split_in_the_doc() {
         work.title = "Phase 3: Everything".to_string();
         work.attempt_count = attempts;
         work.fixes_audit = repairs.then(domain::AuditId::new);
+        // Otherwise loopr gives the repair up, and nothing stalls.
+        work.blocked_cause = Some(FailureCause::environment("make"));
         let mut plan = Plan::new("doc".to_string());
         plan.doc = from_a_doc.then(|| domain::SourceDoc {
             title: "A".to_string(),

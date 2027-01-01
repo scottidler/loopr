@@ -1,4 +1,7 @@
-use domain::{AuditCheck, AuditId, AuditLook, Opinion, Proof, ProofRun, SentenceKind, TokenCount, WorkId};
+use domain::{
+    AuditCheck, AuditId, AuditLook, Direction, DirectionAnswer, Opinion, Proof, ProofRun, SentenceKind, TokenCount,
+    WorkId,
+};
 
 use super::*;
 
@@ -254,7 +257,7 @@ fn a_repair_is_shown_in_both_rounds_and_a_harmless_finding_is_none() {
     assert!(last.blocking[0].why.contains("cannot tell any more"));
     // This round has not looked at it again, and the one before had its words.
     assert_eq!(last.repaired[0].breaks.as_deref(), Some("[3] Never leave a file"));
-    assert!(last.blocking[0].dismiss.is_some() && last.repaired_by.is_none());
+    assert!(last.blocking[0].dismiss.is_some() && last.repaired_by.is_empty());
 
     assert_eq!(numbers(&before.blocking), [2, 3], "it is stored as blocking");
     assert!(
@@ -341,6 +344,7 @@ fn a_reviewer_shows_its_job_its_end_and_its_cost() {
     let opus = audit.reviewer("claude-opus-4-7", ReviewerJob::Confirmation);
     opus.outcome = Some(ReviewerOutcome::Finished);
     opus.spent_micros = 1_230_000;
+    audit.reviewer("claude-opus-5-6", ReviewerJob::Direction).spent_micros = 100_000;
     audit.sentences[0].looks.clear();
     audit.sentences[0].unseen = Some("the money ran out".to_string());
     let shown = only(audit);
@@ -350,6 +354,8 @@ fn a_reviewer_shows_its_job_its_end_and_its_cost() {
             "codex (the whole branch in one go): FAILED: no login. not priced, 90 input tokens (80 of them cached) and \
              7 output tokens",
             "claude-opus-4-7 (only asked whether the plan demands a finding, no look at the code): finished. $1.23",
+            "claude-opus-5-6 (the Director, only asked what follows a failed repair, no look at the code): not \
+             finished. $0.10",
         ]
     );
     assert_eq!(shown.not_looked_at, ["[3] Never leave a file (the money ran out)"]);
@@ -423,4 +429,141 @@ fn foreign_text_opens_no_section_and_drives_no_terminal() {
         ],
         "{out}"
     );
+}
+
+/// The Director's answer about what is open in `audit`.
+fn answer_of(audit: &Audit, cause: &str, answer: DirectionAnswer) -> Direction {
+    Direction {
+        findings: audit.numbered_open_findings().map(|(number, _)| number).collect(),
+        red_checks: Vec::new(),
+        cause: cause.to_string(),
+        answer,
+    }
+}
+
+fn repair_work(id: &str, direction: Option<usize>) -> Work {
+    let mut work = Work::new("pl-one".parse().unwrap(), "Repair".to_string());
+    work.id = id.parse().unwrap();
+    work.fixes_audit = Some("ad-one".parse::<AuditId>().unwrap());
+    work.direction = direction;
+    work
+}
+
+fn repair_answer() -> DirectionAnswer {
+    DirectionAnswer::Repair {
+        guidance: "Keep the list.\n## No heading".to_string(),
+        files: vec!["other.sh".to_string()],
+    }
+}
+
+fn design_answer() -> DirectionAnswer {
+    DirectionAnswer::Design {
+        question: "May the tool write a cache?".to_string(),
+    }
+}
+
+#[test]
+fn an_audit_shows_both_of_its_repairs_and_what_the_director_said() {
+    let mut audit = audit("ad-one", 1, vec![finding("it leaves a file", HOLDS, BROKEN)]);
+    audit.directions = vec![
+        answer_of(&audit, "it writes where it stands", repair_answer()),
+        answer_of(&audit, "the plan asks for two things", design_answer()),
+    ];
+    // As the store can list them: the one that changed last comes first.
+    let works = [repair_work("wk-second", Some(0)), repair_work("wk-first", None)];
+    let all = shown(std::slice::from_ref(&audit), &works);
+    let ids: Vec<&str> = all[0].repaired_by.iter().map(|id| id.as_ref()).collect();
+    assert_eq!(ids, ["wk-first", "wk-second"]);
+    let [repair, design] = &all[0].directions[..] else {
+        panic!("{:?}", all[0].directions)
+    };
+    assert_eq!((repair.number, repair.decided.as_str()), (1, "one more repair"));
+    assert_eq!(repair.work.as_ref().unwrap().as_ref(), "wk-second");
+    assert_eq!(repair.cause, "it writes where it stands");
+    assert_eq!(repair.guidance.as_deref(), Some("Keep the list.\n## No heading"));
+    assert_eq!(repair.files, ["other.sh"]);
+    assert_eq!(repair.question, None);
+    assert_eq!(
+        design.decided,
+        "no repair: the Director says that the plan is the cause, and asks you the question below"
+    );
+    assert_eq!(design.question.as_deref(), Some("May the tool write a cache?"));
+    assert_eq!((&design.work, &design.guidance), (&None, &None));
+
+    let out = section(&all);
+    let both = "The Works that were ordered to repair what blocks, the oldest first: \
+                [wk-first](../../works/wk-first/summary.md), [wk-second](../../works/wk-second/summary.md).\n";
+    assert!(out.contains(both), "{out}");
+    let first = "### What the Director said after a repair failed\n- **Answer 1:** one more repair\n  - The Work that \
+                 came of it: [wk-second](../../works/wk-second/summary.md)\n  - Files that the repair may change \
+                 beside those of the one before: `other.sh`\n\nWhy the last repair has failed:\n\n```\nit writes where \
+                 it stands\n```\n\nWhat the next repair is told:\n\n```\nKeep the list.\n## No heading\n```\n\n- **Answer 2:**";
+    assert!(out.contains(first), "{out}");
+    let second = "- **Answer 2:** no repair: the Director says that the plan is the cause";
+    assert!(out.contains(second), "{out}");
+    assert!(
+        out.contains("The question of the Director to you:\n\n```\nMay the tool write a cache?\n```\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn an_answer_without_a_work_says_why_there_is_none() {
+    let mut blocked = audit("ad-one", 1, vec![finding("it leaves a file", HOLDS, BROKEN)]);
+    let decided = |audit: &Audit| only(audit.clone()).directions[0].decided.clone();
+
+    blocked.directions = vec![answer_of(&blocked, "why", repair_answer())];
+    assert_eq!(
+        decided(&blocked),
+        "one more repair. No Work has been ordered from it yet"
+    );
+    let give_up = |audit: &Audit| answer_of(audit, "why", DirectionAnswer::GiveUp);
+    let mut given_up = blocked.clone();
+    given_up.directions = vec![give_up(&blocked)];
+    assert_eq!(
+        decided(&given_up),
+        "no repair: the Director gives up, because it sees none that would help"
+    );
+
+    blocked.findings[0].dismissed = Some("the plan allows it".to_string());
+    assert_eq!(
+        decided(&blocked),
+        "one more repair. No Work has been ordered from it, and it does not count any more"
+    );
+    given_up.findings[0].dismissed = blocked.findings[0].dismissed.clone();
+    assert!(
+        decided(&given_up).ends_with(". Something has changed since, and it does not count any more"),
+        "{}",
+        decided(&given_up)
+    );
+}
+
+/// Only the last answer about the last audit can still lead to a repair.
+#[test]
+fn an_answer_that_a_later_one_or_a_later_audit_has_passed_does_not_wait_for_a_work() {
+    let mut first = audit("ad-one", 1, vec![finding("it leaves a file", HOLDS, BROKEN)]);
+    first.directions = vec![
+        answer_of(&first, "why", repair_answer()),
+        answer_of(&first, "why", repair_answer()),
+    ];
+    let passed = "one more repair. No Work has been ordered from it, and it does not count any more";
+    let alone = only(first.clone());
+    assert_eq!(alone.directions[0].decided, passed);
+    assert!(alone.directions[1].decided.ends_with("yet"));
+    let all = shown(&[first, audit("ad-two", 2, Vec::new())], &[]);
+    assert_eq!(all[1].directions[1].decided, passed);
+}
+
+/// A Plan without an answer shows what it showed before there were any.
+#[test]
+fn an_audit_without_an_answer_says_nothing_about_the_director() {
+    let audit = audit("ad-one", 1, vec![finding("it leaves a file", HOLDS, BROKEN)]);
+    let all = shown(&[audit], &[repair_work("wk-first", None)]);
+    let json = serde_json::to_string(&all).unwrap();
+    assert!(!json.contains("directions"), "{json}");
+    let out = section(&all);
+    assert!(!out.contains("Director"), "{out}");
+    let one = "of commit `commit-1`.\nThe Work that repairs what blocks: \
+               [wk-first](../../works/wk-first/summary.md).\n\n### Blocks\n";
+    assert!(out.contains(one), "{out}");
 }

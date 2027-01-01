@@ -154,7 +154,7 @@ async fn right_answers_pass_after_a_person_has_read_the_guidance() {
         "{text}"
     );
     assert!(
-        text.contains("all cases: $2.2750 for 65 answers, $0.0350 each"),
+        text.contains("all cases: $1.8200 for 65 answers, $0.0280 each"),
         "{text}"
     );
     assert!(text.ends_with("a person has to read the text"), "{text}");
@@ -389,7 +389,7 @@ async fn the_cap_ends_the_run_and_the_next_one_repeats_only_that_try() {
                 let mut twin = Twin::new(move |_, path| Ok(right(case(name), path)));
                 twin.calls = Arc::clone(&calls);
                 // $0.26 for each call.
-                twin.usage.input_tokens = 50_000;
+                twin.usage.input_tokens = 62_500;
                 ask(case(name), &Targets::Stub, Arc::new(twin), &budget, start).await
             },
             |_, _, _| {},
@@ -397,7 +397,7 @@ async fn the_cap_ends_the_run_and_the_next_one_repeats_only_that_try() {
         went.await.unwrap();
         (calls.load(Ordering::SeqCst), folder.all::<Try>(&jobs).unwrap())
     };
-    // Every question can cost about $0.25 before it is sent, so there is room for two.
+    // Every question can cost about $0.20 before it is sent, so there is room for two.
     let (calls, tries) = run("0.65").await;
     assert_eq!(calls, 2);
     let cut = &tries[&("claude-skills", 1)];

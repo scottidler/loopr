@@ -16,7 +16,7 @@
 //!
 //! Stubbed Anthropic; real `Store`. The Director's LLM responses are
 //! routed via the model-aware ScriptedLlm queue
-//! (`queue_free_for("claude-opus-4-7", ...)`); Implementer / Reviewer
+//! (`queue_free_for("claude-opus-5-6", ...)`); Implementer / Reviewer
 //! responses go through the default queue.
 
 mod common;
@@ -281,7 +281,7 @@ impl LlmClient for DirectorAwareLlm {
         messages: &[Message],
         model: Option<&str>,
     ) -> Result<(String, Usage), LlmError> {
-        if model == Some("claude-opus-4-7") {
+        if model == Some("claude-opus-5-6") {
             let last_user = messages.iter().rev().find(|m| matches!(m.role, MessageRole::User));
             let user_text = last_user
                 .and_then(|m| {

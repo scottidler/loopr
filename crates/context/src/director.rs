@@ -9,9 +9,11 @@ use crate::implementer::{CHARS_PER_TOKEN, InlineContextBuilder};
 use crate::{AssembledContext, Block, BundleLine, ContextError, DirectorState, WorkLine};
 
 mod blocked;
+mod direction;
 mod requests;
 
 pub use blocked::changed_files;
+pub use direction::{DirectionRequest, EarlierAudit, GivenUpRepair, LastBundle, RepairHistory};
 pub use requests::{AskedFile, FilesRequest, file_request, who};
 
 #[derive(Serialize)]

@@ -91,7 +91,7 @@ mod workshop;
 const TRIES: usize = 3;
 const MOST_THREADS: usize = 32;
 
-/// The `advisor` tier. The `primary` one is the default of the Implementer.
+/// The model of the recorded reviews. The Implementer has its default.
 const REVIEWER_MODEL: &str = "claude-opus-4-7";
 
 /// "12 second attempts with their reviews capped at $20."
@@ -927,7 +927,7 @@ fn order(work: &str, guidance: &str) -> Value {
 fn director_says(replies: &[Value]) -> ScriptedLlm {
     let llm = priced();
     for reply in replies {
-        llm.queue_free_for(REVIEWER_MODEL, Ok(reply.to_string()));
+        llm.queue_free_for(director::DIRECTOR_MODEL, Ok(reply.to_string()));
     }
     llm
 }
@@ -1057,14 +1057,14 @@ async fn offline(client: impl Fn(&str, Asked, usize) -> ScriptedLlm, budget: Bud
 async fn twelve_scripted_tries_pass() {
     let measured = offline(passing, scripted_budget()).await;
     let report = &measured.report;
-    // Two rounds on Sonnet at $0.045 and one review on Opus at $0.075.
-    let expected = "PASS, the group with guidance is not worse: with guidance 6 of 6 accepted for $0.9900, without 5 \
-                    of 6 accepted for $0.9900";
+    // Two rounds on Sonnet at $0.03 and one review on Opus at $0.075.
+    let expected = "PASS, the group with guidance is not worse: with guidance 6 of 6 accepted for $0.8100, without 5 \
+                    of 6 accepted for $0.8100";
     assert_eq!(measured.result, Ok(expected.to_string()), "{report}");
     for line in [
-        "=== summary, $2.4300 of $20.00, $0.4500 of it for the orders of the Director",
-        "wk-first: with guidance 3 of 3 accepted for $0.4950, without 2 of 3 accepted for $0.4950",
-        "wk-other: with guidance 3 of 3 accepted for $0.4950, without 3 of 3 accepted for $0.4950",
+        "=== summary, $2.0700 of $20.00, $0.4500 of it for the orders of the Director",
+        "wk-first: with guidance 3 of 3 accepted for $0.4050, without 2 of 3 accepted for $0.4050",
+        "wk-other: with guidance 3 of 3 accepted for $0.4050, without 3 of 3 accepted for $0.4050",
     ] {
         assert!(report.lines().any(|l| l == line), "{line:?} is not in {report}");
     }
@@ -1107,7 +1107,7 @@ async fn the_log_has_every_reply_the_guidance_the_change_and_the_review() {
     let guidance = format!("--- guidance, start Continue:\n{GUIDANCE}");
     assert!(ordered.contains(&guidance), "{ordered}");
 
-    let tried = first("wk-first, with guidance, try 1: $0.1650, $0.0750 of it for the review, 2 rounds");
+    let tried = first("wk-first, with guidance, try 1: $0.1350, $0.0750 of it for the review, 2 rounds");
     for part in [
         "[write] {",
         "\"exit_code\": 0",

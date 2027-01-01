@@ -67,6 +67,10 @@ pub enum FailureCause {
     DependencyGaveUp,
 }
 
+/// The kinds of a failed integration that come from git, the disk, the store or the
+/// working tree of the target, as `integrator::IntegrationError::kind` names them.
+const NOT_ABOUT_THE_BUNDLE: [&str; 5] = ["git", "io", "store", "update", "dirty-working-tree"];
+
 impl FailureCause {
     pub fn environment(check: impl Into<String>) -> Self {
         Self::Environment { check: check.into() }
@@ -76,6 +80,40 @@ impl FailureCause {
     /// order of the operator and a dependency say nothing about the attempt.
     pub fn is_failed_attempt(&self) -> bool {
         !matches!(self, Self::OperatorAbort | Self::DependencyGaveUp)
+    }
+
+    /// Whether it says something about what the attempt did. The others come from the
+    /// machine, the model, the money or the operator, and the next attempt can go well
+    /// without a change of the order.
+    pub fn is_about_the_attempt(&self) -> bool {
+        // No wildcard: a new cause has to decide.
+        match self {
+            Self::ChangesRequested
+            | Self::Rejected
+            | Self::ReviewerGaveUp
+            | Self::AskedForHelp
+            | Self::RoundsUsedUp { .. }
+            | Self::NoToolUsed
+            | Self::ActionRepeated { .. }
+            | Self::RepliesCutOff { .. }
+            | Self::ToolsFailed { .. }
+            | Self::NothingToPropose
+            | Self::OutOfScope => true,
+            // An unknown kind is from an end that was written down halfway, and it can be
+            // the machine.
+            Self::IntegrationFailed { kind, .. } => kind
+                .as_deref()
+                .is_some_and(|kind| !NOT_ABOUT_THE_BUNDLE.contains(&kind)),
+            Self::ModelRefused
+            | Self::CostCap
+            | Self::LlmError
+            | Self::GitError
+            | Self::Environment { .. }
+            | Self::Crashed
+            | Self::Interrupted
+            | Self::OperatorAbort
+            | Self::DependencyGaveUp => false,
+        }
     }
 }
 

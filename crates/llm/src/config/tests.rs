@@ -5,9 +5,8 @@ use super::*;
 #[test]
 fn default_values() {
     let cfg = LlmConfig::default();
-    assert_eq!(cfg.model, "claude-sonnet-4-6");
-    assert_eq!(cfg.max_tokens, 20_000);
-    assert_eq!(cfg.temperature, None);
+    assert_eq!(cfg.model, "claude-sonnet-5-6");
+    assert_eq!(cfg.max_tokens, 32_000);
     assert_eq!(cfg.api_key_env, "ANTHROPIC_API_KEY");
     assert_eq!(cfg.api_base_url, "https://api.anthropic.com");
 }
@@ -17,7 +16,6 @@ fn kebab_case_wire_form_roundtrips() {
     let yaml = "\
 model: claude-sonnet-4-6
 max-tokens: 8192
-temperature: 0.3
 api-key-env: ANTHROPIC_API_KEY
 api-base-url: https://api.anthropic.com
 ";
@@ -47,7 +45,6 @@ fn deny_unknown_fields_rejects_typo() {
     let yaml = "\
 model: claude-sonnet-4-6
 max-tokens: 8192
-temperature: 0.3
 api-key-env: ANTHROPIC_API_KEY
 api-base-url: https://api.anthropic.com
 max-token: 1
@@ -85,28 +82,20 @@ fn max_tokens_is_valid_from_1_to_the_limit() {
 }
 
 #[test]
-fn yaml_missing_temperature_deserializes_to_none() {
-    let yaml = "\
-model: claude-sonnet-4-6
-max-tokens: 8192
-api-key-env: ANTHROPIC_API_KEY
-api-base-url: https://api.anthropic.com
-";
-    let cfg: LlmConfig = serde_yaml::from_str(yaml).unwrap();
-    assert_eq!(cfg.temperature, None);
+fn the_error_of_a_too_high_max_tokens_names_haiku_4_5_and_no_default_tier() {
+    let config = LlmConfig {
+        max_tokens: MAX_REPLY_TOKENS + 1,
+        ..LlmConfig::default()
+    };
+    let err = config.validate().unwrap_err();
+    assert!(err.contains("Haiku 4.5 cannot write a longer reply"), "{err}");
+    assert!(!err.contains("lightweight"), "{err}");
 }
 
 #[test]
-fn yaml_explicit_temperature_deserializes_to_some() {
-    let yaml = "\
-model: claude-sonnet-4-6
-max-tokens: 8192
-temperature: 0.3
-api-key-env: ANTHROPIC_API_KEY
-api-base-url: https://api.anthropic.com
-";
-    let cfg: LlmConfig = serde_yaml::from_str(yaml).unwrap();
-    assert_eq!(cfg.temperature, Some(0.3));
+fn yaml_with_a_temperature_is_refused() {
+    let err = serde_yaml::from_str::<LlmConfig>("temperature: 0.3\n").unwrap_err();
+    assert!(err.to_string().contains("unknown field `temperature`"), "{err}");
 }
 
 #[test]
@@ -114,7 +103,6 @@ fn local_api_base_url_roundtrips() {
     let yaml = "\
 model: claude-sonnet-4-6
 max-tokens: 8192
-temperature: 0.3
 api-key-env: ANTHROPIC_API_KEY
 api-base-url: http://localhost:8080
 ";

@@ -17,6 +17,7 @@ use std::time::Duration;
 use agents::AgentsConfig;
 use agents::auditor::{AuditConfig, CODEX};
 use llm::{LlmConfig, ModelTiers};
+use telemetry::digest::cost::rate_for;
 use tools::ToolsConfig;
 use worktree::WorktreeConfig;
 
@@ -113,7 +114,7 @@ impl IntegratorSection {
 #[cfg(test)]
 pub(crate) fn audit_without_codex() -> AuditConfig {
     AuditConfig {
-        reviewers: vec!["claude-opus-4-7".to_string()],
+        reviewers: vec![ModelTiers::default().advisor],
         ..AuditConfig::default()
     }
 }
@@ -237,6 +238,41 @@ impl Default for BudgetsSection {
     }
 }
 
+/// The lowest layer of `Config::load`: the tier of every role that has a model of
+/// its own. Every other layer is merged over it, so a `models:` block moves each
+/// role that no layer names a model for.
+const ROLE_TIERS: &str = "\
+llm: { model: primary }
+agents:
+  implementer: { model: primary }
+  reviewer: { model: primary }
+  director: { model: advisor }
+audit:
+  reviewers: [advisor, codex]
+  replacement: primary
+";
+
+/// Keys that are gone: the section, the key, and what does its work now.
+const RETIRED_KEYS: [(&str, &str, &str); 2] = [
+    (
+        "audit",
+        "max-rounds",
+        "`audit.max-repairs`, which counts the repairs and not the audits",
+    ),
+    ("audit", "second-round-cost-usd", "`audit.next-round-cost-usd`"),
+];
+
+/// The error of the parser would say only that the key is unknown.
+fn refuse_retired_keys(config: &serde_yaml::Value) -> Result<(), String> {
+    let used = |section: &str, key: &str| config.get(section).is_some_and(|section| section.get(key).is_some());
+    let lines = RETIRED_KEYS
+        .iter()
+        .filter(|(section, key, _)| used(section, key))
+        .map(|(section, key, now)| format!("`{section}.{key}` is gone. Use {now}"));
+    let lines: Vec<String> = lines.collect();
+    if lines.is_empty() { Ok(()) } else { Err(lines.join(". ")) }
+}
+
 /// Top-level configuration composed from each stage crate's config.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
@@ -282,11 +318,12 @@ pub struct Config {
 
 impl Config {
     /// Load the composed config with the layered precedence
-    /// **baked-in < XDG user < target < env** (CLI flags for config knobs
+    /// **baked-in < role tiers < XDG user < target < env** (CLI flags for config knobs
     /// remain future work — only `--log-level` and the worktree-cleanup
     /// override exist today, applied by their own callers/passes).
     ///
     /// - **baked-in:** every field's `Default`.
+    /// - **role tiers:** `ROLE_TIERS`, which names the tier of every role.
     /// - **XDG user:** `$XDG_CONFIG_HOME/loopr/loopr.yml` (or
     ///   `~/.config/loopr/loopr.yml`), via the `telemetry::xdg_config_dir`
     ///   helper, NOT `dirs::config_dir()`, which ignores `$XDG_CONFIG_HOME` on macOS.
@@ -296,13 +333,13 @@ impl Config {
     ///
     /// XDG and target are deep-merged as YAML `Value`s (serde has no native
     /// deep-merge), so a key set only in the XDG layer survives a target
-    /// file that omits it. Missing files at every layer yield
-    /// `Default::default()`. Parse / deserialize errors and an `llm:` block
+    /// file that omits it. Without any file or override, every role has the
+    /// model of its tier and all else is its default. Parse / deserialize errors and an `llm:` block
     /// that `LlmConfig::validate` refuses surface as
     /// `LooprError::DaemonStartup`.
     pub fn load(target: &Path) -> Result<Self, LooprError> {
-        let mut merged = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
-        let mut have_layer = false;
+        let mut merged: serde_yaml::Value =
+            serde_yaml::from_str(ROLE_TIERS).map_err(|e| LooprError::DaemonStartup(format!("role tiers: {e}")))?;
 
         // XDG user layer (lowest file layer). Best-effort: the
         // `~/.config/loopr/loopr.yml` path is shared across ALL loopr
@@ -314,10 +351,7 @@ impl Config {
         // OWNS — the target `.loopr/config.yml`, written by `loopr init` —
         // stay strict below.
         match Self::read_user_layer() {
-            Ok(Some(value)) => {
-                deep_merge(&mut merged, value);
-                have_layer = true;
-            }
+            Ok(Some(value)) => deep_merge(&mut merged, value),
             Ok(None) => {}
             Err(skipped) => {
                 tracing::warn!(
@@ -337,17 +371,14 @@ impl Config {
             let value: serde_yaml::Value = serde_yaml::from_str(&body)
                 .map_err(|e| LooprError::DaemonStartup(format!("parse {}: {e}", target_path.display())))?;
             deep_merge(&mut merged, value);
-            have_layer = true;
         }
 
         // Generic env layer (overrides both files): LOOPR_<SECTION>__<KEY>.
-        let env_applied = apply_env_overrides(&mut merged);
+        apply_env_overrides(&mut merged);
 
-        let mut config: Self = if have_layer || env_applied {
-            serde_yaml::from_value(merged).map_err(|e| LooprError::DaemonStartup(format!("config deserialize: {e}")))?
-        } else {
-            Self::default()
-        };
+        refuse_retired_keys(&merged).map_err(|e| LooprError::DaemonStartup(format!("config: {e}")))?;
+        let mut config: Self = serde_yaml::from_value(merged)
+            .map_err(|e| LooprError::DaemonStartup(format!("config deserialize: {e}")))?;
 
         // Dedicated worktree-cleanup env override (back-compat; also
         // expressible as `LOOPR_WORKTREE__CLEANUP_POLICY` via the generic
@@ -388,6 +419,7 @@ impl Config {
         if value.is_null() {
             return Ok(None);
         }
+        refuse_retired_keys(&value).map_err(|e| format!("not valid for this version: {e}"))?;
         // Validate as a standalone Config (strict) before accepting it.
         serde_yaml::from_value::<Self>(value.clone()).map_err(|e| format!("not valid for this version: {e}"))?;
         Ok(Some(value))
@@ -421,6 +453,8 @@ impl Config {
             .models
             .resolve_checked(&self.agents.reviewer.model)
             .map_err(|e| LooprError::DaemonStartup(format!("agents.reviewer.model: {e}")))?;
+        reject_haiku("agents.implementer.model", &self.agents.implementer.model)?;
+        reject_haiku("agents.reviewer.model", &self.agents.reviewer.model)?;
         let reviewers = self.audit.reviewers.iter_mut().filter(|reviewer| **reviewer != CODEX);
         let audit = reviewers.map(|reviewer| ("audit.reviewers", reviewer));
         for (key, model) in audit.chain([("audit.replacement", &mut self.audit.replacement)]) {
@@ -430,8 +464,25 @@ impl Config {
                 .map_err(|e| LooprError::DaemonStartup(format!("{key}: {e}")))?;
             reject_haiku(key, model)?;
         }
-        reject_haiku("agents.implementer.model", &self.agents.implementer.model)?;
-        reject_haiku("agents.reviewer.model", &self.agents.reviewer.model)?;
+        Ok(())
+    }
+
+    /// Every role needs a model with a known price: loopr counts any other one as free, so
+    /// no cost cap would hold it. `AuditConfig::validate` says it for those of the audit.
+    pub fn validate_prices(&self) -> Result<(), LooprError> {
+        let agents = &self.agents;
+        for (key, model) in [
+            ("llm.model", &self.llm.model),
+            ("agents.implementer.model", &agents.implementer.model),
+            ("agents.reviewer.model", &agents.reviewer.model),
+            ("agents.director.model", &agents.director.model),
+        ] {
+            if rate_for(model).is_none() {
+                return Err(LooprError::DaemonStartup(format!(
+                    "{key}: the price of {model} is not known, so no cost cap could limit it"
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -518,7 +569,9 @@ fn deep_merge(base: &mut serde_yaml::Value, overlay: serde_yaml::Value) {
 }
 
 /// Set `val` at the nested `path` inside `root`, creating intermediate
-/// mappings as needed. Used by the generic env-override pass.
+/// mappings as needed. A mapping is merged into the one that is there, so that
+/// the keys it does not name stay, as with a file. Used by the generic
+/// env-override pass.
 fn set_at_path(root: &mut serde_yaml::Value, path: &[String], val: serde_yaml::Value) {
     let Some((head, rest)) = path.split_first() else {
         return;
@@ -531,7 +584,12 @@ fn set_at_path(root: &mut serde_yaml::Value, path: &[String], val: serde_yaml::V
     };
     let key = serde_yaml::Value::String(head.clone());
     if rest.is_empty() {
-        map.insert(key, val);
+        match map.get_mut(&key) {
+            Some(there) if there.is_mapping() && val.is_mapping() => deep_merge(there, val),
+            _ => {
+                map.insert(key, val);
+            }
+        }
         return;
     }
     if !map.get(&key).map(serde_yaml::Value::is_mapping).unwrap_or(false) {
@@ -556,9 +614,7 @@ fn set_at_path(root: &mut serde_yaml::Value, path: &[String], val: serde_yaml::V
 /// scalars (so `30` is an int, `true` a bool), falling back to a string.
 /// An override naming an unknown field surfaces later as a `deny_unknown_
 /// fields` deserialize error — a loud signal for a typo, not a silent drop.
-/// Returns whether any override was applied.
-fn apply_env_overrides(value: &mut serde_yaml::Value) -> bool {
-    let mut applied = false;
+fn apply_env_overrides(value: &mut serde_yaml::Value) {
     for (k, v) in std::env::vars() {
         let Some(rest) = k.strip_prefix("LOOPR_") else {
             continue;
@@ -576,9 +632,7 @@ fn apply_env_overrides(value: &mut serde_yaml::Value) -> bool {
         let parsed: serde_yaml::Value =
             serde_yaml::from_str(&v).unwrap_or_else(|_| serde_yaml::Value::String(v.clone()));
         set_at_path(value, &path, parsed);
-        applied = true;
     }
-    applied
 }
 
 /// Resolve the API key for the configured LLM. Env-only in Stage 6:

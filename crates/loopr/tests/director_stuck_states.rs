@@ -35,7 +35,7 @@ use common::init_git_repo;
 async fn build_test_context(target: &Path) -> Arc<DaemonContext<ScriptedLlm>> {
     let llm = ScriptedLlm::new();
     llm.queue_free_for(
-        "claude-opus-4-7",
+        "claude-opus-5-6",
         Ok(r#"[{"type":"done","summary":"phase-2-stuck-states"}]"#.to_string()),
     );
 

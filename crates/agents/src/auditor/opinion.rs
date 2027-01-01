@@ -9,7 +9,7 @@
 
 use context::{AssembledContext, Claim, ContextBuilder, OpinionRequest};
 use domain::{Audit, Opinion, ReviewerJob, ReviewerOutcome};
-use llm::{FatalReason, LlmClient, LlmError, ToolSchema};
+use llm::{FatalReason, LlmClient, LlmError, ToolCall, ToolSchema};
 use serde_json::{Value, json};
 use tracing::{info, instrument, warn};
 
@@ -68,29 +68,12 @@ where
     let mut message = assembled.first_user_text().unwrap_or_default().to_string();
     let mut wrong = String::new();
     for number in 1..=TRIES {
-        let reserve = reserve(model, assembled.system_prompt.len() + message.len());
-        if !can_pay(audit, deps.config.max_spent_micros, reserve) {
+        let system = &assembled.system_prompt;
+        let Some(sent) = send(audit, ReviewerJob::Confirmation, system, &message, &tool(), deps).await? else {
             return Ok(ReviewerOutcome::OutOfMoney);
-        }
-        match deps.desk.permit().await {
-            Permit::Granted => {}
-            Permit::PlanLeft => return Err(Stop::PlanLeft),
-            Permit::Refused(why) => return Err(Stop::Refused(why)),
-        }
-        let sent = with_llm_retry(&RetryPolicy::default(), || {
-            let system = &assembled.system_prompt;
-            deps.llm.complete_with_tool(system, &message, tool(), Some(model))
-        })
-        .await;
-        let usage = match &sent {
-            Ok((_, usage)) => Some(usage),
-            Err(e) => e.billed_usage(),
         };
-        if let Some(usage) = usage {
-            audit.reviewer(model, ReviewerJob::Confirmation).spent_micros += price(usage, model);
-        }
         let read = match &sent {
-            Ok((call, _)) => record(&call.input, plan, audit, open, model),
+            Ok(call) => record(&call.input, plan, audit, open, model),
             // For example two different answers in one reply.
             Err(LlmError::Fatal {
                 reason: FatalReason::SchemaValidation { message, .. },
@@ -110,6 +93,45 @@ where
         wrong = why;
     }
     Err(Stop::Failed(format!("its answers do not count:\n{wrong}")))
+}
+
+/// One paid question with one tool for its answer. The cost is in `audit`, and the caller
+/// saves it. `None` when the money does not last for the call.
+pub(super) async fn send<L, C, D>(
+    audit: &mut Audit,
+    job: ReviewerJob,
+    system: &str,
+    message: &str,
+    tool: &ToolSchema,
+    deps: &AuditorDeps<'_, L, C, D>,
+) -> Result<Option<Result<ToolCall, LlmError>>, Stop>
+where
+    L: LlmClient,
+    C: ContextBuilder,
+    D: AuditDesk,
+{
+    let model = deps.config.model.as_str();
+    let reserve = reserve(model, system.len() + message.len());
+    if !can_pay(audit, deps.config.max_spent_micros, reserve) {
+        return Ok(None);
+    }
+    match deps.desk.permit().await {
+        Permit::Granted => {}
+        Permit::PlanLeft => return Err(Stop::PlanLeft),
+        Permit::Refused(why) => return Err(Stop::Refused(why)),
+    }
+    let sent = with_llm_retry(&RetryPolicy::default(), || {
+        deps.llm.complete_with_tool(system, message, tool.clone(), Some(model))
+    })
+    .await;
+    let usage = match &sent {
+        Ok((_, usage)) => Some(usage),
+        Err(e) => e.billed_usage(),
+    };
+    if let Some(usage) = usage {
+        audit.reviewer(model, job).spent_micros += price(usage, model);
+    }
+    Ok(Some(sent.map(|(call, _)| call)))
 }
 
 /// What a reviewer reads about the findings at `open`.

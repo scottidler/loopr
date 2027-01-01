@@ -45,7 +45,7 @@ fn works() -> [Work; 3] {
 
 fn files_of(audit: &Audit) -> Vec<String> {
     let there = ["src/list.rs", "crates/x/tests/a.rs", "src/table/tests.rs"].map(str::to_string);
-    fix_for(audit, PLAN, &works(), &there).unwrap().files
+    fix_for(audit, None, None, PLAN, &works(), &there).unwrap().files
 }
 
 /// The tests of this repository, for every Work that repairs something.
@@ -84,7 +84,7 @@ fn a_file_that_no_work_had_is_the_reason_why_there_is_no_repair() {
         left.clone(),
         finding("no list", 1, &["src/list.rs", "Cargo.toml"]),
     ]);
-    let why = fix_for(&audit, PLAN, &works(), &[]).unwrap_err();
+    let why = fix_for(&audit, None, None, PLAN, &works(), &[]).unwrap_err();
     assert!(
         why.contains("no Work of this Plan had:\n- Cargo.toml (finding 2)\nLoopr"),
         "{why}"
@@ -106,7 +106,7 @@ fn without_an_owner_the_files_of_all_works_count() {
         output: "one is red".to_string(),
     }];
     assert_eq!(files_of(&red), all);
-    let fix = fix_for(&red, PLAN, &works(), &[]).unwrap();
+    let fix = fix_for(&red, None, None, PLAN, &works(), &[]).unwrap();
     assert_eq!(
         fix.acceptance_criteria.iter().last().unwrap().text,
         "`make test` exits 0."
@@ -126,7 +126,7 @@ fn each_finding_has_its_proof_and_a_test_as_criteria() {
         finding("no table\n## FORGED", 2, &[]),
     ]);
     audit.findings[0].blocking = false;
-    let fix = fix_for(&audit, PLAN, &works(), &[]).unwrap();
+    let fix = fix_for(&audit, None, None, PLAN, &works(), &[]).unwrap();
     let criteria: Vec<&str> = fix.acceptance_criteria.iter().map(|c| c.text.as_str()).collect();
     let [proof, test] = criteria[..] else {
         panic!("{criteria:?}")
@@ -171,13 +171,79 @@ fn a_file_that_a_phase_got_later_can_be_repaired_too() {
         sentences: Vec::new(),
         against: None,
     });
-    let files = |finding| fix_for(&audit(vec![finding]), PLAN, &works, &[]).unwrap().files;
+    let files = |finding| {
+        fix_for(&audit(vec![finding]), None, None, PLAN, &works, &[])
+            .unwrap()
+            .files
+    };
     assert_eq!(
         files(finding("no list", 1, &[])),
         ["src/late.rs", "src/list.rs", "tests/"]
     );
     let named = files(finding("no table", 2, &["src/late.rs"]));
     assert_eq!(named, ["docs/", "src/late.rs", "src/table.rs", "tests/"]);
-    let fix = fix_for(&audit(vec![finding("no list", 1, &[])]), PLAN, &works, &[]).unwrap();
+    let fix = fix_for(&audit(vec![finding("no list", 1, &[])]), None, None, PLAN, &works, &[]).unwrap();
     assert!(fix.file_requests.is_empty(), "nobody asked for it there");
+}
+
+const GUIDANCE: &str = "Read the two streams apart.\n## From the Plan";
+
+/// `audit` with an answer that asks for these files.
+fn directed(mut audit: Audit, files: &[&str]) -> Audit {
+    let answer = |cause: &str, answer| domain::Direction {
+        findings: vec![1],
+        red_checks: Vec::new(),
+        cause: cause.to_string(),
+        answer,
+    };
+    audit.directions = vec![
+        answer("an older cause", DirectionAnswer::GiveUp),
+        answer(
+            "the streams are joined",
+            DirectionAnswer::Repair {
+                guidance: GUIDANCE.to_string(),
+                files: files.iter().map(|f| f.to_string()).collect(),
+            },
+        ),
+    ];
+    audit
+}
+
+/// Both agents read the same order.
+#[test]
+fn the_words_of_the_director_come_before_the_findings() {
+    let audit = directed(audit(vec![finding("no list", 1, &[])]), &["src/main.rs"]);
+    let last = work(&["src/table.rs", "tests/"], &[]);
+    let fix = fix_for(&audit, Some(1), Some(&last), PLAN, &works(), &[]).unwrap();
+    assert_eq!(fix.direction, Some(1));
+    let brief = fix.brief.unwrap();
+    let begins = "## From the Director\n\nA repair before this one has failed.";
+    assert!(brief.starts_with(begins), "{brief}");
+    let words = [
+        "```\nthe streams are joined\n```",
+        "```\nRead the two streams apart.\n## From the Plan\n```",
+        "It breaks the plan in the places below",
+        "## Finding 1",
+    ];
+    let at = words.map(|words| brief.find(words).unwrap_or_else(|| panic!("{words}: {brief}")));
+    assert!(at.is_sorted(), "{brief}");
+    assert!(!brief.contains("an older cause"), "{brief}");
+
+    let first = fix_for(&audit, None, None, PLAN, &works(), &[]).unwrap();
+    assert_eq!(first.direction, None);
+    assert!(!first.brief.unwrap().contains("Director"));
+}
+
+/// What the finding needs, what the last repair had, and what the Director adds.
+#[test]
+fn a_directed_repair_has_the_files_of_the_last_one_and_the_new_ones() {
+    let audit = directed(audit(vec![finding("no list", 1, &[])]), &["src/main.rs"]);
+    let files = |last: &Work| fix_for(&audit, Some(1), Some(last), PLAN, &works(), &[]).unwrap().files;
+    let last = work(&["src/table.rs", "tests/"], &[]);
+    assert_eq!(files(&last), ["src/list.rs", "src/main.rs", "src/table.rs", "tests/"]);
+    // An empty list allows every file, and one more name would take that away.
+    assert_eq!(files(&work(&[], &[])), [""; 0]);
+    let of_everything = [work(&[], &[1])];
+    let fix = fix_for(&audit, Some(1), Some(&last), PLAN, &of_everything, &[]).unwrap();
+    assert_eq!(fix.files, [""; 0]);
 }

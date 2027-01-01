@@ -167,7 +167,7 @@ pub(super) fn read_report(input: &Value, item_count: usize, job: ReviewerJob) ->
 }
 
 /// `file` relative to the repository. A reviewer sees the code at two places.
-fn in_repo(file: &str) -> Option<String> {
+pub(super) fn in_repo(file: &str) -> Option<String> {
     let file = file.trim();
     let file = [CHECKOUT, OTHER_CHECKOUT]
         .iter()

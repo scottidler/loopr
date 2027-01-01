@@ -26,9 +26,12 @@ pub struct ShownAudit {
     /// Proven, but nobody has said yet whether the plan demands them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unanswered: Vec<ShownFinding>,
-    /// The Work that repairs what blocks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repaired_by: Option<WorkId>,
+    /// The Works that were ordered to repair what blocks, the oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repaired_by: Vec<WorkId>,
+    /// What the Director said after a repair that failed, the oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directions: Vec<ShownDirection>,
     /// Found in an earlier round. Their proofs hold now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repaired: Vec<ShownFinding>,
@@ -53,6 +56,30 @@ pub struct ShownAudit {
     /// Why it was cut short, once per time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interruptions: Vec<String>,
+}
+
+/// One answer of the Director about an audit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShownDirection {
+    /// From 1.
+    pub number: usize,
+    /// What it decided, and what became of that when no Work came of it.
+    pub decided: String,
+    /// Why the last repair has failed, in the words of the model.
+    pub cause: String,
+    /// What the Implementer of the next repair is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<String>,
+    /// What that repair may change beside the files of the one before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// What the operator has to answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    /// The repair that was ordered from this answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<WorkId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

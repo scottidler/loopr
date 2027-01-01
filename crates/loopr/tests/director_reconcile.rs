@@ -28,7 +28,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use domain::{AcceptanceCriteria, BackgroundItem, Plan, PlanStatus, Role, Work, WorkStatus};
-use llm::{FatalReason, LlmClient, LlmError, Message, ScriptedLlm, ToolCall, ToolSchema, Turn, Usage};
+use llm::{
+    FatalReason, LlmClient, LlmError, Message, MeteredLlmClient, ScriptedLlm, ToolCall, ToolSchema, Turn, Usage,
+};
 use loopr::config::Config;
 use loopr::daemon::{DaemonContext, build_context};
 use serde_json::json;
@@ -191,7 +193,7 @@ async fn convergence_retry_exhaustion_stalls_plan_and_skips_on_restart() {
         // bug where the cap doesn't fire.
         let llm = ScriptedLlm::new();
         llm.queue_free_for(
-            "claude-opus-4-7",
+            "claude-opus-5-6",
             Ok(json!([{
                 "action": "retry_work",
                 "work_id": work_id_s,
@@ -238,6 +240,67 @@ async fn convergence_retry_exhaustion_stalls_plan_and_skips_on_restart() {
     let p = ctx.store.plans().get(&plan_id).await.unwrap();
     assert_eq!(p.status, PlanStatus::Stalled, "Plan must remain Stalled across boots");
     teardown(ctx).await;
+}
+
+/// Start a daemon whose model refuses its first call, on a Plan with `works`. Returns the Plan and
+/// its cost. The script has one reply, so a second call panics, and the reason would say that.
+async fn refused_plan(works: &[&str], reply: impl Fn(&ScriptedLlm, LlmError)) -> (Plan, u64) {
+    let tempdir = TempDir::new().unwrap();
+    init_git_repo(tempdir.path());
+    let target = tempdir.path();
+    let plan = Plan::new("refused".to_string());
+    let store = Store::open(target).await.unwrap();
+    store.plans().create(plan.clone()).await.unwrap();
+    for title in works {
+        let mut work = Work::new(plan.id.clone(), title.to_string());
+        work.status = WorkStatus::Blocked;
+        work.acceptance_criteria = AcceptanceCriteria::from_texts(vec!["it works".to_string()]);
+        store.works().create(work).await.unwrap();
+    }
+    store.close().await.unwrap();
+
+    let llm = ScriptedLlm::new();
+    let refused = LlmError::Fatal {
+        reason: FatalReason::Refused {
+            message: "the model refused to answer".to_string(),
+            usage: Usage {
+                output_tokens: 1_000_000,
+                model: Some("claude-opus-5-6".to_string()),
+                ..Usage::default()
+            },
+        },
+    };
+    reply(&llm, refused);
+    let snapshot = Arc::new(std::sync::Mutex::new(ProcessSnapshot::new("claude-opus-5-6")));
+    let metered = MeteredLlmClient::new(llm.clone(), Arc::clone(&snapshot));
+    let ctx = build_test_context_with_llm(target, metered).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let plan = loop {
+        let now = ctx.store.plans().get(&plan.id).await.unwrap();
+        if now.status == PlanStatus::Stalled {
+            break now;
+        }
+        assert!(Instant::now() < deadline, "not stalled: {:?}", now.status);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(llm.is_empty());
+    teardown(ctx).await;
+    let snapshot = snapshot.lock().unwrap();
+    assert_eq!(snapshot.llm_calls, 1);
+    (plan, snapshot.llm_cost_micros)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_director_or_decomposer_stalls_the_plan_with_the_reason_and_its_cost() {
+    let director = refused_plan(&["wk-1"], |llm, refused| {
+        llm.queue_free_for("claude-opus-5-6", Err(refused));
+    });
+    let decomposer = refused_plan(&[], |llm, refused| llm.queue_tool(Err(refused)));
+    for (plan, cost) in [director.await, decomposer.await] {
+        let reason = plan.stalled_reason.unwrap();
+        assert!(reason.contains("the model refused to answer"), "{reason}");
+        assert!(cost > 0);
+    }
 }
 
 /// Decomposes [`GOAL`], or fails. No other role gets anywhere.
@@ -409,7 +472,7 @@ async fn build_test_context(target: &Path) -> Arc<DaemonContext<ScriptedLlm>> {
     // case's task is scheduled before teardown — keeps the runtime quiet
     // rather than letting a queue-empty panic surface in the test log.
     llm.queue_free_for(
-        "claude-opus-4-7",
+        "claude-opus-5-6",
         Ok(r#"[{"type":"done","summary":"reconcile-test"}]"#.to_string()),
     );
     build_test_context_with_llm(target, llm).await

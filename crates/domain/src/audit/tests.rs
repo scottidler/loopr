@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
+use crate::{DirectionAnswer, RedCheck};
 
 fn finished(findings: Vec<AuditFinding>) -> Audit {
     let mut audit = Audit::new(PlanId::new(), 1, None, "c1".to_string());
@@ -48,6 +49,7 @@ fn a_row_with_the_required_fields_alone_loads() {
     assert!(audit.interruptions.is_empty() && audit.findings.is_empty());
     assert!(audit.reviewers.is_empty() && audit.sentences.is_empty() && audit.degraded.is_empty());
     assert!(audit.follows.is_none() && audit.checks.is_empty() && audit.earlier_checks.is_empty());
+    assert!(audit.directions.is_empty());
     let check: AuditCheck = serde_json::from_str(r#"{"command": "make", "exit_code": 0, "output": ""}"#).unwrap();
     assert_eq!(check.kind, CheckKind::Review);
 }
@@ -126,6 +128,64 @@ fn a_reviewer_is_a_model_and_its_job() {
     audit.reviewer("sonnet", ReviewerJob::Branch).spent_micros = 1;
     audit.reviewer("sonnet", ReviewerJob::Sentences).spent_micros = 2;
     assert_eq!((audit.reviewers.len(), audit.spent_micros()), (2, 3));
+}
+
+#[test]
+fn a_question_to_the_director_is_paid_for_and_is_no_look() {
+    let mut audit = finished(Vec::new());
+    audit.reviewer("opus", ReviewerJob::Direction).spent_micros = 4;
+    assert_eq!(audit.spent_micros(), 4);
+    let looks = |job: ReviewerJob| (job.is_look(), job.is_at_once());
+    assert_eq!(looks(ReviewerJob::Direction), (false, false));
+    assert_eq!(looks(ReviewerJob::Confirmation), (false, false));
+    assert_eq!(looks(ReviewerJob::Sentences), (true, false));
+    assert_eq!(looks(ReviewerJob::Fix), (true, true));
+}
+
+/// The stored form of each answer.
+#[test]
+fn an_audit_keeps_the_answers_of_the_director() {
+    let mut audit = finished(vec![finding(true, None)]);
+    audit.checks = vec![AuditCheck {
+        command: "make".to_string(),
+        kind: CheckKind::Merge,
+        exit_code: 2,
+        output: "red".to_string(),
+    }];
+    let answers = [
+        DirectionAnswer::Repair {
+            guidance: "test both ends".to_string(),
+            files: vec!["src/git.rs".to_string()],
+        },
+        DirectionAnswer::Design {
+            question: "which one?".to_string(),
+        },
+        DirectionAnswer::GiveUp,
+    ];
+    audit.directions = answers
+        .map(|answer| Direction {
+            findings: audit.numbered_open_findings().map(|(number, _)| number).collect(),
+            red_checks: audit.red_checks().map(RedCheck::from).collect(),
+            cause: "both lines are one".to_string(),
+            answer,
+        })
+        .to_vec();
+    let row = serde_json::to_value(&audit).unwrap();
+    assert_eq!(
+        row["directions"][0],
+        serde_json::json!({
+            "findings": [1],
+            "red_checks": [{ "kind": "merge", "command": "make" }],
+            "cause": "both lines are one",
+            "answer": { "repair": { "guidance": "test both ends", "files": ["src/git.rs"] } },
+        })
+    );
+    assert_eq!(
+        row["directions"][1]["answer"],
+        serde_json::json!({ "design": { "question": "which one?" } })
+    );
+    assert_eq!(row["directions"][2]["answer"], "give-up");
+    assert_eq!(serde_json::from_value::<Audit>(row).unwrap(), audit);
 }
 
 /// Rows from before the second reviewer.

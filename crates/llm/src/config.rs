@@ -10,26 +10,21 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::tier::ModelTiers;
+
 /// Configuration for the LLM backend. Loaded from `.loopr/config.yml`
 /// under a `llm:` key. Keys on disk are kebab-case; `serde` renames to
 /// snake_case for the Rust field names.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub struct LlmConfig {
-    /// Literal Anthropic model ID. Stage 7+ will promote this to a
-    /// tier name or literal via a small resolver.
+    /// A tier of the `models:` block or a model id in a config file.
+    /// `loopr` resolves it at load. The default is the id of the `primary` tier.
     pub model: String,
 
     /// Longest reply, in output tokens, for every role: 1 to
     /// `MAX_REPLY_TOKENS`, see `validate`. The time limits of a call follow from it.
     pub max_tokens: u32,
-
-    /// Sampling temperature in [0, 1]. `None` means "do not send the
-    /// parameter," which is required for models that have deprecated
-    /// it (e.g., Opus 4.7) and acceptable for any model where the
-    /// caller is fine with the API default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub temperature: Option<f32>,
 
     /// Name of the env var holding the API key. NEVER the literal key.
     pub api_key_env: String,
@@ -43,7 +38,7 @@ pub struct LlmConfig {
     pub api_base_url: String,
 }
 
-/// Highest `max-tokens`: the longest reply that every model of the tiers can
+/// Highest `max-tokens`: the longest reply that every model with a price can
 /// write. Haiku 4.5 has the lowest limit, the others allow 128,000.
 pub const MAX_REPLY_TOKENS: u32 = 64_000;
 
@@ -58,8 +53,8 @@ impl LlmConfig {
         }
         if got > MAX_REPLY_TOKENS {
             return Err(format!(
-                "llm.max-tokens is {got}, and may be at most {MAX_REPLY_TOKENS}: the default `lightweight` model, \
-                 Haiku 4.5, cannot write a longer reply"
+                "llm.max-tokens is {got}, and may be at most {MAX_REPLY_TOKENS}: Haiku 4.5 cannot write a longer \
+                 reply"
             ));
         }
         Ok(())
@@ -69,9 +64,8 @@ impl LlmConfig {
 impl Default for LlmConfig {
     fn default() -> Self {
         Self {
-            model: "claude-sonnet-4-6".into(),
-            max_tokens: 20_000,
-            temperature: None,
+            model: ModelTiers::default().primary,
+            max_tokens: 32_000,
             api_key_env: "ANTHROPIC_API_KEY".into(),
             api_base_url: "https://api.anthropic.com".into(),
         }

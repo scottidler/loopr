@@ -27,9 +27,10 @@ pub enum LlmError {
     #[error("fatal LLM call failure: {reason:?}")]
     Fatal { reason: FatalReason },
 
-    /// The reply reached `max_tokens` (`limit`) before it was finished. The
-    /// same call would be cut off again, so it is not `Retryable`. The caller
-    /// can go on with what `text` holds, or ask for less, so it is not `Fatal`.
+    /// The reply reached its limit before it was finished: `max_tokens`, or
+    /// what the conversation left of the context window. The same call would
+    /// be cut off again, so it is not `Retryable`. The caller can go on with
+    /// what `text` holds, or ask for less, so it is not `Fatal`.
     /// `text` is the first text block as far as it got, empty when there is
     /// none. Errors end up in prompts, logs and records, so neither `Display`
     /// nor `Debug` prints it. The trace holds the whole body.
@@ -91,15 +92,15 @@ impl std::fmt::Display for RetryableReason {
 
 impl LlmError {
     /// Token usage the provider billed on an error-classified 200
-    /// response. A cut-off reply (`Truncated`) and a tool-contract refusal /
-    /// malformed-content body (`SchemaValidation`) are HTTP 200s that cost tokens but
+    /// response. A cut-off reply (`Truncated`), a refused one (`Refused`) and one
+    /// of the wrong form (`SchemaValidation`) are HTTP 200s that cost tokens but
     /// short-circuit before the success path's metering. The metered
     /// client records this on the error path so the cost counters see
     /// the expensive failures (Phase 1 of the code-review remediation).
     pub fn billed_usage(&self) -> Option<&Usage> {
         match self {
             LlmError::Fatal { reason } => match reason {
-                FatalReason::SchemaValidation { usage, .. } => Some(usage),
+                FatalReason::SchemaValidation { usage, .. } | FatalReason::Refused { usage, .. } => Some(usage),
                 _ => None,
             },
             LlmError::Truncated { usage, .. } => Some(usage),
@@ -119,8 +120,8 @@ impl LlmError {
         )
     }
 
-    /// Another prompt changes nothing: the key, the schema or the configuration is wrong, or
-    /// the cost cap is reached.
+    /// Another prompt changes nothing: the key, the schema or the configuration is wrong, the
+    /// cost cap is reached, or the model refused.
     pub fn is_final(&self) -> bool {
         match self {
             LlmError::Fatal { reason } => !matches!(reason, FatalReason::SchemaValidation { .. }),
@@ -138,28 +139,22 @@ pub enum FatalReason {
     /// 401 / 403 from the provider. API key missing, invalid, or revoked.
     Auth(String),
 
-    /// 400 with an `invalid_request_error` or model-side refusal.
+    /// 400 with an `invalid_request_error`.
     BadRequest(String),
 
-    /// The response's content array had no `tool_use` block, or the
-    /// block's `input` field wasn't parseable JSON. This captures
-    /// STRUCTURAL problems only; semantic validation (required fields,
-    /// field types matching the caller's JSON Schema) is the caller's
-    /// job, not `llm`'s. The decomposer uses this variant as the
-    /// signal to try its fallback text-parse path.
+    /// The reply does not have the form that the caller asked for: no call
+    /// of the tool, an input that is not JSON, or one that broke its schema.
+    /// This captures STRUCTURAL problems only; semantic validation (required
+    /// fields, field types matching the caller's JSON Schema) is the
+    /// caller's job, not `llm`'s.
     ///
-    /// Classified `Fatal` on purpose (Architect round 1 flagged the
-    /// alternative): when `tool_choice: {type: "tool", name: "..."}`
-    /// is set but the response has no `tool_use` block, the model
-    /// has explicitly declined the tool contract; re-running the
-    /// identical prompt is rerunning-for-its-own-sake, not recovery.
-    /// "input not valid JSON" from Anthropic is extraordinarily rare
-    /// and more likely a broken proxy than transient model noise.
-    /// If real-world data shows transient JSON malformations at
-    /// temperature 0.3 warrant a blind retry, split this into
-    /// `SchemaValidation` (Fatal, no tool_use block) and
-    /// `SchemaMalformed` (Retryable, unparseable JSON) then.
+    /// `Fatal`, because the identical call is not worth a blind retry. The
+    /// model is asked for the call and not forced, so a caller asks again
+    /// and says what was wrong (`is_unreadable_reply`).
     SchemaValidation { message: String, usage: Usage },
+
+    /// The model refused to answer. The same prompt brings the same answer.
+    Refused { message: String, usage: Usage },
 
     /// Config was missing the API key, or the key env var was unset,
     /// or the base URL was malformed.

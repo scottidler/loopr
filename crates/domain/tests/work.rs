@@ -851,3 +851,15 @@ fn a_work_from_before_the_sorted_paths_loads_and_a_path_says_its_use() {
         serde_json::json!([{"path": "a.rs", "use": "change"}])
     );
 }
+
+/// The first repair of a Plan has no direction either.
+#[test]
+fn a_work_from_before_the_direction_loads_and_a_repair_keeps_its_own() {
+    let mut work = Work::new(PlanId::new(), "a".to_string());
+    let mut row = serde_json::to_value(&work).unwrap();
+    row.as_object_mut().unwrap().remove("direction").unwrap();
+    assert_eq!(serde_json::from_value::<Work>(row).unwrap().direction, None);
+    work.direction = Some(0);
+    let row = serde_json::to_value(&work).unwrap();
+    assert_eq!(serde_json::from_value::<Work>(row).unwrap().direction, Some(0));
+}

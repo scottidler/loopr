@@ -13,6 +13,7 @@ use super::super::added::NewTests;
 use super::super::tests::{GREEN, LIMITS, NO_BUILD, Repo, check, runner};
 use super::super::{Earlier, Limits};
 use super::*;
+use crate::reply::script::refused;
 
 const CODE: &str = "\
 pub fn a() -> u8 { 1 }
@@ -354,11 +355,14 @@ async fn each_kind_of_unusable_reply_uses_up_a_requery() {
 
 #[tokio::test]
 async fn an_error_of_the_api_is_not_asked_again() {
-    let refused = Err(LlmError::Fatal {
+    let no_key = LlmError::Fatal {
         reason: FatalReason::Auth("no key".to_string()),
-    });
-    let asked = ask(&new_tests(&["a_holds"]), [refused]).await;
-    assert!(matches!(asked.results, Err(AskError::Llm(_))));
+    };
+    for error in [no_key, refused(Usage::default())] {
+        let asked = ask(&new_tests(&["a_holds"]), [Err(error)]).await;
+        assert!(matches!(asked.results, Err(AskError::Llm(_))));
+        assert_eq!(asked.asked.len(), 1);
+    }
 }
 
 #[tokio::test]

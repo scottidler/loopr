@@ -20,11 +20,16 @@ pub(super) fn open(audit: &Audit) -> Vec<usize> {
 }
 
 impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Round<'_, L, C, D> {
-    /// Ask about all of them, as far as somebody answers.
-    pub(super) async fn ask(&self, audit: &mut Audit) -> Result<(), AuditorEnd> {
+    /// Ask about all of them, as far as somebody answers. Those in `asked` are left out,
+    /// and the others are added to it: whoever could not answer, or refused, is not
+    /// paid for the same question twice in one run.
+    pub(super) async fn ask(&self, audit: &mut Audit, asked: &mut Vec<usize>) -> Result<(), AuditorEnd> {
         let config = self.deps.config;
         let mut finders: Vec<Option<String>> = Vec::new();
-        for at in open(audit) {
+        let mut due = open(audit);
+        due.retain(|at| !asked.contains(at));
+        asked.extend(&due);
+        for &at in &due {
             let finder = &audit.findings[at].found_by;
             if !finders.contains(finder) {
                 finders.push(finder.clone());
@@ -34,7 +39,7 @@ impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Round<'_, L, C, D> {
             let codex_can = config.has_codex() && branch_was_audited_by(audit, CODEX);
             for other in others(finder.as_deref(), &config.reviewers[0], codex_can, &config.replacement) {
                 let mut open = open(audit);
-                open.retain(|&at| audit.findings[at].found_by == finder);
+                open.retain(|at| due.contains(at) && audit.findings[*at].found_by == finder);
                 if open.is_empty() {
                     break;
                 }

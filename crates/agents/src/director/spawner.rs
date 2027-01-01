@@ -1,6 +1,8 @@
 //! The orders that the Director gives to the daemon.
 
-use domain::{BundleId, Guidance, PlanId, WorkId, WorkStatus};
+use std::future::Future;
+
+use domain::{BundleId, GivenUp, Guidance, PlanId, Work, WorkId, WorkStatus};
 
 /// Fire-and-forget spawn surface injected into `run_director`. Implemented
 /// by `Arc<DaemonContext<L>>` in `crates/loopr` (Phase 3). Tests inject a
@@ -18,6 +20,12 @@ pub trait WorkSpawner: Send + Sync + 'static {
     /// Dep-gate check + spawn Implementer for a Ready Work. No-op if the
     /// Work's deps are not all Done.
     fn assign_work(&self, work_id: WorkId);
+
+    /// `Blocked -> Abandoned` for `repair`, the repair of an audit, and what follows it.
+    /// No order like the others: it is saved when this returns, so that the caller never
+    /// goes on with a Work that is given up. `false` when somebody else has moved the Work,
+    /// and the error is why it could not be saved.
+    fn give_up_repair(&self, repair: Work, why: GivenUp) -> impl Future<Output = Result<bool, String>> + Send;
 
     /// Whether the daemon would start a Director for this Plan now. Asked before
     /// each restart inside a run, which makes paid calls like a new start.

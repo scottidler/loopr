@@ -8,6 +8,8 @@ use llm::{
     ToolSchema, Turn, Usage,
 };
 
+use crate::conversation::signature;
+
 /// One call of `converse`.
 pub(crate) struct Call {
     pub(crate) messages: Vec<Message>,
@@ -178,6 +180,7 @@ fn check(messages: &[Message]) {
             .collect();
     }
     assert!(messages.len() % 2 == 1, "the last message is not the user's");
+    signature::check(messages);
 }
 
 impl LlmClient for Model {
@@ -233,6 +236,8 @@ impl LlmClient for Model {
             messages: messages.to_vec(),
             tools: tools.to_vec(),
         });
-        self.next()
+        let (mut turn, usage) = self.next()?;
+        signature::sign(&mut turn, messages);
+        Ok((turn, usage))
     }
 }

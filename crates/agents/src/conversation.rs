@@ -3,7 +3,9 @@
 //!
 //! What always holds for the messages: every tool request has its result in the
 //! next message, results come before text, no message is empty, and user and
-//! assistant take turns, starting with the user.
+//! assistant take turns, starting with the user. A thinking block belongs to
+//! everything before it, and the API refuses it after a change there. So
+//! whatever changes older messages removes the thinking from all of them.
 
 mod result;
 
@@ -71,7 +73,11 @@ pub struct Reply {
 impl Reply {
     /// When the reply was cut off and ends in a tool request, that request is
     /// dropped: its input can be incomplete and still parse. Blank text goes
-    /// too, because the API refuses it in a message.
+    /// too, because the API refuses it in a message, and with it the thinking
+    /// that came after it. The same goes for thinking after input that is not an
+    /// object, because that input is sent back as an empty one. Thinking at the
+    /// end goes too, which can be cut off. A reply with only thinking is then
+    /// empty, and adds no message.
     pub fn new(turn: Turn) -> Self {
         let Turn {
             mut content,
@@ -85,7 +91,16 @@ impl Reply {
             dropped_request = Some(name.clone());
             content.pop();
         }
-        content.retain(|block| !matches!(block, MessageContent::Text { text } if text.trim().is_empty()));
+        let mut after_a_change = false;
+        content.retain(|block| {
+            let is_blank = matches!(block, MessageContent::Text { text } if text.trim().is_empty());
+            let is_replaced = matches!(block, MessageContent::ToolUse { input, .. } if !input.is_object());
+            after_a_change |= is_blank || is_replaced;
+            !is_blank && !(after_a_change && is_thinking(block))
+        });
+        while content.last().is_some_and(is_thinking) {
+            content.pop();
+        }
         Self {
             content,
             stop_reason,
@@ -239,6 +254,13 @@ impl Conversation {
             end,
         })
     }
+
+    /// No message is empty after that, because no reply is only thinking.
+    fn remove_thinking(&mut self) {
+        for message in &mut self.messages {
+            message.content.retain(|block| !is_thinking(block));
+        }
+    }
 }
 
 /// The messages between the first one and the newest ones.
@@ -251,7 +273,7 @@ pub struct Older<'a> {
 
 impl Older<'_> {
     /// What the model that summarizes reads, for the user message. It includes
-    /// the task and the summary that the new one replaces.
+    /// the task and the summary that the new one replaces, and no thinking.
     pub fn text(&self) -> String {
         let mut out = String::from("Summarize this conversation history:\n\n");
         let messages = &self.conversation.messages;
@@ -266,7 +288,7 @@ impl Older<'_> {
                 MessageRole::Assistant => "assistant",
             };
             let _ = writeln!(out, "--- {role} ---");
-            for block in &message.content {
+            for block in message.content.iter().filter(|block| !is_thinking(block)) {
                 write_block(&mut out, block);
             }
         }
@@ -282,6 +304,7 @@ impl Older<'_> {
         }
         let conversation = self.conversation;
         conversation.messages.drain(1..self.end);
+        conversation.remove_thinking();
         let block = MessageContent::Text {
             text: format!("[Context compacted: a summary of the earlier messages, which are gone]\n\n{summary}"),
         };
@@ -317,9 +340,17 @@ impl Older<'_> {
                 removed += 1;
             }
         }
+        conversation.remove_thinking();
         conversation.wait_until = conversation.messages.len() + MIN_OLDER_MESSAGES;
         debug!(removed, "conversation: older results removed, there is no summary");
     }
+}
+
+fn is_thinking(block: &MessageContent) -> bool {
+    matches!(
+        block,
+        MessageContent::Other(block) if matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking"))
+    )
 }
 
 fn write_block(out: &mut String, block: &MessageContent) {
@@ -337,5 +368,7 @@ fn write_block(out: &mut String, block: &MessageContent) {
     };
 }
 
+#[cfg(test)]
+pub(crate) mod signature;
 #[cfg(test)]
 mod tests;

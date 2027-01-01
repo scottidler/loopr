@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use derive::Record;
 
+use crate::direction::Direction;
 use crate::id::{AuditId, PlanId, now_millis};
 
 /// Persisted at `<target>/.loopr/taskstore/audits.jsonl` via the `Record`
@@ -59,6 +60,10 @@ pub struct Audit {
     /// before a change of the config.
     #[serde(default)]
     pub earlier_checks: Vec<AuditCheck>,
+    /// What the Director said about this audit, the oldest first. Only added to:
+    /// `Work.direction` is a place in it.
+    #[serde(default)]
+    pub directions: Vec<Direction>,
 }
 
 /// One configured check on the merged branch. Nobody can dismiss a red one.
@@ -124,9 +129,19 @@ pub enum ReviewerJob {
     Fix,
     /// Whether the plan demands what another reviewer has found.
     Confirmation,
+    /// What happens after a repair that failed. The Director does it.
+    Direction,
 }
 
 impl ReviewerJob {
+    /// It looks at the code. The others only answer a question.
+    pub fn is_look(self) -> bool {
+        match self {
+            Self::Sentences | Self::Branch | Self::Fix => true,
+            Self::Confirmation | Self::Direction => false,
+        }
+    }
+
     /// It looked at the code for every goal and non-goal at once.
     pub fn is_at_once(self) -> bool {
         matches!(self, Self::Branch | Self::Fix)
@@ -402,6 +417,7 @@ impl Audit {
             follows: None,
             checks: Vec::new(),
             earlier_checks: Vec::new(),
+            directions: Vec::new(),
         }
     }
 

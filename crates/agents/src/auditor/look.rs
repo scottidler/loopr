@@ -6,7 +6,7 @@ use context::{AuditJob, ContextBuilder};
 use domain::{Audit, AuditSentence};
 use llm::{CallContext, LlmClient, MessageContent, StopReason, ToolSchema, Turn, Usage};
 use serde_json::Value;
-use telemetry::digest::cost::{cost_micros, rate_for};
+use telemetry::digest::cost::{cost_micros, priced_model};
 use tracing::{info, warn};
 
 use super::report::{Reports, read_command, read_report, tools};
@@ -27,11 +27,13 @@ const RESULT_LIMITS: ResultLimits = ResultLimits {
 /// Calls after the limit, for a reviewer that did not report when it was told to.
 const LATE_CALLS: u32 = 1;
 
-/// Code has fewer bytes per token than prose.
-const BYTES_PER_TOKEN: u64 = 3;
+/// Code has fewer bytes per token than prose, and the 5.6 models count up to 35%
+/// more tokens for the same text than the models before them.
+const BYTES_PER_TOKEN: u64 = 2;
 
-/// It costs twice of what a whole reply of Opus did in the recorded audits.
-const LONG_REPLY_TOKENS: u64 = 4_000;
+/// The longest reply of an Auditor in the recorded audits had 1,296 tokens. Those had
+/// no thinking, which counts as output.
+const LONG_REPLY_TOKENS: u64 = 8_000;
 
 /// Rounds for the repair of a proof that could not tell.
 const REPAIR_ROUNDS: u32 = 5;
@@ -341,12 +343,9 @@ pub(super) fn can_pay(audit: &Audit, max_spent_micros: u64, reserve: u64) -> boo
     audit.spent_micros() + reserve <= max_spent_micros
 }
 
-/// By the model that answered. When its name has no price, by the one that was asked:
-/// a call that counts as free would lift the limit.
 pub(super) fn price(usage: &Usage, asked: &str) -> u64 {
-    let answered = usage.model.as_deref().filter(|model| rate_for(model).is_some());
     cost_micros(
-        answered.unwrap_or(asked),
+        priced_model(usage.model.as_deref(), asked),
         usage.input_tokens,
         usage.output_tokens,
         usage.cache_creation_input_tokens,

@@ -15,7 +15,9 @@
 use std::sync::Arc;
 
 use agents::WorkSpawner;
-use domain::{BundleId, BundleStatus, FailureCause, Guidance, PlanId, Role, WorkId, WorkStatus, decide_accept};
+use domain::{
+    BundleId, BundleStatus, FailureCause, GivenUp, Guidance, PlanId, Role, Work, WorkId, WorkStatus, decide_accept,
+};
 use llm::LlmClient;
 use tracing::{debug, info, warn};
 
@@ -352,6 +354,11 @@ where
                 ctx.spawn_implementer_registered(work).await;
             });
         });
+    }
+
+    async fn give_up_repair(&self, repair: Work, why: GivenUp) -> Result<bool, String> {
+        let given_up = self.0.give_up_repair(repair, why).await;
+        given_up.map_err(|e| e.to_string())
     }
 
     fn may_start_director(&self, plan_id: &PlanId) -> bool {

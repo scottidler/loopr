@@ -4,6 +4,7 @@ use tracing::{debug, warn};
 
 use domain::FailureCause;
 use llm::{LlmClient, LlmError, Message, ToolSchema, Turn, Usage};
+use telemetry::digest::cost::{cost_micros, priced_model};
 
 use super::{ImplementerError, MICROS_PER_USD, over_work_budget};
 use crate::config::ImplementerConfig;
@@ -71,7 +72,7 @@ impl Spend {
             Err(e) => e.billed_usage(),
         };
         if let Some(usage) = usage {
-            self.count(usage, usage.model.as_deref().unwrap_or(model), config)?;
+            self.count(usage, model, config)?;
         }
         Ok(sent?.0)
     }
@@ -93,16 +94,16 @@ impl Spend {
         if usage.model.is_some() {
             self.model.clone_from(&usage.model);
         }
-        let model = self.model.clone();
-        self.count(&usage, model.as_deref().unwrap_or("unknown"), config)
+        self.count(&usage, config.model.as_str(), config)
     }
 
-    /// Add what `model` costs. An error when the cost cap of the Work is reached.
-    fn count(&mut self, usage: &Usage, model: &str, config: &ImplementerConfig) -> Result<(), ImplementerError> {
+    /// Add the cost of a call of the model `asked`. An error when the cost cap of the
+    /// Work is reached.
+    fn count(&mut self, usage: &Usage, asked: &str, config: &ImplementerConfig) -> Result<(), ImplementerError> {
         self.input_tokens = self.input_tokens.saturating_add(usage.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(usage.output_tokens);
-        self.cost_micros = self.cost_micros.saturating_add(telemetry::digest::cost::cost_micros(
-            model,
+        self.cost_micros = self.cost_micros.saturating_add(cost_micros(
+            priced_model(usage.model.as_deref(), asked),
             usage.input_tokens,
             usage.output_tokens,
             usage.cache_creation_input_tokens,

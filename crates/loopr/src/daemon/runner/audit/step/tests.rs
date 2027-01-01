@@ -1,11 +1,10 @@
 #![allow(clippy::unwrap_used)]
 
-use domain::{AuditFinding, AuditOutcome, PlanId, WorkStatus};
+use domain::{AuditCheck, AuditFinding, AuditOutcome, CheckKind, PlanId, RedCheck, WorkStatus};
 
 use super::*;
 
 const TIP: &str = "c9";
-const ROUNDS: u32 = 2;
 
 fn unfinished(round: u32) -> Audit {
     Audit::new(PlanId::new(), round, None, TIP.to_string())
@@ -37,9 +36,65 @@ fn work(status: WorkStatus, fixes: Option<&Audit>) -> Work {
 }
 
 fn next(audits: &[Audit], works: &[Work], tip: &str) -> Step {
+    next_with(audits, works, tip, &AuditConfig::default())
+}
+
+fn next_with(audits: &[Audit], works: &[Work], tip: &str, config: &AuditConfig) -> Step {
     let mut all = vec![work(WorkStatus::Done, None)];
     all.extend_from_slice(works);
-    next_step(audits, &all, tip, ROUNDS)
+    next_step(audits, &all, tip, config)
+}
+
+fn stalls(step: Step) -> String {
+    match step {
+        Step::Stall(reason) => reason,
+        other => panic!("no stall: {other:?}"),
+    }
+}
+
+fn repair(audit: &Audit, direction: Option<usize>) -> Step {
+    Step::Repair {
+        audit: audit.clone(),
+        direction,
+    }
+}
+
+/// Its first repair was given up, so the Director is asked on the same audit.
+fn after_a_failed_repair(defects: &[&str]) -> (Audit, Work) {
+    let audit = found(1, defects);
+    let failed = work(WorkStatus::Abandoned, Some(&audit));
+    (audit, failed)
+}
+
+/// An answer about what is open in `audit` now.
+fn answered(audit: &mut Audit, answer: DirectionAnswer) {
+    let answer = Direction {
+        findings: audit.numbered_open_findings().map(|(number, _)| number).collect(),
+        red_checks: audit.red_checks().map(RedCheck::from).collect(),
+        cause: "the streams are joined\nbefore the function reads them".to_string(),
+        answer,
+    };
+    audit.directions.push(answer);
+}
+
+fn one_more() -> DirectionAnswer {
+    DirectionAnswer::Repair {
+        guidance: "read them apart".to_string(),
+        files: Vec::new(),
+    }
+}
+
+fn check(kind: CheckKind, command: &str, exit_code: i32) -> AuditCheck {
+    AuditCheck {
+        kind,
+        command: command.to_string(),
+        exit_code,
+        output: String::new(),
+    }
+}
+
+fn spent(audit: &mut Audit, micros: u64) {
+    audit.reviewer("opus", Default::default()).spent_micros = micros;
 }
 
 #[test]
@@ -60,18 +115,27 @@ fn an_audit_without_an_open_finding_completes_only_its_own_commit() {
 }
 
 #[test]
-fn a_finding_gets_one_fix_and_then_another_round() {
+fn a_repair_that_is_open_is_built_and_a_branch_that_moved_is_audited() {
     let first = found(1, &["it writes outside"]);
     let audits = [first.clone()];
-    assert_eq!(next(&audits, &[], TIP), Step::Fix(first.clone()));
-    // Somebody has changed the branch, and can have repaired it.
-    assert_eq!(next(&audits, &[], "c10"), Step::Begin { round: 2 });
     let open = work(WorkStatus::Pending, Some(&first));
     assert_eq!(next(&audits, &[open], TIP), Step::Build);
-    // Also a fix that was given up: the next audit says what is left.
-    for ended in [WorkStatus::Done, WorkStatus::Abandoned] {
-        let fix = work(ended, Some(&first));
-        assert_eq!(next(&audits, &[fix], TIP), Step::Begin { round: 2 }, "{ended}");
+    // Somebody has changed the branch, and can have repaired it. So has a merged repair.
+    assert_eq!(next(&audits, &[], "c10"), Step::Begin { round: 2 });
+    let merged = work(WorkStatus::Done, Some(&first));
+    assert_eq!(next(&audits, &[merged], "c10"), Step::Begin { round: 2 });
+    let given_up = work(WorkStatus::Abandoned, Some(&first));
+    assert_eq!(next(&audits, &[given_up], "c10"), Step::Begin { round: 2 });
+}
+
+/// The answer is about the old commit.
+#[test]
+fn an_answer_about_a_branch_that_moved_is_not_looked_at() {
+    let (mut audit, failed) = after_a_failed_repair(&["it deletes"]);
+    for answer in [one_more(), DirectionAnswer::GiveUp] {
+        answered(&mut audit, answer);
+        let step = next(std::slice::from_ref(&audit), std::slice::from_ref(&failed), "c10");
+        assert_eq!(step, Step::Begin { round: 2 });
     }
 }
 
@@ -83,31 +147,6 @@ fn an_open_work_comes_first() {
 }
 
 #[test]
-fn an_open_finding_after_the_last_round_stalls_and_names_the_commits() {
-    let mut first = found(1, &["it writes outside"]);
-    first.head_commit = "c5".to_string();
-    let last = found(2, &["it still writes outside", "it deletes"]);
-    let fix = work(WorkStatus::Done, Some(&first));
-    let audits = [first, last.clone()];
-    let Step::Stall(reason) = next(&audits, std::slice::from_ref(&fix), TIP) else {
-        panic!("no stall");
-    };
-    assert_eq!(
-        reason,
-        format!(
-            "the last audit ({}, round 2) of commit c9 has blocking findings that are still open:\n\
-             - [1] it still writes outside\n- [2] it deletes\n\
-             `loopr audit dismiss {} <finding> --reason \"...\"` overrules the one with that number\n\
-             `loopr plan override {} --to active` goes on, also after a repair on the branch of the Plan\n\
-             The commit before the last fix is c5",
-            last.id, last.id, last.plan_id
-        )
-    );
-    // Somebody changed the branch, so the finding may be gone.
-    assert_eq!(next(&audits, &[fix], "c10"), Step::Begin { round: 3 });
-}
-
-#[test]
 fn a_dismissed_finding_is_not_open() {
     let mut last = found(2, &["it writes outside"]);
     last.findings[0].dismissed = Some("not demanded".to_string());
@@ -115,24 +154,229 @@ fn a_dismissed_finding_is_not_open() {
     assert_eq!(next(&[last], &[], "c10"), Step::Begin { round: 3 });
 }
 
+// ---------- Something blocks, and the branch has not moved ----------
+
+/// Before the limits: a higher one would change nothing.
+#[test]
+fn row_1_a_question_or_the_end_stalls_with_its_words() {
+    let question = DirectionAnswer::Design {
+        question: "Whose words win?".to_string(),
+    };
+    let more = AuditConfig {
+        max_repairs: 9,
+        ..AuditConfig::default()
+    };
+    for (answer, words) in [
+        (
+            question,
+            "the Director says that the plan is the cause. Why the last repair has failed:\n    \
+             the streams are joined\n    before the function reads them\nIts question to you:\n    Whose words win?\n",
+        ),
+        (
+            DirectionAnswer::GiveUp,
+            "the Director has given up. Why the last repair has failed:\n    \
+             the streams are joined\n    before the function reads them\n",
+        ),
+    ] {
+        let (mut audit, failed) = after_a_failed_repair(&["it deletes"]);
+        answered(&mut audit, one_more());
+        answered(&mut audit, answer);
+        for config in [&AuditConfig::default(), &more] {
+            let reason = stalls(next_with(
+                std::slice::from_ref(&audit),
+                std::slice::from_ref(&failed),
+                TIP,
+                config,
+            ));
+            let open = format!(
+                "The last audit ({}, round 1) of commit c9 has blocking findings that are still open:\n- [1] it deletes\n",
+                audit.id
+            );
+            assert_eq!(
+                reason,
+                format!(
+                    "{words}{open}`loopr audit dismiss {} <finding> --reason \"...\"` overrules the one with that number\n\
+                     After that, or after a repair by hand on the branch of the Plan, \
+                     `loopr plan override {} --to active` goes on\n\
+                     Or change the plan, and create a new Plan from it",
+                    audit.id, audit.plan_id
+                )
+            );
+        }
+    }
+}
+
+/// Merged or given up. A saved answer waits for a higher limit.
+#[test]
+fn row_2_without_a_repair_that_is_left_it_stalls() {
+    let mut first = found(1, &["it writes outside"]);
+    first.head_commit = "c5".to_string();
+    let mut last = found(2, &["it still writes outside"]);
+    let mut works = vec![
+        work(WorkStatus::Done, Some(&first)),
+        work(WorkStatus::Superseded, Some(&last)),
+        work(WorkStatus::Abandoned, Some(&last)),
+    ];
+    works[1].direction = Some(0);
+    works[2].direction = Some(1);
+    (0..3).for_each(|_| answered(&mut last, one_more()));
+    let audits = [first, last.clone()];
+    let reason = stalls(next(&audits, &works, TIP));
+    assert!(
+        reason.starts_with("no repair is left: `audit.max-repairs` is 3, and 3 were ordered\nThe last audit ("),
+        "{reason}"
+    );
+    assert!(
+        reason.ends_with("\nThe commit before the last repair is c5"),
+        "{reason}"
+    );
+    let limit = |max_repairs| AuditConfig {
+        max_repairs,
+        ..AuditConfig::default()
+    };
+    assert_eq!(next_with(&audits, &works, TIP, &limit(4)), repair(&last, Some(2)));
+
+    let none = stalls(next_with(&[found(1, &["x"])], &[], TIP, &limit(0)));
+    assert!(none.contains("`audit.max-repairs` is 0"), "{none}");
+}
+
+#[test]
+fn row_3_without_the_money_for_the_next_audit_it_stalls() {
+    let more = AuditConfig {
+        max_cost_usd: 11.0,
+        ..AuditConfig::default()
+    };
+    // The first repair, a question, and a repair that is ordered already.
+    let first = (found(1, &["it deletes"]), Vec::new());
+    let (audit, failed) = after_a_failed_repair(&["it deletes"]);
+    let mut directed = audit.clone();
+    answered(&mut directed, one_more());
+    for (mut audit, works) in [first, (audit, vec![failed.clone()]), (directed, vec![failed])] {
+        spent(&mut audit, 7_000_000);
+        let step = next(std::slice::from_ref(&audit), &works, TIP);
+        assert!(!matches!(step, Step::Stall(_)), "$3 are left: {step:?}");
+        spent(&mut audit, 7_100_000);
+        let reason = stalls(next(std::slice::from_ref(&audit), &works, TIP));
+        assert!(
+            reason.contains("have cost $7.10 of `audit.max-cost-usd`, which is $10, and $3 of it"),
+            "{reason}"
+        );
+        let step = next_with(std::slice::from_ref(&audit), &works, TIP, &more);
+        assert!(!matches!(step, Step::Stall(_)), "{step:?}");
+    }
+}
+
+#[test]
+fn row_4_a_repair_of_the_director_is_ordered_once() {
+    let (mut audit, failed) = after_a_failed_repair(&["it deletes"]);
+    answered(&mut audit, one_more());
+    let step = next(std::slice::from_ref(&audit), std::slice::from_ref(&failed), TIP);
+    assert_eq!(step, repair(&audit, Some(0)));
+    // It was given up too. The answer is used, and does not order it again.
+    let mut second = work(WorkStatus::Abandoned, Some(&audit));
+    second.direction = Some(0);
+    let step = next(std::slice::from_ref(&audit), &[failed, second], TIP);
+    assert_eq!(step, Step::Ask(audit));
+}
+
+/// Whether it was merged or given up, and in which round.
+#[test]
+fn row_5_after_a_repair_the_director_is_asked() {
+    let (audit, failed) = after_a_failed_repair(&["it deletes"]);
+    assert_eq!(next(std::slice::from_ref(&audit), &[failed], TIP), Step::Ask(audit));
+
+    let first = found(1, &["it writes outside"]);
+    let merged = work(WorkStatus::Done, Some(&first));
+    let last = found(2, &["it deletes"]);
+    let audits = [first.clone(), last.clone()];
+    assert_eq!(next(&audits, std::slice::from_ref(&merged), TIP), Step::Ask(last));
+    // Somebody has set the branch back.
+    assert_eq!(next(std::slice::from_ref(&first), &[merged], TIP), Step::Ask(first));
+}
+
+/// Repairs by hand between two rounds do not count.
+#[test]
+fn row_6_the_first_repair_needs_no_question() {
+    let first = found(1, &["it writes outside"]);
+    assert_eq!(next(std::slice::from_ref(&first), &[], TIP), repair(&first, None));
+    let last = found(2, &["it deletes"]);
+    assert_eq!(next(&[first, last.clone()], &[], TIP), repair(&last, None));
+}
+
+#[test]
+fn an_answer_is_void_when_other_findings_are_open() {
+    let (mut audit, failed) = after_a_failed_repair(&["it deletes", "it hangs"]);
+    answered(&mut audit, DirectionAnswer::GiveUp);
+    let now = |audit: &Audit| next(std::slice::from_ref(audit), std::slice::from_ref(&failed), TIP);
+    stalls(now(&audit));
+    audit.findings[0].dismissed = Some("not demanded".to_string());
+    assert_eq!(now(&audit), Step::Ask(audit.clone()));
+    audit.findings[1].dismissed = Some("not demanded".to_string());
+    assert_eq!(now(&audit), Step::Complete);
+}
+
+#[test]
+fn an_answer_is_void_when_other_checks_are_red() {
+    let (mut audit, failed) = after_a_failed_repair(&["it deletes"]);
+    let red = |kind, command: &str| check(kind, command, 2);
+    let both = vec![red(CheckKind::Review, "make test"), red(CheckKind::Merge, "make lint")];
+    audit.checks = both.clone();
+    answered(&mut audit, DirectionAnswer::GiveUp);
+    let mut now = |checks: Vec<AuditCheck>| {
+        audit.checks = checks;
+        match next(std::slice::from_ref(&audit), std::slice::from_ref(&failed), TIP) {
+            Step::Stall(_) => "holds",
+            Step::Ask(_) => "void",
+            other => panic!("{other:?}"),
+        }
+    };
+    let mut in_another_order = both.clone();
+    in_another_order.reverse();
+    assert_eq!(now(in_another_order), "holds");
+    let one_is_green = vec![both[0].clone(), check(CheckKind::Merge, "make lint", 0)];
+    assert_eq!(now(one_is_green), "void");
+    let another_kind = vec![both[0].clone(), red(CheckKind::Review, "make lint")];
+    assert_eq!(now(another_kind), "void");
+    let one_more = [both.clone(), vec![red(CheckKind::Merge, "make doc")]].concat();
+    assert_eq!(now(one_more), "void");
+}
+
+/// The store lists the Works by their last change.
+#[test]
+fn the_repairs_are_in_the_order_of_their_audits_and_answers() {
+    let (first, last) = (found(1, &["x"]), found(2, &["y"]));
+    let directed = |audit: &Audit, direction| {
+        let mut work = work(WorkStatus::Abandoned, Some(audit));
+        work.direction = direction;
+        work
+    };
+    let of_the_plan = work(WorkStatus::Done, None);
+    let works = [
+        directed(&last, Some(1)),
+        directed(&first, None),
+        of_the_plan,
+        directed(&last, Some(0)),
+    ];
+    let audits = [first, last];
+    let order: Vec<_> = repairs(&audits, &works).iter().map(|w| w.id.clone()).collect();
+    assert_eq!(order, [&works[1], &works[3], &works[0]].map(|w| w.id.clone()));
+}
+
 /// It blocks like a finding, and there is nothing to overrule.
 #[test]
-fn a_red_check_gets_a_fix_and_stalls_the_last_round() {
+fn a_red_check_gets_a_repair_and_stalls_without_one() {
     let red = |round| {
         let mut audit = found(round, &[]);
-        audit.checks = vec![domain::AuditCheck {
-            kind: Default::default(),
-            command: "make test".to_string(),
-            exit_code: 2,
-            output: String::new(),
-        }];
+        audit.checks = vec![check(CheckKind::Review, "make test", 2)];
         audit
     };
     let first = red(1);
-    assert_eq!(next(std::slice::from_ref(&first), &[], TIP), Step::Fix(first));
-    let Step::Stall(reason) = next(&[red(2)], &[], TIP) else {
-        panic!("no stall");
+    assert_eq!(next(std::slice::from_ref(&first), &[], TIP), repair(&first, None));
+    let none = AuditConfig {
+        max_repairs: 0,
+        ..AuditConfig::default()
     };
-    let line = "\n- the configured check `make test` ended with exit 2. It cannot be overruled\n";
+    let reason = stalls(next_with(&[first], &[], TIP, &none));
+    let line = "\n- the configured check `make test` ended with exit 2. It cannot be overruled\nAfter a repair by hand";
     assert!(reason.contains(line) && !reason.contains("audit dismiss"), "{reason}");
 }

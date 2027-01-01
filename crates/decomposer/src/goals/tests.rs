@@ -555,19 +555,25 @@ async fn replies_that_cannot_be_read_have_the_same_two_as_those_about_the_phases
     }
 }
 
-/// The cost cap is reached, so the next call would be refused too.
+/// The next call would end in the same way.
 #[tokio::test]
 async fn after_an_error_that_no_prompt_can_change_the_first_owners_stand_at_once() {
-    let reason = FatalReason::ConfigInvalid("the cost cap is reached".to_string());
-    let split = split_with(phases(), vec![Err(LlmError::Fatal { reason })], true).await;
-    assert_eq!(split.owners(LOST), "1");
-    assert!(
-        split
-            .made
-            .unproven_owners
-            .expect("why")
-            .contains("the cost cap is reached")
-    );
+    let refused = FatalReason::Refused {
+        message: "the model refused to answer".to_string(),
+        usage: Usage::default(),
+    };
+    for (reason, said) in [
+        (
+            FatalReason::ConfigInvalid("the cost cap is reached".to_string()),
+            "the cost cap is reached",
+        ),
+        (refused, "the model refused to answer"),
+    ] {
+        let split = split_with(phases(), vec![Err(LlmError::Fatal { reason })], true).await;
+        assert_eq!(split.owners(LOST), "1");
+        let why = split.made.unproven_owners.expect("why");
+        assert!(why.contains(said), "{why}");
+    }
 }
 
 /// One goal is wrong three times. The others have their answer all the same.

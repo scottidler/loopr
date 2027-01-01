@@ -176,6 +176,15 @@ For the two that are models of loopr:
 - **An answer counts only with a reason and a quote that code finds in the plan** (`is_quote`): `QUOTE_WORDS` words in a row, or a whole item. The quote of a `no` has to be from the broken item, or from the one that the answer names in `item`. Whether a `no` is wise, no code can tell. Anything else, such as a second answer about the same finding or a reply with two different calls, is asked for once more, and the answers that count are kept.
 - What is open after that has no `Opinion`. Never turn that into a no or a yes here.
 
+## What follows a failed repair
+
+`auditor/direction.rs:ask_director` asks the Director about a finished audit that blocks although a repair was made before. It is no part of a round, and no action of the running Director. `loopr` calls it (`daemon/runner/audit/direct.rs`).
+
+- The answer is returned and not written into the audit: the caller first checks that nothing has changed meanwhile. What the calls cost is saved after each of them, on the row of `ReviewerJob::Direction`, which is no look (`ReviewerJob::is_look`).
+- **An answer counts only** with a `cause`, with the field that it needs (`guidance` or `question`), and when each of its `files` is a test or a file that a Work of the plan had. Anything else, a reply that cannot be read included, is asked for again with the reason, `TRIES` calls in all. A refusal of the model is final.
+- `NoDirection::OutOfMoney` is apart from `Failed`, because a higher limit can change it.
+- `opinion.rs:send` is one paid question, shared with the questions about the plan.
+
 ## The review of a repair
 
 A Work with `fixes_audit` goes through `run_reviewer` like any other, with two additions that do not depend on the reviewer:
@@ -357,6 +366,7 @@ Per-area contract tests in `tests/agents_visibility.rs`, `tests/reviewer_ac_visi
 
 - `director/limits.rs` counts passes and time over all restarts inside one `run_director`. A session that failed after ten good passes gets its restarts back, so a limit per session never ended. A Plan without a failure has always had the same limits, so none stalls earlier than that. The revival of the Plan starts a new count.
 - Before each restart inside a run, `WorkSpawner::may_start_director` asks the gate that the daemon asks before it starts a Director. When the budget is spent, the run ends, and the Plan waits for the budget.
+- **A refusal of the model is no reason for a restart:** the same state would bring it again, and each one is paid for. The Plan stalls with the reason (`stall_plan_and_need_help`).
 - A test that needs a restart has to fail with an error that is not retryable: `reply::call_until` tries the others again itself.
 
 ## What the Director sees
@@ -375,6 +385,7 @@ Per-area contract tests in `tests/agents_visibility.rs`, `tests/reviewer_ac_visi
 - **An order that does not fit is a wrong reply, not an outdated one.** Nothing of the reply is carried out, also no order beside it that fits: they were given together, and the next reply has them again. The Director is told what does not fit and is asked again in the same pass. `max-requeries` counts these replies and the ones that cannot be read together, and so does `max-parse-failures` with passes that got no usable reply. Never drop an order with a log line alone: the Director cannot learn from it.
 - `failed_attempt` of `retry_work` is the attempt that the Director has seen fail. The name `attempt` was read as the number of the attempt that is ordered. `WorkSpawner::retry_work` also takes the Plan. An order that did fit, but whose Work is not `Blocked` on that attempt any more, is outdated: it is skipped here, before the retry budget is looked at, and refused once more by the daemon before the write.
 - **An open question for the operator** (`Work::open_questions`) on a Blocked Work stalls the Plan in the next pass, before the model is asked. `waits_for_an_answer` has the text, and the daemon uses it too.
+- **The repair of an audit** that is over (`Work::given_up`) is given up through `WorkSpawner::give_up_repair`: at the start of each pass, and instead of a retry when its attempt ended after that. A `need_help` does the same to a repair that is Blocked and the only open Work, and stalls the Plan in every other case. This call is awaited, unlike the other orders. The Director of the audit is asked next, because it knows the findings.
 - A `retry_work` for a Work with a `Work::no_retry` stalls the Plan with that reason, before the retry budget is looked at. The state has told the Director before.
 - Every stop of the Director goes through `director/stall.rs`. It adds to the reason the attempts of each Blocked Work, one line each, and the commands that go on. `DirectorError::NeedHelp` has the same text, because the runner saves it when the Director could not.
 - A missing or unknown field in any order is an error, and the Director is asked again. An empty `guidance` is legal.

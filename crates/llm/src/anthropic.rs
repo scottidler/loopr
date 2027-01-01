@@ -44,7 +44,7 @@ const BASE_TIMEOUT_SECS: u64 = 60;
 const TIMEOUT_OUTPUT_TOKENS_PER_SEC: u64 = 40;
 
 /// How long the API may be silent, before the first byte and between two
-/// chunks: `BASE + max_tokens / RATE`. The default of 20,000 gives 560s.
+/// chunks: `BASE + max_tokens / RATE`. The default of 32,000 gives 860s.
 fn scaled_timeout_secs(max_tokens: u32) -> u64 {
     BASE_TIMEOUT_SECS + (max_tokens as u64) / TIMEOUT_OUTPUT_TOKENS_PER_SEC
 }
@@ -52,6 +52,12 @@ fn scaled_timeout_secs(max_tokens: u32) -> u64 {
 /// The whole call may take this many times the limit on silence. Pings reset
 /// that limit, and a call has to end at some point.
 const CALL_LIMIT_IN_SILENCES: u32 = 2;
+
+/// The limit on silence and the limit on the whole call.
+fn time_limits(max_tokens: u32) -> (Duration, Duration) {
+    let silence = Duration::from_secs(scaled_timeout_secs(max_tokens));
+    (silence, silence * CALL_LIMIT_IN_SILENCES)
+}
 
 /// Anthropic Messages API version header value. Pinned to a known-
 /// stable date; upgrade deliberately when a specific newer feature is
@@ -99,17 +105,6 @@ impl AnthropicClient {
 
         validate_api_base_url(&config.api_base_url)?;
 
-        // Anthropic accepts temperature in [0, 1]; reject an out-of-range
-        // value at construction rather than letting the API 400 every call
-        // (finding 7).
-        if let Some(t) = config.temperature
-            && !(0.0..=1.0).contains(&t)
-        {
-            return Err(LlmError::Fatal {
-                reason: FatalReason::ConfigInvalid(format!("temperature {t} out of range [0, 1]")),
-            });
-        }
-
         let mut headers = HeaderMap::new();
         let mut key_val = HeaderValue::from_str(&api_key).map_err(|e| LlmError::Fatal {
             reason: FatalReason::ConfigInvalid(format!("invalid API key header: {e}")),
@@ -118,11 +113,11 @@ impl AnthropicClient {
         headers.insert("x-api-key", key_val);
         headers.insert("anthropic-version", HeaderValue::from_static(ANTHROPIC_VERSION));
 
-        let silence = Duration::from_secs(scaled_timeout_secs(config.max_tokens));
+        let (silence, whole_call) = time_limits(config.max_tokens);
         let http = reqwest::Client::builder()
             .default_headers(headers)
             .read_timeout(silence)
-            .timeout(silence * CALL_LIMIT_IN_SILENCES)
+            .timeout(whole_call)
             .build()
             .map_err(|e| LlmError::Fatal {
                 reason: FatalReason::ConfigInvalid(format!("reqwest client build failed: {e}")),
@@ -144,19 +139,17 @@ impl AnthropicClient {
 struct AnthropicRequest<'a> {
     model: &'a str,
     max_tokens: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    temperature: Option<f32>,
     #[serde(skip_serializing_if = "Value::is_null")]
     system: Value,
     messages: [AnthropicMessage<'a>; 1],
     tools: [ToolSchemaWire<'a>; 1],
-    tool_choice: ToolChoiceWire<'a>,
+    tool_choice: ToolChoiceWire,
 }
 
 #[derive(Serialize)]
 struct AnthropicMessage<'a> {
     role: &'a str,
-    content: &'a str,
+    content: String,
 }
 
 #[derive(Serialize)]
@@ -246,13 +239,18 @@ impl Serialize for Either<'_> {
 }
 
 #[derive(Serialize)]
-struct ToolChoiceWire<'a> {
+struct ToolChoiceWire {
     #[serde(rename = "type")]
     kind: &'static str,
-    name: &'a str,
     /// One reply, one call: with a strict tool, the model deals its answer out to several.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     disable_parallel_tool_use: bool,
+}
+
+/// `user` with the request for the call at its end. The API of the current models refuses a
+/// forced call. Asked for here and not in the prompts, no caller can forget it, and a target
+/// with its own copies of the prompts has it too.
+fn asking_for_the_call(user: &str, tool: &str) -> String {
+    format!("{user}\n\nAnswer with one call of the tool `{tool}`, and with nothing else.")
 }
 
 /// Request-body shape for `complete_free`. No `tools`, no
@@ -268,8 +266,6 @@ struct ToolChoiceWire<'a> {
 struct AnthropicFreeRequest {
     model: String,
     max_tokens: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    temperature: Option<f32>,
     #[serde(skip_serializing_if = "Value::is_null")]
     system: Value,
     messages: Vec<AnthropicFreeMessage>,
@@ -326,7 +322,6 @@ impl LlmClient for AnthropicClient {
             system_preview = %truncate_preview(system),
             user_preview = %truncate_preview(user),
             tool_name = %tool.name,
-            temperature_present = self.config.temperature.is_some(),
             duration_ms = tracing::field::Empty,
             outcome = tracing::field::Empty,
             input_tokens = tracing::field::Empty,
@@ -377,7 +372,6 @@ impl LlmClient for AnthropicClient {
             message_count = messages.len(),
             system_preview = %truncate_preview(system),
             last_user_preview = %last_user_preview,
-            temperature_present = self.config.temperature.is_some(),
             duration_ms = tracing::field::Empty,
             outcome = tracing::field::Empty,
             input_tokens = tracing::field::Empty,
@@ -414,7 +408,6 @@ impl LlmClient for AnthropicClient {
             message_count = messages.len(),
             tool_count = tools.len(),
             system_preview = %truncate_preview(system),
-            temperature_present = self.config.temperature.is_some(),
             duration_ms = tracing::field::Empty,
             outcome = tracing::field::Empty,
             stop_reason = tracing::field::Empty,
@@ -460,7 +453,6 @@ impl AnthropicClient {
         let body = AnthropicFreeRequest {
             model: model.to_string(),
             max_tokens: self.config.max_tokens,
-            temperature: self.config.temperature,
             system: build_system_block(system),
             messages: wire_messages,
         };
@@ -481,17 +473,15 @@ impl AnthropicClient {
         let body = AnthropicRequest {
             model,
             max_tokens: self.config.max_tokens,
-            temperature: self.config.temperature,
             system: build_system_block(system),
             messages: [AnthropicMessage {
                 role: "user",
-                content: user,
+                content: asking_for_the_call(user, &tool.name),
             }],
             tools: [tool.into()],
             tool_choice: ToolChoiceWire {
-                kind: "tool",
-                name: &tool.name,
-                disable_parallel_tool_use: tool.strict,
+                kind: "auto",
+                disable_parallel_tool_use: true,
             },
         };
 
@@ -676,14 +666,15 @@ fn record_result<T>(
 
 /// Record the per-call token + cost fields on the active span. The
 /// `cost_micros` figure uses the model the API actually ran
-/// (`usage.model`, falling back to the configured `effective_model`)
+/// (`usage.model`, falling back to the configured `effective_model` when it
+/// has no price)
 /// against the shared digest rate table, so the span and the per-process
 /// digest agree on cost. Cache fields are recorded here too (the single
 /// place usage lands on the span).
 fn record_usage_span(span: &tracing::Span, effective_model: &str, usage: &Usage) {
     let model = usage.model.as_deref().unwrap_or(effective_model);
     let cost = telemetry::digest::cost::cost_micros(
-        model,
+        telemetry::digest::cost::priced_model(usage.model.as_deref(), effective_model),
         usage.input_tokens,
         usage.output_tokens,
         usage.cache_creation_input_tokens,
@@ -809,12 +800,23 @@ fn content_of<'a>(response: &'a Value, usage: &Usage) -> Result<&'a [Value], Llm
     })
 }
 
-/// The error for a reply that reached the output limit, `None` for any other.
-/// The provider billed it, so the usage rides along for the cost counters.
-fn cut_off(response: &Value, max_tokens: u32) -> Option<LlmError> {
-    if response.get("stop_reason").and_then(Value::as_str) != Some("max_tokens") {
-        return None;
-    }
+/// The error for a reply that was cut off or refused, `None` for any other. The provider
+/// billed it, so the usage rides along for the cost counters.
+fn unfinished(response: &Value, usage: &Usage, max_tokens: u32) -> Option<LlmError> {
+    let limit = match response.get("stop_reason").and_then(Value::as_str) {
+        Some("max_tokens") => max_tokens,
+        // What the conversation left of the context window.
+        Some("model_context_window_exceeded") => u32::try_from(usage.output_tokens).unwrap_or(max_tokens),
+        Some("refusal") => {
+            return Some(LlmError::Fatal {
+                reason: FatalReason::Refused {
+                    message: "the model refused to answer (stop reason `refusal`)".into(),
+                    usage: usage.clone(),
+                },
+            });
+        }
+        _ => return None,
+    };
     let blocks = response.get("content").and_then(Value::as_array);
     let text = blocks
         .into_iter()
@@ -824,8 +826,8 @@ fn cut_off(response: &Value, max_tokens: u32) -> Option<LlmError> {
         .unwrap_or_default();
     Some(LlmError::Truncated {
         text: text.to_string(),
-        limit: max_tokens,
-        usage: extract_usage(response),
+        limit,
+        usage: usage.clone(),
     })
 }
 
@@ -835,11 +837,10 @@ fn cut_off(response: &Value, max_tokens: u32) -> Option<LlmError> {
 /// extended-thinking mode is enabled upstream and we do not surface
 /// that content to the Implementer.
 fn extract_text_block(response: &Value, max_tokens: u32) -> Result<(String, Usage), LlmError> {
-    if let Some(cut_off) = cut_off(response, max_tokens) {
-        return Err(cut_off);
-    }
-
     let usage = extract_usage(response);
+    if let Some(error) = unfinished(response, &usage, max_tokens) {
+        return Err(error);
+    }
 
     let content = content_of(response, &usage)?;
 
@@ -874,18 +875,30 @@ fn extract_text_block(response: &Value, max_tokens: u32) -> Result<(String, Usag
     })
 }
 
-/// Several calls of the tool with the same input are one. With different ones, nobody knows
-/// which of them the model means.
+/// The call counts only when the stop reason is `tool_use`: with any other one, its input can be
+/// cut off or have another form. Several calls of the tool with the same input are one. With
+/// different ones, nobody knows which of them the model means.
 fn extract_tool_call(
     response: &Value,
     expected_tool_name: &str,
     max_tokens: u32,
 ) -> Result<(ToolCall, Usage), LlmError> {
-    if let Some(cut_off) = cut_off(response, max_tokens) {
-        return Err(cut_off);
+    let usage = extract_usage(response);
+    if let Some(error) = unfinished(response, &usage, max_tokens) {
+        return Err(error);
     }
 
-    let usage = extract_usage(response);
+    let stop_reason = response["stop_reason"].as_str().unwrap_or("none");
+    if stop_reason != "tool_use" {
+        return Err(LlmError::Fatal {
+            reason: FatalReason::SchemaValidation {
+                message: format!(
+                    "the reply did not end with a call of the tool `{expected_tool_name}` (stop reason `{stop_reason}`)"
+                ),
+                usage,
+            },
+        });
+    }
 
     let content = content_of(response, &usage)?;
 

@@ -10,6 +10,7 @@ pub mod audited;
 pub mod codex;
 pub mod command;
 pub mod harness;
+pub mod repaired;
 
 use std::fs;
 use std::path::{Path, PathBuf};

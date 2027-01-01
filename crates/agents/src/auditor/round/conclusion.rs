@@ -15,7 +15,7 @@ const QUOTE_CHARS: usize = 160;
 pub(super) fn conclude(audit: &mut Audit, last: Option<&Audit>) -> Result<(), String> {
     audit.degraded.clear();
     let what = at_once(audit);
-    let looks = || audit.reviewers.iter().filter(|r| r.job != ReviewerJob::Confirmation);
+    let looks = || audit.reviewers.iter().filter(|r| r.job.is_look());
     let failures: Vec<String> = looks().filter_map(failure).collect();
     let ended = looks().filter(|r| r.outcome.is_some()).count();
     let all_failed = ended > 0 && failures.len() == ended;

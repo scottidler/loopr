@@ -134,15 +134,16 @@ struct Round<'a, L, C, D> {
 impl<L: LlmClient, C: ContextBuilder, D: AuditDesk> Round<'_, L, C, D> {
     /// The error is an end that is not [`AuditorEnd::Ended`].
     async fn run(&self, audit: &mut Audit, due: Due) -> Result<(), AuditorEnd> {
+        let mut asked = Vec::new();
         if due.branch {
             self.audit_branch(audit).await?;
             // Before the first reviewer spends the money on its sentences.
-            self.ask(audit).await?;
+            self.ask(audit, &mut asked).await?;
         }
         if due.looks_begin {
             self.audit_sentences(audit).await?;
         }
-        self.ask(audit).await
+        self.ask(audit, &mut asked).await
     }
 
     async fn audit_sentences(&self, audit: &mut Audit) -> Result<(), AuditorEnd> {

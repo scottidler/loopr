@@ -7,7 +7,7 @@ use agents::breaks::{is_test_file, test_scope};
 use agents::scope::partition_by_scope;
 use context::{dynamic_fence, one_line};
 use decomposer::sentences_named;
-use domain::{AcceptanceCriteria, Audit, AuditFinding, Work};
+use domain::{AcceptanceCriteria, Audit, AuditFinding, DirectionAnswer, Work};
 
 use crate::daemon::context::proof_name;
 
@@ -23,14 +23,43 @@ Work back for each one that is gone.
 - Change nothing else. After the merge, the change is held against every goal and non-goal of the plan.
 ";
 
+/// What the Director says for a repair.
+struct Order<'a> {
+    cause: &'a str,
+    guidance: &'a str,
+    /// Beside those of the last repair.
+    files: &'a [String],
+}
+
 /// The Work for all open findings and red checks of `audit`. `works` are those of the
-/// Plan with this text, and `files` all files of the audited commit. The error is why no Work of this
-/// Plan can repair it.
-pub(super) fn fix_for(audit: &Audit, plan: &str, works: &[Work], files: &[String]) -> Result<Work, String> {
+/// Plan with this text, and `files` all files of the audited commit. `direction` is the
+/// answer in `audit.directions` that orders it, and `last` the repair before, which that
+/// answer is about. The error is why no Work of this Plan can repair it.
+pub(super) fn fix_for(
+    audit: &Audit,
+    direction: Option<usize>,
+    last: Option<&Work>,
+    plan: &str,
+    works: &[Work],
+    files: &[String],
+) -> Result<Work, String> {
+    let order = direction
+        .and_then(|at| audit.directions.get(at))
+        .and_then(|d| match &d.answer {
+            DirectionAnswer::Repair { guidance, files } => Some(Order {
+                cause: &d.cause,
+                guidance,
+                files,
+            }),
+            DirectionAnswer::Design { .. } | DirectionAnswer::GiveUp => None,
+        });
     let open: Vec<(usize, &AuditFinding)> = audit.numbered_open_findings().collect();
     let mut fix = Work::new(audit.plan_id.clone(), format!("Repair what audit {} found", audit.id));
     fix.files = files_for(audit, &open, works, files)?;
-    fix.brief = Some(brief(audit, plan, &open));
+    if let Some(order) = &order {
+        fix.files = with_the_files_of(order, last, fix.files);
+    }
+    fix.brief = Some(brief(audit, order.as_ref(), plan, &open));
     let of_findings = open.iter().flat_map(|(number, finding)| {
         let defect = one_line(&finding.defect);
         let proof = finding.proof.is_some().then(|| {
@@ -46,7 +75,20 @@ pub(super) fn fix_for(audit: &Audit, plan: &str, works: &[Work], files: &[String
         .map(|check| format!("`{}` exits 0.", one_line(&check.command)));
     fix.acceptance_criteria = AcceptanceCriteria::from_texts(of_findings.chain(of_checks).collect());
     fix.fixes_audit = Some(audit.id.clone());
+    fix.direction = direction;
     Ok(fix)
+}
+
+/// The Director names only what the last repair could not change, so those files stay. An
+/// empty list allows every file, and has to stay empty.
+fn with_the_files_of(order: &Order, last: Option<&Work>, files: Vec<String>) -> Vec<String> {
+    let of_last = last.map(|work| work.files.as_slice());
+    if files.is_empty() || of_last.is_some_and(<[String]>::is_empty) {
+        return Vec::new();
+    }
+    let more = of_last.unwrap_or_default().iter().chain(order.files);
+    let all: BTreeSet<String> = files.iter().chain(more).cloned().collect();
+    all.into_iter().collect()
 }
 
 /// The files of the Works that own the broken sentences, the ones that a finding names
@@ -106,12 +148,22 @@ fn may_change(work: &Work, file: &str) -> bool {
     !inside.is_empty()
 }
 
-fn brief(audit: &Audit, plan: &str, open: &[(usize, &AuditFinding)]) -> String {
-    let mut brief = format!(
+fn brief(audit: &Audit, order: Option<&Order>, plan: &str, open: &[(usize, &AuditFinding)]) -> String {
+    let directed = order.map(|order| {
+        format!(
+            "## From the Director\n\nA repair before this one has failed. The Director has read all audits and all \
+             repairs of this Plan, and these are its words. Why that repair has failed:\n\n{}\nWhat has to be \
+             different this time, and which inputs your tests need:\n\n{}\n## What the audit has found\n\n",
+            dynamic_fence(order.cause),
+            dynamic_fence(order.guidance)
+        )
+    });
+    let mut brief = directed.unwrap_or_default();
+    brief.push_str(&format!(
         "The merged branch was compared with the plan, at commit {}. It breaks the plan in the places below. Repair \
          each of them.\n\n{RULES}",
         audit.head_commit
-    );
+    ));
     for (number, finding) in open {
         brief.push_str(&format!("\n## Finding {number}\n\n"));
         if let Some(sentence) = finding.sentence {
