@@ -12,6 +12,8 @@ A planning doc gets a short Intent section, and loopr shows it to the Director a
 
 Nothing shows yet that an agent can change its own plan safely. Phase 0 is a trial on recorded cases, with its rules fixed before the first paid call. The Director passed it. The check did not, so Phase 5 changes the check and has a trial of its own.
 
+What the live test of Phase 8 has shown, and what it has not: loopr has checked a change, applied it and gone on without a person, with paid models. That change was a stored answer, written by hand for the trial. No Director has yet written a change that loopr could apply alone: in every paid run, its own answer touched a promise or was a repair.
+
 ## Intent
 
 - I hand loopr a good plan, and a plan can still be wrong in one place. Today that one place costs the whole run: I edit the doc and every phase is built again.
@@ -200,7 +202,7 @@ What is not needed: no new state of a Plan or a Work, no second Work for a phase
 | after a change of the plan | the whole branch | all, and the changed items | the Plan stalls |
 
 - In the code, `Due::of` skips the look of the first round without Codex, and `audit_branch` takes the first reviewer for it. Both change.
-- `time-limit-secs` has to fit the look also without Codex. `validate` checks that today only with it.
+- `time-limit-secs` has to fit the look also without Codex. `validate` checks that today only with it. Without Codex it has to be at least 2 times `timeout-secs`, and with Codex 4 times as before.
 - **What the default gives up:** in the trial of 2026-12-26, Codex proved the symlink write in 3 of 3 tries, and Sonnet and Opus in 0 of 3. All three proved the missing database in 3 of 3. The comment in the config says that Codex finds more.
 - `plan create` warns about a missing Codex login only when `codex` is switched on.
 - The daemon warns at its start when `codex-program` or `codex-home` is set and `codex` is not in `audit.reviewers`. Such a config had Codex before, and now the key has no effect.
@@ -1758,7 +1760,7 @@ The commit before the last repair is 88ce5909587e256a30f3ebd4ead08fe625573708
 
 **What this test did not show**
 
-- **loopr has never applied a change by itself with paid models.** That way is tested with scripted models alone (`cargo test -p loopr --test amendment`), and its check was paid for only in the trial of Phase 5. The only recorded case touches a goal in 6 of 6 answers.
+- **After Parts A and B, before Part C, loopr had never applied a change by itself with paid models.** Part C has done that since, with a stored answer. That way is tested with scripted models alone (`cargo test -p loopr --test amendment`), and its check had been paid for only in the trial of Phase 5. The only recorded case touches a goal in 6 of 6 answers.
 - No repair after a change was ordered, so what such a repair does is not known either.
 - One plan, and one run of each part.
 
@@ -1966,15 +1968,18 @@ Other ways:
   - Observed on main: no output, exit 1, at `f62aabbe`, 2026-12-31. Phase 6 adds it.
 - [x] Every try of the trial of Phase 0 is in this doc. When the Director failed it, only the criteria about `intent` and `otto ci` count, because Phases 3 to 8 are not built. The Director passed, so all count. Every try of the trial of Phase 5 is in this doc too. When it failed, a test shows that the daemon refuses `audit.max-amendments` above 0.
   - Observed on main: cannot run before Phase 0. It is the trial itself.
-- [x] All three parts of Phase 8 meet their rule, and their records are in this doc.
+- [x] All three parts of Phase 8 meet their rule, and their records are in this doc. Part C meets it with a stored answer, which its rule allows. The Director's own answer there was a repair, so no change that a Director wrote has been applied by loopr alone.
   - Observed on main: cannot run before Phase 7, which adds the command that Part B uses.
 - [x] `otto ci` exits 0.
   - Observed on main: `otto ci` exits 0 with "Workspace CI passed", at `f62aabbe`, 2026-12-31.
 
 ## Resolved Decisions
 
+- **2027-01-01, Scott:** "fix the panel's findings, then ship it". The implementation audit had nine findings (M1, M2, C1 to C7), and two focused reviews of Phases 3, 5, 6 and 7 had eleven more. All are fixed, each with a test that fails without its fix, and the rules that changed are in the sections above.
+  - None of them changes a word of a measured question. On the plans of both trials, the list of the protected items that the question shows is the one that was measured.
+  - The live test of Phase 8 ran before these fixes and was not repeated.
 - **2026-12-31, Scott:** `plan amend` waits for the daemon instead of reporting a timeout while the change goes through.
-- **2026-12-31, Claude, open to Scott's overrule, after the live test:** an applied change brings $5 for its own audit round, and Part C shows a change that nobody has to accept. Left as it is: the first reviewer can report the same defect under several sentences, as eight of 15 findings in Part B did. That is older than this plan.
+- **2026-12-31, Claude, open to Scott's overrule, after the live test:** an applied change brings $5 for its own audit round, and Part C shows that loopr applies a change that nobody has to accept, one that was written by hand. Left as it is: the first reviewer can report the same defect under several sentences, as eight of 15 findings in Part B did. That is older than this plan.
 - **2026-12-31, Scott:** "use the review-panel for the check, then continue the build". His panel, Gemini and Codex, reviews this plan in his own process. It is not copied into loopr.
 - **2026-12-31, Scott:** "loopr is tyring to achieve a simlar thing, but we are trying to it without having me (HITL) and probably not needing 3 total llm providers". So Gemini is no part of loopr, and a change that touches no promise does not wait for him.
 - **2026-12-31, Scott:** "we certainly could use codex and or gemini for loopr. but it would be nice if it worked somewhat well without having to do it. and that was an OPTIONAL setting the user could opt into". So Claude alone is the default, for the check of a change and for the final audit, and Codex is switched on in `audit.reviewers`. These three decisions replace every one below that names Codex as the one to ask, refuses a Claude model, or sends every change to Scott by default.
@@ -2047,7 +2052,7 @@ Other ways:
 - None by default. `codex` with its login, when the user switches it on.
 
 ### Blast Radius
-- This repo: six crates, one branch. A target whose config does not name `audit.reviewers` loses Codex in its final audit until the user adds it. A target with rows of the new release cannot go back to an older one.
+- This repo: six crates, one branch. A target whose config does not name `audit.reviewers` loses Codex in its final audit until the user adds it. When it sets `codex-home` or `codex-program`, the daemon warns at its start. A target with `reviewers: [advisor]` and a `time-limit-secs` of less than 2 times `timeout-secs`, such as 1500 beside the default of 1200, started before and does not start now. The daemon says which of the two to change: the look at the whole branch can take one `timeout-secs`, and the first reviewer has to fit in too. A target with rows of the new release cannot go back to an older one.
 - `tatari-tv/tatari-skills`: the template gets an Intent section, by a plan of its own. This branch reads docs with and without one. The released loopr does not know the section and can make a requirement of its items, so this branch ships before loopr builds a doc that has one.
 - `riki`: nothing. The live test works on a copy.
 - A target that has copied prompts keeps working: the new file names and `RETIRED_PROMPTS` see to it.

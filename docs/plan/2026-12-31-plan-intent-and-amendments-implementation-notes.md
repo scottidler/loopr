@@ -2183,8 +2183,8 @@ Finding 5 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a fai
   {
     "break": "the stall does not print the number for a copy",
     "file": "crates/loopr/src/summary/amendment.rs",
-    "old": "plan.newest_applied().map_or(",
-    "new": "plan.newest_applied().filter(|_| false).map_or(",
+    "old": "        .newest_applied()\n",
+    "new": "        .newest_applied()\n        .filter(|_| false)\n",
     "run": "cargo test -p loopr --lib step::",
     "tests": [
       "the_stall_of_a_round_after_a_change_says_that_the_plan_was_changed"
@@ -2231,6 +2231,9 @@ Finding 5 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a fai
 - A `design` answer ends the run also for the findings that it does not claim. In `c2` the Director said that ten findings only need a repair, and two repairs were left. Should loopr order that repair before it stalls?
 - 65 findings are 17 defects, and 15 were 5 in Part B. The round costs about $4 each time, most of it for proofs of what is known. Should a later conversation see what the earlier ones have found? It is older than this plan, and the doc leaves it.
 - A stall with 65 findings and 29 changed items has 55,578 characters. Should it group the findings by their sentence?
+### After the implementation audit
+- C6 and C7 are words in the doc. The Blast Radius has the config that started before and does not now, and the one that warns. The Summary, the criterion and the Resolved Decisions say that Part C passed with a stored answer, and the line under Parts A and B says from when it is.
+- The live test was not run again after the fix round. Its rules are about the steps (the check is asked, the change is applied, a round begins), and `cargo test -p loopr --test amendment` has each of them with scripted models on the fixed code.
 ### Tests proven to fail
 
 ```bite
