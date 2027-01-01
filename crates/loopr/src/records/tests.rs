@@ -57,3 +57,18 @@ fn a_folder_without_git_is_not_refused() {
     let dir = TempDir::new().unwrap();
     refuse_tracked(dir.path()).unwrap();
 }
+
+/// What an older daemon left where there is no repo. One that lost a part is a repo.
+#[test]
+fn a_git_folder_without_a_repo_in_it_is_no_git() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git/info")).unwrap();
+    std::fs::write(dir.path().join(".git/info/exclude"), "# loopr-managed\n").unwrap();
+    assert!(!has_git(dir.path()));
+    refuse_tracked(dir.path()).unwrap();
+
+    let damaged = repo();
+    std::fs::remove_file(damaged.path().join(".git/HEAD")).unwrap();
+    assert!(has_git(damaged.path()));
+    refuse_tracked(damaged.path()).unwrap_err();
+}

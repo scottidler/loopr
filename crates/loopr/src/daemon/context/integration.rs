@@ -4,6 +4,7 @@
 //! method on `DaemonContext`; Rust allows the impl block to live in a
 //! child module of the one that defines the type.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use domain::{Bundle, FailureCause, PlanId, Role};
@@ -11,6 +12,7 @@ use integrator::{IntegrationError, integrate};
 use llm::LlmClient;
 use store::BundleUpdateError;
 use tracing::{debug, error, info, instrument, warn};
+use worktree::for_a_shell;
 
 use super::{DaemonContext, Failure, INTEGRATOR_BACKOFF, ScopedIdGuard};
 
@@ -121,9 +123,10 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
                 self.refuse_bundle(&bundle.id).await;
             }
             // Nothing is wrong with the attempt, and no order of the Director
-            // can help. The Bundle stays, and the revival brings it again.
+            // can help. The Bundle stays as it is or is `Integrating`, and the
+            // revival brings it again.
             Err(e @ IntegrationError::RecordsInGit { .. }) => {
-                let reason = why_it_stalls(&e, &work.parent_id);
+                let reason = why_it_stalls(&e, &work.parent_id, &self.target);
                 self.stall_plan(&work.parent_id, reason).await;
             }
             Err(e) => {
@@ -144,10 +147,11 @@ impl<L: LlmClient + Send + Sync + 'static> DaemonContext<L> {
 }
 
 /// The error, and how the Plan goes on when it can.
-fn why_it_stalls(error: &IntegrationError, plan_id: &PlanId) -> String {
+fn why_it_stalls(error: &IntegrationError, plan_id: &PlanId, target: &Path) -> String {
     match error {
         IntegrationError::RecordsInGit { found, .. } if found.place.can_be_untracked() => {
-            format!("{error}\nThen let the Plan go on:\n    loopr plan override {plan_id} --to active")
+            let target = for_a_shell(&target.display().to_string());
+            format!("{error}\nThen let the Plan go on:\n    loopr -C {target} plan override {plan_id} --to active")
         }
         _ => error.to_string(),
     }

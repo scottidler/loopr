@@ -24,12 +24,19 @@ use crate::error::LooprError;
 pub(crate) const NOT_IGNORED: &str = "git does not ignore .loopr/taskstore/, loopr's records. Something wins over the \
      pattern in the exclude file, such as a `!` line in .gitignore. Do not commit that folder";
 
-/// `.git` is a file in a linked worktree.
+/// `.git` is a file in a linked worktree. A folder with none of what makes a repo
+/// is no git: an older daemon wrote `.git/info/exclude` also where there was no
+/// repo. One that has lost a part only is a repo, and git says what is wrong.
 pub(crate) fn has_git(target: &Path) -> bool {
-    target.join(".git").exists()
+    let git = target.join(".git");
+    let has_repo = || ["HEAD", "objects", "refs"].iter().any(|part| git.join(part).exists());
+    git.exists() && (!git.is_dir() || has_repo())
 }
 
 pub(crate) fn take_setup_away(target: &Path) -> Result<SetupReport, LooprError> {
+    if !has_git(target) {
+        return Ok(SetupReport::default());
+    }
     remove_taskstore_setup(target)
         .map_err(|e| LooprError::DaemonStartup(format!("the old taskstore setup could not be removed: {e}")))
 }

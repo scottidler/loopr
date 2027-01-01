@@ -22,7 +22,7 @@ use store::{Store, TASKSTORE_SUBPATH};
 use tempfile::TempDir;
 
 use common::audited::{Daemon, Target, wait_until};
-use common::command::ask;
+use common::command::{Sentinel, ask};
 use common::{DaemonAutoStop, init_git_repo};
 
 // ---------- The model ----------
@@ -368,6 +368,82 @@ async fn records_in_a_bundle_stall_the_plan() {
     daemon.stop().await;
 }
 
+/// The branch of the Plan moves between the check and the merge, here by a hook of the
+/// target. Its new tip has no records, and the Bundle would bring them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bundle_that_is_refused_right_before_its_merge_is_merged_after_the_revival() {
+    let case = Accepted::new(|repo, plan, own| {
+        let with_records = commit_records_on(repo, plan);
+        // The records leave git on the branch of the Plan. The one of the Bundle began before
+        // that, so its tree has them and its change has not.
+        let commit = |tree: &str, message: &str| git(repo, &["commit-tree", tree, "-p", &with_records, "-m", message]);
+        let untracked = commit("main^{tree}", "no records here");
+        git(repo, &["branch", "-f", plan, &untracked]);
+        let entry = format!(
+            "100644,{},VERSION.md",
+            git(repo, &["rev-parse", &format!("{own}:VERSION.md")])
+        );
+        git(repo, &["read-tree", &with_records]);
+        git(repo, &["update-index", "--add", "--cacheinfo", &entry]);
+        let commit = commit(&git(repo, &["write-tree"]), "VERSION.md");
+        git(repo, &["read-tree", "HEAD"]);
+        git(repo, &["branch", "-f", own, &commit]);
+        Some(commit)
+    })
+    .await;
+    let repo = case.target.dir.path();
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nrm -- \"$0\"\ngit reset -q --hard main\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tip = git(repo, &["rev-parse", &case.branch]);
+
+    let model = Model::default();
+    let daemon = case.target.start(&model, woken).await;
+    wait_until("the Plan is stalled", async || {
+        daemon.plan(&case.target.plan_id).await.status == PlanStatus::Stalled
+    })
+    .await;
+    let reason = daemon.plan(&case.target.plan_id).await.stalled_reason.unwrap();
+    assert!(reason.contains("changes loopr's records"), "{reason}");
+    assert!(!hook.exists(), "the branch has moved");
+    assert!(on_disk(repo)[0] == case.on_disk[0], "the records changed");
+    let (bundles, works) = (daemon.ctx.store.bundles(), daemon.ctx.store.works());
+    let bundle = bundles.get(&case.bundle.id).await.unwrap();
+    assert_eq!(bundle.status, BundleStatus::Integrating);
+    let work = works.get(&case.work.id).await.unwrap();
+    assert_eq!(serde_json::to_value(&work).unwrap(), json!(case.work));
+
+    git(repo, &["reset", "-q", "--hard", &tip]);
+    revive(&daemon, &case.target.plan_id).await;
+    is_complete(&daemon, &case.target.plan_id).await;
+    let bundle = bundles.get(&case.bundle.id).await.unwrap();
+    assert_eq!(bundle.status, BundleStatus::Merged);
+    daemon.stop().await;
+}
+
+/// The integrator leaves the target on the branch of a Plan, where no new one can begin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_advice_to_make_a_new_plan_holds() {
+    let case = Accepted::new(|repo, _, own| Some(commit_records_on(repo, own))).await;
+    let repo = case.target.dir.path();
+    let model = Model::default();
+    let daemon = case.target.start(&model, woken).await;
+    let reason = case.is_stalled(&daemon, &model).await;
+    git(repo, &["checkout", "-q", &case.branch]);
+    let refused = ask(&daemon, MethodName::PlanCreate, json!({ "goal": "Add a VERSION.md" })).await;
+    assert!(refused.error.is_some());
+
+    assert!(
+        reason.contains("first check out the branch that it shall start from"),
+        "{reason}"
+    );
+    git(repo, &["checkout", "-q", "main"]);
+    let plan_id = create_plan(&daemon).await;
+    is_complete(&daemon, &plan_id).await;
+    daemon.stop().await;
+}
+
 /// The user commits the records while the Plan runs, and then does what the reason says.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_commands_of_the_reason_let_the_plan_go_on() {
@@ -406,7 +482,8 @@ async fn the_commands_of_the_reason_let_the_plan_go_on() {
     let reason = daemon.plan(&plan_id).await.stalled_reason.unwrap();
     let commands: Vec<&str> = reason.lines().filter_map(|l| l.strip_prefix("    ")).collect();
     let (revival, in_git) = commands.split_last().unwrap();
-    assert_eq!(*revival, format!("loopr plan override {plan_id} --to active"));
+    let on_target = format!("loopr -C {} plan override {plan_id} --to active", repo.display());
+    assert_eq!(*revival, on_target);
     assert_eq!(in_git.len(), 2, "{reason}");
     for command in in_git {
         let ran = Command::new("sh").args(["-c", command]).output().unwrap();
@@ -416,7 +493,21 @@ async fn the_commands_of_the_reason_let_the_plan_go_on() {
             String::from_utf8_lossy(&ran.stderr)
         );
     }
-    revive(&daemon, &plan_id).await;
+    // As the user types it, in another folder.
+    let sentinel = Sentinel::new(repo);
+    let (elsewhere, data) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let bin = Path::new(env!("CARGO_BIN_EXE_loopr")).parent().unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let ran = Command::new("sh")
+        .args(["-c", revival])
+        .current_dir(elsewhere.path())
+        .env("PATH", path)
+        .env("XDG_DATA_HOME", data.path())
+        .env("XDG_CONFIG_HOME", data.path())
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    drop(sentinel);
     is_complete(&daemon, &plan_id).await;
     assert_eq!(work_of(&daemon, &plan_id).await.unwrap().attempt_count, 1);
     daemon.stop().await;
@@ -528,6 +619,26 @@ async fn a_setup_that_cannot_be_removed_stops_init_and_not_the_daemon() {
     assert!(text.contains("the old taskstore setup could not be removed"), "{text}");
     let daemon = target.start(&Model::default(), woken).await;
     daemon.stop().await;
+}
+
+/// An older daemon wrote the exclude file there, although there is no repo.
+#[test]
+fn a_target_without_a_repo_starts_also_after_an_older_daemon() {
+    let (dir, data) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let repo = dir.path();
+    let _stop = DaemonAutoStop::for_target(repo);
+    std::fs::create_dir_all(repo.join(".loopr")).unwrap();
+    std::fs::write(
+        repo.join(".loopr/config.yml"),
+        "integrator:\n  require-validation: false\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo.join(".git/info")).unwrap();
+    std::fs::write(repo.join(".git/info/exclude"), "# loopr-managed\n.loopr/worktrees/\n").unwrap();
+    for args in [&["init"][..], &["daemon", "start"]] {
+        let out = loopr(repo, &data, args);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
 }
 
 #[test]
