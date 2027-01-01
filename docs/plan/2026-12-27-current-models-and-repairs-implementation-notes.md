@@ -2656,3 +2656,107 @@ None.
   }
 ]
 ```
+
+## Phase 3: Shorten a conversation without old thinking, after the review by Codex
+
+### Design decisions
+
+- Tool input that is not an object goes back to the API as an empty one. `Reply::new` drops the thinking after it, as it does after blank text.
+
+### Deviations
+
+None.
+
+### Tradeoffs
+
+None.
+
+### Open questions
+
+None.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "thinking stays after a summary",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "conversation.messages.drain(1..self.end);\n        conversation.remove_thinking();",
+    "new": "conversation.messages.drain(1..self.end);",
+    "run": "cargo test -p agents --lib -- a_shortened_conversation_has_no_thinking each_request_continues_the_one_before_except_after_a_summary conversation_is_always_valid_in_1000_random_ones",
+    "tests": [
+      "a_shortened_conversation_has_no_thinking",
+      "each_request_continues_the_one_before_except_after_a_summary",
+      "conversation_is_always_valid_in_1000_random_ones"
+    ]
+  },
+  {
+    "break": "thinking stays when a summary failed",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "conversation.remove_thinking();\n        conversation.wait_until",
+    "new": "conversation.wait_until",
+    "run": "cargo test -p agents --lib -- a_shortened_conversation_has_no_thinking each_request_continues_the_one_before_except_after_a_summary conversation_is_always_valid_in_1000_random_ones",
+    "tests": [
+      "a_shortened_conversation_has_no_thinking",
+      "each_request_continues_the_one_before_except_after_a_summary",
+      "conversation_is_always_valid_in_1000_random_ones"
+    ]
+  },
+  {
+    "break": "only one of the two kinds of thinking is known",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "Some(\"thinking\" | \"redacted_thinking\")",
+    "new": "Some(\"thinking\")",
+    "run": "cargo test -p agents --lib -- a_shortened_conversation_has_no_thinking a_reply_with_only_thinking_adds_no_message",
+    "tests": [
+      "a_shortened_conversation_has_no_thinking",
+      "a_reply_with_only_thinking_adds_no_message"
+    ]
+  },
+  {
+    "break": "thinking at the end of a reply stays",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "while content.last().is_some_and(is_thinking)",
+    "new": "while content.is_empty() && content.last().is_some_and(is_thinking)",
+    "run": "cargo test -p agents --lib -- a_reply_with_only_thinking_adds_no_message a_reply_loses_thinking_only_at_its_end_and_after_blank_text a_reviewer_that_only_thinks_is_told_and_goes_on",
+    "tests": [
+      "a_reply_with_only_thinking_adds_no_message",
+      "a_reply_loses_thinking_only_at_its_end_and_after_blank_text",
+      "a_reviewer_that_only_thinks_is_told_and_goes_on"
+    ]
+  },
+  {
+    "break": "thinking after blank text stays",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "after_a_change |= is_blank || is_replaced;",
+    "new": "after_a_change |= is_replaced;",
+    "run": "cargo test -p agents --lib -- a_reply_loses_thinking_only_at_its_end_and_after_blank_text each_request_continues_the_one_before_except_after_a_summary",
+    "tests": [
+      "a_reply_loses_thinking_only_at_its_end_and_after_blank_text",
+      "each_request_continues_the_one_before_except_after_a_summary"
+    ]
+  },
+  {
+    "break": "the text for a summary has the thinking",
+    "file": "crates/agents/src/conversation.rs",
+    "old": ".iter().filter(|block| !is_thinking(block))",
+    "new": ".iter()",
+    "run": "cargo test -p agents --lib -- the_text_for_a_summary_has_no_thinking each_request_continues_the_one_before_except_after_a_summary",
+    "tests": [
+      "the_text_for_a_summary_has_no_thinking",
+      "each_request_continues_the_one_before_except_after_a_summary"
+    ]
+  },
+  {
+    "break": "thinking after broken input stays",
+    "file": "crates/agents/src/conversation.rs",
+    "old": "after_a_change |= is_blank || is_replaced;",
+    "new": "after_a_change |= is_blank;",
+    "run": "cargo test -p agents --lib thinking_after_input_that_is_no_object",
+    "tests": [
+      "thinking_after_input_that_is_no_object_is_dropped"
+    ]
+  }
+]
+```

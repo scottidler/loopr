@@ -284,6 +284,21 @@ fn a_reply_loses_thinking_only_at_its_end_and_after_blank_text() {
     }
 }
 
+#[test]
+fn thinking_after_input_that_is_no_object_is_dropped() {
+    let broken = MessageContent::ToolUse {
+        id: "a".to_string(),
+        name: "tool-a".to_string(),
+        input: json!("{\"path\": "),
+    };
+    let (first, second) = (thinking("one"), thinking("two"));
+    let mut conversation = Conversation::new(FIRST);
+    let content = vec![first.clone(), broken.clone(), second, redacted(), ask("b")];
+    let results = vec![ResultText::plain("no"), ResultText::plain("ok")];
+    conversation.add_round(reply(content, StopReason::ToolUse), results, LIMITS);
+    assert_eq!(conversation.messages()[1].content, [first, broken, ask("b")]);
+}
+
 /// Rounds with thinking in every reply, also in the newest ones.
 fn rounds_with_thinking(count: usize) -> Conversation {
     let mut conversation = Conversation::new(FIRST);

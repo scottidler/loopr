@@ -74,8 +74,10 @@ impl Reply {
     /// When the reply was cut off and ends in a tool request, that request is
     /// dropped: its input can be incomplete and still parse. Blank text goes
     /// too, because the API refuses it in a message, and with it the thinking
-    /// that came after it. So does thinking at the end, which can be cut off. A
-    /// reply with only thinking is then empty, and adds no message.
+    /// that came after it. The same goes for thinking after input that is not an
+    /// object, because that input is sent back as an empty one. Thinking at the
+    /// end goes too, which can be cut off. A reply with only thinking is then
+    /// empty, and adds no message.
     pub fn new(turn: Turn) -> Self {
         let Turn {
             mut content,
@@ -89,11 +91,12 @@ impl Reply {
             dropped_request = Some(name.clone());
             content.pop();
         }
-        let mut after_blank_text = false;
+        let mut after_a_change = false;
         content.retain(|block| {
             let is_blank = matches!(block, MessageContent::Text { text } if text.trim().is_empty());
-            after_blank_text |= is_blank;
-            !is_blank && !(after_blank_text && is_thinking(block))
+            let is_replaced = matches!(block, MessageContent::ToolUse { input, .. } if !input.is_object());
+            after_a_change |= is_blank || is_replaced;
+            !is_blank && !(after_a_change && is_thinking(block))
         });
         while content.last().is_some_and(is_thinking) {
             content.pop();
