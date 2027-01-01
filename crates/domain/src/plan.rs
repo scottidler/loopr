@@ -168,6 +168,12 @@ impl Plan {
         self.amendments.iter().filter(|a| a.applied_at.is_some())
     }
 
+    /// The number of the newest change that is in `goal`, as [`Self::number_of`] counts.
+    pub fn newest_applied(&self) -> Option<usize> {
+        let at = self.amendments.iter().rposition(|a| a.applied_at.is_some());
+        at.map(|at| at + 1)
+    }
+
     /// The number of `amendment` as a person reads it: from 1, the oldest first. Nothing is taken
     /// out of the list, so it stays. One that is not saved yet has the next number.
     pub fn number_of(&self, amendment: &Amendment) -> usize {

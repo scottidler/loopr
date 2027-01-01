@@ -2017,6 +2017,12 @@ Scott's order of 2026-12-31: the command waits for the daemon. It answers the op
 - An entry is replaced only by one of the same answer, when its reviewers are asked again. Its words are the same then, so its number never means other words.
 - A change that is applied already answers `changed: false`, whichever round it came from. Before, only one of the last audit did. When another one waits, the answer names it.
 - The params of `plan.amend` have `accept` as a number now. No release has the method, so the protocol version stays.
+### After the focused review of Phase 7: two copies of the same text
+Finding 5 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a failing test first: the second doc brought the old words of the first one's goal back.
+- The order has `after`, the number of the newest applied change that the copy has: `crates/ipc/src/method.rs:PlanAmendParams`. The daemon refuses any other number: `crates/loopr/src/transport/handler/amend.rs:why_outdated`.
+- The author gives the number, and the command does not read it from the daemon by itself. A number that the command reads when it starts is the one of today, also for a file from before the last change. It would only catch two commands that wait at the same time.
+- Without any applied change nothing is asked for, so the first `--doc` has the form that it had.
+- `between` comes first. The same command after a lost answer finds no difference and says so, as the words for Ctrl-C promise.
 ### Tests proven to fail
 
 ```bite
@@ -2162,6 +2168,26 @@ Scott's order of 2026-12-31: the command waits for the daemon. It answers the op
     "tests": [
       "change_row_2_one_of_a_protected_item_is_saved_and_waits",
       "a_stall_with_a_second_change_says_once_that_no_repair_removes_a_test"
+    ]
+  },
+  {
+    "break": "an older copy takes the newest change back",
+    "file": "crates/loopr/src/transport/handler/amend.rs",
+    "old": "    if newest == after {\n        return None;",
+    "new": "    if newest == after || true {\n        return None;",
+    "run": "cargo test -p loopr --lib transport::handler::tests::amend",
+    "tests": [
+      "two_docs_from_the_same_text_cannot_undo_each_other"
+    ]
+  },
+  {
+    "break": "the stall does not print the number for a copy",
+    "file": "crates/loopr/src/summary/amendment.rs",
+    "old": "plan.newest_applied().map_or(",
+    "new": "plan.newest_applied().filter(|_| false).map_or(",
+    "run": "cargo test -p loopr --lib step::",
+    "tests": [
+      "the_stall_of_a_round_after_a_change_says_that_the_plan_was_changed"
     ]
   }
 ]

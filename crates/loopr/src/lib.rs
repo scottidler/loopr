@@ -256,6 +256,7 @@ fn dispatch(
                 accept,
                 doc,
                 reason,
+                after,
             } => {
                 let doc = doc.as_deref().map(doc::text_of).transpose()?;
                 let params = ipc::PlanAmendParams {
@@ -263,6 +264,7 @@ fn dispatch(
                     accept,
                     doc,
                     reason,
+                    after,
                 };
                 plan_amend_command(target, &params, output_format)
             }

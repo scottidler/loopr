@@ -151,6 +151,14 @@ async fn own_words(ctx: &Ctx, plan: &Plan, doc: &str) -> Result<PlanAmendResult,
     send(ctx, params).await
 }
 
+/// His copy of the text with the words of change `after`.
+async fn own_words_after(ctx: &Ctx, plan: &Plan, doc: &str, after: usize) -> Result<PlanAmendResult, String> {
+    let params = json!({
+        "plan": plan.id.to_string(), "accept": null, "doc": doc, "reason": "it is so", "after": after,
+    });
+    send(ctx, params).await
+}
+
 async fn saved(ctx: &Ctx, plan: &Plan) -> Plan {
     ctx.store.plans().get(&plan.id).await.unwrap()
 }
@@ -285,11 +293,47 @@ async fn a_doc_with_a_changed_goal_is_applied_as_the_change_of_the_author() {
 
     // A second one has an entry of its own, and the first one stays.
     let more = doc.replace("prints one column", "prints two columns");
-    let said = own_words(&ctx, &records.plan, &more).await.unwrap();
+    let said = own_words_after(&ctx, &records.plan, &more, 2).await.unwrap();
     assert!(said.notes.is_empty(), "{:?}", said.notes);
     let plan = saved(&ctx, &records.plan).await;
     assert_eq!((plan.goal.as_str(), plan.amendments.len()), (more.as_str(), 3));
     assert_eq!(plan.amendments[1].changes[0].now, "tool.sh prints one column");
+}
+
+/// Both copies were made from the first text, and each changes another item. The second one has
+/// the old words of the first item, and nobody meant to bring them back.
+#[tokio::test]
+async fn two_docs_from_the_same_text_cannot_undo_each_other() {
+    let (_dir, ctx, records) = case(|_| {}).await;
+    let (goal, task) = (
+        DOC.replace("prints a list", "prints one column"),
+        DOC.replace(TASK, "Print no table"),
+    );
+    own_words(&ctx, &records.plan, &goal).await.unwrap();
+    let refused = own_words(&ctx, &records.plan, &task).await.unwrap_err();
+    let id = records.plan.id.to_string();
+    for words in [
+        "your doc was made before change 2, and",
+        &format!("[{}] has other words since", number_of("tool.sh prints a list")),
+        &format!("`loopr show {id}`"),
+        "`--after 2`",
+    ] {
+        assert!(refused.contains(words), "{words}: {refused}");
+    }
+    let plan = saved(&ctx, &records.plan).await;
+    assert_eq!((plan.goal.as_str(), plan.amendments.len()), (goal.as_str(), 2));
+    // The same command again, after an answer that got lost.
+    let again = own_words(&ctx, &records.plan, &goal).await.unwrap_err();
+    assert!(again.contains("nothing to change"), "{again}");
+
+    // Whoever says that his copy has the change may take its words back.
+    let said = own_words_after(&ctx, &records.plan, &task, 2).await.unwrap();
+    assert_eq!(said.items.len(), 2);
+    assert_eq!(saved(&ctx, &records.plan).await.goal, task);
+    for wrong in [1, 2, 9] {
+        let refused = own_words_after(&ctx, &records.plan, DOC, wrong).await.unwrap_err();
+        assert!(refused.contains("`--after 3`"), "{refused}");
+    }
 }
 
 #[tokio::test]

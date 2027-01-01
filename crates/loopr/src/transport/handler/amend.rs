@@ -2,6 +2,7 @@
 //! gives his own words with a copy of the doc. Nobody is asked about his change, and it does
 //! not count against `audit.max-amendments`. Nothing here starts the Plan again.
 
+use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use decomposer::amendment::{Fault, apply, between, protected};
@@ -15,7 +16,7 @@ use store::PlanUpdateError;
 
 use super::*;
 use crate::daemon::runner::{put_into, take, tip_of, words_of_a_failed_write, write_amendment};
-use crate::summary::amendment::shown;
+use crate::summary::amendment::{numbers, own_words_command, shown};
 
 #[instrument(
     name = "ipc.plan_amend",
@@ -50,11 +51,16 @@ enum Form {
     Doc {
         text: String,
         reason: String,
+        after: Option<usize>,
     },
 }
 
 fn form_of(params: PlanAmendParams) -> Result<Form, RpcError> {
     let refused = |why: &str| Err(RpcError::InvalidParams(why.to_string()));
+    let after = params.after;
+    if after.is_some() && params.doc.is_none() {
+        return refused("`--after` belongs to `--doc`. It says which changes your copy has");
+    }
     match (params.accept, params.doc, params.reason) {
         (Some(number), None, None) => Ok(Form::Accept(number)),
         (Some(_), Some(_), _) => refused("give `--accept <n>` or `--doc`, not both"),
@@ -67,7 +73,7 @@ fn form_of(params: PlanAmendParams) -> Result<Form, RpcError> {
             }
             match ipc::too_long(&text) {
                 Some(why) => refused(&why),
-                None => Ok(Form::Doc { text, reason }),
+                None => Ok(Form::Doc { text, reason, after }),
             }
         }
     }
@@ -112,7 +118,7 @@ where
     let taking = Taking { plan, works, audits };
     match form {
         Form::Accept(number) => accept(ctx, taking, number).await,
-        Form::Doc { text, reason } => own_words(ctx, taking, &text, reason).await,
+        Form::Doc { text, reason, after } => own_words(ctx, taking, &text, reason, after).await,
     }
 }
 
@@ -189,8 +195,8 @@ where
         return refused(format!("{id} has had no final audit, so no change waits"));
     };
     let or_else = format!(
-        "Give your own words with `loopr plan amend {id} --doc <path> --reason \"...\"`, or go on with `loopr plan \
-         override {id} --to active`"
+        "Give your own words with `{}`, or go on with `loopr plan override {id} --to active`",
+        own_words_command(&plan)
     );
     let tip = tip_of(ctx, &plan).await.map_err(RpcError::Internal)?;
     let standing = |a: &Amendment| plan.standing_of(a, &audits, Some(&tip));
@@ -253,6 +259,7 @@ async fn own_words<L>(
     taking: Taking,
     text: &str,
     reason: String,
+    after: Option<usize>,
 ) -> Result<PlanAmendResult, RpcError>
 where
     L: LlmClient + Send + Sync + 'static,
@@ -269,6 +276,10 @@ where
     let repo = doc.repo.clone();
     let faulted = |fault: Fault| refused(words_of(&plan.goal, text, &fault));
     let proposed = between(&plan.goal, text, &repo).map_err(faulted)?;
+    // Behind `between`: a doc that is the text of the plan takes nothing back.
+    if let Some(why) = why_outdated(&plan, after) {
+        return Err(refused(why));
+    }
     let applied = apply(&plan.goal, &repo, &proposed).map_err(faulted)?;
 
     let mut notes = Vec::new();
@@ -319,6 +330,34 @@ where
         notes,
         next: goes_on(&saved),
     })
+}
+
+/// Why a doc with the changes up to `after` is not about the text that `plan` has now. Its old
+/// words would become a change of their own, and nobody would have meant them.
+fn why_outdated(plan: &Plan, after: Option<usize>) -> Option<String> {
+    let newest = plan.newest_applied();
+    if newest == after {
+        return None;
+    }
+    let Some(newest) = newest else {
+        return Some("no change is applied yet, so your doc can have none. Leave `--after` out".to_string());
+    };
+    let known = after.unwrap_or_default();
+    let unknown = plan.amendments.iter().skip(known).filter(|a| a.applied_at.is_some());
+    let items: BTreeSet<usize> = unknown.flat_map(Amendment::items).collect();
+    let items: Vec<usize> = items.into_iter().collect();
+    let which = match items.is_empty() {
+        true => format!("`--after {known}` names no change that is applied last"),
+        false => format!(
+            "your doc was made before change {newest}, and {} has other words since",
+            numbers(&items)
+        ),
+    };
+    Some(format!(
+        "{which}. Take the text that the plan has now from `loopr show {}`, put your words into it, and run the command \
+         again with `--after {newest}`",
+        plan.id
+    ))
 }
 
 /// Why `new` is no change of the words of `old`, and what to do.

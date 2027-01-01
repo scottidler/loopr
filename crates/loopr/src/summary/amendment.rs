@@ -76,6 +76,14 @@ pub(crate) fn why_it_waits(amendment: &Amendment) -> String {
     "`audit.max-amendments` allows loopr no other change by itself".to_string()
 }
 
+/// The command that gives `plan` the author's own words, as the daemon takes it now.
+pub(crate) fn own_words_command(plan: &Plan) -> String {
+    let after = plan
+        .newest_applied()
+        .map_or(String::new(), |number| format!(" --after {number}"));
+    format!("loopr plan amend {} --doc <path>{after} --reason \"...\"", plan.id)
+}
+
 /// "[2], [5]".
 pub(crate) fn numbers(items: &[usize]) -> String {
     let items: Vec<String> = items.iter().map(|item| format!("[{item}]")).collect();

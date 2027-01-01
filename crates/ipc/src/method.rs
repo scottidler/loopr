@@ -280,6 +280,11 @@ pub struct PlanAmendParams {
     pub doc: Option<String>,
     /// Why the words of `doc` differ.
     pub reason: Option<String>,
+    /// The number of the newest applied change whose words `doc` has. `None` for a copy of the
+    /// first text. One that is not the newest is refused: the doc would take back what it does
+    /// not know.
+    #[serde(default)]
+    pub after: Option<usize>,
 }
 
 /// `plan.amend` response, as the operator reads it.

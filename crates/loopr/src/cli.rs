@@ -272,6 +272,11 @@ pub enum PlanCmd {
         /// Why the words differ. It is stored and shown. Only with `--doc`.
         #[arg(long, value_name = "TEXT", requires = "doc", conflicts_with = "accept")]
         reason: Option<String>,
+        /// The number of the newest change that your copy has. Needed as soon as a change is
+        /// applied, so that an older copy does not take it back. The reason of the stall has the
+        /// whole command. Only with `--doc`.
+        #[arg(long, value_name = "N", requires = "doc", conflicts_with = "accept")]
+        after: Option<usize>,
     },
 }
 

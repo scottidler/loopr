@@ -132,7 +132,7 @@ What is not needed: no new state of a Plan or a Work, no second Work for a phase
   - `applied_at`, and `applied_by` with `loopr` or `author`.
 - **`Plan.amendments`** is the list, the oldest first, and nothing is ever taken out of it. `Plan.goal` is the text with every applied change in it. The first text can be rebuilt from `was`.
 - **Applying is checked by reading again.** `decomposer::amendment::apply(plan, repo, changes)` writes the new text and then calls `plan_items` and `read_doc` on it. The result must have the same number of items, the same kinds and headings, the same phases and operator steps, and other words only in the named items. The context of every item must be its old one, in which the `was` of a changed item above it is replaced by its `now`. Every item must also stand in the same row of the table below as before: new words cannot turn a task into a criterion, or a note into an approval, and no goal into a non-goal. A text that underlines a line with `=` or `-` is refused, because Markdown makes a heading of it and loopr does not see one. Otherwise it returns a fault and the text stays.
-- **The way back is `--doc` with the old words.** Nothing undoes a change by itself. Every entry keeps `was`, and the summary prints it.
+- **The way back is `--doc` with the old words, and `--after` with the number of today.** Nothing undoes a change by itself. Every entry keeps `was`, and the summary prints it.
 - **So the numbers hold by construction.** A stored number points at the same item afterwards, with its old or its new words.
 - **Copies of the words do not change.** These records hold words of the plan beside the number: `Plan.background`, `Work.rules` and `rule_items`, `Work.file_requests[].sentences`, `Review.rules`, `Audit.sentences` and `Work.brief`. Each is what somebody was shown at that time, and stays. Where `loopr show` and the summary print such a copy as the plan (`summary/plan.rs`), they read the words from `Plan.goal` by the number, and mark an item that was changed since.
 
@@ -255,7 +255,8 @@ And one row in the table of `next_step`, beside "the branch has moved":
 - **The command waits for the daemon.** The daemon applies a change under `git_lock`, which a merge with its tests can hold for minutes. So `plan amend` has no time limit of its own: it prints that it waits for a merge, and then the result. When the daemon ends, it says so at once. On Ctrl-C, it says that the change may still be applied. With `transport.client-request-secs`, it reported a failure and the change went through. Ordered by Scott (2026-12-31).
 - **One verb with two forms**, in the shape of `loopr audit dismiss`:
   - `loopr plan amend <plan-id> --accept <n>` applies the amendment with that number, as it is, when it waits. The number is the one that Scott has read: the stall prints the whole command with it, and `loopr show` and the summary have it in front of each change. It counts from 1 and stays, because nothing is taken out of the list. After a lost answer, a round can have run and another change can wait. It has another number, so the same command never applies words that he has not read.
-  - `loopr plan amend <plan-id> --doc <path> --reason "..."` reads Scott's own edited doc. Code compares it with the text of the Plan, item by item, and the differences become an amendment by the author.
+  - `loopr plan amend <plan-id> --doc <path> [--after <n>] --reason "..."` reads Scott's own edited doc. Code compares it with the text of the Plan, item by item, and the differences become an amendment by the author.
+- **A copy says which text it was made from.** With `--after <n>`, the copy has every applied change up to number n. Without it, it is a copy of the first text. When another change was applied since, the doc is refused, because its old words would take that change back and nobody meant it. The refusal names the items, and says to put the words into the text of today. So of two docs that were made from the same text, the second one is refused, also when both wait for a merge. Whoever wants the old words back gives `--after` with today's number. The stall prints the whole command.
 - **The same `apply` checks both.** A doc with another number of items, another phase or another heading is refused. The refusal names the first item that differs and says that such a doc is a new Plan.
 - **The author may change every item that `apply` can change,** the protected ones too. No reviewer is asked about his change.
 - **A Plan whose last audit is unfinished is refused too.** Such an audit goes on with the sentences that it began with. The refusal says to revive the Plan first, so that the round ends.
@@ -323,8 +324,8 @@ pub struct Amendment {
 | `decomposer::amendment::goals(plan: &str, repo: &str) -> Vec<usize>` | the goals and non-goals as `protected` knows them, for the round after a change |
 | `decomposer::amendment::between(old: &str, new: &str, repo: &str) -> Result<Vec<ProposedChange>, Fault>` | the changes that make `new` from `old`, for `--doc` |
 | `agents::auditor::amendment::ask(...) -> Vec<ReviewerCheck>` | the question to everybody who checks |
-| `ipc::Method::PlanAmend`, wire name `plan.amend` | `{ plan, accept: Option<usize>, doc: Option<String>, reason: Option<String> }` |
-| `loopr plan amend <plan-id> (--accept <n> \| --doc <path> --reason <text>)` | the command |
+| `ipc::Method::PlanAmend`, wire name `plan.amend` | `{ plan, accept: Option<usize>, doc: Option<String>, reason: Option<String>, after: Option<usize> }` |
+| `loopr plan amend <plan-id> (--accept <n> \| --doc <path> [--after <n>] --reason <text>)` | the command |
 | `audit.max-amendments` in `.loopr/config.yml` | default 1, or 0 when the trial of Phase 5 fails |
 | `audit.change-cost-usd` in `.loopr/config.yml` | default 5.0, added to `audit.max-cost-usd` for each applied change |
 | `audit.answers-cost-usd` in `.loopr/config.yml` | default 1.0, for the answers and the check of `audit.replacement` in one audit |
@@ -1493,7 +1494,7 @@ Run once on 2026-12-31. **It passes: all six cases, with 30 of 30 tries.** So th
 **Model:** sonnet
 - `ipc::Method::PlanAmend`, the command, and `transport/handler/amend.rs` in the shape of `dismiss.rs`.
 - **Success criteria:**
-  - `crates/loopr/src/transport/handler/tests.rs`: `--accept` on a stalled Plan applies the waiting amendment and starts nothing; a second one changes nothing and says so; `--accept` on a void one is refused. With the number of an older change, the one that waits is not applied, and the answer names it. After `--doc`, an amendment of the Director that waited is void.
+  - `crates/loopr/src/transport/handler/tests.rs`: `--accept` on a stalled Plan applies the waiting amendment and starts nothing; a second one changes nothing and says so; `--accept` on a void one is refused. Of two docs from the same text, the second one is refused and changes nothing. With the number of an older change, the one that waits is not applied, and the answer names it. After `--doc`, an amendment of the Director that waited is void.
   - `--doc` with a changed goal is applied as an amendment by the author. `--doc` with an added bullet is refused, and the refusal has the words "a new Plan".
   - Both forms are refused for a Plan with an open Work, for a Plan whose last audit is unfinished and for a Plan from a goal, each with its reason.
   - `cargo test -p loopr --test amendment` has the whole way: stall, `plan amend --accept`, `plan override --to active`, another audit round, and no new Work for a phase.

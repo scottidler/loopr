@@ -769,6 +769,11 @@ fn the_stall_of_a_round_after_a_change_says_that_the_plan_was_changed() {
         changed.plan.id
     );
     assert!(reason.contains(&words), "{reason}");
+    let own = format!(
+        "`loopr plan amend {} --doc <path> --after 1 --reason \"...\"`",
+        changed.plan.id
+    );
+    assert!(reason.contains(&own), "{reason}");
     changed.plan.amendments[0].by = AmendedBy::Author;
     assert!(stalls(changed.next()).contains("[2], in your words."));
     // One that only waits changes nothing.

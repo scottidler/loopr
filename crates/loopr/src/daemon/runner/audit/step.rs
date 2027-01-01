@@ -15,7 +15,7 @@ use domain::{
 use self::named::named_findings;
 use super::is_skipped;
 use super::repeat::changes_seen;
-use crate::summary::amendment::{checked, numbers, why_it_waits};
+use crate::summary::amendment::{checked, numbers, own_words_command, why_it_waits};
 
 /// The Director can write words that leave no place for a test, and its review asks each one
 /// back that a repair removes.
@@ -344,8 +344,8 @@ pub(super) fn why_it_stalls(why: &str, plan: &Plan, audits: &[Audit], last: &Aud
     if plan.doc.is_some() {
         reason.push_str(&format!(
             "\nOr give the plan your own words: change them in a copy of its text, and \
-             `loopr plan amend {} --doc <path> --reason \"...\"` reads it, before the same command",
-            plan.id
+             `{}` reads it, before the same command",
+            own_words_command(plan)
         ));
     }
     reason.push_str("\nOr change the plan, and create a new Plan from it");
