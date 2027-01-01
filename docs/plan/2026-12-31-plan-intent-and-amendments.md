@@ -1488,6 +1488,83 @@ Run once on 2026-12-31. **It passes: all six cases, with 30 of 30 tries.** So th
 - Approved by author: standing approval in CLAUDE.md, the live test of an amended Plan, capped at $20 (2026-12-31)
 - **Success criteria:** both parts meet their rule, and the cost, the answers and the records of every run are in this doc.
 
+##### Preparation of the live test
+
+Written and committed before the first paid call (2026-12-31). Everything is in `~/.local/share/loopr/evidence/riki-amended-20261231`, with a folder of its own for each part.
+
+**What runs.** loopr at `5eeb01e3`, a release build in that folder (`v0.7.26-19-g5eeb01e3`), called by its full path in the jail. The installed loopr is an empty file in there. Codex is off in both parts, and neither its program nor its login is in the jail. The config of the target has nothing under `audit:`, so the defaults of this branch hold: `claude-opus-5-6` takes the sentences, `claude-sonnet-5-6` the whole branch, the answers and the check, and loopr applies one change per Plan. The commands of `riki` and `compact-at-tokens` stay as they were.
+
+**Part A.** The store is a log, so the state of a moment is its beginning up to there. `audits.jsonl` ends with the row in which round 3 is finished and nobody was asked yet (`directions: []`), and `plans.jsonl` with its last row in `Auditing`. `taskstore.db` is deleted and built again from the two. The daemon goes on by itself at its start, and nobody steps in.
+
+**Part B.** The store is as the recorded run left it. `plan amend pl-v5yd7 --doc` gets a doc in which three items have more words. The new ones are those of answer A, word for word, behind the old ones. The rest of answer A is about the code: which functions and tests go. No item says that, so it is not in the doc. It is trial text on the copy and no decision about `riki`.
+
+`[13]`, a goal:
+
+````
+No error body and no `/status` text contains anything that riki's own git wrote, except the `!` line of a push. What the remote sends (`remote:` lines) passes unchanged, whatever it says. The link to the source on GitHub stays in the page. This holds as long as no path or URL in the settings of riki or git on the host contains a line break. With one, a part of it that looks like a `remote:` or `!` line may be shown.
+````
+
+`[22]`, the design:
+
+````
+**What the browser sees of a push (`core/src/store.rs`).** `browser_message(stderr: &str) -> String` keeps the porcelain line that begins with `!` and the lines that begin with `remote:`, each without trailing blanks. A `remote:` line without a text goes, and so does everything else. When nothing is left, it is `push failed; see the server log`. The log keeps the full text, as today (`core/src/write.rs`). The `!` line is the first line of stdout that begins with `!` and a tab. A `remote:` line is any line of stderr with that prefix and a text. A carriage return ends a line too. No other rule tells git's text from the remote's.
+````
+
+`[51]`, a task of Phase 3, where answer A names no item:
+
+````
+Add `pub fn browser_message(stderr: &str) -> String` to `core/src/store.rs`, beside `classify_push`, as described under Architecture. The push runs with `-c color.remote=false`.
+````
+
+The `--reason`:
+
+````
+The Director asked about finding 8 of audit 3 and recommended answer A: paths and URLs of the host with a line break in them are out of scope, and the push runs without colours. These are the words of that answer.
+````
+
+**The rules,** judged by code (`judge.py`):
+
+- **Part A** passes when the Plan ends in one of these. Stalled, with a change that is not applied, and the reason of the stall says that it waits and has `was` and `now` of each of its items. Or with a change applied and a round 4 that knows of it.
+- **Part B** passes when a round 4 with one amendment has begun, `Plan.goal` is the doc above, and the four Works `wk-csen4`, `wk-eyv1n`, `wk-qaj5m` and `wk-vffez` are `Done` under these ids, with no new Work but a repair.
+- **The rule of Part B is weak,** and it stays as it was set: it holds as soon as the round begins. The rehearsal meets it without one answer of a model. So whether that round ends, and with what, is recorded beside it.
+- Each part runs once. When an outage, the time or the money ends a part before its rule holds, it has not passed.
+- Recorded, and decides nothing: every answer of the Director and of the check, whether the branch completes, what each job costs beside its allowance, and whether the text of a stall shows a person all that the decision needs.
+
+**The money.** Each part has $8.50 for itself and stops there, so both together stay under the $20. The driver looks at the cost every 5 seconds, and the daemon has the same number as `budgets.per-run-cost-usd`. The recorded audits count against `audit.max-cost-usd`: $3.34 in Part A, $3.62 in Part B, of $10. Each part has 3 hours.
+
+**Apart from each other.** Both run at the same time. Each has its own jail, with its own process space, `/tmp`, `/run`, home and data, and the socket of its daemon lies in there. They share the network of the host. The tests of `riki` let the kernel choose their ports, and a stored proof runs in a jail without a network. `riki` has no compose file and the jail has no Docker socket, so this run can leave no Docker network behind.
+
+**The rehearsal,** with a stand-in on this host in the place of the API, which refuses every call:
+
+- The daemon reads the old rows, 3 audits and 6 Works. Part A asks the Director at once, with the tool `direct_repair`, about round 3, and begins no other round. Part B applies the change, and round 4 begins with `due` as `all`, one amendment and 26 sentences: `[13]`, `[22]` and `[51]` are among them, and `[27]` with its finding. `cargo test`, `cargo clippy` and `cargo fmt` are green in both copies.
+- **It found a defect in loopr** before any paid call. After `taskstore.db` was deleted, the daemon saw no audit of the Plan and began round 1. That is fixed in `5eeb01e3`, and both parts run after the fix.
+
+**The order.** `start.sh` refuses to start a part unless the doc on disk is the committed one and each file below has its checksum. It did refuse before this commit.
+
+```
+4e71290f66cff83ce57160f24a1c2e0ffae5b5ea84d2a161e502d375727efbf1  live/bin/loopr
+f9dbcc9d4a1e39a6955d05e11804d4fca84bdbff59f8cd9623d6bb5cbb1ab9c0  live/code.commit
+9b39cb43f7921d843586bf7d18af9adfecf782ed38e2b892d60d8a4359527966  live/drive.sh
+fa80ba3b41f933ff14f8528ed46d6fd8a251a816833abb1fb23806279898c654  live/jail.sh
+051d035bdb9dda540b15e4f54b96e41f549c9ad2ba722f87293c49e44454e723  live/judge.py
+1a8555580a050713d09ba7089a846afa2d853fa267af26770c99997a85581561  live/order.py
+7dd222cea0187a1970749104865905748ed1cbeba0ca2c030288d084d3fcd375  live/part-b.md
+05d5daa3d00d696e97b79e3fe002e8eae80492185dd975388cc51d08fd038c38  live/part-b.reason
+e5f66aa7aa922563bafa4463cd88f304bc3703eb93df0c4b551ec0326a65792d  live/part_b.py
+15ad1c08b2f8be037ed075cd311541fa4de87d69daece9c5790327a79eb0efab  live/setup.py
+b8bf36b5227aad89fc462341dadae8119c1fd6b779ecf759fef2ed5b9a243dfc  live/start.sh
+e135d435473b82987acba989fb4107c76ace72b729d951bf545c5659f356d174  live/a/target/.loopr/config.yml
+43463e8564501b3f736d6bd90fdb8e5179a6fa9c3b6328d3124d15787df0304e  live/a/target/.loopr/costs.jsonl
+4646352cbd8e3f0e4de848d75f8f558d8fa3c5f6e5fc6bfd1c1116c5fe7a9781  live/a/target/.loopr/taskstore/audits.jsonl
+4641251e1eadec1b79363339e3082eddc7edf3421f0addfea45c7bca110005f9  live/a/target/.loopr/taskstore/plans.jsonl
+6b08c04a9b1bfcf9ad63802992cadf036562ead435fa6fe7c9f0f0f857586935  live/a/target/.loopr/taskstore/works.jsonl
+e135d435473b82987acba989fb4107c76ace72b729d951bf545c5659f356d174  live/b/target/.loopr/config.yml
+43463e8564501b3f736d6bd90fdb8e5179a6fa9c3b6328d3124d15787df0304e  live/b/target/.loopr/costs.jsonl
+3f05aa3d8f0fb0e81cc731239929d8cc3f36a0ce20509ff728eb5fc30ba9f40a  live/b/target/.loopr/taskstore/audits.jsonl
+29177dd61a21f8b92e8d90af3392389cf2f9dbaa7f2cefcb6b8c0993b7a30734  live/b/target/.loopr/taskstore/plans.jsonl
+6b08c04a9b1bfcf9ad63802992cadf036562ead435fa6fe7c9f0f0f857586935  live/b/target/.loopr/taskstore/works.jsonl
+```
+
 ### Operator steps, after the merge
 
 - `/plan:release`.
