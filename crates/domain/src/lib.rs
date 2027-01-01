@@ -6,6 +6,7 @@
 // the crate as `domain` for its own macro expansions. Do not remove.
 extern crate self as domain;
 
+mod amendment;
 mod attempt;
 mod audit;
 mod background;
@@ -32,6 +33,7 @@ mod tick;
 mod verdict;
 mod work;
 
+pub use amendment::{AmendedBy, Amendment, AmendmentCheck, AppliedBy, Change, ProposedChange, ReviewerCheck};
 pub use attempt::{
     ChangedFile, ChangedFiles, FailedAttempt, FileState, Guidance, RetryStart, UnfinishedAttempt, UnfinishedChanges,
 };

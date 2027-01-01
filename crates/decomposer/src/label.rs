@@ -60,6 +60,11 @@ pub(crate) fn is_about_the_phase(line: &str) -> bool {
     label_value(line).is_some_and(|(label, _)| PHASE_LABELS.contains(&label.as_str()))
 }
 
+/// "model": a label that says something about a phase, whatever its value is.
+pub(crate) fn is_phase_label(label: &str) -> bool {
+    PHASE_LABELS.contains(&label)
+}
+
 /// Whether `line` says something short about its phase and asks for nothing.
 pub(crate) fn is_short_note(line: &str) -> bool {
     label_value(line).is_some_and(|(label, value)| {

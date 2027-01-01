@@ -331,3 +331,358 @@ None. The phase changes only files under `docs/`.
   }
 ]
 ```
+
+## Phase 3: What a change is, and who may make it
+### Design decisions
+- `apply` writes the lines of the named items and copies every other line byte by byte, with its line ending: `crates/decomposer/src/amendment.rs:apply`. What counts is the comparison after it, `differs_only_in`, which `between` uses too. So both have one idea of "nothing else differs".
+- An item can stand in several rows of the table at once, and all of them are compared: `amendment/protected.rs:Standing`. With only the first row, a goal could become "Observed on main: ..." and leave the audit without a fault. The section that the audit takes the item for is compared as well.
+- The parent of an item is found as `copy.rs:parent_at` does for the briefs, by words, context and nearness. Two bullets with the same words are told apart.
+- `protected` looks for a part of a word: "Sub-goals", "NonGoals" and "intended" count. "Acceptance" counts as a criterion word, and "out of scope" as a non-goal.
+- A paragraph that is a heading only to a reader, such as `**Goals**`, `Goals` above a line of `=` or `-`, or `<h2>Goals</h2>`, protects everything up to the next heading of its level: `protected.rs:is_a_title`.
+- The title of the doc only names a topic. It counts for what stands right under it and has no other heading.
+- The goal section that a doc needs is one that the audit knows, outside the phases, with an item. Non-goals alone are none.
+- The `riki` plan of the trial, with its Intent, is `crates/decomposer/tests/fixtures/riki-git-output-plan.md`. It is beside `tests/fixtures/doc`, because that folder is the state of a paid test.
+
+Holes of the trial's version that are closed, each with a test:
+- A label with the colon outside the bold words (`**Goal**: ...`), without bold words, on a later line, in a table, a quote or a fence.
+- Paragraphs after a heading that loopr does not read as one, and nested lists under such a heading.
+- A head of several items, a head behind a front matter, a head as a list or a table, and a `Status:` without bold words.
+- A `Model:` or `Repo:` line inside a task, which the reader of the doc takes for the phase, and a bullet `**Effort:** small`.
+- "Observed by hand ..." and "Approved by Scott ..." in a form that no other rule knows, and a heading "Observed on main".
+- A goal that is repeated word for word under another heading.
+- A new text with a lone carriage return, which is a line break to Markdown only, with other hidden characters, or with an open `<!--`, which would comment out what follows.
+- A fence whose closing mark stands so deep that Markdown reads it as code.
+- CRLF: the trial's version rewrote every line of such a doc.
+
+### Deviations
+- The fields of the records are snake_case in JSON (`applied_at`), and the variants kebab-case (`no-answer`). The doc says "all of it kebab-case, as the other records", and the other records are like this.
+- `ProposedChange` is in `domain`, because `DirectionAnswer` of Phase 4 has it. The doc does not say where.
+- A paragraph right above a list cannot be changed, as a bullet with bullets under it. `plan_items` puts its words into the context of the entries, so the reason of the doc holds for it too.
+- An item with an observation under it is protected, also a task. The table says that a task is not. With other words above it, the record would be about something else. Every criterion is protected anyway.
+- A head of several items is protected as a whole. The doc speaks of its lines.
+- `apply` also refuses hidden characters and an open comment, which the doc does not name.
+
+### Tradeoffs
+- Protecting too much against asking less often: a phase named "Check the goals" has only protected tasks, and so has a data model in a fence with a field `goal:`. In this planning doc and in the `riki` plan, around four in ten items are protected. The doc says that a change which reaches Scott too often is the cheaper mistake.
+- A repeated goal counts with the same words only, from four words on also inside a longer item. The same in other words is for the check of Phase 5.
+- `between` does not compare blank lines, indentation and checkboxes. A doc in which only those differ is refused as no change. Beside other changes, such a difference is dropped without a word.
+
+### Open questions
+- `SourceDoc` keeps the titles of the operator steps. When the author changes the first words of a step, the title in `Plan.doc` is the old one. Phase 6 or 7 has to read `Plan.doc` again when it applies a change.
+- `numbered_plan` writes `[22] - **What ...`, with the mark behind the number, and the new text must have no mark. The prompt of Phase 4 has to say so.
+
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "the further lines of an item lose their indentation",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "\" \".repeat(opening.indent)",
+    "new": "\" \".repeat(0)",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "every_kind_of_item_can_be_changed"
+    ]
+  },
+  {
+    "break": "apply drops the line after a changed item",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "copied = last;",
+    "new": "copied = last + 1;",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "nothing_but_the_named_item_differs_in_four_docs",
+      "several_changes_are_applied_together",
+      "line_endings_and_the_end_of_the_doc_stay",
+      "the_recorded_change_can_be_applied"
+    ]
+  },
+  {
+    "break": "a text with a mark is taken",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "if begins_with_a_mark(&words) {",
+    "new": "if begins_with_a_mark(&words) && false {",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "a_text_with_a_mark_is_refused"
+    ]
+  },
+  {
+    "break": "a fence may stay open",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "if keep && !is_closed_fence(&words) {",
+    "new": "if keep && !is_closed_fence(&words) && false {",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "a_text_that_ends_or_leaves_open_its_fence_is_refused"
+    ]
+  },
+  {
+    "break": "an item may move into another row",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "before.standing_of(was) != after.standing_of(now)",
+    "new": "before.standing_of(was) != before.standing_of(was)",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "a_text_that_turns_a_task_into_something_else_is_refused"
+    ]
+  },
+  {
+    "break": "what stands under an observation counts as one",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "!is_observation(&under.text)",
+    "new": "!crate::section::is_observed(under)",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "a_criterion_with_only_its_observation_under_it_can_be_changed"
+    ]
+  },
+  {
+    "break": "the bullets under an item do not count",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "!is_observation(&under.text)",
+    "new": "under.number == 0",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "an_item_with_items_under_it_is_refused"
+    ]
+  },
+  {
+    "break": "another number of items is accepted",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "if was.len() == now.len() {",
+    "new": "if was.len() != usize::MAX {",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "a_text_that_makes_two_items_of_one_is_refused",
+      "between_names_the_first_item_that_differs"
+    ]
+  },
+  {
+    "break": "words that differ are accepted",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "if now.text != *now_of(number).unwrap_or(&was.text) {",
+    "new": "if now.text.is_empty() {",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "a_text_that_adds_a_heading_is_refused"
+    ]
+  },
+  {
+    "break": "hidden characters are taken",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "words.chars().any(hides_something)",
+    "new": "words.is_empty()",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "a_text_that_hides_something_is_refused"
+    ]
+  },
+  {
+    "break": "one item can get two texts",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "pair[0].item == pair[1].item",
+    "new": "pair[0].item > pair[1].item",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "a_change_that_is_none_is_refused"
+    ]
+  },
+  {
+    "break": "a heading can be changed",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "return Err(Fault::Heading(number));",
+    "new": "return Ok(change.text.clone());",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "a_heading_and_a_plan_that_cannot_be_read_are_refused"
+    ]
+  },
+  {
+    "break": "between leaves the number in the text",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "now.text[number.len()..].to_string()",
+    "new": "now.text.to_string()",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "a_numbered_entry_keeps_its_number",
+      "between_finds_the_changes_that_apply_makes"
+    ]
+  },
+  {
+    "break": "between is silent when nothing differs",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "if proposed.is_empty() {",
+    "new": "if proposed.len() == usize::MAX {",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "between_refuses_what_is_no_change_of_words"
+    ]
+  },
+  {
+    "break": "every item with the same words is the parent",
+    "file": "crates/decomposer/src/amendment.rs",
+    "old": "parent_at(at, item, items) == Some(number)",
+    "new": "item.context[at] == items[number - 1].text",
+    "run": "cargo test -p decomposer --lib amendment::tests",
+    "tests": [
+      "only_the_parent_with_the_children_counts_when_two_have_the_same_words"
+    ]
+  },
+  {
+    "break": "no doc has goals, so every item is protected",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "items.iter().any(is_goal)",
+    "new": "items.is_empty() && items.iter().any(is_goal)",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "who_may_change_what",
+      "line_endings_change_nothing",
+      "the_items_of_the_recorded_case"
+    ]
+  },
+  {
+    "break": "a doc without goals has free items",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": ".ok().filter(Reading::has_goals)",
+    "new": ".ok()",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "every_item_is_protected_without_goals_or_when_the_doc_cannot_be_read"
+    ]
+  },
+  {
+    "break": "only the exact word counts",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "word.contains(part)",
+    "new": "*word == part",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "a_goal_under_the_heading_goals_for_riki_is_protected",
+      "one_word_in_a_heading_or_a_lead_in_is_enough"
+    ]
+  },
+  {
+    "break": "what stands above an item does not count",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "above.extend(item.context.iter().map(String::as_str));",
+    "new": "",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "an_item_deep_under_a_goal_is_protected"
+    ]
+  },
+  {
+    "break": "a label in the item does not count",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": ".chain(labels.iter().map(String::as_str))",
+    "new": "",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "a_label_in_the_item_itself_is_enough"
+    ]
+  },
+  {
+    "break": "a paragraph is never a heading",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "rows.extend(under_paragraphs.flat_map(|(_, rows)| rows));",
+    "new": "rows.extend(under_paragraphs.take(0).flat_map(|(_, rows)| rows));",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "what_follows_a_paragraph_that_is_a_heading_is_protected"
+    ]
+  },
+  {
+    "break": "a repeated goal is free",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "&& !repeats_a_promise(&item.text, promises)",
+    "new": "&& (promises.is_empty() || !repeats_a_promise(&item.text, &[]))",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "a_promise_that_is_repeated_word_for_word_is_protected"
+    ]
+  },
+  {
+    "break": "only the exact form of an observation counts",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "text.lines().any(says_observed)",
+    "new": "text.is_empty() && text.lines().any(says_observed)",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "a_record_is_protected_wherever_it_stands"
+    ]
+  },
+  {
+    "break": "the words above an observation are free",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": ".any(is_observed)",
+    "new": ".any(|_| false)",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "an_item_with_an_observation_under_it_is_protected"
+    ]
+  },
+  {
+    "break": "a label of a phase is free",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "phase.is_some() && is_about_a_phase(&item.text, &labels)",
+    "new": "phase.is_some() && is_about_a_phase(\"x\", &[])",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "the_labels_of_a_phase_are_protected"
+    ]
+  },
+  {
+    "break": "the head of the doc is free",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "self.has_a_head && headings.is_empty()",
+    "new": "self.has_a_head && headings.len() > 99",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "the_whole_head_of_a_doc_is_protected"
+    ]
+  },
+  {
+    "break": "the title says nothing about what is right under it",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": ".filter(|_| headings.is_empty());",
+    "new": ".filter(|_| headings.len() > 99);",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "a_title_with_one_of_the_words_protects_what_has_no_other_heading"
+    ]
+  },
+  {
+    "break": "a number that the plan does not have is free",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "item.is_some_and(|item| reading.is_free(item, &promises))",
+    "new": "item.is_none_or(|item| reading.is_free(item, &promises))",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "a_number_that_the_plan_does_not_have_is_protected"
+    ]
+  },
+  {
+    "break": "the new words of a change are not stored",
+    "file": "crates/domain/src/amendment.rs",
+    "old": "    pub now: String,",
+    "new": "    #[serde(skip)]\n    pub now: String,",
+    "run": "cargo test -p domain --lib amendment",
+    "tests": [
+      "an_amendment_survives_the_way_through_json",
+      "the_json_has_the_names_of_the_planning_doc"
+    ]
+  },
+  {
+    "break": "a field that nobody knows is read over",
+    "file": "crates/domain/src/amendment.rs",
+    "old": "#[serde(deny_unknown_fields)]\npub struct ProposedChange {",
+    "new": "pub struct ProposedChange {",
+    "run": "cargo test -p domain --lib amendment",
+    "tests": [
+      "a_field_that_nobody_knows_is_refused"
+    ]
+  }
+]
+```

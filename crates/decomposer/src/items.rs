@@ -166,6 +166,58 @@ pub(crate) fn plan_headings(plan: &str) -> Vec<(usize, Heading)> {
     headings.collect()
 }
 
+/// Every paragraph of `plan` that is in no list mark, also a lead-in, with its line.
+pub(crate) fn plan_paragraphs(plan: &str) -> Vec<(usize, String)> {
+    let is_paragraph = |block: &Block| block.kind == BlockKind::Item(ItemKind::Paragraph);
+    let paragraphs = read_blocks(plan).into_iter().filter(is_paragraph);
+    paragraphs.map(|block| (block.first_line, block.text)).collect()
+}
+
+/// What stands before the words of an item in its first line.
+pub(crate) struct Opening<'a> {
+    /// Indentation, mark and checkbox, as written.
+    pub before: &'a str,
+    /// The number of a numbered entry, as the text of the item has it, such as "3. ".
+    pub number: &'a str,
+    /// Columns of indentation that its further lines need.
+    pub indent: usize,
+}
+
+impl<'a> Opening<'a> {
+    pub fn of(line: &'a str) -> Self {
+        let (indent, content) = split_indent(line);
+        match read_entry(content) {
+            Some(entry) => Self {
+                before: &line[..line.len() - entry.text.len()],
+                number: entry.label,
+                indent: indent + entry.text_column,
+            },
+            None => Self {
+                before: &line[..line.len() - content.len()],
+                number: "",
+                indent,
+            },
+        }
+    }
+}
+
+/// Whether `text` begins with the mark of a bullet or of a numbered entry.
+pub(crate) fn begins_with_a_mark(text: &str) -> bool {
+    read_entry(text.trim_start()).is_some()
+}
+
+/// Whether the last line of a fenced block ends it. An open one would take in what follows.
+pub(crate) fn is_closed_fence(text: &str) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    let mark = lines.first().and_then(|first| FenceMark::read(first));
+    let last = lines.iter().skip(1).last();
+    // Markdown reads a mark that stands deeper as code.
+    mark.zip(last).is_some_and(|(mark, last)| {
+        let (indent, content) = split_indent(last);
+        indent <= HEADING_MAX_INDENT && mark.is_closed_by(content)
+    })
+}
+
 fn push_item(items: &mut Vec<PlanItem>, kind: ItemKind, block: &Block, headings: &[Heading], context: Vec<String>) {
     items.push(PlanItem {
         number: items.len() + 1,

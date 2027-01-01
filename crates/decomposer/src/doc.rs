@@ -25,6 +25,7 @@ use domain::{SourceDoc, SourcePhase};
 use heading::{Mark, holds_no_phases, is_not_chosen, mark_of, names_several_phases, names_the_steps};
 use step::{Draft, Milestone, is_marked_for_a_person, model_is_a_person, place_of};
 
+pub(crate) use background::is_doc_label;
 pub(crate) use heading::{names_a_plan, split_id};
 pub use refusal::{Refusal, Refused};
 
@@ -299,7 +300,7 @@ fn innermost(sections: &[Section], line: usize) -> Option<&Section> {
 }
 
 /// A first heading of level 1, unless there is another one.
-fn top_of(headings: &[(usize, Heading)]) -> Option<&Heading> {
+pub(crate) fn top_of(headings: &[(usize, Heading)]) -> Option<&Heading> {
     let (_, first) = headings.first()?;
     let is_only = headings.iter().filter(|(_, h)| h.level == 1).count() == 1;
     (first.level == 1 && is_only).then_some(first)

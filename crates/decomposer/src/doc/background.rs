@@ -128,9 +128,14 @@ fn names_references(heading: &str) -> bool {
     first_word(heading).is_some_and(|word| matches!(word.as_str(), "reference" | "references"))
 }
 
+/// "status": a label that the head of a doc can have.
+pub(crate) fn is_doc_label(label: &str) -> bool {
+    ABOUT_THE_DOC.contains(&label)
+}
+
 /// "**Status:** Draft" at the top of the doc. With another label the line can ask for
 /// something: "**Goal:** Never log secrets".
 fn is_about_the_doc(line: &str) -> bool {
     let label = label_value(line).filter(|_| line.starts_with("**"));
-    label.is_some_and(|(label, _)| ABOUT_THE_DOC.contains(&label.as_str()))
+    label.is_some_and(|(label, _)| is_doc_label(&label))
 }

@@ -150,7 +150,7 @@ pub(crate) fn copy_into_criteria(written: Vec<String>, owned: &OwnedItems, items
 
 /// The item that `item.context[depth]` is the text of. `None` for a lead-in,
 /// which is not an item.
-fn parent_at(depth: usize, item: &PlanItem, items: &[PlanItem]) -> Option<usize> {
+pub(crate) fn parent_at(depth: usize, item: &PlanItem, items: &[PlanItem]) -> Option<usize> {
     let before = items[..item.number - 1].iter().rev();
     before
         .take_while(|i| i.headings == item.headings)
