@@ -18,6 +18,8 @@ tracing.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 serde_yaml.workspace = true
+# What `remove_taskstore_setup` takes away is tested against what this writes.
+taskstore = { workspace = true }
 telemetry = { path = "../telemetry" }
 tempfile = "3.27.0"
 tracing-subscriber = { workspace = true }

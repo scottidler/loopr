@@ -20,6 +20,19 @@ pub(crate) fn git_cmd(repo_path: &Path) -> Command {
     cmd
 }
 
+/// What `git <args>` prints. An exit other than 0 is an error.
+pub(crate) fn stdout_of(repo_path: &Path, args: &[&str]) -> Result<Vec<u8>, WorktreeError> {
+    let output = git_cmd(repo_path).args(args).output()?;
+    if !output.status.success() {
+        return Err(failed(args, &output));
+    }
+    Ok(output.stdout)
+}
+
+pub(crate) fn failed(args: &[&str], output: &Output) -> WorktreeError {
+    WorktreeError::GitCommand(format!("git {}: {}", args.join(" "), format_stderr(output)))
+}
+
 /// Create the worktree and the branch of attempt `attempt` of `work_id`. A name
 /// that is taken is an error like any other: the number belongs to the attempt,
 /// so no other one is tried.

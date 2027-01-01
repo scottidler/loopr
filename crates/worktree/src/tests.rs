@@ -7,6 +7,8 @@ use tracing_subscriber::layer::SubscriberExt;
 
 use super::*;
 
+pub(crate) mod repo;
+
 // ---------- delete_branch / cleanup_at guards (Phase-5 finding 12) ----------
 
 #[test]

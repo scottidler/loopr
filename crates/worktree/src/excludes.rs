@@ -1,7 +1,8 @@
-//! Idempotent injection of loopr's exclude patterns into `.git/info/exclude`.
+//! Idempotent injection of loopr's exclude patterns into git's `info/exclude`.
 //!
 //! The amended pattern list (vision.md Target Repo Layout; Phase 8 of
 //! `docs/design/2026-06-09-code-review-remediation.md`):
+//!   .loopr/taskstore/
 //!   .loopr/worktrees/
 //!   .loopr/socket
 //!   .loopr/daemon.*       (covers daemon.pid / .version / .process-id / .startup-error)
@@ -16,8 +17,9 @@
 //!   .taskstore/.gitignore
 //!   .taskstore/.version
 //!
-//! `.loopr/taskstore/` is deliberately NOT excluded — per vision, TaskStore
-//! IS committed.
+//! `.loopr/taskstore/` holds the records. Git may not have them: a rollback or
+//! a switch of branches would then change them
+//! (`docs/plan/2027-01-01-records-out-of-git.md`).
 //!
 //! Injection is **per-pattern append**, not marker-gated all-or-nothing: a
 //! `# loopr-managed` marker line is written for readability, but membership
@@ -29,15 +31,21 @@
 //! clobbering the user's exclude file.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 
 use tracing::instrument;
 
 use crate::error::WorktreeError;
+use crate::ops;
+use crate::records::RECORDS_DIR;
 
 const LOOPR_EXCLUDE_MARKER: &str = "# loopr-managed";
 const LOOPR_EXCLUDES: &[&str] = &[
+    // The records, `store::TASKSTORE_SUBPATH`.
+    ".loopr/taskstore/",
     ".loopr/worktrees/",
     ".loopr/socket",
     // Glob covers every daemon sentinel: daemon.pid, daemon.version,
@@ -61,8 +69,8 @@ const LOOPR_EXCLUDES: &[&str] = &[
     ".loopr/leftovers/",
     // `agents::proof`: the checkouts of a running audit.
     ".loopr/audits/",
-    // The hooks of `loopr init` run `taskstore sync`, which makes a store in
-    // every new worktree. Exact paths: a target can keep a store of its own
+    // The hooks that `loopr init` once installed ran `taskstore sync`, which
+    // made a store in every new worktree. Exact paths: a target can keep a store of its own
     // there, and the store's `.gitignore` already hides the database.
     ".taskstore/.gitignore",
     ".taskstore/.version",
@@ -70,7 +78,7 @@ const LOOPR_EXCLUDES: &[&str] = &[
 
 #[instrument(name = "worktree.ensure_loopr_excludes", level = "debug", skip_all, fields(repo_path = %repo_path.display()), err)]
 pub fn ensure_loopr_excludes(repo_path: &Path) -> Result<(), WorktreeError> {
-    let exclude_path = repo_path.join(".git").join("info").join("exclude");
+    let exclude_path = exclude_path(repo_path)?;
     // A missing exclude file is the fresh-init case (empty). ANY other read
     // error (permissions, I/O) must propagate: silently `unwrap_or_default`
     // here would clobber a present-but-unreadable file with loopr's patterns
@@ -112,6 +120,32 @@ pub fn ensure_loopr_excludes(repo_path: &Path) -> Result<(), WorktreeError> {
     }
     std::fs::write(&exclude_path, content)?;
     Ok(())
+}
+
+/// The exclude file that git reads for `repo_path`. Git is asked, because a
+/// linked worktree uses the one of the main repo.
+fn exclude_path(repo_path: &Path) -> Result<PathBuf, WorktreeError> {
+    let mut out = ops::stdout_of(repo_path, &["rev-parse", "--git-path", "info/exclude"])?;
+    if out.last() == Some(&b'\n') {
+        out.pop();
+    }
+    Ok(repo_path.join(OsString::from_vec(out)))
+}
+
+/// Whether git ignores the records. `false` when something wins over the
+/// pattern of `ensure_loopr_excludes`, such as a negation in the target's
+/// `.gitignore`. Git also says `false` for records that it tracks, so ask
+/// `records_in_git` first.
+#[instrument(name = "worktree.records_ignored", level = "debug", skip_all, fields(repo_path = %repo_path.display()), err)]
+pub fn records_ignored(repo_path: &Path) -> Result<bool, WorktreeError> {
+    let file = format!("{RECORDS_DIR}/works.jsonl");
+    let args = ["check-ignore", "--quiet", "--", &file];
+    let output = ops::git_cmd(repo_path).args(args).output()?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(ops::failed(&args, &output)),
+    }
 }
 
 #[cfg(test)]
