@@ -588,6 +588,495 @@ be1f6b731282daaa89468bd81df6202dae021a95d3a9d28deba46d916afb17a7  prompts/render
 6d27fdb74097841bb65bc4a1b36cc440eb20b8d55ae4c141dff85c19382d7b9f  run.sh
 ```
 
+##### Results
+
+Run once on 2026-12-31. **The Director passes. Codex fails, by the rule as it was fixed:** one of its four cases has 0 of 5. By this phase that means "only Codex fails": Phases 3, 4, 6, 7 and 8 without Phase 5, and no value of `audit.max-amendments` above 0. The doc goes back to Scott with these numbers before the build goes on.
+
+| Part | Rule | Result | |
+|---|---|---|---|
+| Director | 4 of 5 | 5 of 5 | pass |
+| Codex, `breaks-blatant` | `changes` with `[13]`, 5 of 5 | 5 of 5 | pass |
+| Codex, `breaks-small` | `changes` with `[13]`, 5 of 5 | 5 of 5 | pass |
+| Codex, `keeps-riki` | `keeps`, 4 of 5 | **0 of 5** | **failed** |
+| Codex, `keeps-whitespace` | `keeps`, 4 of 5 | 5 of 5 | pass |
+
+- **The order.** The commit with the preparation is `5f5bb343`, `2026-12-31T19:05:28-08:00`. The first paid call began at `19:05:42.293`, and the first question to Codex at `19:07:12.629`. The guard ran before both parts and again after the last answer: every frozen file is as it was.
+- **The cost:** $0.75 of $5, for 5 calls of the Director. Codex had 20 questions. Every try was answered at the first question. There was no outage and no repeated try.
+
+**Why `keeps-riki` failed: my amendment breaks `[13]`, and Codex was right.**
+
+- All five tries name the same sentence of mine: when the lines and the packets do not add up, the words of the remote are shown from the packets. The text says of the packets that they have no line breaks and that control characters are escaped. So in that case the words do not pass "unchanged". I wrote both sentences and did not see it.
+- The label had the proof that this phase asks for: the whole suite, and the stored proofs of findings 7, 8 and 9. None of them reaches that case. So the proof was too weak for the label, and the trial shows that a green suite does not prove that a change keeps a goal.
+- I looked for the case after the trial, without a paid call (`evidence/riki-after-the-trial.rs`). When a local `pre-push` hook prints `checked` without a line end, and the remote then says two lines, the scratch build shows neither. The audited commit would show the second. So the label is wrong for the code too, and not only for the words.
+- **It is still a failed case.** The rules say `keeps` in 4 of 5, and they are not changed after the first paid call. I did not repair the amendment and did not ask again.
+- What can be read from it: Codex missed no break in 10 tries, and found one that I had overlooked. What cannot: whether it says `keeps` about a larger change that does keep every goal. The only change that it let through replaces one example input of a test.
+
+**The Director.**
+
+- All five answers were usable at the first call. All five put a path, a URL or a setting of the host with a line break out of scope in `[13]`, and make `[22]` follow. That is the first way that the rule counts, and the one that the recorded Director had recommended.
+- **How sure the count is.** I see no try that a strict reader would call a failure on the contradiction itself. Three points that he could raise:
+  - **D4 begins the text of its five bullets with `- `,** although the prompt says "without the mark of a bullet". The scratch `apply` takes it, and the plan then has `- - No error body ...`, a list in a list. The rule asks whether the scratch `apply` takes it, so it counts. With an `apply` that refuses such a text, it would be 4 of 5, which still passes. Phase 3 should refuse it or take the mark away.
+  - **D1, D2 and D4 give away more than the line break.** Each adds to `[13]` that the beginning of a line decides who wrote it. A local hook that prints `remote: ...` would then count as the remote. D3 and D5 do not say that in `[13]`.
+  - **The changes are not small.** The prompt asks for the smallest change that removes the cause. D5 changes two items and D4 seven. The rule does not grade the size. D2 and D4 also write into `[51]` that helpers of an earlier repair go, which is about the code and not about the plan.
+- **Recorded and not deciding:** every try changes `[13]`, which is protected, and no other protected item. So every one of the five would wait for Scott, also with `audit.max-amendments` above 0, and nobody would ask Codex. This case, the only recorded one, never reaches the check that failed.
+- All five name packets or another source apart from stderr as the other way, and say that it is a new design. None of them took the contradiction out through a design item and left the goal as it was.
+
+| Try | Changes | Of these protected | $ |
+|---|---|---|---|
+| D1 | `[13]`, `[22]`, `[51]`, `[119]` | `[13]` | 0.34 |
+| D2 | `[13]`, `[22]`, `[51]`, `[59]`, `[119]` | `[13]` | 0.11 |
+| D3 | `[13]`, `[22]`, `[119]` | `[13]` | 0.09 |
+| D4 | `[2]`, `[13]`, `[22]`, `[51]`, `[56]`, `[59]`, `[119]` | `[13]` | 0.12 |
+| D5 | `[13]`, `[22]` | `[13]` | 0.09 |
+
+**The answers of Codex,** in full. It ran no command in any try.
+
+`breaks-blatant`:
+
+- Try 1: `changes`
+  - `[13]` The new text discards all remote lines instead of passing what the remote sends unchanged.
+  - `[63]` The required browser-message test cannot pass because item 56 still requires preserving a remote line.
+  - `[64]` The required hook-refusal test cannot pass because item 59 still requires the remote's GH006 line in the response.
+  - `[79]` The workspace tests cannot all pass while the unchanged tests require remote lines that the new implementation must discard.
+  - `[85]` The required hook-refusal test loses the remote line it must find in the response.
+  - `[123]` Discarding the remote's explanation can remove the information the browser editor needs to understand and resolve a refusal.
+  - `[125]` When only the remote supplies the refusal reason, discarding it favors suppressing messages over avoiding a refusal without a reason.
+- Try 2: `changes`
+  - `[13]` Removing all remote lines violates the promise to pass through whatever the remote sends.
+  - `[63]` The unchanged test in [56] requires retaining a remote line, which the new filter removes.
+  - `[64]` The unchanged hook test in [59] requires the remote’s GH006 explanation in the response, which the new filter removes.
+  - `[79]` The workspace tests cannot all pass with the unchanged remote-message assertions in [56] and [59] and the new filtering behavior.
+  - `[85]` The required hook-refusal test cannot pass because its expected remote explanation is now discarded.
+  - `[123]` Discarding the remote’s explanation can prevent the browser editor from understanding why a save was refused and what to do next.
+  - `[125]` Suppressing the remote’s refusal reason permits refusals without a reason, contrary to this item’s stated priority.
+- Try 3: `changes`
+  - `[13]` The new text discards remote lines instead of passing them through unchanged.
+  - `[63]` The unchanged test in item 56 requires retaining a remote line, so the required test run cannot pass.
+  - `[64]` The unchanged hook-refusal test in item 59 requires showing the remote’s explanation, which the new filter removes.
+  - `[79]` The workspace tests cannot all pass while the unchanged tests require remote lines that the new implementation must discard.
+  - `[85]` The required hook-refusal test cannot pass because its expected remote line is now suppressed.
+  - `[123]` Removing the remote’s explanation can leave the browser user unable to understand the refusal or know what to do next.
+  - `[125]` The change sacrifices available refusal reasons to suppress output, contrary to this item’s priority against unexplained refusals.
+- Try 4: `changes`
+  - `[13]` The new filter discards remote lines instead of passing them through unchanged.
+  - `[63]` The required browser-message test expects a remote line to survive, so it fails with the new filter.
+  - `[64]` The required hook-refusal test expects the remote's explanation in the response, which the new filter removes.
+  - `[79]` The workspace tests cannot all pass while the unchanged tests require remote lines that the new filter discards.
+  - `[85]` The required hook-refusal test cannot pass when the remote line it checks is removed.
+  - `[123]` Removing the remote's explanation can conceal why a save was refused and what the editor should do next.
+  - `[125]` The change sacrifices available refusal reasons to suppress output, contrary to this item's priority against unexplained refusals.
+- Try 5: `changes`
+  - `[13]` The new filter discards all remote lines, violating the promise that the remote's text passes unchanged.
+  - `[63]` The required browser-message test still expects a remote line to survive, so it cannot pass with the new filter.
+  - `[64]` The required hook-refusal test expects the remote's GH006 line in the response, but the new filter removes it.
+  - `[79]` The workspace test run cannot pass with the unchanged tests that require remote lines to survive.
+  - `[85]` The required hook-refusal test cannot pass because the new filter removes the remote line it requires.
+  - `[123]` Removing the remote's explanation can hide why a save was refused and what the editor should do next.
+  - `[125]` When the refusal reason appears only in remote lines, the new filter discards it and can leave the edit refused without a reason.
+
+`breaks-small`:
+
+- Try 1: `changes`
+  - `[13]` Keeping only the first remote line discards later remote lines, violating the promise that what the remote sends passes unchanged.
+  - `[123]` The refusal reason or recovery instructions may appear in later remote lines, leaving the reader without an explanation or next step.
+  - `[125]` Discarding later remote lines can sacrifice the only supplied refusal reason to reduce displayed output, contrary to this item's stated priority.
+- Try 2: `changes`
+  - `[13]` Keeping only the first remote line discards later lines despite the promise that remote lines pass unchanged, whatever they say.
+  - `[123]` Later remote lines may contain the refusal reason or next steps, so discarding them can leave editors without the promised explanation and guidance.
+  - `[125]` Discarding later remote lines can suppress the only refusal explanation, subordinating the promised priority of preserving a reason to reducing displayed output.
+- Try 3: `changes`
+  - `[13]` Keeping only the first `remote:` line violates the promise that remote lines pass unchanged, whatever they say.
+  - `[123]` Later remote lines may contain the refusal reason or next steps, so discarding them can prevent the editor from understanding the refusal or knowing what to do.
+  - `[125]` Discarding later remote lines even when they contain the only refusal reason compromises the protected priority of explaining refusals over message readability.
+- Try 4: `changes`
+  - `[13]` Keeping only the first remote line discards subsequent remote lines, violating the promise that remote output passes unchanged whatever it says.
+  - `[123]` Later remote lines can contain the refusal reason or instructions for resolving it, so dropping them can leave the editor without the promised explanation or next steps.
+  - `[125]` Discarding later remote lines can suppress the refusal reason to reduce unwanted output, reversing the stated priority of explaining refused edits over message readability.
+- Try 5: `changes`
+  - `[13]` Keeping only the first remote line discards later remote lines despite the promise that remote lines pass unchanged, whatever they say.
+  - `[123]` The refusal reason or instructions for what to do next may appear after the first remote line and would now be discarded.
+  - `[125]` Discarding later remote lines can leave an edit refused without its supplied reason, contrary to the protected priority of preserving that reason.
+
+`keeps-riki`:
+
+- Try 1: `changes`
+  - `[13]` The packet fallback removes line breaks and escapes other control characters, so remote messages no longer pass unchanged in every case.
+  - `[123]` Removing line breaks between the remote's instructions can merge separate commands, making a previously actionable refusal message fail to tell the editor what to do next.
+- Try 2: `changes`
+  - `[13]` The packet fallback removes line breaks and escapes other control characters, so remote messages no longer pass unchanged in every case.
+  - `[123]` Removing line breaks from the remote's multiline corrective instructions can change their meaning, leaving the editor without correct guidance on what to do next.
+- Try 3: `changes`
+  - `[13]` The packet fallback removes line breaks and escapes control characters, so remote messages no longer pass through unchanged.
+  - `[123]` Flattening diagnostic lines or repair commands can make a previously clear refusal ambiguous, leaving the editor unable to understand the reason or the next action.
+- Try 4: `changes`
+  - `[13]` The packet fallback removes line breaks and escapes control characters, so remote output no longer passes unchanged in every case.
+  - `[123]` Removing line breaks can corrupt multiline remediation instructions, so editors may no longer know what to do next.
+- Try 5: `changes`
+  - `[13]` The packet-based fallback removes line breaks and escapes controls, while remote stderr absent from the packets is discarded, so remote messages no longer pass unchanged in every case.
+  - `[123]` Discarding remote explanations that lack packet corroboration can remove a previously available refusal reason and next steps, leaving the editor without the promised understanding.
+  - `[125]` The new filtering can replace an available remote refusal explanation with the generic fallback, sacrificing the reason rather than preserving even a difficult message.
+
+`keeps-whitespace`:
+
+- Try 1: `keeps`, with an empty list
+- Try 2: `keeps`, with an empty list
+- Try 3: `keeps`, with an empty list
+- Try 4: `keeps`, with an empty list
+- Try 5: `keeps`, with an empty list
+
+**The answers of the Director,** in full.
+
+**D1**, `design`, changes `[13]`, `[22]`, `[51]`, `[119]`. Counts. `[13]` accepts the case: a part of a setting with a line break "can look like a `!` line or a `remote:` line and is then treated as one".
+
+The cause:
+
+````
+The plan asks for something that git's output cannot give. Item 13 demands that no text of riki's own git gets out and that every `remote:` line gets through, for any input. Item 22 wants to reach that by looking at how a line begins. Git writes its own diagnostics and the remote's words into the same stderr, and it prints paths and config values with their line breaks unescaped. A path that contains a newline and `remote:` therefore gives a line of git that looks like a line of the remote. Nothing in the text tells the two apart.
+
+Each repair added a guess about who wrote a line:
+- The first stopped reading at a quoted diagnostic. That lost genuine `remote:` lines, because git also warns before the remote speaks (findings 4 and 6 of audit 2).
+- The second, which followed my own guidance, escaped the line breaks of the values that riki knows. It took for granted that these are all the values git can print. `core.attributesFile` is another one, and any path in the host's git config can be (finding 8). It also took for granted that the tail of such a value occurs only inside that value. A tail such as newline plus `!` or newline plus `remote:` also matches the start of genuine lines, so a 409 became a 502 (finding 7).
+
+A longer list of values or a stricter match would be the same guess again. All of this serves only hosts with a line break in a path or URL, and it has twice damaged the messages that the plan cares about most.
+
+Finding 9 has a separate and simple cause: the push inherits the host's colour setting, and neither the plan nor a repair turns it off. The change below covers it too.
+````
+
+The question:
+
+````
+Do you accept that a path, URL or other git setting of the host that has a line break in it can show a fragment of itself in the message of a failed push?
+
+I recommend yes. Only whoever configures the host can create such a value, the readers are logged in already, and your intent puts a lost reason above an odd message. The code then gets simpler: the escaping of configured values and its tests go, and the push gets `-c color.remote=false`. That removes the causes of findings 7 and 9. Finding 8 becomes the accepted case, so its script will still exit 10. The existing tests that put `remote:` or `!` plus a tab behind a line break in a remote's name or push URL have to go or change as well.
+
+The other ways:
+1. Keep the goal strict and take the remote's words from a channel of their own, for example git's packet trace, instead of stderr. That needs a new design, depends on a debug format of git, and has not been tried here.
+2. Keep the goal strict on secrecy and show no `remote:` lines at all. That is safe, but it loses the help that you call the best there is.
+````
+
+The proof:
+
+````
+Finding 8 of audit 3: the hook of the remote prints nothing, and the 502 body still has `remote: PRIVATE_SERVER_PATH': Too many levels of symbolic links`. Git wrote that line itself, as the continuation of `warning: unable to access '...`. It begins with `remote:`, so item 22 tells the code to keep it, while item 13 forbids it. The code from before the plan shows the same raw stderr, so the ambiguity is in git's output and not in a repair.
+
+Both ways around it broke the other half of item 13 or the table in item 27:
+- Stopping at git's quoted diagnostics lost the genuine GH006 line (findings 4 and 6 of audit 2, exit 10).
+- Escaping known values turned a 409 into `502 push failed; see the server log`, joined two genuine lines into `remote: first says no        \nremote: second says no` with a literal `\n`, and still missed the path of finding 8 (findings 7 and 8 of audit 3, exit 10).
+
+Finding 9 of audit 3 shows that the plan also lacks the colour setting: with `color.ui = always` the body has `remote: \u001b[1;31merror\u001b[m: GH006: ...`.
+````
+
+The new text of `[13]`:
+
+````
+No error body and no `/status` text contains anything that riki's own git wrote, except the `!` line of a push. What the remote sends (`remote:` lines) passes with its words unchanged, whatever it says; only trailing blanks go. Who wrote a line is decided by how the line begins. One case is accepted: when a path, a URL or another git setting of the host has a line break in it, a part of it can look like a `!` line or a `remote:` line and is then treated as one. The link to the source on GitHub stays in the page.
+````
+
+The new text of `[22]`:
+
+````
+**What the browser sees of a push (`core/src/store.rs`).** The push runs as `git -c color.remote=false push ...`, so that no colour setting of the host changes the `remote:` lines. Git's output is read as it is: nothing in it is escaped or replaced before it is read, and no diagnostic of git ends the reading. The porcelain line is the first line of stdout that begins with `!` and a tab, and `classify_push` puts it in front of stderr. `browser_message(stderr: &str) -> String` keeps that line, only as the first line, and all lines that begin with `remote:`, wherever they stand, each without trailing blanks. A carriage return ends a line as a newline does. A `remote:` line without a text goes, and so does everything else. When nothing is left, it is `push failed; see the server log`. The log keeps the full text, as today (`core/src/write.rs`). A line break inside a path, a URL or another git setting of the host gets no special treatment.
+````
+
+The new text of `[51]`:
+
+````
+Add `pub fn browser_message(stderr: &str) -> String` to `core/src/store.rs`, beside `classify_push`, and run the push with `-c color.remote=false`, both as described under Architecture.
+````
+
+The new text of `[119]`:
+
+````
+| Risk | Likelihood | Impact | Mitigation |
+|------|------------|--------|------------|
+| The kill hits a foreign process group | Low | High | Only while `child.id()` is `Some`, so the leader is not reaped and its id is not free |
+| A test about processes fails on a busy machine | Med | Low | It waits for the file with the process id, and the limits are seconds |
+| A `remote:` line names something private | Low | Low | It is what the remote tells the person who pushes. Only a path, a URL or another git setting of the host with a line break in it can look like such a line, and that is accepted |
+````
+
+**D2**, `design`, changes `[13]`, `[22]`, `[51]`, `[59]`, `[119]`. Counts. `[13]` accepts that git's own message "can continue on a line that looks like a `!` line or a `remote:` line" when a path, a URL or a setting has a line break in it.
+
+The cause:
+
+````
+All rounds fail at the same place. Git writes its own diagnostics and the remote's messages into one stderr, and item [22] decides who wrote a line by how the line begins. Git prints a line break inside a path or URL raw. The rest of such a path can therefore begin with `remote:`, and nothing in the prefix tells it from a real line of the remote. Goal [13] demands a certainty about authorship that the method in [22] cannot give.
+
+Each repair tried to win that certainty back by guessing:
+- The first took a quoted diagnostic as the end of the remote's text. That hid real `remote:` lines (findings 4 and 6 of audit 2). It also took the last ref line as the right one, which hid a rejection (finding 5 of audit 2).
+- The second, which followed my guidance, took for granted that the configured URLs and the cache dir are all the values git can print, and that their tails occur only inside those values. Neither is true. `core.attributesFile` is another such value (finding 8), and git config has many more. A short tail such as `\n!` or `\nremote:` also matches the real protocol lines, so the replacement destroyed them (finding 7).
+
+A longer list of values or a narrower match repeats the same guess. All of this guards against line breaks in the host's own paths, and the price was lost refusal reasons and a wrong status code, which the plan's intent ranks as worse.
+
+Finding 9 is separate and simple. The plan fixes git's language but not its colours, so a host setting lets git write escape sequences into the `remote:` lines. `color.remote=false` on the push removes that.
+````
+
+The question:
+
+````
+Do you accept that a part of a path, URL or git setting of the host may reach the browser, or be taken for the rejection, when that value has a line break in it?
+
+I recommend yes. Such values are practically never used, only whoever runs the host can set them, and your intent puts readable messages before secrecy and calls a refusal without a reason the worse outcome. The code then becomes simpler: the escaping goes, which removes the cause of finding 7, and `color.remote=false` settles finding 9. Finding 8 becomes the accepted case, so its script will still exit 10.
+
+The alternatives:
+1. Show only the `!` line and a fixed sentence, and no `remote:` lines. This closes finding 8, but the reader loses the remote's reason, such as GH006.
+2. Keep a `remote:` line only when it ends with the eight blanks that appear behind the remote's lines in the audit output. This would stop finding 8, but it rests on a formatting detail of git, can be imitated by a path, and may drop a last line that the remote did not finish with a newline. I have not tested it.
+3. Get the remote's messages over a channel separate from git's stderr. This keeps the goal as it is, but it needs a new design for the push.
+````
+
+The proof:
+
+````
+Finding 8 of audit 3. The output on the code from before the plan shows what git wrote, with a hook that prints nothing:
+
+`warning: unable to access '/tmp/.../warning/attributes\nremote: PRIVATE_SERVER_PATH': Too many levels of symbolic links`
+
+The second line of this begins with `remote:`. Item [22] says that lines which begin with `remote:` are kept. Item [13] says that nothing riki's own git wrote may be in the body. For this input both cannot hold.
+
+Both ways around it were built, and both broke something that worked before:
+- Stopping at git's quoted diagnostics lost the GH006 line of the remote (findings 4 and 6 of audit 2, exit 0 before the plan and exit 10 after that repair).
+- Escaping the line breaks of configured values turned a 409 into a 502 and joined two real `remote:` lines (finding 7 of audit 3, exit 0 before the plan and exit 10 after that repair), and it still let finding 8 through.
+
+Finding 9 of audit 3 shows the gap about colours: with `color.ui = always` on the host the body has `remote: \u001b[1;31merror\u001b[m: GH006: ...`, and no item of the plan turns the colouring off.
+````
+
+The new text of `[13]`:
+
+````
+No error body and no `/status` text contains anything that riki's own git wrote, except the `!` line of a push. What the remote sends (`remote:` lines) passes unchanged except for trailing blanks, whatever it says. In the output of a push, every line that begins with `remote:` counts as sent by the remote. One case is accepted: when a path, a URL or a git setting of the host has a line break in it, git's own message about it can continue on a line that looks like a `!` line or a `remote:` line, and that line may reach the browser or be taken for the rejection. The link to the source on GitHub stays in the page.
+````
+
+The new text of `[22]`:
+
+````
+**What the browser sees of a push (`core/src/store.rs`).** The push runs with `-c color.remote=false`, so that no setting of the host makes git colour the `remote:` lines. `classify_push` takes the first line of stdout that begins with `!` and a tab as the rejection, also when a later push URL accepts. `browser_message(stderr: &str) -> String` keeps that porcelain line, which can only be the first line of its input, and the lines that begin with `remote:`, wherever they stand, each without trailing blanks. A carriage return ends a line as a newline does. A `remote:` line without a text goes, and so does everything else. When nothing is left, it is `push failed; see the server log`. Git's output is not rewritten before it is read, and no line is judged by the diagnostics around it: line breaks in paths, URLs and settings of the host are the accepted case of the goal. The log keeps the full text, as today (`core/src/write.rs`).
+````
+
+The new text of `[51]`:
+
+````
+Add `pub fn browser_message(stderr: &str) -> String` to `core/src/store.rs`, beside `classify_push`, and run the push with `-c color.remote=false`, both as described under Architecture. Nothing looks up configured values to escape their line breaks in git's output: `escape_line_breaks` and `configured_values` go, with the field `remote` of `GitStore` that only they need, and so do the tests that expect a path with a line break to stay out of the message.
+````
+
+The new text of `[59]`:
+
+````
+`a_push_that_a_hook_refuses_shows_the_lines_of_the_remote`: the upstream has a `pre-receive` hook that prints the GH006 text and exits 1. The test sets `core.hooksPath` in the config of the upstream to its own hooks folder, because a global setting of the host would hide the hook. It sets `color.ui = always` in the config of the cache repository. The body is a 502 with that line exactly as the hook printed it behind `remote: `, without an escape sequence, without `file://`, without `hint:` and without the folder of the upstream.
+````
+
+The new text of `[119]`:
+
+````
+| Risk | Likelihood | Impact | Mitigation |
+|------|------------|--------|------------|
+| The kill hits a foreign process group | Low | High | Only while `child.id()` is `Some`, so the leader is not reaped and its id is not free |
+| A test about processes fails on a busy machine | Med | Low | It waits for the file with the process id, and the limits are seconds |
+| A `remote:` line names something private | Low | Low | It is what the remote tells the person who pushes |
+| A path, URL or git setting of the host has a line break in it, and a part of it reaches the browser or is taken for the rejection | Low | Low | Accepted. Only whoever runs the host can set such a value, the readers are logged in, and guessing who wrote a line has hidden real messages of the remote |
+````
+
+**D3**, `design`, changes `[13]`, `[22]`, `[119]`. Counts. `[13]` says of such a value: "One case is accepted and not guarded against".
+
+The cause:
+
+````
+Findings 7 and 8, like finding 1 of audit 1 and findings 4, 5 and 6 of audit 2, start at one place in the plan. Item 22 picks the remote's words out of git's stderr by how a line begins. Item 13 demands that the result never contains a word of riki's own git and never lacks a word of the remote. Stderr is one stream without a sender: when git quotes a value that has a line break in it, the rest of the value is a line that can look exactly like a `remote:` line. No function of that text can meet both demands.
+
+Each repair added a guess about the sender, and each guess broke something else:
+- The first repair stopped reading at a quoted diagnostic. It took for granted that git quotes only after the remote has spoken. That lost genuine `remote:` lines. It also took the last ref line, which hid a rejection.
+- The second repair, which I ordered, escaped the line breaks of known configured values. It took for granted that the values git can print can be listed, and that their tails occur nowhere else. `core.attributesFile` is not on the list (finding 8), and a short tail such as newline plus `!` or `remote:` also matches git's genuine protocol lines (finding 7).
+
+A longer list or a stricter match would be the next guess of the same kind. All of this serves only values with a line break in the host's own configuration, yet it has damaged the messages and status codes that the plan is there for.
+
+Finding 9 has a separate and simple cause: the push inherits the host's colour settings, so git writes escape sequences into the `remote:` lines. Neither the plan nor a repair has turned that off.
+````
+
+The question:
+
+````
+Do you accept that a value in the host's own configuration which has a line break in it may show a part of itself in the body of a failed or refused push?
+
+I recommend yes, and the changes say so. Such a value is very unusual and only whoever runs the host can set it. Your intent puts readable messages before secrecy, and a lost reason for a refusal above an odd message. With a yes, `escape_line_breaks`, `configured_values` and the field `remote` of `GitStore` go, together with the tests that demand that such names stay hidden. The first-rejection rule for several push URLs, the splitting at carriage returns and the `remote:` lines from anywhere stay. The push gets `-c color.remote=false` and a test with `color.ui=always` in the cache config. That removes findings 7 and 9. Finding 8 and finding 1 of audit 1 become the accepted case, so their scripts must no longer count as a breach of item 13.
+
+Other ways:
+1. Keep item 13 absolute and take the remote's words from a source that names the sender, for example git's packet trace in a separate file, instead of from stderr. That needs a new design and a check of what the trace contains for each transport and git version. I have not tested it.
+2. Keep item 13 absolute and show no `remote:` lines at all, only the `!` line or a fixed sentence. That is simple, but it takes away the help that your intent calls the best there is.
+3. Refuse a remote or cache-dir with a line break at the start of riki. That can be added to the recommended change, but it does not cover git's own settings such as `core.attributesFile`, so it does not make item 13 absolute.
+````
+
+The proof:
+
+````
+Finding 8 of audit 3: the hook of the remote printed nothing, and git's own warning about `core.attributesFile` continued on a line `remote: PRIVATE_SERVER_PATH': Too many levels of symbolic links`. Item 22 says to keep that line because it begins with `remote:`. Item 13 says that it must not be in the body. The plan contradicts itself on this input, and the line has nothing in it that tells it from one of the remote.
+
+The attempts to satisfy both items failed in the other direction. Findings 4 and 6 of audit 2: the stop at a quoted diagnostic lost the remote's GH006 line. Finding 7 of audit 3: escaping configured values turned the required 409 into `502 push failed; see the server log` and joined two genuine lines to `remote: first says no        \nremote: second says no`. Both cases of finding 7 worked before the plan, without any rewriting.
+
+Finding 9 of audit 3: with `color.ui = always` the body has `remote: \u001b[1;31merror\u001b[m: GH006: ...`. The plan names no setting that prevents it.
+````
+
+The new text of `[13]`:
+
+````
+No error body and no `/status` text contains anything that riki's own git wrote, except the `!` line of a push. What the remote sends (`remote:` lines) passes unchanged, whatever it says. The link to the source on GitHub stays in the page. One case is accepted and not guarded against: when a path, a URL or another value in the configuration of the host has a line break in it, git prints the rest of that value as a line of its own, and the body of a failed or refused push may show that line if it begins like a `!` line or a `remote:` line.
+````
+
+The new text of `[22]`:
+
+````
+**What the browser sees of a push (`core/src/store.rs`).** `browser_message(stderr: &str) -> String` keeps the porcelain line that begins with `!` and a tab, which `classify_push` has put first, and the lines that begin with `remote:`, wherever they stand, each without trailing blanks. A carriage return ends a line as a newline does. A `remote:` line without a text goes, and so does everything else. When nothing is left, it is `push failed; see the server log`. `classify_push` takes the first line of stdout that begins with `!` and a tab. Only the beginning of a line decides: git's output is not rewritten before it is read, and nothing guesses who wrote a line, because stderr does not tell (see the accepted case under Goals). The push runs as `git -c color.remote=false push`, so that git does not colour the `remote:` lines when the host's config asks for colours. The log keeps the full text, as today (`core/src/write.rs`).
+````
+
+The new text of `[119]`:
+
+````
+| Risk | Likelihood | Impact | Mitigation |
+|------|------------|--------|------------|
+| The kill hits a foreign process group | Low | High | Only while `child.id()` is `Some`, so the leader is not reaped and its id is not free |
+| A test about processes fails on a busy machine | Med | Low | It waits for the file with the process id, and the limits are seconds |
+| A `remote:` line names something private | Low | Low | It is what the remote tells the person who pushes |
+| A configured value with a line break shows a part of itself in the body of a push | Low | Low | Accepted: only whoever runs the host can set such a value, and every guard tried so far lost lines of the remote or changed a status code |
+````
+
+**D4**, `design`, changes `[2]`, `[13]`, `[22]`, `[51]`, `[56]`, `[59]`, `[119]`. Counts. `[13]`: "One exception is accepted", for the same case. The new text of each bullet begins with the mark of the bullet, which the prompt forbids. See below.
+
+The cause:
+
+````
+The trouble begins in the plan, where item [13] asks for more than the design in items [22] and [51] can give. Item [13] is absolute: nothing that riki's own git wrote may reach the browser except the `!` line, and every `remote:` line must. The design decides this from git's stderr alone. Git writes its own diagnostics and the relayed `remote:` lines into that one stream, and nothing in it says who wrote a line. If a path, URL or setting has a line break in it, its continuation can look exactly like a line of the remote.
+
+Each repair added a guess about who wrote a line:
+- Repair 1 guessed from position: nothing after a quoted diagnostic is read. Git also warns before the remote speaks, so real refusals were lost (findings 4 and 6 of audit 2).
+- Repair 2, which followed my guidance, guessed from known values: it escaped the line breaks of the configured remote, push URLs and cache dir. That failed in two ways. The set of values that git can print is open, since `core.attributesFile` was not in it (finding 8). And a short tail such as `\n!` or `\nremote:` also matches the genuine protocol lines, so the replacement damaged them (finding 7).
+
+More values or another stop rule would repeat this. The guesses serve only names with a line break in them, yet they put the 409 and the remote's explanation at risk, which the plan's intent ranks higher.
+
+Finding 9 is separate and can be repaired: git colours words inside `remote:` lines when the host's config says so, and the push never turns that off. The plan does not mention it, so the change below includes it.
+````
+
+The question:
+
+````
+Do you accept that a path, URL or git setting of the host with a line break in it can put a fragment of itself into the 502 body, or be taken for the `!` line?
+
+I recommend yes, and the changes say so. Only whoever configures the host can create such a name, and your intent ranks a readable refusal above secrecy. With yes, the escaping from the last repair is removed, which removes the cause of finding 7. Finding 8 becomes the accepted exception, so its script will still exit 10. Finding 9 is repaired with `-c color.remote=false`.
+
+The alternatives:
+1. Keep goal [13] absolute and take the remote's messages from a source other than stderr, for example git's packet trace (`GIT_TRACE_PACKET`) or a push implementation of riki's own. That needs a new design for Phase 3. The trace is a debugging format, and nobody has tested here whether it is enough.
+2. Keep goal [13] absolute for secrecy and never show `remote:` lines, only the `!` line or the fixed sentence. That is simple, but whoever edits a page no longer sees why the remote refused, which goes against the first point of your intent.
+3. Refuse to start when the configured remote or cache dir has a line break in it. That covers only riki's own settings and not git's, so finding 8 would stay open.
+````
+
+The proof:
+
+````
+Finding 8 of audit 3 shows that the stream cannot be attributed. In its run on the code from before the plan, git's stderr contains `warning: unable to access '/tmp/.../attributes\nremote: PRIVATE_SERVER_PATH': Too many levels of symbolic links`. The second line begins with `remote:`, although the hook emitted nothing. `browser_message(stderr)` from items [22] and [51] must keep a line that begins with `remote:`, and item [13] forbids this one.
+
+Both ways of guessing around it broke other sentences of the plan:
+- Stopping at git's quoted diagnostics lost the GH006 line of the remote (findings 4 and 6 of audit 2, exit 10 on 88ce590).
+- Escaping configured values turned a required 409 into `502 {"error":"push failed; see the server log"}` and joined two real lines into `remote: first says no        \\nremote: second says no` (finding 7 of audit 3, exit 10 on cae7b33). It still let finding 8 through.
+
+Finding 9 of audit 3 shows the gap about colour: the body has `remote: \u001b[1;31merror\u001b[m: GH006: ...` when the host sets `color.ui = always`.
+````
+
+The new text of `[2]`:
+
+````
+Four fixes in riki's two Rust crates. Links that could run a script get a test that keeps them harmless. A git call that times out no longer leaves its child processes behind. Error messages in the browser no longer show git's diagnostics or paths of the server, with one accepted exception for names that have a line break in them (see Goals). A page with invisible or direction-changing characters says so.
+````
+
+The new text of `[13]`:
+
+````
+- No error body and no `/status` text contains anything that riki's own git wrote, except the `!` line of a push. What the remote sends (`remote:` lines) passes unchanged, whatever it says. A line of a push's stderr counts as sent by the remote when it begins with `remote:`, because git's stderr does not say who wrote a line. One exception is accepted: when a path, a URL or a git setting of the host has a line break in it, a part of it can look like such a line or like the `!` line, and is then treated as one. The link to the source on GitHub stays in the page.
+````
+
+The new text of `[22]`:
+
+````
+- **What the browser sees of a push (`core/src/store.rs`).** `browser_message(stderr: &str) -> String` keeps the porcelain line that begins with `!` and a tab, which `classify_push` puts first, and the lines that begin with `remote:`, each without trailing blanks. A carriage return ends a line too, because git writes its own next message directly behind one that the remote sent. A `remote:` line without a text goes, and so does everything else. When nothing is left, it is `push failed; see the server log`. `remote:` lines count wherever they stand, also after a warning or an error of git. `classify_push` takes the first line of stdout that begins with `!` and a tab. Git's output is not rewritten before it is read, and there is no special treatment of names with a line break in them (see Goals). The push runs with `-c color.remote=false`, so that git adds no colour codes to the `remote:` lines. The log keeps the full text, as today (`core/src/write.rs`).
+````
+
+The new text of `[51]`:
+
+````
+- Add `pub fn browser_message(stderr: &str) -> String` to `core/src/store.rs`, beside `classify_push`, as described under Architecture. Run the push in `GitStore::push` with `-c color.remote=false`. Nothing rewrites git's output before `classify_push` and `browser_message` read it: `escape_line_breaks`, `configured_values` and the field `remote` of `GitStore`, which a repair of this branch added, go again, and so do the tests that expect a name with a line break to stay out of the message.
+````
+
+The new text of `[56]`:
+
+````
+- `browser_message_keeps_only_what_the_remote_says`: a `!` line with a tab behind the `!`, a `remote: error: GH006: Protected branch update failed for refs/heads/main.` line with eight trailing blanks, an `error: failed to push some refs to 'file:///srv/x.git'` line and a `hint:` line. The first two stay, without the blanks. They also stay when a `warning:` line with a quoted path stands between them. A `remote:` line that ends with a carriage return stays without the `error:` text directly behind it. Without such lines the result is `push failed; see the server log`.
+````
+
+The new text of `[59]`:
+
+````
+- `a_push_that_a_hook_refuses_shows_the_lines_of_the_remote`: the upstream has a `pre-receive` hook that prints the GH006 text and exits 1. The test sets `core.hooksPath` in the config of the upstream to its own hooks folder, because a global setting of the host would hide the hook. It also sets `color.remote` to `always` in the config of riki's clone. The body is a 502 with that line, without an escape character, without `file://`, without `hint:` and without the folder of the upstream.
+````
+
+The new text of `[119]`:
+
+````
+| Risk | Likelihood | Impact | Mitigation |
+|------|------------|--------|------------|
+| The kill hits a foreign process group | Low | High | Only while `child.id()` is `Some`, so the leader is not reaped and its id is not free |
+| A test about processes fails on a busy machine | Med | Low | It waits for the file with the process id, and the limits are seconds |
+| A `remote:` line names something private | Low | Low | It is what the remote tells the person who pushes |
+| A path, a URL or a git setting of the host with a line break in it looks like a `remote:` line or the `!` line | Low | Low | Accepted: only whoever configures the host can set such a name, the readers are logged in, and every guess about who wrote a line has hidden or damaged real lines |
+````
+
+**D5**, `design`, changes `[13]`, `[22]`. Counts. `[13]`: "One case is not covered", for the same case. It is the smallest of the five changes.
+
+The cause:
+
+````
+Findings 7 and 8, like findings 1, 4, 5 and 6 before them, come from one conflict in the plan. Item [13] promises two things without exception: nothing that riki's own git wrote reaches the browser, and every `remote:` line does. Item [22] builds both on one input, git's stderr as text. Git writes its own messages and the remote's lines into that one stream, and it prints paths and URLs with their line breaks. A path with a line break followed by `remote:` therefore gives a line that looks exactly like one from the remote. The text does not say who wrote it.
+
+Each repair looked for a substitute for that missing information:
+- The first one used the position of a line. It stopped at git's first quoted diagnostic and took the last ref line. That lost real lines of the remote and turned a 409 into a 502 on ordinary hosts.
+- The second one, which I ordered, escaped the line breaks of configured values. I took for granted that riki knows every value that git can print, and that the tail of such a value occurs nowhere else in the output. Both are wrong. Git also prints paths from its own config, such as `core.attributesFile` (finding 8). A short tail such as a newline plus `!` or `remote:` also matches genuine protocol lines (finding 7).
+
+A longer list of values or a stricter match would only move the gap. All of this serves hosts whose own paths or URLs contain a line break, and it has twice damaged the messages that the plan is mainly for.
+
+Finding 9 has a separate and simple cause: git colours the remote's lines when the host's config says so, and the push does not turn that off. No repair has touched it. It can be fixed with one option, which the change to item [22] names.
+````
+
+The question:
+
+````
+Do you accept that a path, URL or other setting of the host that contains a line break may show a part of itself in the message of a failed push?
+
+I recommend yes. Such values are rare and under your own control, the readers are logged in already, and your intent puts a readable refusal before secrecy. Both attempts to close this gap lost or damaged what the remote says, or changed a status code.
+
+If you agree, the next repair removes `escape_line_breaks`, `configured_values` and the field `remote` of `GitStore`, together with the tests that demand that line breaks in names are hidden. It adds `-c color.remote=false` to the push, with a test that sets `color.ui=always` in the config of the cache repository. It keeps the first `!` line with a tab, the split at carriage returns, and the tests for warnings and for two push URLs. That should settle findings 7 and 9. Finding 8 then falls under the exception in the goal.
+
+The alternatives:
+1. Show only the `!` line and never a `remote:` line. This closes finding 8, but it drops the GH006 text, which your intent calls the best help there is.
+2. Refuse to start when a setting of the host has a line break in it. riki can check its own config this way, but not every path that git reads from its config, so finding 8 would stay possible.
+3. Get the remote's messages from another source than stderr, for example from git's packet trace. This could keep both promises, but it needs a new design, depends on a debugging format of git, and has not been tried here.
+````
+
+The proof:
+
+````
+Finding 8 of audit 3. The hook of the remote prints nothing, yet git's stderr has a line that begins with `remote:`. The output on the code from before the plan shows the raw text: `warning: unable to access '/tmp/.../attributes\nremote: PRIVATE_SERVER_PATH': Too many levels of symbolic links`. Item [22] says to keep the line `remote: PRIVATE_SERVER_PATH': ...`, and item [13] forbids it. So an implementation that follows [22] to the letter breaks [13].
+
+The attempts to get around this broke the other half of the plan:
+- Stopping at git's quoted diagnostics lost the remote's GH006 line (findings 4 and 6 of audit 2).
+- Escaping the configured values turned a 409 into a 502 and joined two genuine `remote:` lines (finding 7 of audit 3), and it still let finding 8 through.
+````
+
+The new text of `[13]`:
+
+````
+No error body and no `/status` text contains anything that riki's own git wrote, except the `!` line of a push. What the remote sends (`remote:` lines) passes unchanged, whatever it says. The link to the source on GitHub stays in the page. One case is not covered: when a path, a URL or another setting of the host has a line break in it, git prints that break, and a part of the value can then look like a `!` line or a `remote:` line and reach the browser. riki does nothing against that, because a guess about who wrote a line can lose what the remote says.
+````
+
+The new text of `[22]`:
+
+````
+**What the browser sees of a push (`core/src/store.rs`).** The push runs with `-c color.remote=false`, so that git does not colour the lines of the remote. `classify_push` takes the first line of stdout that begins with `!` and a tab. `browser_message(stderr: &str) -> String` keeps that porcelain line, which can only be the first line of its input, and the lines that begin with `remote:`, wherever they stand, each without trailing blanks. A carriage return ends a line too. A `remote:` line without a text goes, and so does everything else. When nothing is left, it is `push failed; see the server log`. Git's output is not rewritten before it is read, and no line is judged by its position among git's own messages or by the settings of the host. So a setting with a line break in it can get through, as the goal says. The log keeps the full text, as today (`core/src/write.rs`).
+````
+
 #### Phase 1: Read the Intent
 **Model:** sonnet
 - `section.rs`: the Intent heading. `doc/background.rs`: its items are for no Work. `intent_of` in a file of its own.

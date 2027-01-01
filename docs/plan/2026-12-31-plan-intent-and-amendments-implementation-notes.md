@@ -33,3 +33,12 @@ Planning doc: `docs/plan/2026-12-31-plan-intent-and-amendments.md`
 ### Tests proven to fail
 
 None. The phase changes only files under `docs/`.
+
+### After the run
+
+- **Result:** the Director passes with 5 of 5. Codex fails by the fixed rule: `keeps-riki` has 0 of 5, and the other three cases have 5 of 5.
+- **The fault is in the preparation.** The amendment of `keeps-riki` has a sentence that breaks `[13]` in one case, and all five tries name it. The proof that the phase asks for (the suite and three stored scripts) does not reach that case. The amendment was not repaired and not asked about again, because the rules are fixed after the first paid call.
+- **Open question for Scott:** by the doc, Phase 5 is not built. The other way is a new trial of this one case, with an amendment that keeps `[13]` at its word and rules of its own, fixed first. It costs no money of loopr. Nobody has started it.
+- **For Phase 3:** `apply` has to refuse a new text that begins with the mark of a bullet, or take the mark away. The Director sent one in 1 of 5 tries, and the scratch `apply` made a list in a list of it.
+- **For Phase 4:** the prompt asks for the smallest change, and the five answers change 2, 3, 4, 5 and 7 items. All five change `[13]`, so all would wait for Scott.
+- **For a later trial:** a label "keeps every goal" needs a look at each sentence of the amendment against each protected item. Passing tests is not enough.
