@@ -154,7 +154,7 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":90,"cached_input_tokens
         reviewers.push(CODEX.to_string());
         AuditConfig {
             reviewers,
-            codex_program: self.0.path().join("codex"),
+            codex_program: Some(self.0.path().join("codex")),
             codex_home: Some(self.0.path().to_path_buf()),
             ..AuditConfig::default()
         }

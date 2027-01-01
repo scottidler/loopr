@@ -480,7 +480,16 @@ async fn sweep_bundles_redrives_stranded_and_counts_terminal_on_cold_boot() {
 /// The error of a daemon that starts with this config.
 async fn refusal(customize: impl FnOnce(&mut crate::config::Config)) -> String {
     let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
+    let result = start_in(tmp.path(), customize).await;
+    result.err().expect("the config fails daemon startup").to_string()
+}
+
+/// Start a daemon in a new repo under `dir`.
+async fn start_in(
+    dir: &Path,
+    customize: impl FnOnce(&mut crate::config::Config),
+) -> Result<Arc<DaemonContext<ScriptedLlm>>, crate::error::LooprError> {
+    let repo = dir.join("repo");
     std::fs::create_dir(&repo).unwrap();
     seed_repo(&repo);
     let mut config = crate::config::Config::default();
@@ -488,7 +497,7 @@ async fn refusal(customize: impl FnOnce(&mut crate::config::Config)) -> String {
     config.integrator.require_validation = false;
     customize(&mut config);
     let trace = crate::daemon::context::calls::trace_for_test(&repo);
-    let result = crate::daemon::build_context(
+    crate::daemon::build_context(
         repo,
         SessionId::parse("20261226-000000").unwrap(),
         "-test-nobreaks".to_string(),
@@ -500,8 +509,46 @@ async fn refusal(customize: impl FnOnce(&mut crate::config::Config)) -> String {
         Arc::new(std::sync::Mutex::new(ProcessSnapshot::new("test-model"))),
         trace,
     )
-    .await;
-    result.err().expect("the config fails daemon startup").to_string()
+    .await
+}
+
+/// Codex was on by default before, so a config from then can count on it.
+#[tokio::test]
+async fn a_codex_key_without_codex_brings_a_warning_at_the_start() {
+    type Change = fn(&mut crate::config::Config);
+    let home: Change = |config| config.audit.codex_home = Some("/tmp/none".into());
+    // Also with the word that is the default.
+    let program: Change = |config| config.audit.codex_program = Some("codex".into());
+    let nothing: Change = |_| {};
+    let switched_on: Change = |config| {
+        config.audit.codex_home = Some("/tmp/none".into());
+        config.audit.reviewers.push("codex".to_string());
+    };
+    for (change, key) in [
+        (home, Some("audit.codex-home is set")),
+        (program, Some("audit.codex-program is set")),
+        (nothing, None),
+        (switched_on, None),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("log");
+        let writer = std::sync::Mutex::new(std::fs::File::create(&log).unwrap());
+        let subscriber = tracing_subscriber::fmt().with_writer(writer).with_ansi(false).finish();
+        telemetry::ensure_global_interested_default();
+        let guard = tracing::subscriber::set_default(subscriber);
+        start_in(tmp.path(), change).await.unwrap();
+        drop(guard);
+        let log = std::fs::read_to_string(log).unwrap();
+        let said = log
+            .lines()
+            .find(|line| line.contains("WARN") && line.contains("has no effect"));
+        assert_eq!(said.is_some(), key.is_some(), "{log}");
+        let words = "`codex` is not in audit.reviewers";
+        assert!(
+            key.is_none_or(|key| said.unwrap().contains(key) && log.contains(words)),
+            "{log}"
+        );
+    }
 }
 
 #[tokio::test]

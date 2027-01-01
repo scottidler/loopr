@@ -1172,6 +1172,28 @@ fn a_checker_that_was_never_measured_brings_a_warning() {
     assert_eq!(limit(0).warning, None, "then nobody is asked");
 }
 
+/// Also when the file names what is the default.
+#[test]
+fn a_codex_key_in_the_file_is_seen_when_codex_is_off() {
+    let _g = load_guard();
+    let warning = |body: &str| {
+        let cfg = Config::load(target_with(body).path()).expect("load");
+        cfg.audit.validate().expect("the daemon starts");
+        cfg.audit.codex_key_without_codex()
+    };
+    for (body, key) in [
+        ("audit:\n  codex-home: /tmp/none\n", Some("audit.codex-home is set")),
+        ("audit:\n  codex-program: codex\n", Some("audit.codex-program is set")),
+        ("audit:\n  timeout-secs: 1000\n", None),
+        ("", None),
+        ("audit:\n  reviewers: [advisor, codex]\n  codex-home: /tmp/none\n", None),
+    ] {
+        let said = warning(body);
+        assert_eq!(said.is_some(), key.is_some(), "{body}");
+        assert!(key.is_none_or(|key| said.as_ref().unwrap().contains(key)), "{said:?}");
+    }
+}
+
 /// The six places of the config that name a model.
 fn role_models(cfg: &super::Config) -> [(&'static str, &str); 6] {
     [

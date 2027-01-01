@@ -126,7 +126,7 @@ async fn codex_looks_before_anybody_spends_money() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sonnet_looks_when_codex_cannot_and_the_audit_is_degraded() {
     type Change = fn(&mut Config);
-    let missing: Change = |config| config.audit.codex_program = PathBuf::from("no-such-codex");
+    let missing: Change = |config| config.audit.codex_program = Some(PathBuf::from("no-such-codex"));
     // The scripted model that looks instead has the same limit, also on a busy machine.
     let too_slow: Change = |config| config.audit.timeout_secs = 15;
     let nothing: Change = |_| {};

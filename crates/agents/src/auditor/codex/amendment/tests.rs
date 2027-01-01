@@ -33,7 +33,7 @@ async fn asked(first: Value, stand_in: &str, change: impl FnOnce(&mut AuditConfi
     let Stage { room, home, config } = Stage::new(stand_in).await?;
     let mut audit_config = AuditConfig {
         reviewers: vec!["claude-opus-5-6".to_string(), CODEX.to_string()],
-        codex_program: config.program,
+        codex_program: Some(config.program),
         codex_home: Some(config.home),
         timeout_secs: 60,
         ..AuditConfig::default()
@@ -121,7 +121,7 @@ async fn one_changes_keeps_a_change_out_with_the_words_of_both() {
 #[tokio::test]
 async fn without_an_answer_of_codex_that_counts_a_change_stays_out() {
     let wrong_number = says(&changes(&[(10, "x")]));
-    let missing: fn(&mut AuditConfig) = |config| config.codex_program = "no-such-codex".into();
+    let missing: fn(&mut AuditConfig) = |config| config.codex_program = Some("no-such-codex".into());
     let installed: fn(&mut AuditConfig) = |_| {};
     for (stand_in, change, why) in [
         ("exit 3", installed, "Its second try: it ended with exit 3"),

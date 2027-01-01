@@ -202,6 +202,7 @@ What is not needed: no new state of a Plan or a Work, no second Work for a phase
 - `time-limit-secs` has to fit the look also without Codex. `validate` checks that today only with it.
 - **What the default gives up:** in the trial of 2026-12-26, Codex proved the symlink write in 3 of 3 tries, and Sonnet and Opus in 0 of 3. All three proved the missing database in 3 of 3. The comment in the config says that Codex finds more.
 - `plan create` warns about a missing Codex login only when `codex` is switched on.
+- The daemon warns at its start when `codex-program` or `codex-home` is set and `codex` is not in `audit.reviewers`. Such a config had Codex before, and now the key has no effect.
 
 ### What follows an answer with changes
 

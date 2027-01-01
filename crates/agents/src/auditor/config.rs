@@ -44,8 +44,8 @@ pub struct AuditConfig {
     /// How long one look at the whole branch may take, in seconds. Codex has two of
     /// them, and its replacement one.
     pub timeout_secs: u64,
-    /// The program of Codex: a path, or a name in `PATH`.
-    pub codex_program: PathBuf,
+    /// The program of Codex: a path, or a name in `PATH`. Default: `codex`.
+    pub codex_program: Option<PathBuf>,
     /// The folder with the login of Codex. Default: `$CODEX_HOME`, or `~/.codex`.
     pub codex_home: Option<PathBuf>,
     /// The model that looks at the whole branch, unless Codex is switched on and does it.
@@ -101,7 +101,7 @@ impl Default for AuditConfig {
             enabled: true,
             reviewers: vec![ModelTiers::default().advisor],
             timeout_secs: 1200,
-            codex_program: PathBuf::from(CODEX),
+            codex_program: None,
             codex_home: None,
             replacement: ModelTiers::default().primary,
             replacement_rounds: 60,
@@ -175,8 +175,9 @@ impl AuditConfig {
                 looks + 1
             ));
         }
-        let is_name = self.codex_program.components().count() == 1;
-        if !(self.codex_program.is_absolute() || is_name) {
+        let program = self.codex_program();
+        let is_name = program.components().count() == 1;
+        if !(program.is_absolute() || is_name) {
             return refused("codex-program must be a name in PATH or an absolute path".to_string());
         }
         if self.codex_home.as_ref().is_some_and(|home| !home.is_absolute()) {
@@ -282,6 +283,25 @@ impl AuditConfig {
         self.reviewers.iter().any(|reviewer| reviewer == CODEX)
     }
 
+    pub fn codex_program(&self) -> PathBuf {
+        self.codex_program.clone().unwrap_or_else(|| PathBuf::from(CODEX))
+    }
+
+    /// A key that only Codex reads, in a config that does not switch Codex on. Until the
+    /// release with this check, Codex was on by default, so such a config had it.
+    pub fn codex_key_without_codex(&self) -> Option<String> {
+        let keys = [
+            ("audit.codex-program", self.codex_program.is_some()),
+            ("audit.codex-home", self.codex_home.is_some()),
+        ];
+        let (key, _) = keys.into_iter().find(|(_, is_set)| *is_set && !self.has_codex())?;
+        Some(format!(
+            "{key} is set, but `{CODEX}` is not in audit.reviewers, so Codex looks at nothing and {key} has no effect. \
+             Codex is off by default. To switch it on, add `{CODEX}` behind the first reviewer, such as \
+             `reviewers: [advisor, {CODEX}]`. Otherwise take the key out"
+        ))
+    }
+
     /// Why the audit of a Plan that begins now could lose Codex, which cannot renew its
     /// login in its jail. A person can still do something about it.
     pub fn codex_fault_ahead(&self) -> Option<String> {
@@ -300,7 +320,7 @@ impl AuditConfig {
         CodexConfig {
             timeout: Duration::from_secs(self.timeout_secs),
             diff_byte_cap: self.diff_byte_cap,
-            ..CodexConfig::new(self.codex_program.clone(), home)
+            ..CodexConfig::new(self.codex_program(), home)
         }
     }
 

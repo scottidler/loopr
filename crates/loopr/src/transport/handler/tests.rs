@@ -354,7 +354,7 @@ async fn a_plan_whose_audit_can_lose_codex_starts_with_a_warning() {
         let audit = &mut Arc::get_mut(&mut ctx).unwrap().audit_config;
         audit.enabled = enabled;
         audit.reviewers = reviewers;
-        audit.codex_program = "/bin/true".into();
+        audit.codex_program = Some("/bin/true".into());
         audit.codex_home = Some(empty.path().to_path_buf());
         let req = DaemonRequest {
             id: 10,

@@ -974,6 +974,9 @@ Ordered by Scott on 2027-01-01, for the findings M1 and M2 of `~/.cache/review-p
 - A `changes` about an item that is not protected is an objection: `crates/agents/src/auditor/amendment.rs:read`. Before, it was asked for again, and the model had to say `keeps` or to blame another item. The question, the rules and the schema are the measured ones, byte by byte. What counts of an answer is wider than in the trial, and only towards `changes`. The saved records of the trial have no answer that was refused for such a number.
 - `read` gets the number of items and not the protected ones, and `check_with_codex` needs them no more.
 - The item that the change is about can be named too. The reviewer then says that the item itself promised something.
+### After the implementation audit: a config that counts on Codex
+- `audit.codex-program` is an `Option` now, as `codex-home` was. So loopr can tell a file that names it from the default, also when it names the word `codex`: `crates/agents/src/auditor/config.rs:codex_key_without_codex`. The start of the daemon writes the warning in `build_context`, beside the one about `max-amendments`.
+- A config with no `codex-*` key gets no warning. Nothing in it says that somebody counts on Codex. The Blast Radius names that case.
 ### Tests proven to fail
 
 ```bite
@@ -1042,8 +1045,8 @@ Ordered by Scott on 2027-01-01, for the findings M1 and M2 of `~/.cache/review-p
   {
     "break": "the check spends the money of the next round",
     "file": "crates/agents/src/auditor/amendment.rs",
-    "old": "config.allowance_with_a_question_micros(others)",
-    "new": "config.allowance_micros(2, others)",
+    "old": "config.allowance_with_a_question_micros(audit, others)",
+    "new": "(config.allowance_with_a_question_micros(audit, others) + 3_000_000)",
     "run": "cargo test -p agents --lib auditor::amendment",
     "tests": [
       "the_check_has_the_money_for_answers_and_leaves_the_next_round"
@@ -1134,8 +1137,8 @@ Ordered by Scott on 2027-01-01, for the findings M1 and M2 of `~/.cache/review-p
   {
     "break": "after a change the look at the branch may be missing",
     "file": "crates/agents/src/auditor/round/conclusion.rs",
-    "old": "if branch_is_needed && !branch_was_seen {",
-    "new": "if branch_is_needed && is_later && !branch_was_seen {",
+    "old": "if (is_later || after_a_change) && !branch_was_seen {",
+    "new": "if (is_later || (after_a_change && false)) && !branch_was_seen {",
     "run": "cargo test -p agents --lib auditor::round",
     "tests": [
       "after_a_change_to_the_plan_a_missing_look_at_the_branch_stalls",
@@ -1210,6 +1213,26 @@ Ordered by Scott on 2027-01-01, for the findings M1 and M2 of `~/.cache/review-p
     "run": "cargo test -p agents --lib auditor::amendment",
     "tests": [
       "a_changes_about_an_item_that_is_not_protected_is_an_objection"
+    ]
+  },
+  {
+    "break": "a key of Codex without Codex is not seen",
+    "file": "crates/agents/src/auditor/config.rs",
+    "old": "(\"audit.codex-home\", self.codex_home.is_some()),",
+    "new": "(\"audit.codex-home\", false),",
+    "run": "cargo test -p loopr --lib a_codex_key",
+    "tests": [
+      "a_codex_key_in_the_file_is_seen_when_codex_is_off"
+    ]
+  },
+  {
+    "break": "the daemon keeps the warning to itself",
+    "file": "crates/loopr/src/daemon.rs",
+    "old": "for warning in [amendments.warning, config.audit.codex_key_without_codex()]",
+    "new": "for warning in [amendments.warning, config.audit.codex_key_without_codex().filter(|_| false)]",
+    "run": "cargo test -p loopr --lib a_codex_key",
+    "tests": [
+      "a_codex_key_without_codex_brings_a_warning_at_the_start"
     ]
   }
 ]

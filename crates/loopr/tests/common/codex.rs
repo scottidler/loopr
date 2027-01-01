@@ -50,7 +50,7 @@ impl Codex {
 
     pub fn configure(&self, config: &mut Config) {
         config.audit.reviewers = vec!["claude-opus-5-6".to_string(), "codex".to_string()];
-        config.audit.codex_program = self.program();
+        config.audit.codex_program = Some(self.program());
         config.audit.codex_home = Some(self.0.path().to_path_buf());
     }
 }

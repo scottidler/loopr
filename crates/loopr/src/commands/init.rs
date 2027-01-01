@@ -236,7 +236,8 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   reaches only chatgpt.com. Its commands can read the rest of the login. It needs
 #   the programs `codex` and `socat`. `codex-program` is a name in PATH or an
 #   absolute path. `codex-home` is the folder with the login, as an absolute path;
-#   without it, $CODEX_HOME or ~/.codex counts. One try takes at most
+#   without it, $CODEX_HOME or ~/.codex counts. Without `codex` in `reviewers`
+#   neither key has an effect, and the daemon warns at its start. One try takes at most
 #   `timeout-secs`, and a try that fails gets a second one. `time-limit-secs` has
 #   to be at least 4 times as long then. When Codex is missing, fails twice or takes
 #   too long, `replacement` looks in its place, and the audit is degraded:

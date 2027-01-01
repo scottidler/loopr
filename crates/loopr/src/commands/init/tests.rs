@@ -296,7 +296,7 @@ fn the_audit_is_in_the_template_with_its_defaults() {
     );
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     assert!(super::CONFIG_TEMPLATE.contains(&format!("#   {} was measured", agents::auditor::MEASURED_CHECKER)));
-    let lines = format!("#     codex-program: {}\n", defaults.codex_program.display());
+    let lines = format!("#     codex-program: {}\n", defaults.codex_program().display());
     assert!(super::CONFIG_TEMPLATE.contains(&lines), "missing: {lines}");
     assert!(super::CONFIG_TEMPLATE.contains("`codex-home`") && defaults.codex_home.is_none());
     let lines = format!(

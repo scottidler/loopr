@@ -63,7 +63,7 @@ impl Target {
         config.integrator.require_validation = false;
         // A test that switches Codex on by mistake finds neither the program nor the login of
         // whoever runs it.
-        config.audit.codex_program = self.dir.path().join("no-codex");
+        config.audit.codex_program = Some(self.dir.path().join("no-codex"));
         config.audit.codex_home = Some(self.dir.path().join("no-login"));
         customize(&mut config);
         config.audit.validate().unwrap();

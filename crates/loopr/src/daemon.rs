@@ -738,7 +738,10 @@ where
     audit.map_err(|e| LooprError::DaemonStartup(e.to_string()))?;
     config.validate_prices()?;
     let amendments = config.amendment_limit()?;
-    if let Some(warning) = &amendments.warning {
+    for warning in [amendments.warning, config.audit.codex_key_without_codex()]
+        .into_iter()
+        .flatten()
+    {
         tracing::warn!("{warning}");
     }
 
