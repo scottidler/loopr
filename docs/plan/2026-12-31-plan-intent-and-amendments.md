@@ -1975,8 +1975,8 @@ Other ways:
 
 ## Resolved Decisions
 
-- **2027-01-01, Scott:** "fix the panel's findings, then ship it". The implementation audit had nine findings (M1, M2, C1 to C7), and two focused reviews of Phases 3, 5, 6 and 7 had eleven more. All are fixed, each with a test that fails without its fix, and the rules that changed are in the sections above.
-  - None of them changes a word of a measured question. On the plans of both trials, the list of the protected items that the question shows is the one that was measured.
+- **2027-01-01, Scott:** "fix the panel's findings, then ship it". The implementation audit had nine findings (M1, M2, C1 to C7), and two focused reviews of Phases 3, 5, 6 and 7 had eleven more. C6 and C7 are fixed in this doc, and every other one in the code, with a test that fails without its fix. The rules that changed are in the sections above.
+  - None of them changes a word of a measured question. On both plans of the trial of Phase 5, the list of the protected items in the question is the one that was measured, in all 12 saved prompts.
   - The live test of Phase 8 ran before these fixes and was not repeated.
 - **2026-12-31, Scott:** `plan amend` waits for the daemon instead of reporting a timeout while the change goes through.
 - **2026-12-31, Claude, open to Scott's overrule, after the live test:** an applied change brings $5 for its own audit round, and Part C shows that loopr applies a change that nobody has to accept, one that was written by hand. Left as it is: the first reviewer can report the same defect under several sentences, as eight of 15 findings in Part B did. That is older than this plan.
