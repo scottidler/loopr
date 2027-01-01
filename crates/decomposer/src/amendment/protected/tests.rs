@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
+use crate::binding::binding_sentences;
 use crate::items::plan_items;
 
 const REPO: &str = "acme/tool";
@@ -325,4 +326,145 @@ fn the_items_of_the_recorded_case() {
         protected(riki, "scottidler/riki", &[11, 12, 13, 14, 22, 27]),
         [11, 12, 13, 14]
     );
+}
+
+/// `DOC` with `text` above its first section, where nothing has a known label.
+fn at_the_head(text: &str) -> String {
+    DOC.replace("**Status:** Approved\n**Mood:** good", text)
+}
+
+/// The audit reads such a label as a whole, and a reader of single lines does not see it.
+#[test]
+fn a_label_that_goes_on_in_the_next_line_is_protected() {
+    for text in [
+        "**The primary\ngoal of this project plan and of the design:** tokens are never logged",
+        "**The resolved and final\ndecision of this project plan:** tokens are never logged",
+        "**The final\nacceptance criteria of this project plan:** tokens are never logged",
+    ] {
+        let doc = at_the_head(text);
+        let number = number(&doc, "never logged");
+        let is_bound = binding_sentences(&doc, &[]).iter().any(|s| s.number == number);
+        assert!(is_bound, "the audit does not bind {text:?}");
+        assert!(is_protected(&doc, "never logged"), "{text:?} is free");
+        assert!(!is_protected(&doc, "One file"), "{text:?}");
+    }
+    // Anywhere else the audit does not bind it, and a reader sees the promise.
+    assert_protected("Some words. **The\ngoal:** it is fast", "it is fast");
+    assert_protected("- **Definition\n  of done**: it is fast", "it is fast");
+}
+
+/// The guard and the audit read the same plan. What the audit compares with the branch is never
+/// free, whatever the two of them make of a label.
+#[test]
+fn whatever_the_audit_binds_is_protected() {
+    let fixtures = [
+        include_str!("../../../tests/fixtures/doc/claude.md"),
+        include_str!("../../../tests/fixtures/doc/riki.md"),
+        include_str!("../../../tests/fixtures/doc/second-brain.md"),
+        include_str!("../../../tests/fixtures/eratosthenes-goal.md"),
+        include_str!("../../../tests/fixtures/lokr.md"),
+        include_str!("../../../tests/fixtures/orphan-sweep-plan.md"),
+        include_str!("../../../tests/fixtures/riki-git-output-plan.md"),
+        include_str!("../../../tests/fixtures/secrets-split-plan.md"),
+        include_str!("../../../tests/fixtures/trusted-branch-plan.md"),
+        include_str!("../../../tests/fixtures/whitespace-goal.md"),
+    ];
+    let mut docs = fixtures.map(str::to_string).to_vec();
+    docs.push(DOC.to_string());
+    docs.push(at_the_head(
+        "**The primary\ngoal of this project plan and of the design:** tokens are never logged",
+    ));
+    docs.push(format!(
+        "Words above the title.\n\n{}",
+        at_the_head("**Goal:** it is fast")
+    ));
+    for doc in docs {
+        let bound: Vec<usize> = binding_sentences(&doc, &[]).iter().map(|s| s.number).collect();
+        assert!(!bound.is_empty());
+        let mut free = bound.clone();
+        let known = protected(&doc, REPO, &bound);
+        free.retain(|number| !known.contains(number));
+        assert!(
+            free.is_empty(),
+            "{free:?} bind and are free in {:?}",
+            doc.lines().next()
+        );
+    }
+}
+
+#[test]
+fn a_promise_under_another_name_is_protected() {
+    for title in [
+        "### Requirements",
+        "### Non-functional requirements for v1",
+        "### The one hard constraint",
+        "### Objectives",
+        "### Recovery invariant (crash consistency)",
+        "### Success Metrics",
+        "### Definition of Done",
+        "### Exit conditions",
+        "### Verify",
+        "### Verification",
+        "### How to verify",
+        "### Must",
+        "### Must-haves",
+        "### What must hold",
+        "Hard constraints:",
+        "**Done when**",
+        "The server must:",
+        "- Invariants",
+        "- **Constraint.** What we have seen in the last year makes one thing clear. All of it counts.",
+        "- The server must not:",
+    ] {
+        let indent = if title.starts_with('-') { "  " } else { "" };
+        assert_protected(&format!("{title}\n\n{indent}- It is fast"), "It is fast");
+    }
+    for item in [
+        "**Done when:** it is fast",
+        "- **Verify:** it is fast",
+        "- Exit condition: it is fast",
+        "**Hard requirement**: it is fast",
+        "| Constraint | Value |\n|---|---|\n| it is fast | yes |",
+    ] {
+        assert_protected(item, "it is fast");
+    }
+    let phase = DOC.replace(
+        "- Write the file\n",
+        "- Write the file\n- **Done when:**\n  - It is fast\n",
+    );
+    assert!(is_protected(&phase, "It is fast") && !is_protected(&phase, "Write the file"));
+    // A promise is one for the other rules too.
+    let again = in_the_design("### Constraints\n\n- It never writes a log\n\n### More\n\nSo it never writes a log.");
+    assert!(is_protected(&again, "So it never"));
+}
+
+/// These words are in many titles and sentences that promise nothing.
+#[test]
+fn a_design_that_only_has_such_a_word_in_it_stays_free() {
+    for text in [
+        "### Deploy and verify\n\n- It is fast",
+        "### Round 1, all must-fix items\n\n- It is fast",
+        "### How we verify a build without a network\n\n- It is fast",
+        "- This says at length what we have tried, and that a constraint of the old table made all of it slow. We do \
+         something else now.\n  - It is fast",
+        "- It must keep the order of all rows\n  - It is fast",
+        "- Verify the build, it is small. It is fast",
+        "- Tests must bite: It is fast",
+    ] {
+        assert!(!is_protected(&in_the_design(text), "It is fast"), "{text:?}");
+    }
+    let phase = DOC.replace("### Phase 1: Build it", "### Phase 1: Build and verify it");
+    assert!(!is_protected(&phase, "Write the file"));
+
+    for doc in [
+        include_str!("../../../tests/fixtures/doc/claude.md"),
+        include_str!("../../../tests/fixtures/doc/riki.md"),
+        include_str!("../../../tests/fixtures/doc/second-brain.md"),
+        include_str!("../../../tests/fixtures/riki-git-output-plan.md"),
+    ] {
+        let reading = Reading::of(doc, REPO).unwrap();
+        let mut items = reading.doc.items.iter();
+        let swallowed = items.find(|item| reading.rows_of(item).contains(&Row::Promise));
+        assert!(swallowed.is_none(), "{swallowed:?}");
+    }
 }

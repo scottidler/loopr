@@ -371,6 +371,17 @@ Holes of the trial's version that are closed, each with a test:
 - `SourceDoc` keeps the titles of the operator steps. When the author changes the first words of a step, the title in `Plan.doc` is the old one. Phase 6 or 7 has to read `Plan.doc` again when it applies a change.
 - `numbered_plan` writes `[22] - **What ...`, with the mark behind the number, and the new text must have no mark. The prompt of Phase 4 has to say so.
 
+### After the implementation audit
+Ordered by Scott on 2027-01-01, for the findings M1 and M2 of `~/.cache/review-panel/runs/860a5779/synthesis.md`.
+- What `section_of` says about an item is one of its rows now: `amendment/protected.rs:rows_of`. The finding asked for it in `is_free`. In `rows_of` it also counts as a promise that another item can repeat. So the guard cannot be behind the audit, whatever form a label has.
+- Two other differences between the guard and the audit, both on the safe side and left as they are. The audit takes a title for a heading when an item stands above it, and the guard does not. The audit lets what is under "Alternative 2" out, and the guard protects it when a word above it promises something.
+- A label in bold that goes on in the next line was seen by no rule of the guard, also where the audit binds nobody, such as "**Definition / of done**:". `labels` reads the words in bold over the whole item too.
+- Promises under another name have a row of their own, `Promise`. The words were tried one by one on the ten docs in `tests/fixtures`, and on the headings, lead-ins and labels of 332 planning docs, those of this repo and of the other repos on this machine.
+  - "requirement", "constraint", "objective", "invariant", "success metric", "definition of done", "done when" and "exit condition" count anywhere in a title or a label. In the fixtures they protect nothing more. In the other docs, all that they hit in headings is what it says. In long lead-ins they hit sentences about something else, such as "the constraint above makes ... knowable", so there only a label counts.
+  - "verify" and "must" do not count anywhere. 43 items stand under a heading with "verify", nearly all under one such as "Phase 4: Verify workspace builds green" or "Phase 3: Deploy + verify", and each such heading would have protected all tasks below it. 43 stand under one with "must", most of them "Round 1: 3 must-fix", and 295 under a long lead-in with it. They count as the whole title, at its end ("The server must:"), and in "must have" and "must hold".
+  - Left out: "verified" and "verification" inside a longer title (with them, 227 items stand under such a heading, for example "Phase 5: Release and verification"), "metric" alone (definitions and modules), and parts of words: "objectively" and "objective-c" are no promises.
+- The protected items of the fixture plans before and after these words, without headings: claude 45 of 124, riki 54 of 190, second-brain 53 of 166, eratosthenes 45 of 134, lokr 77 of 187, riki-git-output 48 of 126, whitespace 32 of 114. Every number is the same. The other three cannot be read by `read_doc` any more, and all their items are protected.
+- A goal whose label is in the item itself ("**Goal:** it is fast") is repeated only by an item with the label in it. The same words without the label are free, as before. That is for the check.
 ### Tests proven to fail
 
 ```bite
@@ -566,7 +577,7 @@ Holes of the trial's version that are closed, each with a test:
   {
     "break": "what stands above an item does not count",
     "file": "crates/decomposer/src/amendment/protected.rs",
-    "old": "above.extend(item.context.iter().map(String::as_str));",
+    "old": "rows.extend(lead_ins.flat_map(promised_by_a_lead_in));",
     "new": "",
     "run": "cargo test -p decomposer --lib amendment::protected",
     "tests": [
@@ -682,6 +693,46 @@ Holes of the trial's version that are closed, each with a test:
     "run": "cargo test -p domain --lib amendment",
     "tests": [
       "a_field_that_nobody_knows_is_refused"
+    ]
+  },
+  {
+    "break": "what the audit binds does not count for the guard",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "rows.extend(self.section_of(item).map(row_of));",
+    "new": "rows.extend(self.section_of(item).filter(|_| false).map(row_of));",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "whatever_the_audit_binds_is_protected"
+    ]
+  },
+  {
+    "break": "words in bold end with their line",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "replace(\"__\", \"**\").replace('\\n', \" \")",
+    "new": "replace(\"__\", \"**\").lines().next().unwrap_or_default().to_string()",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "a_label_that_goes_on_in_the_next_line_is_protected"
+    ]
+  },
+  {
+    "break": "only the words that the audit knows name a promise",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "    has_phrase(text, ANYWHERE)\n",
+    "new": "    has_phrase(text, &[&[\"goal\"]])\n",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "a_promise_under_another_name_is_protected"
+    ]
+  },
+  {
+    "break": "verify counts wherever it stands",
+    "file": "crates/decomposer/src/amendment/protected.rs",
+    "old": "ALONE.iter().any(|phrase| words == *phrase)",
+    "new": "ALONE.iter().any(|phrase| has_phrase(text, &[phrase]))",
+    "run": "cargo test -p decomposer --lib amendment::protected",
+    "tests": [
+      "a_design_that_only_has_such_a_word_in_it_stays_free"
     ]
   }
 ]

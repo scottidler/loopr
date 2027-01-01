@@ -1,5 +1,8 @@
 //! Which items of a plan only its author may change. This is the guard that keeps an agent
 //! from lowering its own bar, so it fails closed: what is in doubt is protected.
+//!
+//! The final audit has its own way to read what binds (`section_of`). Its answer is one of the
+//! rows here, so nothing that it compares with the branch is free, whatever form its label has.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -30,6 +33,8 @@ pub(super) enum Row {
     Decision,
     /// Of the whole doc or of a phase.
     Criterion,
+    /// A promise under another name, such as "Constraints" or "Done when".
+    Promise,
     OperatorStep,
     Observed,
     Approval,
@@ -83,7 +88,7 @@ impl Reading {
         let title = top_of(&headings).filter(|top| !names_a_section(top)).cloned();
         let end = plan.lines().count() + 1;
         let under_paragraphs = plan_paragraphs(plan).into_iter().filter_map(|(line, text)| {
-            let rows = promised_by(&text);
+            let rows = promised_by_a_title(&text);
             if rows.is_empty() || !is_a_title(&text) {
                 return None;
             }
@@ -110,25 +115,33 @@ impl Reading {
     pub fn standing_of(&self, item: &PlanItem) -> Standing {
         Standing {
             rows: self.rows_of(item),
-            section: section_of(item, &self.doc.items).map(|(section, _)| section),
+            section: self.section_of(item),
         }
+    }
+
+    /// What the final audit takes `item` for.
+    fn section_of(&self, item: &PlanItem) -> Option<Section> {
+        section_of(item, &self.doc.items).map(|(section, _)| section)
     }
 
     pub fn rows_of(&self, item: &PlanItem) -> BTreeSet<Row> {
         let headings = self.headings_of(item);
         // A title only names a topic, but what stands right under it has no other heading.
         let title = self.title.as_ref().filter(|_| headings.is_empty());
-        let mut above: Vec<&str> = title.into_iter().chain(headings).map(|h| h.text.as_str()).collect();
-        above.extend(item.context.iter().map(String::as_str));
+        let mut titles: Vec<&str> = title.into_iter().chain(headings).map(|h| h.text.as_str()).collect();
         if item.kind == ItemKind::Heading {
-            above.push(&item.text);
+            titles.push(&item.text);
         }
+        let lead_ins = item.context.iter().map(String::as_str);
+        let above: Vec<&str> = titles.iter().copied().chain(lead_ins.clone()).collect();
         let labels = labels(&item.text);
 
         let line = *item.lines.start();
         let under_paragraphs = self.under_paragraphs.iter().filter(|(lines, _)| lines.contains(&line));
-        let named = above.iter().copied().chain(labels.iter().map(String::as_str));
-        let mut rows: BTreeSet<Row> = named.flat_map(promised_by).collect();
+        let named = titles.iter().copied().chain(labels.iter().map(String::as_str));
+        let mut rows: BTreeSet<Row> = named.flat_map(promised_by_a_title).collect();
+        rows.extend(lead_ins.flat_map(promised_by_a_lead_in));
+        rows.extend(self.section_of(item).map(row_of));
         rows.extend(under_paragraphs.flat_map(|(_, rows)| rows));
 
         let doc = &self.doc;
@@ -190,7 +203,12 @@ impl Reading {
 
     /// The words of everything that the plan promises.
     fn promises(&self) -> Vec<Vec<String>> {
-        let is_promise = |row: &Row| matches!(row, Row::Intent | Row::Goal | Row::Decision | Row::Criterion);
+        let is_promise = |row: &Row| {
+            matches!(
+                row,
+                Row::Intent | Row::Goal | Row::Decision | Row::Criterion | Row::Promise
+            )
+        };
         let items = self.doc.items.iter().filter(|item| item.kind != ItemKind::Heading);
         let promises = items.filter(|item| self.rows_of(item).iter().any(is_promise));
         let promises = promises.map(|item| own_words(&item.text));
@@ -237,6 +255,71 @@ fn promised_by(text: &str) -> BTreeSet<Row> {
         .collect()
 }
 
+/// The same for a title or a label, which also names a promise in other words than the audit
+/// knows.
+fn promised_by_a_title(text: &str) -> BTreeSet<Row> {
+    let mut rows = promised_by(text);
+    if names_a_promise(text) {
+        rows.insert(Row::Promise);
+    }
+    rows
+}
+
+/// The same for what stands above an item in its list. It can be a long sentence about
+/// something else that has a word such as "constraint" in it, and then only its label counts.
+fn promised_by_a_lead_in(text: &str) -> BTreeSet<Row> {
+    let mut rows = promised_by(text);
+    let is_one = |label: &String| names_a_promise(label);
+    if (is_a_title(text) && names_a_promise(text)) || labels(text).iter().any(is_one) {
+        rows.insert(Row::Promise);
+    }
+    rows
+}
+
+/// "Requirements", "Hard constraints", "Done when", "Verify", "The server must". The first
+/// words count wherever they stand. "Verify" and "must" are in the titles of many tasks and
+/// designs ("Phase 3: Deploy and verify"), so they count only where they are the whole title,
+/// or where the sentence goes on below.
+fn names_a_promise(text: &str) -> bool {
+    const ANYWHERE: &[&[&str]] = &[
+        &["requirement"],
+        &["requirements"],
+        &["constraint"],
+        &["constraints"],
+        &["objective"],
+        &["objectives"],
+        &["invariant"],
+        &["invariants"],
+        &["success", "metric"],
+        &["success", "metrics"],
+        &["definition", "of", "done"],
+        &["done", "when"],
+        &["exit", "condition"],
+        &["exit", "conditions"],
+        &["must", "have"],
+        &["must", "haves"],
+        &["must", "hold"],
+    ];
+    const ALONE: &[&[&str]] = &[&["verify"], &["verification"], &["how", "to", "verify"]];
+    const AT_THE_END: &[&[&str]] = &[&["must"], &["must", "not"]];
+    let words = words(text);
+    has_phrase(text, ANYWHERE)
+        || ALONE.iter().any(|phrase| words == *phrase)
+        || AT_THE_END.iter().any(|phrase| ends_with(&words, phrase))
+}
+
+fn ends_with(words: &[String], phrase: &[&str]) -> bool {
+    words.len() >= phrase.len() && words[words.len() - phrase.len()..] == *phrase
+}
+
+fn row_of(section: Section) -> Row {
+    match section {
+        Section::Rules => Row::Goal,
+        Section::Decisions => Row::Decision,
+        Section::AcceptanceCriteria => Row::Criterion,
+    }
+}
+
 /// "**Goals**", "Goals" above a line of `=` or `-`, "We have two goals:". A paragraph that
 /// ends a sentence is none, and neither is a long one without a colon at its end.
 fn is_a_title(text: &str) -> bool {
@@ -277,7 +360,7 @@ fn is_about_a_phase(text: &str, labels: &[String]) -> bool {
 
 /// What the lines of `text` call themselves, in lower case: the words before a colon, words in
 /// bold, and the first row and the first column of a table. A heading in a quote or a fence is
-/// one too.
+/// one too. Words in bold can go on in the next line.
 fn labels(text: &str) -> Vec<String> {
     let mut labels = Vec::new();
     let is_short = |label: &str| words(label).len() <= LABEL_MAX_WORDS;
@@ -302,6 +385,14 @@ fn labels(text: &str) -> Vec<String> {
         }
         let label = bold.split_once(':').map(|(label, _)| label);
         labels.extend(label.filter(|label| is_short(label)).map(str::to_string));
+    }
+    let whole = text.replace("__", "**").replace('\n', " ");
+    let mut parts = whole.split("**").enumerate().peekable();
+    while let Some((at, part)) = parts.next() {
+        let next_is_colon = parts.peek().is_some_and(|(_, next)| next.trim_start().starts_with(':'));
+        if at % 2 == 1 && (next_is_colon || part.trim_end().ends_with(':')) {
+            labels.push(part.to_string());
+        }
     }
     let bare = |label: String| label.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
     labels.into_iter().map(bare).collect()

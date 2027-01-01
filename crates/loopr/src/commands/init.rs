@@ -218,9 +218,9 @@ pub(crate) const CONFIG_TEMPLATE: &str = "\
 #   After a repair that failed, the model of `agents.director.model` can find that
 #   the plan itself is the cause, and write new text for some of its items. What
 #   the plan promises is yours: no agent changes its Intent, a goal, a non-goal, a
-#   decision or a criterion. Of the other changes, loopr may apply `max-amendments`
-#   per Plan by itself, when `replacement` has said that every promise still
-#   holds. So that one has to be another model than the Director's, and only
+#   decision, a criterion, or a promise under another name such as a constraint. Of
+#   the other changes, loopr may apply `max-amendments` per Plan by itself, when
+#   `replacement` has said that every promise still holds. So that one has to be another model than the Director's, and only
 #   claude-sonnet-5-6 was measured at it. With 0, every change waits for you. What
 #   `replacement` says about findings and about changes may cost
 #   `answers-cost-usd` per audit, apart from its look:

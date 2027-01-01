@@ -58,7 +58,7 @@ Nothing shows yet that an agent can change its own plan safely. Phase 0 is a tri
 - No item of the Intent is a requirement or a criterion of a Work, and none is compared with the branch by the final audit. Code refuses a finding that names one.
 - The Director and every auditor get the Intent in a block of its own, apart from the rest of the plan.
 - After a failed repair, the Director can answer with the exact new text of items of the plan, and with its proof.
-- No agent changes an item of the Intent, a goal, a non-goal, a decision, an acceptance criterion, a success criterion of a phase or an operator step. Rust code refuses it, whatever a model says. Such a change waits for Scott, and the Plan is stalled while it waits.
+- No agent changes an item of the Intent, a goal, a non-goal, a decision, an acceptance criterion, a success criterion of a phase, a promise under another name such as a constraint, or an operator step. Rust code refuses it, whatever a model says. Such a change waits for Scott, and the Plan is stalled while it waits.
 - A change to any other item is applied without Scott when every reviewer of the check has said that every protected item still holds with it. One that objects or gives no answer sends the change to Scott, and so does a Plan that has used up `audit.max-amendments`. The default is 1 when the trial of Phase 5 passes, and 0 when it fails.
 - After a change, every changed item gets a look of its own in the next audit round, whatever kind of item it is. A round without that look does not complete the Plan.
 - Scott can answer a stalled Plan with one command: accept the change that waits, or give loopr his own edited doc.
@@ -147,6 +147,8 @@ What is not needed: no new state of a Plan or a Work, no second Work for a phase
 | a decision | yes |
 | an acceptance criterion of the whole doc | yes |
 | a success criterion of a phase | yes |
+| a promise under another name: requirements, constraints, objectives, invariants, success metrics, a definition of done, "Done when", exit conditions, "Verify" and "must" (see below) | yes |
+| whatever the final audit compares with the branch as a goal, a decision or a criterion, whatever form its label has | yes |
 | an operator step | yes |
 | what was observed (`is_observed`), such as a line "Observed on main:" | yes |
 | an approval of the author, and a label of a phase such as `**Model:** opus` | yes |
@@ -155,6 +157,8 @@ What is not needed: no new state of a Plan or a Work, no second Work for a phase
 | anything else: the design, the data model, the risks, the references | no |
 
 - **It fails closed.** `section_named` knows a heading only when every word of it is known, so "Goals for riki" is no goal section to the decomposer. For this check, a heading or lead-in with one intent, goal, decision or criterion word protects everything under it, whatever else it says.
+- **A promise can have another name.** In a heading, a label or a lead-in, the words of the table count wherever they stand ("Hard constraints:", "Recovery invariant"). In a lead-in that is a long sentence, only its label counts. "Verify" and "must" are in the titles of many tasks, such as "Phase 4: Deploy and verify". So they count only as the whole title or label ("Verify", "Verification", "How to verify", "Must"), at the end of one ("The server must:"), and in "must have" and "must hold". Such an item binds nobody in the final audit, as before. It is only the author's.
+- **The guard is never behind the audit.** The audit reads what binds in its own way (`section_of`). Its answer is one of the rows, so nothing that `binding_sentences` takes from the text is free.
 - **A doc without a goal section has no unprotected item.** There the audit binds on the items that the Works own, and the text alone does not say which those are. Every change to such a doc waits for Scott.
 - What was observed is what somebody measured, and an approval is Scott's word. A model that rewrites either forges a record.
 
@@ -1144,6 +1148,7 @@ The new text of `[22]`:
   - A test fails when any item but the named ones has other words, another number or another context after `apply`, on the three docs of `tests/fixtures/doc` and on the `riki` plan.
   - `apply` refuses a text that makes two items of one, that ends a fence early, that adds a heading, that turns a task into a success criterion, a text that begins with the mark of a bullet, and a change to a bullet with bullets under it. One test each. It takes a change to a criterion whose only child is its observation, and refuses one with a second child that is none. A numbered entry keeps its number, also through `between`.
   - `protected` names a goal under the heading "Goals for riki", an approval line, a `**Model:**` line, a whole head of a doc with a `**Status:**` line and a label that nobody knows, and every item of a doc without a goal section.
+  - After the implementation audit: every number of `binding_sentences` is protected in each planning doc of `tests/fixtures`, and for a goal label that goes on in the next line. An item under each name of a promise in the table is protected, and no item of the four plans is protected by such a word alone.
 
 #### Phase 4: The Director writes the change
 **Model:** opus
