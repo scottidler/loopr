@@ -8,7 +8,7 @@ Scott's order (2026-12-28): "finish the audit, then run the whole loop with paid
 
 ## Next action
 
-**Step 2 below: the whole loop with paid models.** Step 1, the audit, is done.
+**Scott answers the question about the `riki` plan.** Steps 1 and 2 below are done: the audit is finished, and the paid loop passed on 2026-12-31 with v0.7.26. The result is in the planning doc, under "The whole repair loop with paid models". The question is in `loopr show pl-v5yd7`, in `~/.local/share/loopr/evidence/riki-loop-20261231`. After the answer, change the `riki` plan and run it as a new Plan.
 
 ## Read first, in this order
 
@@ -19,7 +19,7 @@ Scott's order (2026-12-28): "finish the audit, then run the whole loop with paid
 
 ## State
 
-- Merged into `main` and not released. The installed `loopr` is v0.7.25, without this work.
+- Released and installed as v0.7.26. The config in `dotfiles` names the 5.6 models.
 - What landed:
   - Part 1, the 5.6 models: `01a43a2f`, `833147e8`, `9d9c5abb`, `5f8509dd`
   - Part 2, the Director after a failed repair: `7648d503`, `6633ab3c`, `2006f537`

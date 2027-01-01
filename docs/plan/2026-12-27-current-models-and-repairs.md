@@ -20,7 +20,7 @@ Sonnet and Opus go to 5.6, and moving to another model that loopr has a price fo
 
 When the final audit finds a defect, loopr repairs it, and the repair can break something else. Today loopr then stops, and nobody has asked why the repair failed. From now on the Director is asked. It gets everything that the audits and the repairs have left behind, says what the cause is, and then orders another repair, asks Scott about the plan, or gives up. The number of repairs has a limit.
 
-This does not make a repair right. On one recorded case, the Director named the cause in 10 of 10 tries by the looser of two readings, and in 3 of 10 by the stricter one. The finding that it was given already said a part of it. Whether its words make the next repair better is not shown: in Phase 10 all five repairs with an answer held, and so did all five without one. All of this is one case, and no rate. No paid run has yet gone from a failed repair through the question, the next repair, its review and the next audit.
+This does not make a repair right. On one recorded case, the Director named the cause in 10 of 10 tries by the looser of two readings, and in 3 of 10 by the stricter one. The finding that it was given already said a part of it. Whether its words make the next repair better is not shown: in Phase 10 all five repairs with an answer held, and so did all five without one. All of this is one case, and no rate. One paid run has gone from a failed repair through the question, the next repair, its review and the next audit (2026-12-31). That repair did not hold either, and the Director then asked about the plan.
 
 It is built after Part 1, because the trial had to run on the models that loopr will use.
 
@@ -958,6 +958,12 @@ No repair failed, so there is none to explain. No attempt removed a test. This i
 - **Inconclusive, and no pass:** the first answer is `design` or `give-up`, so no further repair was ordered. Or the cap, the time or an outage ended the run.
 - Recorded, and decides nothing: whether each repair holds, what each audit finds, and the cost per role. It is one case and no rate.
 - The result goes here, whichever way it went. A fault in loopr gets a planning doc before a fix.
+- **Result (2026-12-31, $2.36, 17 minutes, at v0.7.26): PASS.** The Plan is `stalled`, with a question about the plan.
+  - The Director was asked by itself, twice, about two different audits, and each answer is in the record of its audit. Its first answer was `repair`, and the order had its cause and guidance. Sonnet wrote that repair, it was reviewed and merged, and audit 3 ran. Its second answer was `design`.
+  - All 30 calls that the trace has a status for ended with 200. The Director cost $0.57, the audits $0.77, the Implementer $0.82, the Reviewer $0.21. Codex has no price in that.
+  - **The repair did not hold.** It cured findings 4, 5 and 6, and two of the three new blocking ones (7 and 8) were caused by it.
+  - **The reason of the stall is true.** The plan of `riki` wants to tell git's own lines from those of the remote, and `git push` writes both into one stream. With a line break in a path or URL, nothing in the text tells them apart. Three repairs, one of them by hand, had guessed.
+  - `python-api` before it, on the same binary: the Plan completed for $1.45, and one repair fixed four defects that the audit had found. `bin/e2e` exited 3, because Docker had no free network for its last checks. Both passed when they were run again.
 
 ## Acceptance Criteria
 

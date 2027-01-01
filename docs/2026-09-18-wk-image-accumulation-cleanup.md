@@ -11,6 +11,12 @@ confidence:
 - `v4/bin/e2e-targets/python-scraper.sh`: has **no** teardown call at all, add one after the `docker compose run --rm test` calls (lines ~126, ~131)
 - `v5/bin/e2e`: `cleanup()` at line 187 (trapped on `EXIT` at line 208) only kills the daemon (`DAEMON_PID`), it has no docker teardown. Add one if v5's e2e runs are confirmed to produce `wk-*` images (see open question below, not yet proven for v5).
 
+## Confirmed for v0.7.26 (2026-12-31)
+
+- The Implementer ran `docker compose run --build --rm test` in its worktree during a `python-api` run. It left the network `wk-36jzr-1_default` and the image `wk-36jzr-1-test` behind.
+- That network took the last free address pool of Docker, so the last checks of `bin/e2e` failed with "all predefined address pools have been fully subnetted". The branch was right.
+- So the source is loopr's worktree of a Work, whose name becomes the compose project, and not only the old scripts of v4. loopr removes the worktree and not what compose made for it.
+
 ## What already happened this session (in dev-stack, not loopr)
 
 Found via `docker images` in an unrelated dev-stack session: 148 dangling
