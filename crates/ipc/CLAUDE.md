@@ -20,6 +20,8 @@ Typed wire protocol between the daemon and its clients (short-lived CLI dispatch
 
 `work.allow` answers with the Work, whether the file was added now, and how it goes on.
 
+`plan.amend` takes `accept`, or `doc` with `reason`, and answers with the numbers of the changed items, whether anything was written, notes, and what goes on.
+
 `plan.override` and `work.override` answer with a `PlanSummary` and a `WorkSummary`.
 
 `ShownAudit` (`audit.rs`) is no `domain::Audit`: it is what a person needs of one, in the order in which they need it. `loopr` makes it (`summary/audit.rs`), and `summary.md`, `loopr show`, the trace and `loopr watch` all use that one.

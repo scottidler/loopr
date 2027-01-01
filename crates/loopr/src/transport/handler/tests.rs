@@ -20,6 +20,7 @@ use worktree::AttemptCleanupPolicy;
 use super::*;
 use crate::daemon::DaemonContext;
 
+mod amend;
 mod background;
 mod chat;
 mod collision;

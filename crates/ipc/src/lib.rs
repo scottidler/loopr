@@ -48,9 +48,9 @@ pub use frame::{ParseError, decode_line, decode_request_line, encode_line};
 pub use method::{
     AuditDismissParams, AuditDismissResult, BudgetResetResult, DIRECTOR_CHAT_MESSAGE_BYTE_CAP, DirectorChatParams,
     DirectorChatResult, DirectorStatusParams, DirectorStatusResult, DirectorStatusSnapshot, HandshakeParams,
-    HandshakeResult, MAX_DOC_BYTES, Method, MethodName, PlanCreateDocParams, PlanCreateDocResult, PlanCreateParams,
-    PlanCreateResult, PlanOverrideParams, PlanOverrideResult, PlanRollup, StatusResult, WorkAllowParams,
-    WorkAllowResult, WorkOverrideParams, WorkOverrideResult, too_long,
+    HandshakeResult, MAX_DOC_BYTES, Method, MethodName, PlanAmendParams, PlanAmendResult, PlanCreateDocParams,
+    PlanCreateDocResult, PlanCreateParams, PlanCreateResult, PlanOverrideParams, PlanOverrideResult, PlanRollup,
+    StatusResult, WorkAllowParams, WorkAllowResult, WorkOverrideParams, WorkOverrideResult, too_long,
 };
 pub use records::{
     BundleSummary, PlanSummary, RecordGetParams, RecordKind, RecordListParams, RecordResult, RecordsResult,

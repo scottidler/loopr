@@ -55,6 +55,10 @@ pub enum MethodName {
     /// method that skips an audit.
     #[strum(serialize = "audit.dismiss")]
     AuditDismiss,
+    /// The operator changes the words of items of a stalled Plan: with the change that waits
+    /// for him, or with his own copy of the doc. It starts nothing.
+    #[strum(serialize = "plan.amend")]
+    PlanAmend,
     /// Read the Director's per-iteration status snapshot for a Plan.
     /// Phase 2 follow-ups (Item 3) of
     /// `docs/design/2026-05-12-director-phase-2-followups.md`. Returns
@@ -96,6 +100,7 @@ pub enum Method {
     WorkOverride(WorkOverrideParams),
     WorkAllow(WorkAllowParams),
     AuditDismiss(AuditDismissParams),
+    PlanAmend(PlanAmendParams),
     DirectorStatus(DirectorStatusParams),
     BudgetReset,
     EventsSubscribe,
@@ -262,6 +267,36 @@ pub struct AuditDismissResult {
     pub next: String,
 }
 
+/// `plan.amend` request. The daemon takes `accept` without `doc`, or `doc` with `reason`,
+/// and refuses every other mix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanAmendParams {
+    pub plan: String,
+    /// Apply the change that waits.
+    pub accept: bool,
+    /// The whole text of the operator's copy of the doc.
+    pub doc: Option<String>,
+    /// Why the words of `doc` differ.
+    pub reason: Option<String>,
+}
+
+/// `plan.amend` response, as the operator reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanAmendResult {
+    pub plan_id: String,
+    /// The numbers of the items with new words.
+    pub items: Vec<usize>,
+    /// `false` when the change was applied already. Then nothing was written.
+    pub changed: bool,
+    /// What else the operator has to know about what was done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// What goes on, and how.
+    pub next: String,
+}
+
 /// `director.status` request: name the Plan whose Director snapshot
 /// the operator wants to read. Phase 2 follow-ups (Item 3) of
 /// `docs/design/2026-05-12-director-phase-2-followups.md`.
@@ -367,6 +402,11 @@ impl TryFrom<&DaemonRequest> for Method {
                 let params: AuditDismissParams =
                     serde_json::from_value(req.params.clone()).map_err(|e| RpcError::InvalidParams(e.to_string()))?;
                 Ok(Method::AuditDismiss(params))
+            }
+            MethodName::PlanAmend => {
+                let params: PlanAmendParams =
+                    serde_json::from_value(req.params.clone()).map_err(|e| RpcError::InvalidParams(e.to_string()))?;
+                Ok(Method::PlanAmend(params))
             }
             MethodName::DirectorStatus => {
                 let params: DirectorStatusParams =

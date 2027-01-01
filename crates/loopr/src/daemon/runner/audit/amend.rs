@@ -11,7 +11,7 @@ use std::time::Duration;
 use agents::auditor::amendment::{Proposal, all_keep, ask};
 use agents::auditor::{AuditorEnd, RoundDeps};
 use agents::proof::Checkouts;
-use decomposer::amendment::{apply, protected};
+use decomposer::amendment::{Applied, apply, protected};
 use domain::{
     Amendment, AmendmentCheck, AppliedBy, Audit, DirectionAnswer, Plan, PlanStatus, ReviewerCheck, Role, TargetKind,
     Work, now_millis,
@@ -171,49 +171,14 @@ impl<L: LlmClient + Send + Sync + 'static> Decided<'_, L> {
         if !is_as_seen || plan.status != PlanStatus::Auditing {
             return Ok(self.dropped());
         }
-        let version = plan.updated_at;
         if amendment.applied_at.is_some() {
-            self.put_into(&mut plan, &amendment).map_err(failed)?;
+            put_into(&mut plan, self.audit, &amendment).map_err(failed)?;
         }
-        let its_answer = (amendment.audit.clone(), amendment.direction);
-        let known = plan.amendments.iter_mut();
-        match known.into_iter().find(|a| (a.audit.clone(), a.direction) == its_answer) {
-            Some(known) => *known = amendment.clone(),
-            None => plan.amendments.push(amendment.clone()),
+        match write(ctx, plan, self.works.to_vec(), &amendment, Role::Reactor).await {
+            Ok(plan) => Ok(Saved::Yes(Box::new(plan))),
+            Err(PlanUpdateError::Stale { .. }) => Ok(self.dropped()),
+            Err(e) => Err(failed(e.to_string())),
         }
-        let sink = &*ctx.summary_fanout;
-        let saving = sink.update(
-            plan.clone(),
-            self.works.to_vec(),
-            version,
-            Role::Reactor,
-            TargetKind::Normal,
-        );
-        match saving.await {
-            Ok(updated_at) => plan.updated_at = updated_at,
-            Err(PlanUpdateError::Stale { .. }) => return Ok(self.dropped()),
-            Err(e) => return Err(failed(e.to_string())),
-        }
-        let is_applied = amendment.applied_at.is_some();
-        info!(plan_id = %plan.id, audit_id = %self.audit.id, items = ?amendment.items(), is_applied, "a change to the plan is saved");
-        ctx.summary_fanout.emit_amendment_event(&plan.id, &amendment);
-        Ok(Saved::Yes(Box::new(plan)))
-    }
-
-    /// Give `plan` the words of `amendment`. The text is made from the answer again and read
-    /// again. The error: it does not take them as they were checked.
-    fn put_into(&self, plan: &mut Plan, amendment: &Amendment) -> Result<(), String> {
-        let answer = self.audit.directions.last().map(|direction| &direction.answer);
-        let (Some(DirectionAnswer::Design { changes, .. }), Some(doc)) = (answer, &plan.doc) else {
-            return Err("the answer that it came from is gone".to_string());
-        };
-        let applied = apply(&plan.goal, &doc.repo, changes).map_err(|fault| fault.to_string())?;
-        if applied.changes != amendment.changes {
-            return Err("it is not the change that was checked".to_string());
-        }
-        plan.goal = applied.text;
-        plan.doc = Some(applied.doc);
-        Ok(())
     }
 
     fn dropped(&self) -> Saved {
@@ -243,6 +208,56 @@ impl<L: LlmClient + Send + Sync + 'static> Decided<'_, L> {
             Err(why) => stage.fail(why),
         }
     }
+}
+
+/// Give `plan` the words of `amendment`, which came from the last answer of `audit`. The
+/// text is made from the answer again and read again. The error: it does not take them as
+/// they were checked.
+pub(crate) fn put_into(plan: &mut Plan, audit: &Audit, amendment: &Amendment) -> Result<(), String> {
+    let answer = audit.directions.last().map(|direction| &direction.answer);
+    let (Some(DirectionAnswer::Design { changes, .. }), Some(doc)) = (answer, &plan.doc) else {
+        return Err("the answer that it came from is gone".to_string());
+    };
+    let applied = apply(&plan.goal, &doc.repo, changes).map_err(|fault| fault.to_string())?;
+    if applied.changes != amendment.changes {
+        return Err("it is not the change that was checked".to_string());
+    }
+    take(plan, applied);
+    Ok(())
+}
+
+pub(crate) fn take(plan: &mut Plan, applied: Applied) {
+    plan.goal = applied.text;
+    plan.doc = Some(applied.doc);
+}
+
+/// The one write of a change to a plan: its entry in `Plan.amendments`, in the place of the
+/// one of the same answer, beside the words that `plan` has got from it. The result is the
+/// Plan as it is now. The caller holds `git_lock` and `runners`.
+pub(crate) async fn write<L: LlmClient + Send + Sync + 'static>(
+    ctx: &DaemonContext<L>,
+    mut plan: Plan,
+    works: Vec<Work>,
+    amendment: &Amendment,
+    role: Role,
+) -> Result<Plan, PlanUpdateError> {
+    let version = plan.updated_at;
+    let its_answer = (&amendment.audit, amendment.direction);
+    // A doc of the author came from no answer, so each one has an entry of its own.
+    let mut known = plan.amendments.iter_mut();
+    let known = known.find(|a| amendment.audit.is_some() && (&a.audit, a.direction) == its_answer);
+    match known {
+        Some(known) => *known = amendment.clone(),
+        None => plan.amendments.push(amendment.clone()),
+    }
+    let sink = &*ctx.summary_fanout;
+    plan.updated_at = sink
+        .update(plan.clone(), works, version, role, TargetKind::Normal)
+        .await?;
+    let is_applied = amendment.applied_at.is_some();
+    info!(plan_id = %plan.id, audit_id = ?amendment.audit, items = ?amendment.items(), is_applied, "a change to the plan is saved");
+    ctx.summary_fanout.emit_amendment_event(&plan.id, amendment);
+    Ok(plan)
 }
 
 /// Why there is nothing to save.

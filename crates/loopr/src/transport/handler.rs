@@ -27,6 +27,7 @@ use crate::daemon::{DAEMON_VERSION, DaemonContext};
 use crate::size;
 
 mod allow;
+mod amend;
 mod decomposition;
 mod dismiss;
 mod doc;
@@ -116,6 +117,7 @@ where
         Method::WorkOverride(params) => handle_work_override(req.id, params, ctx).await,
         Method::WorkAllow(params) => allow::handle_work_allow(req.id, params, ctx).await,
         Method::AuditDismiss(params) => dismiss::handle_audit_dismiss(req.id, params, ctx).await,
+        Method::PlanAmend(params) => amend::handle_plan_amend(req.id, params, ctx).await,
         Method::DirectorStatus(params) => handle_director_status(req.id, params, ctx).await,
         Method::BudgetReset => handle_budget_reset(req.id, ctx).await,
         // `events.subscribe` is a LONG-LIVED stream intercepted in

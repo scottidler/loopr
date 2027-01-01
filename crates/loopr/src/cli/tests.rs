@@ -418,3 +418,44 @@ fn a_plan_has_a_goal_or_a_doc_and_never_both() {
         assert!(parse(args).is_err(), "{args:?}");
     }
 }
+
+#[test]
+fn an_amendment_is_accepted_or_brought_as_a_doc_with_a_reason() {
+    let amend = |rest: &[&str]| {
+        let words = [&["loopr", "plan", "amend", "pl-abc12"], rest].concat();
+        Cli::try_parse_from(words).map(|cli| match cli.command.unwrap() {
+            Command::Plan {
+                cmd:
+                    PlanCmd::Amend {
+                        plan_id,
+                        accept,
+                        doc,
+                        reason,
+                    },
+            } => (plan_id, accept, doc, reason),
+            other => panic!("{other:?}"),
+        })
+    };
+    assert_eq!(
+        amend(&["--accept"]).unwrap(),
+        ("pl-abc12".to_string(), true, None, None)
+    );
+    assert_eq!(
+        amend(&["--doc", "a.md", "--reason", "so"]).unwrap(),
+        (
+            "pl-abc12".to_string(),
+            false,
+            Some("a.md".into()),
+            Some("so".to_string())
+        )
+    );
+    for refused in [
+        &[][..],
+        &["--doc", "a.md"],
+        &["--reason", "so"],
+        &["--accept", "--reason", "so"],
+        &["--accept", "--doc", "a.md", "--reason", "so"],
+    ] {
+        assert!(amend(refused).is_err(), "{refused:?}");
+    }
+}

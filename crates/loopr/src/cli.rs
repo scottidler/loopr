@@ -171,6 +171,7 @@ impl Command {
             Command::Plan { cmd } => match cmd {
                 PlanCmd::Create { .. } => "plan-create",
                 PlanCmd::Override { .. } => "plan-override",
+                PlanCmd::Amend { .. } => "plan-amend",
             },
             Command::Work { cmd } => match cmd {
                 WorkCmd::Override { .. } => "work-override",
@@ -248,6 +249,27 @@ pub enum PlanCmd {
         /// displays) and `--to stalled` both parse.
         #[arg(long = "to", ignore_case = true)]
         to: PlanOverrideTo,
+    },
+    /// Change the words of items of a stalled Plan: apply the change that waits for you
+    /// (`--accept`), or give your own words (`--doc`). It starts nothing:
+    /// `loopr plan override <plan-id> --to active` goes on with the Plan.
+    ///
+    /// Only for a Plan from a planning doc, after all its Works and its last audit have
+    /// ended. A change gives an item other words and never adds, removes or moves one: a
+    /// doc that does is a new Plan.
+    #[command(group(clap::ArgGroup::new("how").required(true)))]
+    Amend {
+        /// Target Plan id, e.g. `pl-abc12`.
+        plan_id: String,
+        /// Apply the change that waits, as the reason of the stall shows it.
+        #[arg(long, group = "how")]
+        accept: bool,
+        /// Your copy of the plan's text, with other words in some of its items.
+        #[arg(long, value_name = "PATH", group = "how", requires = "reason")]
+        doc: Option<PathBuf>,
+        /// Why the words differ. It is stored and shown. Only with `--doc`.
+        #[arg(long, value_name = "TEXT", requires = "doc", conflicts_with = "accept")]
+        reason: Option<String>,
     },
 }
 

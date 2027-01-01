@@ -24,9 +24,9 @@ use llm::LlmClient;
 use store::StoreError;
 use tracing::{debug, error, info, warn};
 
-/// For the paid test of the Director after a failed repair: what loopr asks and orders.
-pub(crate) use self::audit::tip_of;
 pub use self::audit::{Past, audited_plan, question_config, repair_of, try_change};
+/// For the paid test of the Director after a failed repair: what loopr asks and orders.
+pub(crate) use self::audit::{put_into, take, tip_of, write_amendment};
 use crate::daemon::DaemonContext;
 use crate::daemon::context::{fault_of, is_finished, panic_message, stall_and_persist_plan, start_waiting_works};
 use crate::transport::handler::decompose_and_dispatch;

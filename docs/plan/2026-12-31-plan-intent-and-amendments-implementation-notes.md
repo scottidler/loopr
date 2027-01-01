@@ -1576,3 +1576,110 @@ Holes of the trial's version that are closed, each with a test:
   }
 ]
 ```
+
+## Phase 7: Scott's answer
+### Design decisions
+- One write for both: `crates/loopr/src/daemon/runner/audit/amend.rs:write` has the entry in `Plan.amendments`, the log line and the event, and `put_into` the words of an answer of the Director. The step of Phase 6 and `plan.amend` both call them.
+- The handler holds `git_lock` and `runners` from its first read to the write, so there is nothing to compare again: `crates/loopr/src/transport/handler/amend.rs:amend`. It asks no model, so the locks are held briefly.
+- The write is under `Role::Director`, the role of the operator's overrides. The status of the Plan does not change.
+- A doc of the author has no audit, so its entry replaces none. With the key of Phase 6, the audit and the direction, a second doc would have taken the place of the first one: `audit/amend.rs:write`.
+- A second `--accept` is known by the audit of the applied entry: only one of the last audit answers "applied already". After another round, there is "no change that waits".
+- The refusals are in one order: a Plan from a goal, an open Work, the status, the last audit. An open Work says more than the status of a Plan that has one.
+- A doc is a new Plan by the kind of `Fault`. The answer names the first item that differs, because the fault of a renamed phase names the item under the heading: `handler/amend.rs:first_difference`.
+- The answer says that something is not taken over when the text that `apply` made is not the author's doc, but for line endings and the end of the file.
+- `plan amend --doc` begins a relative path where `plan create --doc` does, and reads it with the same function: `crates/loopr/src/doc.rs:text_of`.
+### Deviations
+- A stalled Plan without any audit is refused. The doc names only an unfinished one. Without an audit nothing was built to the end, which is the non-goal "a change before the final audit".
+- The answer has `notes` and `changed` beside the numbers of the items. The doc names no fields.
+- A change of the author writes the stage `amend-plan` in the trace too, without a model call under it.
+### Tradeoffs
+- `--accept` also applies a change that waits only for want of an answer or of money. Refusing it would leave the author to type the same words into a doc.
+- A doc is measured with `size::why_too_big` only for `--doc`. The entry that waits was saved already, and `size::fit` cuts what an answer cannot hold.
+### Open questions
+- The client gives up after `transport.client-request-secs`, and `plan.amend` waits for `git_lock`, which a validation after a merge of another Plan can hold for longer. The daemon still carries the command out. A second `--accept` then says that the change is applied already, and a second `--doc` that there is nothing to change.
+### Tests proven to fail
+
+```bite
+[
+  {
+    "break": "a second accept says that it has changed something",
+    "file": "crates/loopr/src/transport/handler/amend.rs",
+    "old": "changed: false,",
+    "new": "changed: true,",
+    "run": "cargo test -p loopr --lib transport::handler::tests::amend",
+    "tests": ["accept_applies_the_change_that_waits_and_starts_nothing"]
+  },
+  {
+    "break": "a void change is taken for one that waits",
+    "file": "crates/loopr/src/transport/handler/amend.rs",
+    "old": "find(|a| standing(a) == AmendmentStanding::Waiting)",
+    "new": "find(|a| a.applied_at.is_none())",
+    "run": "cargo test -p loopr --lib transport::handler::tests::amend",
+    "tests": ["accept_without_a_change_that_waits_is_refused_and_says_why"]
+  },
+  {
+    "break": "a second doc takes the place of the first one",
+    "file": "crates/loopr/src/daemon/runner/audit/amend.rs",
+    "old": "amendment.audit.is_some() && (&a.audit, a.direction) == its_answer",
+    "new": "(&a.audit, a.direction) == its_answer",
+    "run": "cargo test -p loopr --lib transport::handler::tests::amend",
+    "tests": ["a_doc_with_a_changed_goal_is_applied_as_the_change_of_the_author"]
+  },
+  {
+    "break": "a doc with another number of items is not called a new Plan",
+    "file": "crates/loopr/src/transport/handler/amend.rs",
+    "old": "Fault::OtherCount { .. } => format!(\"{fault}. {new_plan}\"),",
+    "new": "Fault::OtherCount { .. } => fault.to_string(),",
+    "run": "cargo test -p loopr --lib transport::handler::tests::amend",
+    "tests": ["a_doc_that_is_a_new_plan_is_refused_and_changes_nothing"]
+  },
+  {
+    "break": "the answer does not say what is not taken over",
+    "file": "crates/loopr/src/transport/handler/amend.rs",
+    "old": "if unix(&applied.text) != unix(text) {",
+    "new": "if unix(&applied.text) == unix(text) {",
+    "run": "cargo test -p loopr --lib transport::handler::tests::amend",
+    "tests": ["what_is_no_word_is_not_taken_over_and_the_answer_says_so"]
+  },
+  {
+    "break": "a record of any size is saved",
+    "file": "crates/loopr/src/transport/handler/amend.rs",
+    "old": "size::why_too_big(&whole)",
+    "new": "size::why_too_big(&whole).filter(|_| false)",
+    "run": "cargo test -p loopr --lib transport::handler::tests::amend",
+    "tests": ["a_doc_that_makes_the_record_too_big_is_refused"]
+  },
+  {
+    "break": "a Plan with an open Work is changed",
+    "file": "crates/loopr/src/transport/handler/amend.rs",
+    "old": "find(|w| !w.status.is_terminal())",
+    "new": "find(|w| !w.status.is_terminal() && w.title.is_empty())",
+    "run": "cargo test -p loopr --lib transport::handler::tests::amend",
+    "tests": ["a_plan_that_cannot_take_a_change_refuses_both_forms_with_the_reason"]
+  },
+  {
+    "break": "an empty reason is taken",
+    "file": "crates/loopr/src/transport/handler/amend.rs",
+    "old": "if reason.is_empty() {",
+    "new": "if reason.len() > ipc::MAX_DOC_BYTES {",
+    "run": "cargo test -p loopr --lib transport::handler::tests::amend",
+    "tests": ["the_daemon_takes_one_of_the_two_forms_and_a_reason_only_with_a_doc"]
+  },
+  {
+    "break": "the command takes a doc without a reason",
+    "file": "crates/loopr/src/cli.rs",
+    "old": "group = \"how\", requires = \"reason\")]",
+    "new": "group = \"how\")]",
+    "run": "cargo test -p loopr --lib cli::tests",
+    "tests": ["an_amendment_is_accepted_or_brought_as_a_doc_with_a_reason"]
+  },
+  {
+    "break": "an accepted change counts as one that loopr has applied",
+    "file": "crates/loopr/src/transport/handler/amend.rs",
+    "old": "amendment.applied_by = Some(AppliedBy::Author);",
+    "new": "amendment.applied_by = Some(AppliedBy::Loopr);",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": ["the_author_accepts_the_change_that_waits_and_the_plan_completes"]
+  }
+]
+```

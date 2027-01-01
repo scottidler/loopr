@@ -28,10 +28,7 @@ pub fn read(path: &Path, target: &Path, repo: Option<&str>) -> Result<Doc, Loopr
         path: path.to_path_buf(),
         reason,
     };
-    let text = std::fs::read_to_string(path).map_err(|e| refuse(format!("the doc cannot be read: {e}")))?;
-    if let Some(why) = ipc::too_long(&text) {
-        return Err(refuse(why));
-    }
+    let text = text_of(path)?;
     let name = match repo {
         Some(name) => RepoName {
             name: name.to_string(),
@@ -62,6 +59,19 @@ pub fn read(path: &Path, target: &Path, repo: Option<&str>) -> Result<Doc, Loopr
             repo: name.name,
         },
     })
+}
+
+/// The text of the file at `path`, when it is short enough to be sent.
+pub fn text_of(path: &Path) -> Result<String, LooprError> {
+    let refuse = |reason: String| LooprError::Doc {
+        path: path.to_path_buf(),
+        reason,
+    };
+    let text = std::fs::read_to_string(path).map_err(|e| refuse(format!("the doc cannot be read: {e}")))?;
+    match ipc::too_long(&text) {
+        Some(why) => Err(refuse(why)),
+        None => Ok(text),
+    }
 }
 
 /// What a person has to know before the Plan starts.

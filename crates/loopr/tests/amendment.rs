@@ -11,7 +11,7 @@ use domain::{
     Direction, DirectionAnswer, Plan, PlanStatus, Proof, ProofRun, ProofRuns, ReviewerJob, Role, SentenceKind,
     TargetKind, Work, WorkStatus,
 };
-use ipc::{DaemonEvent, ShownPlan};
+use ipc::{DaemonEvent, MethodName, PlanAmendResult, ShownPlan};
 use loopr::config::Config;
 use serde_json::{Value, json};
 use store::Store;
@@ -452,6 +452,50 @@ async fn a_change_that_the_plan_cannot_take_goes_back_to_the_director() {
     models.assert_used_up();
     assert!(ended.reason.contains(fault), "{}", ended.reason);
     assert!(plan_of(&case, &daemon).await.amendments.is_empty());
+    daemon.stop().await;
+}
+
+/// Stall, `plan amend --accept`, `plan override --to active`, another round.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_author_accepts_the_change_that_waits_and_the_plan_completes() {
+    let Some((case, first)) = after_a_failed_repair(vec![misses(TASK, "table")]).await else {
+        return;
+    };
+    let models = Models::default().directing([design(TASK, NEW_TASK)]);
+    let daemon = case.start_with(&models, limit(0)).await;
+    let before = works_of(&case, &daemon).await;
+    case.ends(&daemon, PlanStatus::Stalled).await;
+    let mut events = daemon.ctx.events.subscribe();
+
+    let params = json!({ "plan": case.plan_id().to_string(), "accept": true, "doc": null, "reason": null });
+    let answer = case.ask(&daemon, MethodName::PlanAmend, params).await.unwrap();
+    let said: PlanAmendResult = serde_json::from_value(answer).unwrap();
+    assert_eq!((said.items, said.changed), (vec![TASK], true));
+    let plan = plan_of(&case, &daemon).await;
+    assert_eq!(plan.status, PlanStatus::Stalled, "it starts nothing");
+    assert_eq!(plan.goal, DOC.replace("Print a table behind the list", NEW_TASK));
+    let applied = named(&mut events, "plan.amendment.applied");
+    assert_eq!((applied.len(), &applied[0]["applied_by"]), (1, &json!("author")));
+
+    case.revive(&daemon).await;
+    let ended = case.ends(&daemon, PlanStatus::Complete).await;
+    models.assert_used_up();
+    assert!(
+        models.checked.lock().unwrap().is_empty(),
+        "nobody is asked about his change"
+    );
+    let [_, second] = &ended.audits[..] else {
+        panic!("{:?}", ended.audits)
+    };
+    assert_eq!((second.amendments, second.due()), (1, AuditDue::All));
+    assert_eq!(second.head_commit, first.head_commit);
+    // No Work for a phase.
+    assert_eq!(works_of(&case, &daemon).await, before);
+    assert_eq!(ended.fixes.len(), 1);
+    let summary = case
+        .summary("plans", case.plan_id().as_ref(), "**Status:** Complete")
+        .await;
+    assert!(summary.contains("applied by the author"), "{summary}");
     daemon.stop().await;
 }
 

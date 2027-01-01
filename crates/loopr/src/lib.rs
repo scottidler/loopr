@@ -41,7 +41,7 @@ pub fn run(cli: Cli) -> Result<(), LooprError> {
     // Normalize bare invocation (`loopr` with no subcommand) to `Command::Tui`.
     // Every downstream code path (auto-fork, dispatch) matches on a concrete
     // Command, not an Option.
-    let command = cli.command.unwrap_or(Command::Tui);
+    let mut command = cli.command.unwrap_or(Command::Tui);
 
     // `init` must not silently re-root. `target::resolve` walks `-C`/CWD up
     // to the enclosing git toplevel (correct for READ verbs operating on an
@@ -57,6 +57,14 @@ pub fn run(cli: Cli) -> Result<(), LooprError> {
                 resolved: effective,
             });
         }
+    }
+
+    // The path of `plan amend --doc` begins where the one of `plan create --doc` does.
+    if let Command::Plan {
+        cmd: cli::PlanCmd::Amend { doc: Some(path), .. },
+    } = &mut command
+    {
+        *path = doc::resolve(path, cli.chdir.as_deref(), &cwd);
     }
 
     // Before a daemon starts: a doc that cannot be built needs none.
@@ -243,6 +251,21 @@ fn dispatch(
             // Without a goal it has a doc, and `run` has answered it.
             cli::PlanCmd::Create { goal, .. } => plan_create_command(target, goal.unwrap_or_default(), output_format),
             cli::PlanCmd::Override { plan_id, to } => plan_override_command(target, plan_id, to, output_format),
+            cli::PlanCmd::Amend {
+                plan_id,
+                accept,
+                doc,
+                reason,
+            } => {
+                let doc = doc.as_deref().map(doc::text_of).transpose()?;
+                let params = ipc::PlanAmendParams {
+                    plan: plan_id,
+                    accept,
+                    doc,
+                    reason,
+                };
+                plan_amend_command(target, &params, output_format)
+            }
         },
         Command::Work { cmd } => match cmd {
             cli::WorkCmd::Override { work_id, status } => work_override_command(target, work_id, status, output_format),
@@ -515,6 +538,26 @@ fn work_allow_command(
     let result: ipc::WorkAllowResult = transport::ipc_call(target, ipc::MethodName::WorkAllow, params)?;
     let fmt = output::Format::resolve(output_format);
     let rendered = output::render(&result, fmt).map_err(|e| LooprError::ClientIo(format!("render work.allow: {e}")))?;
+    println!("{rendered}");
+    Ok(())
+}
+
+/// `loopr plan amend <plan-id>` body. The daemon decides whether the change can be made.
+#[tracing::instrument(
+    name = "client.plan_amend_command",
+    level = "info",
+    skip_all,
+    fields(target = %target.display(), plan_id = %params.plan, accept = params.accept, subcommand = "plan-amend"),
+    err,
+)]
+fn plan_amend_command(
+    target: &Path,
+    params: &ipc::PlanAmendParams,
+    output_format: Option<output::Format>,
+) -> Result<(), LooprError> {
+    let result: ipc::PlanAmendResult = transport::ipc_call(target, ipc::MethodName::PlanAmend, params)?;
+    let fmt = output::Format::resolve(output_format);
+    let rendered = output::render(&result, fmt).map_err(|e| LooprError::ClientIo(format!("render plan.amend: {e}")))?;
     println!("{rendered}");
     Ok(())
 }
