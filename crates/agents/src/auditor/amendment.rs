@@ -241,7 +241,7 @@ pub(super) fn ask_again(wrong: &str) -> String {
 /// the code does not know as one, and that is an objection like any other.
 pub(super) fn read(answer: &Value, items: usize) -> Result<AmendmentCheck, String> {
     let named = answer["items"].as_array().ok_or("- `items` is not a list")?;
-    let mut wrong = Vec::new();
+    let mut wrong = unknown_fields(answer, &["answer", "items"], "the answer");
     let keeps = match (answer["answer"].as_str(), named.is_empty()) {
         (Some("keeps"), true) => true,
         (Some("changes"), false) => false,
@@ -261,6 +261,7 @@ pub(super) fn read(answer: &Value, items: usize) -> Result<AmendmentCheck, Strin
     let mut broken = BTreeSet::new();
     let mut reasons = Vec::new();
     for entry in named {
+        wrong.extend(unknown_fields(entry, &["item", "why"], "an entry of `items`"));
         let (number, why) = (&entry["item"], entry["why"].as_str().unwrap_or_default().trim());
         let item = number.as_u64().and_then(|item| usize::try_from(item).ok());
         match item.filter(|item| (1..=items).contains(item)) {
@@ -280,6 +281,16 @@ pub(super) fn read(answer: &Value, items: usize) -> Result<AmendmentCheck, Strin
             why: reasons.join("\n"),
         },
     })
+}
+
+/// The schema is closed, and nobody holds a reply to it: the tool is not strict. A `keeps` with
+/// a doubt in a field of its own would be read as a yes.
+fn unknown_fields(value: &Value, known: &[&str], of: &str) -> Vec<String> {
+    let fields = value.as_object().into_iter().flat_map(|fields| fields.keys());
+    let unknown = fields.filter(|field| !known.contains(&field.as_str()));
+    unknown
+        .map(|field| format!("- `{}` is no field of {of}", context::one_line(field)))
+        .collect()
 }
 
 #[cfg(test)]

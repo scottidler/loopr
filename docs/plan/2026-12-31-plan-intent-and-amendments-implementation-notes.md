@@ -1002,6 +1002,9 @@ Findings 1 and 4 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`.
 ### After the implementation audit: a config that counts on Codex
 - `audit.codex-program` is an `Option` now, as `codex-home` was. So loopr can tell a file that names it from the default, also when it names the word `codex`: `crates/agents/src/auditor/config.rs:codex_key_without_codex`. The start of the daemon writes the warning in `build_context`, beside the one about `max-amendments`.
 - A config with no `codex-*` key gets no warning. Nothing in it says that somebody counts on Codex. The Blast Radius names that case.
+### After the focused review of Phase 5
+Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer": "keeps", "items": [], "why": "This drops a required backup."}` was a yes.
+- `read` refuses each field that the schema does not have, at the top and in an entry, and the reviewer is asked again: `crates/agents/src/auditor/amendment.rs:unknown_fields`. Codex goes through the same `read`. The tool stays without `strict`, because the schema is part of the measured question.
 ### Tests proven to fail
 
 ```bite
@@ -1258,6 +1261,17 @@ Findings 1 and 4 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`.
     "run": "cargo test -p loopr --lib a_codex_key",
     "tests": [
       "a_codex_key_without_codex_brings_a_warning_at_the_start"
+    ]
+  },
+  {
+    "break": "a doubt in a field of its own is read over",
+    "file": "crates/agents/src/auditor/amendment.rs",
+    "old": "let mut wrong = unknown_fields(answer, &[\"answer\", \"items\"], \"the answer\");",
+    "new": "let mut wrong = unknown_fields(answer, &[\"answer\", \"items\", \"why\"], \"the answer\");",
+    "run": "cargo test -p agents --lib auditor::amendment",
+    "tests": [
+      "an_answer_that_cannot_be_read_is_asked_for_once_more",
+      "without_an_answer_that_counts_nothing_goes_through"
     ]
   }
 ]

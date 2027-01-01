@@ -207,6 +207,15 @@ async fn an_answer_that_cannot_be_read_is_asked_for_once_more() {
             "a `keeps` has no `items`",
         ),
         (changes(&[(10, "x")]), "10 is not the number of an item of the plan"),
+        // It agrees and objects at once.
+        (
+            json!({ "answer": "keeps", "items": [], "why": "This drops a required backup." }),
+            "`why` is no field of the answer",
+        ),
+        (
+            json!({ "answer": "changes", "items": [{ "item": 1, "why": "x", "holds": true }] }),
+            "`holds` is no field of an entry of `items`",
+        ),
         (changes(&[(0, "x")]), "0 is not the number of an item of the plan"),
         (
             changes(&[(1, "x"), (99, "y")]),
@@ -236,7 +245,9 @@ async fn without_an_answer_that_counts_nothing_goes_through() {
     let no_key = LlmError::Fatal {
         reason: FatalReason::Auth("no key".to_string()),
     };
+    let but = || Ok(json!({ "answer": "keeps", "items": [], "why": "This drops a required backup." }));
     for (replies, said) in [
+        (vec![but(), but()], "`why` is no field of the answer"),
         (vec![wrong(), wrong()], "10 is not the number of an item of the plan"),
         (vec![Err(no_key)], "no key"),
         (vec![Err(refused(Usage::default()))], "refused"),
