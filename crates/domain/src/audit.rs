@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use derive::Record;
 
+use crate::amendment::{AmendmentCheck, SavedCheck};
 use crate::direction::Direction;
 use crate::id::{AuditId, PlanId, now_millis};
 
@@ -71,6 +72,9 @@ pub struct Audit {
     /// `Work.direction` is a place in it.
     #[serde(default)]
     pub directions: Vec<Direction>,
+    /// What reviewers have said about a change in one of `directions`. Nothing is taken out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub change_checks: Vec<SavedCheck>,
 }
 
 /// What a round of the final audit has to look at.
@@ -448,7 +452,16 @@ impl Audit {
             checks: Vec::new(),
             earlier_checks: Vec::new(),
             directions: Vec::new(),
+            change_checks: Vec::new(),
         }
+    }
+
+    /// What `model` has said about the change in the answer at `direction`, when `after` changes
+    /// were applied.
+    pub fn saved_check(&self, model: &str, direction: usize, after: usize) -> Option<&AmendmentCheck> {
+        let is_it =
+            |saved: &&SavedCheck| (saved.direction, saved.after) == (direction, after) && saved.check.model == model;
+        self.change_checks.iter().rfind(is_it).map(|saved| &saved.check.check)
     }
 
     /// Look at `head_commit` when this audit goes on. What was seen of another

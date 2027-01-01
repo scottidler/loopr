@@ -5,7 +5,7 @@ use domain::{AmendmentCheck, Audit, ReviewerJob, ReviewerOutcome};
 use serde_json::Value;
 use tracing::instrument;
 
-use super::super::amendment::{answer_schema, ask_again, read};
+use super::super::amendment::{Proposal, answer_schema, ask_again, read};
 use super::super::{AuditDesk, AuditedPlan, AuditorEnd, end};
 use super::{CODEX, Codex, CodexDeps, begin};
 use crate::proof::Checkouts;
@@ -16,6 +16,7 @@ use crate::proof::Checkouts;
 pub(in crate::auditor) async fn check_with_codex<C, D>(
     plan: &AuditedPlan,
     assembled: AssembledContext,
+    proposal: Proposal<'_>,
     audit: &mut Audit,
     checkouts: &Checkouts,
     deps: &CodexDeps<'_, C, D>,
@@ -33,7 +34,11 @@ where
         job,
     };
     let schema = answer_schema().to_string();
-    let read = |answer: &Value, _: &mut Audit| read(answer, plan.items.len());
+    let read = |answer: &Value, audit: &mut Audit| {
+        let check = read(answer, plan.items.len())?;
+        proposal.keep(audit, CODEX, &check);
+        Ok(check)
+    };
     let answered = codex.until_it_counts(audit, assembled, &schema, read, ask_again).await;
     let mut check = None;
     let ended = answered.map(|answer| {

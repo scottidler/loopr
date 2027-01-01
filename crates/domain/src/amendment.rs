@@ -91,6 +91,20 @@ pub enum AmendmentCheck {
     },
 }
 
+/// What a reviewer has said about the change in one answer of the Director. It is in the audit
+/// that the answer is about, and saved with the cost of the question: whoever is asked is paid,
+/// and nobody is asked twice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedCheck {
+    /// The place of the answer in `Audit.directions`.
+    pub direction: usize,
+    /// How many changes were applied then, as in [`Amendment::after`].
+    pub after: usize,
+    /// `Keeps` or `Changes`.
+    pub check: ReviewerCheck,
+}
+
 /// One or more changes with one proof. They are applied together or not at all.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

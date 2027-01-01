@@ -1329,6 +1329,12 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
 ### After the implementation audit: a write that fails halfway
 - "The plan has its old words" stands only where nothing was written: `crates/loopr/src/daemon/runner/audit/amend.rs:save`. After a write that failed, the stall and the answer of `plan amend` take their words from `words_of_a_failed_write`: a restart can bring the change.
 - It is not repaired. loopr could compare the file with the index after the error, as `works_only_in_the_file` does for Works. The index has just refused a write then, so it would say the same again.
+### After the focused review of Phase 6: what was said, and what it cost
+Findings 2 and 6 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md` (6 is finding 3 of the review of Phase 5). Both had a failing test first.
+- An answer is in `Audit.change_checks` in the same write as its cost: `crates/agents/src/auditor/amendment.rs:Proposal::keep`, called where the reply is read. The notes above say that a restart between two writes needs no case of its own. That was wrong for this one: the objection was in no record until the locks were free.
+- An entry names the answer of the Director and the number of changes. Only `keeps` and `changes` are kept. One that gave no answer is asked again after a revival, and one that gave an answer before it is not.
+- After the answers the money is counted again, in `crates/loopr/src/daemon/runner/audit/amend.rs:ask`, with the limit from before the change. Why such a change waits is read off its answers (`summary/amendment.rs:why_it_waits`): only the money keeps one back that everybody agrees to.
+- `--accept` applies it at once: the author may spend what loopr may not.
 ### Tests proven to fail
 
 ```bite
@@ -1855,6 +1861,36 @@ Finding 2 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`: `{"answer"
     "run": "cargo test -p loopr --lib runner::audit",
     "tests": [
       "a_change_that_was_saved_halfway_is_not_called_gone"
+    ]
+  },
+  {
+    "break": "an answer is not saved with its cost",
+    "file": "crates/loopr/src/daemon/runner/audit/direct.rs",
+    "old": "stored.change_checks = audit.change_checks.clone();",
+    "new": "",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "an_objection_survives_a_restart_and_nobody_is_asked_again"
+    ]
+  },
+  {
+    "break": "whoever has answered is asked again",
+    "file": "crates/agents/src/auditor/amendment.rs",
+    "old": "        (Some(check), _) => check,\n",
+    "new": "        (Some(check), Err(_)) => check,\n        (Some(_), Ok(assembled)) => check_with_a_model(plan, &assembled, proposal, audit, &of_the_model).await?,\n",
+    "run": "cargo test -p agents --lib auditor::amendment",
+    "tests": [
+      "an_answer_that_is_in_the_audit_is_not_asked_for_again"
+    ]
+  },
+  {
+    "break": "the money is not counted again after the answers",
+    "file": "crates/loopr/src/daemon/runner/audit/amend.rs",
+    "old": "let is_through = is_paid && all_keep(&checks, &self.ctx.audit_config);",
+    "new": "let is_through = (is_paid || true) && all_keep(&checks, &self.ctx.audit_config);",
+    "run": "cargo test -p loopr --test amendment",
+    "tests": [
+      "a_keeps_that_leaves_too_little_for_the_next_round_applies_nothing"
     ]
   }
 ]

@@ -107,6 +107,8 @@ pub(crate) async fn ask_on(
         changes: &a_change(),
         proof: "finding 8 shows it",
         protected: &[1, 3],
+        direction: 0,
+        after: audit.amendments,
     };
     ask(&Room::plan(), proposal, audit, checkouts, &deps, others).await
 }
@@ -321,6 +323,35 @@ async fn the_check_has_the_money_for_answers_and_leaves_the_next_round() {
     }
     // An earlier change has brought its $5.
     assert_eq!(about(4_450_000, 0, 1).await, (AmendmentCheck::Keeps, 1));
+}
+
+/// The daemon can end between the answer and the write of the change.
+#[tokio::test]
+async fn an_answer_that_is_in_the_audit_is_not_asked_for_again() {
+    let config = AuditConfig::default();
+    let mut audit = an_audit();
+    let objects = changes(&[(3, "It is narrower.")]);
+    let first = ask_on(
+        &Model::new([Ok(objects)]),
+        &config,
+        &mut audit,
+        nobody_needs_them(),
+        &Desk::new([]),
+        0,
+    )
+    .await;
+    let (spent, first) = (audit.spent_micros(), first.unwrap());
+    let nobody = Model::default();
+    let again = ask_on(&nobody, &config, &mut audit, nobody_needs_them(), &Desk::new([]), 0).await;
+    assert_eq!((again.unwrap(), audit.spent_micros()), (first, spent));
+    // Of another text of the plan, it says nothing. The same for no answer at all.
+    audit.amendments = 1;
+    let wrong = || Ok(changes(&[(10, "x")]));
+    for replies in [vec![wrong(), wrong()], vec![Ok(keeps())]] {
+        let asked = Model::new(replies);
+        let checks = ask_on(&asked, &config, &mut audit, nobody_needs_them(), &Desk::new([]), 0).await;
+        assert!(!asked.messages().is_empty(), "{checks:?}");
+    }
 }
 
 #[tokio::test]

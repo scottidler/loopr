@@ -5,14 +5,14 @@
 //! same question, and neither sees the other's answer. Nobody takes the place of one that does
 //! not answer, and [`all_keep`] takes only a `keeps` of everybody.
 //!
-//! The answers are returned and not written into the audit, which has only their cost. Nothing
-//! is applied here.
+//! An answer that counts is in the audit as soon as its cost is (`Audit.change_checks`), and
+//! whoever has given one is not asked again, also after a restart. Nothing is applied here.
 
 use std::collections::BTreeSet;
 use std::future::Future;
 
 use context::{AmendmentRequest, AssembledContext, ContextBuilder};
-use domain::{AmendmentCheck, Audit, Change, ReviewerCheck, ReviewerJob, ReviewerOutcome};
+use domain::{AmendmentCheck, Audit, Change, ReviewerCheck, ReviewerJob, ReviewerOutcome, SavedCheck};
 use llm::{LlmClient, ToolSchema};
 use serde_json::{Value, json};
 use tracing::{info, instrument};
@@ -33,6 +33,21 @@ pub struct Proposal<'a> {
     /// The numbers of all items of the plan that only the author may change. None of
     /// `changes` is about one.
     pub protected: &'a [usize],
+    /// The place in `Audit.directions` of the answer that it came from.
+    pub direction: usize,
+    /// How many changes to the plan were applied when it was written.
+    pub after: usize,
+}
+
+impl Proposal<'_> {
+    /// Write what `model` has said into `audit`, so that it is saved together with its cost.
+    pub(super) fn keep(&self, audit: &mut Audit, model: &str, check: &AmendmentCheck) {
+        audit.change_checks.push(SavedCheck {
+            direction: self.direction,
+            after: self.after,
+            check: said(model, check.clone()),
+        });
+    }
 }
 
 /// Ask everybody who checks a change, one after the other, so that their costs do not get
@@ -62,19 +77,23 @@ where
     let model = config.replacement.as_str();
     let allowance = config.allowance_with_a_question_micros(audit, others);
     let of_the_model = deps.deps_of(model, 1, None, config.allowance_of_an_answer(audit, model, allowance));
-    let first = match assemble(deps.context, plan, proposal, false) {
-        Ok(assembled) => check_with_a_model(plan, &assembled, audit, &of_the_model).await?,
-        Err(why) => AmendmentCheck::NotAsked { why },
+    let known = |audit: &Audit, model: &str| audit.saved_check(model, proposal.direction, proposal.after).cloned();
+    let first = match (known(audit, model), assemble(deps.context, plan, proposal, false)) {
+        (Some(check), _) => check,
+        (None, Ok(assembled)) => check_with_a_model(plan, &assembled, proposal, audit, &of_the_model).await?,
+        (None, Err(why)) => AmendmentCheck::NotAsked { why },
     };
     let says_keeps = first == AmendmentCheck::Keeps;
     let mut checks = vec![said(model, first)];
     if config.has_codex() {
-        let second = if says_keeps {
+        let second = if let Some(check) = known(audit, CODEX) {
+            check
+        } else if says_keeps {
             let assembled = assemble(deps.context, plan, proposal, true);
             match (assembled, checkouts.await) {
                 (Ok(assembled), Ok(checkouts)) => {
                     let codex = deps.codex();
-                    let (check, ended) = check_with_codex(plan, assembled, audit, &checkouts, &codex).await;
+                    let (check, ended) = check_with_codex(plan, assembled, proposal, audit, &checkouts, &codex).await;
                     only_ended(ended)?;
                     check.unwrap_or_else(|| no_answer(audit, CODEX))
                 }
@@ -90,6 +109,7 @@ where
         };
         checks.push(said(CODEX, second));
     }
+    info!(?checks, "auditor: a change to the plan was checked");
     Ok(checks)
 }
 
@@ -104,6 +124,7 @@ pub fn all_keep(checks: &[ReviewerCheck], config: &AuditConfig) -> bool {
 async fn check_with_a_model<L, C, D>(
     plan: &AuditedPlan,
     assembled: &AssembledContext,
+    proposal: Proposal<'_>,
     audit: &mut Audit,
     deps: &AuditorDeps<'_, L, C, D>,
 ) -> Result<AmendmentCheck, AuditorEnd>
@@ -115,7 +136,11 @@ where
     let model = deps.config.model.as_str();
     audit.reviewer(model, JOB).outcome = None;
     let before = spent_on(audit, model, |job| job == JOB);
-    let read = |answer: &Value, _: &mut Audit| read(answer, plan.items.len());
+    let read = |answer: &Value, audit: &mut Audit| {
+        let check = read(answer, plan.items.len())?;
+        proposal.keep(audit, model, &check);
+        Ok(check)
+    };
     let answered = until_it_counts(audit, JOB, assembled, &tool(), read, ask_again, deps).await;
     let mut check = None;
     let ended = answered.map(|answer| {
@@ -159,7 +184,6 @@ fn assemble<C: ContextBuilder>(
 }
 
 fn said(model: &str, check: AmendmentCheck) -> ReviewerCheck {
-    info!(model, ?check, "auditor: a change to the plan was checked");
     ReviewerCheck {
         model: model.to_string(),
         check,

@@ -165,7 +165,7 @@ pub(super) async fn is_as_seen<L: LlmClient + Send + Sync + 'static>(
     Ok(is_unchanged(&stored, seen) && applied(&now) == applied(plan) && tip_of(ctx, plan).await? == tip)
 }
 
-/// Saves the cost of the question alone. The operator can dismiss a finding of the audit
+/// Saves the cost of the question alone, and with it what was said about a change to the plan. The operator can dismiss a finding of the audit
 /// meanwhile, and that must not get lost. Nobody is asked again about it then.
 pub(super) struct CostDesk<'a, L: LlmClient + Send + Sync + 'static> {
     pub(super) desk: Desk<'a, L>,
@@ -190,6 +190,7 @@ impl<L: LlmClient + Send + Sync + 'static> AuditDesk for CostDesk<'_, L> {
         let _dismissals = ctx.runners.lock().await;
         let mut stored = ctx.store.audits().get(&audit.id).await.map_err(unreadable)?;
         stored.reviewers = audit.reviewers.clone();
+        stored.change_checks = audit.change_checks.clone();
         save(ctx, &mut stored).await
     }
 }

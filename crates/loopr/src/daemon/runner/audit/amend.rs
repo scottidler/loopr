@@ -62,7 +62,7 @@ impl<L: LlmClient + Send + Sync + 'static> Decided<'_, L> {
     pub(super) async fn check(&self, mut amendment: Amendment) -> Result<Option<Ended>, String> {
         let mut stage = self.stage(&amendment);
         // Boxed: the future of an audit is near the stack of a worker already.
-        let checks = match Box::pin(self.ask(&amendment)).await {
+        let (checks, is_paid) = match Box::pin(self.ask(&amendment)).await {
             Ok(checks) => checks,
             Err(NotChecked::Shutdown) => return Ok(Some(Ended::Done)),
             // The status of the Plan, or what has changed, says what follows.
@@ -75,7 +75,9 @@ impl<L: LlmClient + Send + Sync + 'static> Decided<'_, L> {
                 return Ok(Some(Ended::GaveUp(why)));
             }
         };
-        let is_through = all_keep(&checks, &self.ctx.audit_config);
+        // An answer can cost more than was kept for it. Then a yes of everybody stays, and waits
+        // for the money of the round that it would begin.
+        let is_through = is_paid && all_keep(&checks, &self.ctx.audit_config);
         amendment.checks = checks;
         if is_through {
             amendment.applied_at = Some(now_millis());
@@ -100,7 +102,9 @@ impl<L: LlmClient + Send + Sync + 'static> Decided<'_, L> {
         why_it_stalls(&words.unwrap_or_default(), plan, self.audits, self.audit, self.works)
     }
 
-    async fn ask(&self, amendment: &Amendment) -> Result<Vec<ReviewerCheck>, NotChecked> {
+    /// What everybody says, and whether `audit.next-round-cost-usd` is still there after that.
+    /// What the change itself would bring does not count: nobody has applied it yet.
+    async fn ask(&self, amendment: &Amendment) -> Result<(Vec<ReviewerCheck>, bool), NotChecked> {
         let (ctx, plan) = (self.ctx, self.plan);
         let config = &ctx.audit_config;
         let others = self.audits.iter().filter(|a| a.id != self.audit.id);
@@ -124,6 +128,8 @@ impl<L: LlmClient + Send + Sync + 'static> Decided<'_, L> {
             changes: &amendment.changes,
             proof: &amendment.proof,
             protected: &protected(&plan.goal, repo, &all),
+            direction: amendment.direction.unwrap_or_default(),
+            after: amendment.after,
         };
         let checkouts = Checkouts::make(&ctx.target, self.audit, config.proof_config());
         let mut audit = self.audit.clone();
@@ -135,8 +141,10 @@ impl<L: LlmClient + Send + Sync + 'static> Decided<'_, L> {
             _ = shutdown.wait() => return Err(NotChecked::Shutdown),
             asked = tokio::time::timeout(Duration::from_secs(limit), asking) => asked,
         };
+        let spent = others + audit.spent_micros();
+        let is_paid = config.next_round_is_paid(self.audit, spent);
         match asked {
-            Ok(Ok(checks)) => Ok(checks),
+            Ok(Ok(checks)) => Ok((checks, is_paid)),
             Ok(Err(AuditorEnd::Stopped(why))) => Err(NotChecked::Stopped(why)),
             Ok(Err(AuditorEnd::PlanLeft | AuditorEnd::Ended)) => Err(NotChecked::PlanLeft),
             Err(_) => {
@@ -145,7 +153,7 @@ impl<L: LlmClient + Send + Sync + 'static> Decided<'_, L> {
                     model: model.to_string(),
                     check: AmendmentCheck::NoAnswer { why: why.clone() },
                 });
-                Ok(nobody.collect())
+                Ok((nobody.collect(), is_paid))
             }
         }
     }

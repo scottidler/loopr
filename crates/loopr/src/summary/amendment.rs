@@ -63,6 +63,13 @@ pub(crate) fn why_it_waits(amendment: &Amendment) -> String {
     if amendment.has_an_objection() {
         return "a reviewer says that the plan does not keep its promises with it".to_string();
     }
+    let agrees = |check: &ReviewerCheck| check.check == AmendmentCheck::Keeps;
+    if !amendment.checks.is_empty() && amendment.checks.iter().all(agrees) {
+        return "everybody who was asked agrees, and after their answers less than `audit.next-round-cost-usd` is left \
+                for the round that it would begin. With a higher `audit.max-cost-usd` and a restart of the daemon, a \
+                revival of the Plan applies it, and nobody is asked again"
+            .to_string();
+    }
     if !amendment.checks.is_empty() {
         return "not everybody who checks a change gave an answer. A revival of the Plan asks again".to_string();
     }

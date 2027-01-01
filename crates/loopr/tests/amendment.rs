@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use domain::{
     AmendedBy, Amendment, AmendmentCheck, AppliedBy, Audit, AuditDue, AuditFinding, AuditLook, AuditOutcome, Change,
-    Direction, DirectionAnswer, Plan, PlanStatus, Proof, ProofRun, ProofRuns, ReviewerJob, Role, SentenceKind,
-    TargetKind, Work, WorkStatus,
+    Direction, DirectionAnswer, Plan, PlanStatus, Proof, ProofRun, ProofRuns, ReviewerJob, ReviewerOutcome, Role,
+    SentenceKind, TargetKind, Work, WorkStatus,
 };
 use ipc::{DaemonEvent, MethodName, PlanAmendResult, ShownPlan};
 use loopr::config::Config;
@@ -430,6 +430,116 @@ async fn an_objection_stays_and_a_missing_answer_is_asked_for_after_a_revival() 
         "the same answer, and the same entry"
     );
     assert!(plan.goal.contains(NEW_TASK));
+    daemon.stop().await;
+}
+
+/// Everything of `from`, as a daemon leaves it that is killed now.
+fn killed_now(case: Case) -> Case {
+    let dir = tempfile::TempDir::new().unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-a")
+        .arg(format!("{}/.", case.repo().display()))
+        .arg(dir.path())
+        .status();
+    assert!(copied.unwrap().success());
+    for file in ["taskstore.db", "taskstore.db-wal", "taskstore.db-shm"] {
+        let _ = std::fs::remove_file(dir.path().join(".loopr/taskstore").join(file));
+    }
+    Case {
+        target: common::audited::Target {
+            dir,
+            plan_id: case.plan_id().clone(),
+        },
+        branch: case.branch.clone(),
+    }
+}
+
+/// A merge holds the lock for longer than the check takes, and the daemon is killed before the
+/// objection could be written into the Plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_objection_survives_a_restart_and_nobody_is_asked_again() {
+    let Some((case, _)) = after_a_failed_repair(vec![misses(TASK, "table")]).await else {
+        return;
+    };
+    let models = Models::default()
+        .directing([design(TASK, NEW_TASK)])
+        .checking([objects()]);
+    *models.check_tokens.lock().unwrap() = 1_000;
+    let (merging, go_on) = std::sync::mpsc::channel::<()>();
+    *models.during_the_check.lock().unwrap() = Some(Box::new(move || go_on.recv().unwrap()));
+    let daemon = case.start_with(&models, limit(1)).await;
+    common::audited::wait_until("the change is checked", async || {
+        !models.checked.lock().unwrap().is_empty()
+    })
+    .await;
+    let merge = std::sync::Arc::clone(&daemon.ctx.git_lock).lock_owned().await;
+    merging.send(()).unwrap();
+    let plan_id = case.plan_id().clone();
+    common::audited::wait_until("the answer is paid and saved", async || {
+        let audits = daemon.ctx.store.audits().list_by_plan_id(&plan_id).await.unwrap();
+        let mut asked = audits[0].reviewers.iter().filter(|r| r.job == ReviewerJob::Amendment);
+        asked.any(|r| r.outcome == Some(ReviewerOutcome::Finished))
+    })
+    .await;
+    assert!(plan_of(&case, &daemon).await.amendments.is_empty(), "the merge goes on");
+    let restarted = killed_now(case);
+    drop(merge);
+    daemon.stop().await;
+
+    // A second question would find no answer in the script.
+    let daemon = restarted.start_with(&models, limit(1)).await;
+    let ended = restarted.ends(&daemon, PlanStatus::Stalled).await;
+    assert!(
+        ended.reason.contains("the plan does not keep [1]: [1] it lists less"),
+        "{}",
+        ended.reason
+    );
+    assert_eq!(models.checked.lock().unwrap().len(), 1);
+    let plan = plan_of(&restarted, &daemon).await;
+    assert!(plan.goal == DOC && plan.amendments[0].has_an_objection());
+    daemon.stop().await;
+}
+
+/// The answer costs more than anybody could know before it. It is a yes, and the money for the
+/// next round is not there any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_keeps_that_leaves_too_little_for_the_next_round_applies_nothing() {
+    let Some(case) = case().await else { return };
+    let mut audit = blocked(&case, vec![misses(TASK, "table")]);
+    // $3 of $10 have to stay. The Director takes $0.08 of what is above that, and the check $0.20.
+    audit.reviewer("claude-opus-5-6", ReviewerJob::Sentences).spent_micros = 6_750_000;
+    save(&case, &[&audit], &[given_up(&audit)]).await;
+    let models = Models::default()
+        .directing([design(TASK, NEW_TASK)])
+        .checking([keeps()]);
+    *models.check_tokens.lock().unwrap() = 20_000;
+    let daemon = case.start_with(&models, limit(1)).await;
+    let ended = case.ends(&daemon, PlanStatus::Stalled).await;
+    models.assert_used_up();
+    for words in [
+        "less than `audit.next-round-cost-usd` is left",
+        "- claude-sonnet-5-6: the plan keeps its promises",
+        "--accept 1`",
+    ] {
+        assert!(ended.reason.contains(words), "{words}: {}", ended.reason);
+    }
+    let plan = plan_of(&case, &daemon).await;
+    assert_eq!(plan.goal, DOC);
+    assert!(plan.amendments[0].applied_at.is_none());
+    assert_eq!(plan.amendments[0].checks[0].check, AmendmentCheck::Keeps);
+    // The same limit, the same end, and nobody is asked again.
+    stalls_again(&case, &daemon, &ended.reason).await;
+    daemon.stop().await;
+
+    case.target.revive().await;
+    let more = |config: &mut Config| {
+        config.audit.max_cost_usd = 20.0;
+        config.audit.max_amendments = Some(1);
+    };
+    let daemon = case.start_with(&models, more).await;
+    case.ends(&daemon, PlanStatus::Complete).await;
+    assert_eq!(models.checked.lock().unwrap().len(), 1);
+    assert!(plan_of(&case, &daemon).await.goal.contains(NEW_TASK));
     daemon.stop().await;
 }
 

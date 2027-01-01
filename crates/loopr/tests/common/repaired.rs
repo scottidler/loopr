@@ -108,6 +108,8 @@ pub struct Models {
     pub checks: Arc<Mutex<VecDeque<Value>>>,
     /// What it was told, once per call.
     pub checked: Arc<Mutex<Vec<String>>>,
+    /// Output tokens of each of these answers.
+    pub check_tokens: Arc<Mutex<u64>>,
     /// Happens while it thinks about the first change.
     pub during_the_check: Arc<Mutex<Option<Meanwhile>>>,
     /// Output tokens of the report of whoever looks at everything at once.
@@ -251,7 +253,11 @@ impl LlmClient for Models {
                 tool_name: tool.name,
                 input: input.expect("one check too many"),
             };
-            return Ok((call, Usage::default()));
+            let usage = Usage {
+                output_tokens: *self.check_tokens.lock().unwrap(),
+                ..Usage::default()
+            };
+            return Ok((call, usage));
         }
         assert_eq!(tool.name, "answer");
         self.asked.lock().unwrap().push(model.unwrap().to_string());

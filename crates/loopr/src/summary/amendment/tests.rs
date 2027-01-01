@@ -111,6 +111,8 @@ fn without_the_audits_only_an_applied_change_has_a_state() {
 fn why_it_waits_follows_from_what_was_said() {
     let mut waits = amendment(&[3]);
     assert!(why_it_waits(&waits).contains("`audit.max-amendments`"));
+    waits.checks = vec![check(AmendmentCheck::Keeps)];
+    assert!(why_it_waits(&waits).contains("less than `audit.next-round-cost-usd` is left"));
     waits.checks = vec![check(AmendmentCheck::NoAnswer {
         why: "no\nkey".to_string(),
     })];

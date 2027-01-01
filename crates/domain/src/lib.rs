@@ -35,7 +35,7 @@ mod work;
 
 pub use amendment::{
     AmendedBy, Amendment, AmendmentCheck, AmendmentStanding, AppliedBy, Change, ProposedChange, ReviewerCheck,
-    entry_mark,
+    SavedCheck, entry_mark,
 };
 pub use attempt::{
     ChangedFile, ChangedFiles, FailedAttempt, FileState, Guidance, RetryStart, UnfinishedAttempt, UnfinishedChanges,
