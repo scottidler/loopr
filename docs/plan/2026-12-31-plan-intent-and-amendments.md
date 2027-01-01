@@ -1491,7 +1491,7 @@ Run once on 2026-12-31. **It passes: all six cases, with 30 of 30 tries.** So th
 ### Operator steps, after the merge
 
 - `/plan:release`.
-- A PR in `tatari-tv/tatari-skills` that adds the Intent section to `plugins/plan/skills/create/template.md`. Other people use that template, so it is its own change with its own review.
+- Nothing in `tatari-tv/tatari-skills`. Its own plan, `docs/plan/2026-12-31-plan-intent-section.md` there, adds the Intent section to the template, with five bullets: Problem, Outcome, Affected, Matters most, Does not matter. Another agent builds it.
 
 ## Acceptance Criteria
 
@@ -1587,7 +1587,7 @@ Run once on 2026-12-31. **It passes: all six cases, with 30 of 30 tries.** So th
 
 ### Blast Radius
 - This repo: six crates, one branch. A target whose config does not name `audit.reviewers` loses Codex in its final audit until the user adds it. A target with rows of the new release cannot go back to an older one.
-- `tatari-tv/tatari-skills`: the template gets an Intent section, as an operator step after the merge. loopr reads docs with and without one, so no order is forced.
+- `tatari-tv/tatari-skills`: the template gets an Intent section, by a plan of its own. This branch reads docs with and without one. The released loopr does not know the section and can make a requirement of its items, so this branch ships before loopr builds a doc that has one.
 - `riki`: nothing. The live test works on a copy.
 - A target that has copied prompts keeps working: the new file names and `RETIRED_PROMPTS` see to it.
 - Records of today read unchanged: every new field has a default.
