@@ -120,13 +120,13 @@ async fn one_changes_keeps_a_change_out_with_the_words_of_both() {
 
 #[tokio::test]
 async fn without_an_answer_of_codex_that_counts_a_change_stays_out() {
-    let wrong_number = says(&changes(&[(2, "x")]));
+    let wrong_number = says(&changes(&[(10, "x")]));
     let missing: fn(&mut AuditConfig) = |config| config.codex_program = "no-such-codex".into();
     let installed: fn(&mut AuditConfig) = |_| {};
     for (stand_in, change, why) in [
         ("exit 3", installed, "Its second try: it ended with exit 3"),
         ("began; say 'no JSON'", installed, "`items` is not a list"),
-        (&wrong_number, installed, "2 is not the number of a protected item"),
+        (&wrong_number, installed, "10 is not the number of an item of the plan"),
         ("true", missing, "codex is not installed"),
     ] {
         let Some(asked) = asked(keeps(), stand_in, change).await else {
@@ -146,9 +146,9 @@ async fn without_an_answer_of_codex_that_counts_a_change_stays_out() {
 async fn a_wrong_number_goes_back_to_codex() {
     let stand_in = format!(
         r#"if [ -z "$thread" ]; then {}; exit; fi
-        [[ $question == *"This answer does not count"*"9 is not the number"* ]] || exit 8
+        [[ $question == *"This answer does not count"*"10 is not the number"* ]] || exit 8
         {}"#,
-        says(&changes(&[(9, "x")])),
+        says(&changes(&[(10, "x")])),
         says(&json!({ "answer": "keeps", "items": [] }))
     );
     let Some(asked) = asked(keeps(), &stand_in, |_| {}).await else {

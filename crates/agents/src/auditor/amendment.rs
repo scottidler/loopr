@@ -63,7 +63,7 @@ where
     let allowance = config.allowance_with_a_question_micros(audit, others);
     let of_the_model = deps.deps_of(model, 1, None, config.allowance_of_an_answer(audit, model, allowance));
     let first = match assemble(deps.context, plan, proposal, false) {
-        Ok(assembled) => check_with_a_model(&assembled, proposal, audit, &of_the_model).await?,
+        Ok(assembled) => check_with_a_model(plan, &assembled, audit, &of_the_model).await?,
         Err(why) => AmendmentCheck::NotAsked { why },
     };
     let says_keeps = first == AmendmentCheck::Keeps;
@@ -74,8 +74,7 @@ where
             match (assembled, checkouts.await) {
                 (Ok(assembled), Ok(checkouts)) => {
                     let codex = deps.codex();
-                    let protected = proposal.protected;
-                    let (check, ended) = check_with_codex(plan, assembled, protected, audit, &checkouts, &codex).await;
+                    let (check, ended) = check_with_codex(plan, assembled, audit, &checkouts, &codex).await;
                     only_ended(ended)?;
                     check.unwrap_or_else(|| no_answer(audit, CODEX))
                 }
@@ -103,8 +102,8 @@ pub fn all_keep(checks: &[ReviewerCheck], config: &AuditConfig) -> bool {
 }
 
 async fn check_with_a_model<L, C, D>(
+    plan: &AuditedPlan,
     assembled: &AssembledContext,
-    proposal: Proposal<'_>,
     audit: &mut Audit,
     deps: &AuditorDeps<'_, L, C, D>,
 ) -> Result<AmendmentCheck, AuditorEnd>
@@ -116,7 +115,7 @@ where
     let model = deps.config.model.as_str();
     audit.reviewer(model, JOB).outcome = None;
     let before = spent_on(audit, model, |job| job == JOB);
-    let read = |answer: &Value, _: &mut Audit| read(answer, proposal.protected);
+    let read = |answer: &Value, _: &mut Audit| read(answer, plan.items.len());
     let answered = until_it_counts(audit, JOB, assembled, &tool(), read, ask_again, deps).await;
     let mut check = None;
     let ended = answered.map(|answer| {
@@ -235,9 +234,12 @@ pub(super) fn ask_again(wrong: &str) -> String {
     format!("This answer does not count:\n\n{wrong}\n\nAnswer again, with all of its fields.")
 }
 
-/// The answer, or what is wrong with it, one line each. Never a guess: one wrong number makes
-/// all of it unreadable.
-pub(super) fn read(answer: &Value, protected: &[usize]) -> Result<AmendmentCheck, String> {
+/// The answer about a plan with `items` items, or what is wrong with it, one line each. Never a
+/// guess: one number that the plan does not have makes all of it unreadable.
+///
+/// A `changes` can name an item that is not protected. The reviewer sees a promise there that
+/// the code does not know as one, and that is an objection like any other.
+pub(super) fn read(answer: &Value, items: usize) -> Result<AmendmentCheck, String> {
     let named = answer["items"].as_array().ok_or("- `items` is not a list")?;
     let mut wrong = Vec::new();
     let keeps = match (answer["answer"].as_str(), named.is_empty()) {
@@ -256,14 +258,14 @@ pub(super) fn read(answer: &Value, protected: &[usize]) -> Result<AmendmentCheck
             false
         }
     };
-    let mut items = BTreeSet::new();
+    let mut broken = BTreeSet::new();
     let mut reasons = Vec::new();
     for entry in named {
         let (number, why) = (&entry["item"], entry["why"].as_str().unwrap_or_default().trim());
         let item = number.as_u64().and_then(|item| usize::try_from(item).ok());
-        match item.filter(|item| protected.contains(item)) {
-            None => wrong.push(format!("- {number} is not the number of a protected item")),
-            Some(item) if !items.insert(item) => wrong.push(format!("- [{item}] is named twice")),
+        match item.filter(|item| (1..=items).contains(item)) {
+            None => wrong.push(format!("- {number} is not the number of an item of the plan")),
+            Some(item) if !broken.insert(item) => wrong.push(format!("- [{item}] is named twice")),
             Some(item) if why.is_empty() => wrong.push(format!("- [{item}] has no `why`")),
             Some(item) => reasons.push(format!("[{item}] {why}")),
         }
@@ -274,7 +276,7 @@ pub(super) fn read(answer: &Value, protected: &[usize]) -> Result<AmendmentCheck
     Ok(match keeps {
         true => AmendmentCheck::Keeps,
         false => AmendmentCheck::Changes {
-            items: items.into_iter().collect(),
+            items: broken.into_iter().collect(),
             why: reasons.join("\n"),
         },
     })

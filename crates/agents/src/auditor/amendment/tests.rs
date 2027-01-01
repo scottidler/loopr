@@ -171,6 +171,27 @@ async fn a_changes_has_its_numbers_and_its_words() {
     assert!(!all_keep(&checks, &AuditConfig::default()));
 }
 
+/// The plan has nine items, and only [1] and [3] are protected. The reviewer sees a promise in
+/// another one, and that is no slip.
+#[tokio::test]
+async fn a_changes_about_an_item_that_is_not_protected_is_an_objection() {
+    for items in [
+        &[(5, "It allows a log.")][..],
+        &[(1, "It is gone."), (9, "It is narrower.")],
+    ] {
+        let (checks, model, _) = asked_by_default([Ok(changes(items))]).await;
+        let [ReviewerCheck { check, .. }] = &checks[..] else {
+            panic!("{checks:?}")
+        };
+        let AmendmentCheck::Changes { items: named, .. } = check else {
+            panic!("{check:?}")
+        };
+        assert_eq!(*named, items.iter().map(|(item, _)| *item).collect::<Vec<_>>());
+        assert_eq!(model.messages().len(), 1, "it is not asked for again");
+        assert!(!all_keep(&checks, &AuditConfig::default()));
+    }
+}
+
 /// Each of them is asked for once more, and the second one counts.
 #[tokio::test]
 async fn an_answer_that_cannot_be_read_is_asked_for_once_more() {
@@ -185,10 +206,11 @@ async fn an_answer_that_cannot_be_read_is_asked_for_once_more() {
             json!({ "answer": "keeps", "items": [{ "item": 1, "why": "x" }] }),
             "a `keeps` has no `items`",
         ),
-        (changes(&[(2, "x")]), "2 is not the number of a protected item"),
+        (changes(&[(10, "x")]), "10 is not the number of an item of the plan"),
+        (changes(&[(0, "x")]), "0 is not the number of an item of the plan"),
         (
             changes(&[(1, "x"), (99, "y")]),
-            "99 is not the number of a protected item",
+            "99 is not the number of an item of the plan",
         ),
         (changes(&[(1, " ")]), "[1] has no `why`"),
         (changes(&[(1, "x"), (1, "y")]), "[1] is named twice"),
@@ -210,12 +232,12 @@ async fn an_answer_that_cannot_be_read_is_asked_for_once_more() {
 
 #[tokio::test]
 async fn without_an_answer_that_counts_nothing_goes_through() {
-    let wrong = || Ok(changes(&[(2, "x")]));
+    let wrong = || Ok(changes(&[(10, "x")]));
     let no_key = LlmError::Fatal {
         reason: FatalReason::Auth("no key".to_string()),
     };
     for (replies, said) in [
-        (vec![wrong(), wrong()], "2 is not the number of a protected item"),
+        (vec![wrong(), wrong()], "10 is not the number of an item of the plan"),
         (vec![Err(no_key)], "no key"),
         (vec![Err(refused(Usage::default()))], "refused"),
     ] {

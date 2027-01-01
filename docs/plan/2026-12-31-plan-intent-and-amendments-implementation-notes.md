@@ -380,7 +380,7 @@ Ordered by Scott on 2027-01-01, for the findings M1 and M2 of `~/.cache/review-p
   - "requirement", "constraint", "objective", "invariant", "success metric", "definition of done", "done when" and "exit condition" count anywhere in a title or a label. In the fixtures they protect nothing more. In the other docs, all that they hit in headings is what it says. In long lead-ins they hit sentences about something else, such as "the constraint above makes ... knowable", so there only a label counts.
   - "verify" and "must" do not count anywhere. 43 items stand under a heading with "verify", nearly all under one such as "Phase 4: Verify workspace builds green" or "Phase 3: Deploy + verify", and each such heading would have protected all tasks below it. 43 stand under one with "must", most of them "Round 1: 3 must-fix", and 295 under a long lead-in with it. They count as the whole title, at its end ("The server must:"), and in "must have" and "must hold".
   - Left out: "verified" and "verification" inside a longer title (with them, 227 items stand under such a heading, for example "Phase 5: Release and verification"), "metric" alone (definitions and modules), and parts of words: "objectively" and "objective-c" are no promises.
-- The protected items of the fixture plans before and after these words, without headings: claude 45 of 124, riki 54 of 190, second-brain 53 of 166, eratosthenes 45 of 134, lokr 77 of 187, riki-git-output 48 of 126, whitespace 32 of 114. Every number is the same. The other three cannot be read by `read_doc` any more, and all their items are protected.
+- The protected items of the fixture plans before and after these words, without headings: claude 45 of 124, riki 54 of 190, second-brain 53 of 166, eratosthenes 45 of 134, lokr 77 of 187, riki-git-output 48 of 126, whitespace 32 of 114. Every number is the same. `read_doc` refuses the other three, so all their items are protected.
 - A goal whose label is in the item itself ("**Goal:** it is fast") is repeated only by an item with the label in it. The same words without the label are free, as before. That is for the check.
 ### Tests proven to fail
 
@@ -970,6 +970,10 @@ Ordered by Scott on 2027-01-01, for the findings M1 and M2 of `~/.cache/review-p
 ### Open questions
 - A target whose `primary` tier is another model than `claude-sonnet-5-6` gets the default of 1 too, and a warning at every start of the daemon. The doc orders the warning and not a 0. Is a warning enough for a checker that nobody has measured?
 - What the look of `audit.replacement` at a whole branch costs beside its $2.50, and its answers about findings beside their $1.00, is still not measured. Phase 8 can record it.
+### After the implementation audit: the answer of a reviewer
+- A `changes` about an item that is not protected is an objection: `crates/agents/src/auditor/amendment.rs:read`. Before, it was asked for again, and the model had to say `keeps` or to blame another item. The question, the rules and the schema are the measured ones, byte by byte. What counts of an answer is wider than in the trial, and only towards `changes`. The saved records of the trial have no answer that was refused for such a number.
+- `read` gets the number of items and not the protected ones, and `check_with_codex` needs them no more.
+- The item that the change is about can be named too. The reviewer then says that the item itself promised something.
 ### Tests proven to fail
 
 ```bite
@@ -1007,18 +1011,18 @@ Ordered by Scott on 2027-01-01, for the findings M1 and M2 of `~/.cache/review-p
   {
     "break": "the numbers of a changes get lost",
     "file": "crates/agents/src/auditor/amendment.rs",
-    "old": "items: items.into_iter().collect(),",
-    "new": "items: items.into_iter().take(0).collect(),",
+    "old": "items: broken.into_iter().collect(),",
+    "new": "items: broken.into_iter().take(0).collect(),",
     "run": "cargo test -p agents --lib auditor::amendment",
     "tests": [
       "a_changes_has_its_numbers_and_its_words"
     ]
   },
   {
-    "break": "a number that is no protected item is taken",
+    "break": "a number that the plan does not have is taken",
     "file": "crates/agents/src/auditor/amendment.rs",
-    "old": "match item.filter(|item| protected.contains(item)) {",
-    "new": "match item.filter(|item| *item < usize::MAX || protected.is_empty()) {",
+    "old": "match item.filter(|item| (1..=items).contains(item)) {",
+    "new": "match item.filter(|item| *item < usize::MAX || items == 0) {",
     "run": "cargo test -p agents --lib auditor::amendment",
     "tests": [
       "an_answer_that_cannot_be_read_is_asked_for_once_more",
@@ -1196,6 +1200,16 @@ Ordered by Scott on 2027-01-01, for the findings M1 and M2 of `~/.cache/review-p
     "run": "cargo test -p loopr --lib config::tests",
     "tests": [
       "without_a_key_loopr_may_apply_one_change_to_a_plan"
+    ]
+  },
+  {
+    "break": "only a protected item can be named in an objection",
+    "file": "crates/agents/src/auditor/amendment.rs",
+    "old": "match item.filter(|item| (1..=items).contains(item)) {",
+    "new": "match item.filter(|item| (1..=items).contains(item) && [1, 3].contains(item)) {",
+    "run": "cargo test -p agents --lib auditor::amendment",
+    "tests": [
+      "a_changes_about_an_item_that_is_not_protected_is_an_objection"
     ]
   }
 ]

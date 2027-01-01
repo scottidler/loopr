@@ -177,7 +177,7 @@ What is not needed: no new state of a Plan or a Work, no second Work for a phase
 - **The Claude model `audit.replacement` checks every change.** It is another model than the Director and the first reviewer, and it sees nothing of the Director's conversation. It is of the same vendor, so the trial of Phase 5 decides whether it is good enough. The trial is about one model, `claude-sonnet-5-6`, and the config says so. With another one and `audit.max-amendments` above 0, the daemon warns at its start.
 - **Codex checks too when the user has switched it on,** with `codex` behind the first entry of `audit.reviewers`. It is asked after the Claude model, so that the two do not write over each other's costs, and only when that one says `keeps`. The function is one beside `ask_codex`, with the same program, login and jail. It does not see the other answer.
 - **What each one gets:** the same question. It has the Intent, the whole numbered plan, the list of the protected numbers, the changes as `was` and `now`, and the proof. Design text that stays can decide what a goal means, so each sees all of it.
-- **What each one answers:** `keeps`, or `changes` with the numbers of the protected items that no longer hold or that promise something else, and a sentence for each.
+- **What each one answers:** `keeps`, or `changes` with the numbers of the protected items that no longer hold or that promise something else, and a sentence for each. It is asked about the protected items. When its `changes` names another item of the plan, that is an objection too: it sees a promise that the code does not know as one. Only a number that the plan does not have makes an answer unreadable.
 - **When in doubt it answers `changes`.** The prompt says so, and says that a design item can repeat a goal in other words.
 - **Code puts the answers together.** The change is applied only when every reviewer that the config names for the check has said `keeps`. An empty list is no yes. One `changes`, or one without an answer that counts, sends the change to Scott with the words of all.
 - **No answer that counts:** a program or a login is missing, a call fails, or a reply cannot be read after the tries of that seam. It is no doubt about a promise, so a revival of the Plan asks again. Only `changes` stays until Scott has answered.
@@ -1186,7 +1186,7 @@ The new text of `[22]`:
   - With the default config, a Plan completes with an audit that is not degraded, and somebody has looked at the whole branch in round 1.
   - With Codex switched on and a stand-in for its program: both `keeps` gives an accepted change. One `changes` gives `Changes` with its numbers and the words of both.
   - With the stand-in failing, missing or unreadable, Codex has `NoAnswer`, and the change is not accepted.
-  - A number in a reply that is no protected item of the plan makes that reply unreadable.
+  - A number in a reply that the plan does not have makes that reply unreadable. A `changes` about an item that is not protected is an objection, and nobody is asked again. (Until the implementation audit, any number that is no protected item made it unreadable.)
   - The result of every try of the trial is in this doc.
 
 ##### Preparation of the trial of the check

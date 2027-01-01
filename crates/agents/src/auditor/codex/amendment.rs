@@ -16,7 +16,6 @@ use crate::proof::Checkouts;
 pub(in crate::auditor) async fn check_with_codex<C, D>(
     plan: &AuditedPlan,
     assembled: AssembledContext,
-    protected: &[usize],
     audit: &mut Audit,
     checkouts: &Checkouts,
     deps: &CodexDeps<'_, C, D>,
@@ -34,7 +33,7 @@ where
         job,
     };
     let schema = answer_schema().to_string();
-    let read = |answer: &Value, _: &mut Audit| read(answer, protected);
+    let read = |answer: &Value, _: &mut Audit| read(answer, plan.items.len());
     let answered = codex.until_it_counts(audit, assembled, &schema, read, ask_again).await;
     let mut check = None;
     let ended = answered.map(|answer| {

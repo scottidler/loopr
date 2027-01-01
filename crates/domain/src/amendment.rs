@@ -76,7 +76,8 @@ pub struct ReviewerCheck {
 pub enum AmendmentCheck {
     /// Every protected item still holds and promises the same.
     Keeps,
-    /// These protected items do not.
+    /// These items do not. Code has not protected each of them: the reviewer can see a promise
+    /// in another one.
     Changes {
         items: Vec<usize>,
         why: String,
