@@ -143,9 +143,14 @@ fn one_word_in_a_heading_or_a_lead_in_is_enough() {
 
 #[test]
 fn an_item_deep_under_a_goal_is_protected() {
-    let nested = "- Goals:\n  - For readers:\n    1. They see it\n\n       With a second paragraph.\n\n       ```\n       code of it\n       ```";
-    for item in ["They see it", "With a second", "code of it"] {
-        assert_protected(nested, item);
+    // The audit knows the first one as goals, and only the guard the second one.
+    for parent in ["Goals:", "Goals for v1:"] {
+        let nested = format!(
+            "- {parent}\n  - For readers:\n    1. They see it\n\n       With a second paragraph.\n\n       ```\n       code of it\n       ```"
+        );
+        for item in ["They see it", "With a second", "code of it"] {
+            assert_protected(&nested, item);
+        }
     }
 }
 
@@ -378,6 +383,10 @@ fn whatever_the_audit_binds_is_protected() {
         "Words above the title.\n\n{}",
         at_the_head("**Goal:** it is fast")
     ));
+    // Too long for a label of the guard, and on one line.
+    for label in ["The main goal of this project", "The final decision of this project"] {
+        docs.push(at_the_head(&format!("**1.** {label}: Tokens are never logged.")));
+    }
     for doc in docs {
         let bound: Vec<usize> = binding_sentences(&doc, &[]).iter().map(|s| s.number).collect();
         assert!(!bound.is_empty());

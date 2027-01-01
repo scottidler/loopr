@@ -387,6 +387,7 @@ Findings 1 and 4 of `~/.cache/review-panel/runs/2e83dcff/staff-engineer.md`.
 - Finding 1, a goal that becomes a non-goal under a label of seven words, is the class of M1, and the fix of M1 closes its first half: the audit's reading is a row, so the item is the author's. On the code before that fix, its test fails for the goal and for the decision.
 - The second half is new. `Standing` has `is_non_goal` beside the section, because both are `Section::Rules`. So no change turns one into the other, also none of the author: that is a new plan, as for every other row.
 - Finding 4: `apply` refuses a new underline of `=` or `-` outside a fence (`amendment.rs:underlined`). An item that has one already can keep it. Three or more `-` were refused before, as words that differ, because loopr ends a paragraph there. They have the new fault now.
+- Two tests of the guard did not prove what the audit's reading adds: the rules for bold words and for lead-ins had each of their cases too. They have a case now that only one rule knows.
 ### Tests proven to fail
 
 ```bite
