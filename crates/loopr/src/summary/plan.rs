@@ -26,7 +26,7 @@ use crate::summary::{atomic_write, audit, records_root};
 pub fn render_plan(plan: &Plan, children: &[Work], audits: Result<&[Audit], &str>) -> String {
     // The tip of the branch is not known here, so a change can wait that is void by now.
     let amendments = amendment::shown(plan, audits.ok(), None);
-    let audits = audits.map(|audits| audit::shown(audits, children));
+    let audits = audits.map(|audits| audit::shown(audits, children, &plan.amendments));
     let mut s = String::new();
     let _ = writeln!(s, "# Plan {}", plan.id);
     s.push('\n');

@@ -1,6 +1,6 @@
 use domain::{
-    AuditCheck, AuditId, AuditLook, Direction, DirectionAnswer, Opinion, Proof, ProofRun, ProposedChange, SentenceKind,
-    TokenCount, WorkId,
+    AmendedBy, AppliedBy, AuditCheck, AuditId, AuditLook, Change, Direction, DirectionAnswer, Opinion, Proof, ProofRun,
+    ProposedChange, SentenceKind, TokenCount, WorkId,
 };
 
 use super::*;
@@ -72,7 +72,7 @@ fn audit(id: &str, round: u32, findings: Vec<AuditFinding>) -> Audit {
 }
 
 fn only(audit: Audit) -> ShownAudit {
-    let mut all = shown(&[audit], &[]);
+    let mut all = shown(&[audit], &[], &[]);
     assert_eq!(all.len(), 1);
     all.remove(0)
 }
@@ -248,7 +248,7 @@ fn a_repair_is_shown_in_both_rounds_and_a_harmless_finding_is_none() {
     repair.id = "wk-fix".parse::<WorkId>().unwrap();
     repair.fixes_audit = Some("ad-one".parse::<AuditId>().unwrap());
 
-    let all = shown(&[first, second], &[repair]);
+    let all = shown(&[first, second], &[repair], &[]);
     let [last, before] = &all[..] else { panic!("{all:?}") };
     assert_eq!((last.round, before.round), (2, 1), "the last round comes first");
     assert_eq!(numbers(&last.repaired), [2]);
@@ -295,7 +295,7 @@ fn each_of_two_equal_findings_has_its_own_end_in_the_next_round() {
         finding.judge();
     }
     second.findings[1].dismissed = Some("the plan allows it".to_string());
-    let all = shown(&[first, second], &[]);
+    let all = shown(&[first, second], &[], &[]);
     let ends = |at: usize| all[1].blocking[at].why.as_str();
     assert!(
         ends(0).ends_with("it is still there, and the operator has overruled it, as finding 2 of ad-two"),
@@ -473,7 +473,7 @@ fn an_audit_shows_both_of_its_repairs_and_what_the_director_said() {
     ];
     // As the store can list them: the one that changed last comes first.
     let works = [repair_work("wk-second", Some(0)), repair_work("wk-first", None)];
-    let all = shown(std::slice::from_ref(&audit), &works);
+    let all = shown(std::slice::from_ref(&audit), &works, &[]);
     let ids: Vec<&str> = all[0].repaired_by.iter().map(|id| id.as_ref()).collect();
     assert_eq!(ids, ["wk-first", "wk-second"]);
     let [repair, design] = &all[0].directions[..] else {
@@ -526,7 +526,7 @@ fn a_new_text_for_the_plan_is_shown_whole_with_its_proof() {
         proof: proof.clone(),
     };
     audit.directions = vec![answer_of(&audit, "the plan asks for two things", answer)];
-    let all = shown(std::slice::from_ref(&audit), &[]);
+    let all = shown(std::slice::from_ref(&audit), &[], &[]);
     let design = &all[0].directions[0];
     assert_eq!(
         design.decided,
@@ -589,7 +589,7 @@ fn an_answer_that_a_later_one_or_a_later_audit_has_passed_does_not_wait_for_a_wo
     let alone = only(first.clone());
     assert_eq!(alone.directions[0].decided, passed);
     assert!(alone.directions[1].decided.ends_with("yet"));
-    let all = shown(&[first, audit("ad-two", 2, Vec::new())], &[]);
+    let all = shown(&[first, audit("ad-two", 2, Vec::new())], &[], &[]);
     assert_eq!(all[1].directions[1].decided, passed);
 }
 
@@ -597,7 +597,7 @@ fn an_answer_that_a_later_one_or_a_later_audit_has_passed_does_not_wait_for_a_wo
 #[test]
 fn an_audit_without_an_answer_says_nothing_about_the_director() {
     let audit = audit("ad-one", 1, vec![finding("it leaves a file", HOLDS, BROKEN)]);
-    let all = shown(&[audit], &[repair_work("wk-first", None)]);
+    let all = shown(&[audit], &[repair_work("wk-first", None)], &[]);
     let json = serde_json::to_string(&all).unwrap();
     assert!(!json.contains("directions"), "{json}");
     let out = section(&all);
@@ -608,6 +608,27 @@ fn an_audit_without_an_answer_says_nothing_about_the_director() {
 }
 
 /// The plan got new words for the item, so nobody looks for the old defect any more.
+fn an_applied_change(items: &[usize]) -> Amendment {
+    let changes = items.iter().map(|item| Change {
+        item: *item,
+        was: "old".to_string(),
+        now: "new".to_string(),
+    });
+    Amendment {
+        changes: changes.collect(),
+        proof: String::new(),
+        by: AmendedBy::Author,
+        audit: None,
+        direction: None,
+        tip: None,
+        after: 0,
+        protected: Vec::new(),
+        checks: Vec::new(),
+        applied_at: Some(1),
+        applied_by: Some(AppliedBy::Author),
+    }
+}
+
 #[test]
 fn a_finding_that_a_change_of_the_plan_has_closed_says_so() {
     let mut first = audit("ad-one", 1, vec![finding("it leaves a file", HOLDS, BROKEN)]);
@@ -622,15 +643,24 @@ fn a_finding_that_a_change_of_the_plan_has_closed_says_so() {
     first.directions = vec![answer_of(&first, "why", design)];
     let mut next = audit("ad-two", 2, Vec::new());
     next.follows = Some(first.head_commit.clone());
-    let of = |next: &Audit| {
-        let all = shown(&[first.clone(), next.clone()], &[]);
+    let of = |next: &Audit, changes: &[Amendment]| {
+        let all = shown(&[first.clone(), next.clone()], &[], changes);
         (all[1].blocking[0].why.clone(), all[1].directions[0].decided.clone())
     };
-    let (why, decided) = of(&next);
+    let (why, decided) = of(&next, &[]);
     assert!(!why.contains("other words"), "{why}");
     assert!(decided.ends_with("it does not count any more"), "{decided}");
     next.amendments = 1;
-    let (why, decided) = of(&next);
+    // The round was published before the proofs ran again, or it was cut short: the finding about
+    // another item is still to come.
+    let (why, decided) = of(&next, &[an_applied_change(&[7, 8])]);
+    assert!(!why.contains("other words"), "{why}");
+    assert!(decided.ends_with(". The plan has other words since"), "{decided}");
+    let its_item = first.findings[0].sentence.unwrap();
+    // One that came after the round began closes nothing in it.
+    let later = [an_applied_change(&[7]), an_applied_change(&[its_item])];
+    assert!(!of(&next, &later).0.contains("other words"));
+    let (why, decided) = of(&next, &[an_applied_change(&[7, its_item])]);
     assert!(
         why.ends_with(
             ". The plan has other words for its item since, so its proof did not run again in round 2. The \

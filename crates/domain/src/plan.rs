@@ -188,6 +188,9 @@ impl Plan {
             return AmendmentStanding::Applied;
         }
         let void = AmendmentStanding::Void;
+        if self.status.is_terminal() {
+            return void("the Plan has ended");
+        }
         if self.applied_amendments().count() != amendment.after {
             return void("the text of the plan was changed after it was written");
         }

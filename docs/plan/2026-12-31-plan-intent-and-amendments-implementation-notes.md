@@ -1346,6 +1346,10 @@ Finding 3 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a fai
 ### After the focused review of Phase 6: a dismissal beside the next round
 Finding 4 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a failing test first. The race is older than this branch: `begin` has never held the lock of `audit.dismiss`, and the findings were taken over the same way at `f62aabbe`.
 - The next round is saved under `DaemonContext::runners`, after the last audit was read again: `crates/loopr/src/daemon/runner/audit.rs:begin`. When it has changed, the step is decided anew. The round itself reads the findings of the one before after that, so nothing else had to change.
+### After the focused review of Phase 6: two wrong words to a person
+Findings 7 and 8 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, each with a failing test first.
+- An earlier round says that a change has closed a finding only when a change between the two rounds names its item: `crates/loopr/src/summary/audit.rs:in_the_next_round`. It was read off the number of changes and off the missing repetition, and a round that has just begun has none.
+- On a Plan that has ended, no change waits: `crates/domain/src/plan.rs:standing_of`. That is `Complete` as well as `Abandoned` and `Superseded`. The doc promised it for an abandoned Plan, and only the command held to it.
 ### Tests proven to fail
 
 ```bite
@@ -1932,6 +1936,26 @@ Finding 4 of `~/.cache/review-panel/runs/9964e2bf/staff-engineer.md`, with a fai
     "run": "cargo test -p loopr --lib runner::audit",
     "tests": [
       "a_dismissal_that_is_taken_is_in_the_round_that_begins"
+    ]
+  },
+  {
+    "break": "any change closes every finding",
+    "file": "crates/loopr/src/summary/audit.rs",
+    "old": "let is_closed = is_changed && finding.proof.is_some() && next.follows.is_some();",
+    "new": "let is_closed = (is_changed || next.amendments > audit.amendments) && finding.proof.is_some() && next.follows.is_some();",
+    "run": "cargo test -p loopr --lib summary::audit",
+    "tests": [
+      "a_finding_that_a_change_of_the_plan_has_closed_says_so"
+    ]
+  },
+  {
+    "break": "a change waits on a Plan that has ended",
+    "file": "crates/domain/src/plan.rs",
+    "old": "if self.status.is_terminal() {\n            return void(\"the Plan has ended\");",
+    "new": "if false {\n            return void(\"the Plan has ended\");",
+    "run": "cargo test -p domain --lib amendment",
+    "tests": [
+      "a_change_waits_only_while_everything_is_as_it_was"
     ]
   }
 ]

@@ -580,7 +580,7 @@ async fn shown_plan<L: LlmClient + Send + Sync + 'static>(
         false => None,
     };
     Ok(ShownPlan {
-        audits: crate::summary::audit::shown(&audits, &works),
+        audits: crate::summary::audit::shown(&audits, &works, &plan.amendments),
         intent: size::intent_texts(&plan.goal),
         amendments: crate::summary::amendment::shown(&plan, Some(&audits), tip.as_deref()),
         plan: crate::summary::amendment::with_current_background(plan),

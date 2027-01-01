@@ -180,7 +180,7 @@ impl<S> SummaryFanout<S> {
             return;
         };
         let verdict = match audits {
-            Ok(audits) => summary::audit::shown(&audits, &[])
+            Ok(audits) => summary::audit::shown(&audits, &[], &plan.amendments)
                 .into_iter()
                 .next()
                 .map(|a| a.verdict),
@@ -202,7 +202,9 @@ impl<S> SummaryFanout<S> {
     pub(crate) async fn refresh_audit(&self, plan_id: &PlanId) -> Option<ShownAudit> {
         let (plan, children) = self.plan_with_children(plan_id).await?;
         let audits = self.write_plan(&plan, &children).await.ok()?;
-        summary::audit::shown(&audits, &children).into_iter().next()
+        summary::audit::shown(&audits, &children, &plan.amendments)
+            .into_iter()
+            .next()
     }
 
     /// Say on the bus that a change to the text of `plan` waits for the author, or that it is

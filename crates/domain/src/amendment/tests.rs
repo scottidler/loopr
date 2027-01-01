@@ -3,6 +3,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::PlanStatus;
 
 fn waiting() -> Amendment {
     Amendment {
@@ -150,6 +151,13 @@ fn a_change_waits_only_while_everything_is_as_it_was() {
     let one = std::slice::from_ref(&audit);
     assert_eq!(standing(&plan, one, Some("c1")), Waiting);
     assert_eq!(standing(&plan, one, None), Waiting);
+    let mut over = plan.clone();
+    for status in [PlanStatus::Abandoned, PlanStatus::Superseded, PlanStatus::Complete] {
+        over.status = status;
+        assert_eq!(standing(&over, one, Some("c1")), Void("the Plan has ended"), "{status}");
+    }
+    over.status = PlanStatus::Stalled;
+    assert_eq!(standing(&over, one, None), Waiting);
     assert_eq!(standing(&plan, one, Some("c2")), Void("the branch has changed"));
     assert_eq!(standing(&plan, &[], None), Void("another round of the audit has begun"));
 

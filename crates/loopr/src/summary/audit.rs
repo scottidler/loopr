@@ -8,7 +8,7 @@ use std::fmt::Write;
 use context::cut::cut;
 use context::{lines, one_line};
 use domain::{
-    Audit, AuditFinding, AuditOutcome, AuditReviewer, AuditSentence, Direction, DirectionAnswer, ProofRuns,
+    Amendment, Audit, AuditFinding, AuditOutcome, AuditReviewer, AuditSentence, Direction, DirectionAnswer, ProofRuns,
     ProofVerdict, ProposedChange, ReviewerJob, ReviewerOutcome, Work, WorkId, repairs,
 };
 use ipc::{ShownAudit, ShownDirection, ShownFinding, ShownProof};
@@ -23,14 +23,14 @@ const SCRIPT_CHARS: usize = 4_000;
 const TEXT_CHARS: usize = 2_000;
 
 /// All `audits` of a Plan, given with the first round first, the last one first.
-/// `works` are the Works of the Plan.
-pub fn shown(audits: &[Audit], works: &[Work]) -> Vec<ShownAudit> {
+/// `works` are the Works of the Plan, and `changes` its `Plan.amendments`.
+pub fn shown(audits: &[Audit], works: &[Work], changes: &[Amendment]) -> Vec<ShownAudit> {
     let all = (0..audits.len()).rev();
-    all.map(|at| shown_one(&audits[at], &audits[..at], &audits[at + 1..], works))
+    all.map(|at| shown_one(&audits[at], &audits[..at], &audits[at + 1..], works, changes))
         .collect()
 }
 
-fn shown_one(audit: &Audit, earlier: &[Audit], later: &[Audit], works: &[Work]) -> ShownAudit {
+fn shown_one(audit: &Audit, earlier: &[Audit], later: &[Audit], works: &[Work], changes: &[Amendment]) -> ShownAudit {
     // A running audit decides what blocks at its end. This says what it would be now.
     let mut judged = audit.findings.clone();
     if audit.outcome.is_none() {
@@ -88,7 +88,7 @@ fn shown_one(audit: &Audit, earlier: &[Audit], later: &[Audit], works: &[Work]) 
         });
         let (kind, mut why) = classed(finding, before);
         let decides = matches!(kind, Kind::Blocks | Kind::Unanswered);
-        if decides && let Some(next) = in_the_next_round(audit, at + 1, finding, later) {
+        if decides && let Some(next) = in_the_next_round(audit, at + 1, finding, later, changes) {
             why.push_str(&format!(". {next}"));
         }
         // Loopr overrules only what is stored as open, and only in the last round.
@@ -291,14 +291,27 @@ fn has_the_same_text(one: &AuditFinding, other: &AuditFinding) -> bool {
 }
 
 /// What became of an open finding with this number.
-fn in_the_next_round(audit: &Audit, number: usize, finding: &AuditFinding, later: &[Audit]) -> Option<String> {
+fn in_the_next_round(
+    audit: &Audit,
+    number: usize,
+    finding: &AuditFinding,
+    later: &[Audit],
+    changes: &[Amendment],
+) -> Option<String> {
     let next = later.first()?;
     let again = (1..)
         .zip(&next.findings)
         .find(|(_, f)| f.repeats.as_ref() == Some(&audit.id) && is_repeated_by(number, finding, f));
     let Some((number, again)) = again else {
-        // Every other finding with a proof is taken over.
-        let is_closed = next.amendments > audit.amendments && finding.proof.is_some() && next.follows.is_some();
+        // Every other finding with a proof is taken over. Until the proofs have run, it is missing
+        // here for no reason of its own.
+        let applied = changes.iter().filter(|change| change.applied_at.is_some());
+        let between = applied.take(next.amendments).skip(audit.amendments);
+        let mut items = between.flat_map(Amendment::items);
+        let is_changed = finding
+            .sentence
+            .is_some_and(|sentence| items.any(|item| item == sentence));
+        let is_closed = is_changed && finding.proof.is_some() && next.follows.is_some();
         return is_closed.then(|| {
             format!(
                 "The plan has other words for its item since, so its proof did not run again in round {}. The item \
