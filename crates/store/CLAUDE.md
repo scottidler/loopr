@@ -1,13 +1,12 @@
 # store
 
-Type-safe wrapper around `scottidler/taskstore`. Owns the JSONL-is-truth + SQLite-as-cache persistence layer, per-target path resolution, and git-hooks install for the merge driver.
+Type-safe wrapper around `scottidler/taskstore`. Owns the JSONL-is-truth + SQLite-as-cache persistence layer, and per-target path resolution. It installs nothing in the target's git: no hooks and no merge driver.
 
 ## In scope
 
 - `Store` struct wrapping `taskstore::Store`; opens at `<target>/.loopr/taskstore/` on first call (`TASKSTORE_SUBPATH` in `store::store`)
 - Type-safe collection accessors: `store.plans()`, `store.works()`, etc., returning handles that preserve record types instead of raw `taskstore` generics
 - Path resolution relative to the effective target (`loopr -C <path>` or CWD)
-- `install-hooks`: invokes `taskstore install-hooks` as part of `loopr init`
 - Store-level error types; all `rusqlite` / `fs2` leakage stops here
 - Config: `StoreConfig` composed into the top-level `Config` by `loopr`
 
@@ -38,7 +37,7 @@ The crate exposes three `*UpdateSink` traits — `BundleUpdateSink`, `WorkUpdate
 
 ## Corruption-tolerant reads
 
-`BundlesStore::list_tolerant(&[Filter])` and `WorksStore::list_tolerant(&[Filter])` forward to `taskstore_async::AsyncStore::list_tolerant`, which reads the JSONL files directly (bypassing the SQLite cache) and returns `ListResult<T> { records, corruption }`. Per-row failures surface as `CorruptionEntry` instead of either failing the whole list or silently dropping at `sync()`. `StoreError::Corruption` is reserved for future failure modes that don't have a per-row fallback; the current daemon uses `list_tolerant`'s data-as-corruption shape exclusively. Recovery path: `git -C <target> checkout HEAD -- .loopr/taskstore/` (the JSONL files are git-tracked; SQLite is just a cache).
+`BundlesStore::list_tolerant(&[Filter])` and `WorksStore::list_tolerant(&[Filter])` forward to `taskstore_async::AsyncStore::list_tolerant`, which reads the JSONL files directly (bypassing the SQLite cache) and returns `ListResult<T> { records, corruption }`. Per-row failures surface as `CorruptionEntry` instead of either failing the whole list or silently dropping at `sync()`. `StoreError::Corruption` is reserved for future failure modes that don't have a per-row fallback; the current daemon uses `list_tolerant`'s data-as-corruption shape exclusively. Recovery path: the daemon's log names the file and the line of each bad row. Copy `.loopr/taskstore/`, correct or remove those lines, and start again. Git has no copy, because it ignores the records; SQLite is just a cache.
 
 `WorksStore::list_by_parent_id_in_file` reads the Works of a Plan from the JSONL file. It has more than `list_by_parent_id` when a write reached the file and failed in SQLite. `Store::open` rebuilds the index of every record, because taskstore learns the indexed fields from its first successful write. Without it, a deleted `taskstore.db` hides every record that is listed by its parent.
 

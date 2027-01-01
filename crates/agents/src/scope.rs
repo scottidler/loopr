@@ -15,8 +15,9 @@
 
 const LOOPR_ARTIFACTS: &[&str] = &[".loopr/"];
 
-/// The harness's own committed store. It is the one `.loopr/` tree that
-/// `.git/info/exclude` does not hide, so it can show up as a dropped path.
+/// The harness's own store. `.git/info/exclude` hides it, as the rest of
+/// `.loopr/`. It can show up as a dropped path all the same, when a `!` line in
+/// the target's `.gitignore` wins or a commit of the target has the folder.
 pub(crate) const TASKSTORE_PREFIX: &str = ".loopr/taskstore/";
 
 /// The dropped paths a Bundle records for the reviewer: all of them except the

@@ -86,14 +86,11 @@ pub(crate) async fn current_branch(target: &Path, git_timeout: Duration) -> Resu
 /// `git merge` on top of the operator's uncommitted work.
 ///
 /// `.loopr/` is excluded from the check via a git pathspec: it is loopr's
-/// OWN run-local state, not the operator's work. Most of it is already
-/// covered by `worktree::ensure_loopr_excludes`, but `.loopr/taskstore/`
-/// is deliberately NOT excluded there (per vision, TaskStore is committed)
-/// — so a target whose taskstore is untracked (test harnesses) or merely
-/// dirty between the taskstore git-hook commits (production) reports
-/// `?? .loopr/` / ` M .loopr/taskstore/...` and would otherwise trip this
-/// guard on loopr's own bookkeeping rather than genuine operator work. The
-/// pathspec keeps the guard protecting only operator changes.
+/// OWN run-local state, not the operator's work.
+/// `worktree::ensure_loopr_excludes` already hides it, the records included.
+/// The pathspec holds also where the exclude file does not: a target that
+/// never got the patterns (test harnesses), or a `!` line in its `.gitignore`.
+/// The guard then keeps protecting only operator changes.
 pub(crate) async fn working_tree_dirty(target: &Path, git_timeout: Duration) -> Result<bool, IntegrationError> {
     // `-- .` establishes a positive pathspec (everything) so the trailing
     // `:(exclude).loopr/` subtracts loopr's own state dir; without a

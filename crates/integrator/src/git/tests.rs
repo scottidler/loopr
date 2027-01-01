@@ -103,9 +103,9 @@ async fn working_tree_dirty_ignores_untracked_loopr_state() {
     );
 }
 
-/// The production shape: `.loopr/taskstore/` is committed (per vision) but
-/// goes dirty between the taskstore git-hook commits. A modified TRACKED
-/// taskstore file is still loopr's own state and must not trip the guard.
+/// `integrate` refuses tracked records before it asks this guard. The guard's
+/// own answer does not depend on that: a modified TRACKED taskstore file is
+/// still loopr's own state and must not trip it.
 #[tokio::test]
 async fn working_tree_dirty_ignores_modified_tracked_loopr_taskstore() {
     let td = TempDir::new().unwrap();

@@ -636,3 +636,129 @@ Planning doc: [2027-01-01-records-out-of-git.md](2027-01-01-records-out-of-git.m
   }
 ]
 ```
+
+## Phase 3: The docs and the live run
+
+### Design decisions
+- The amendment in `docs/vision.md` is `a11`, the next number of the amendments log. The section on the limitation of the merge driver and its entry under the closed questions are gone, not rewritten.
+- The `loopr init` steps in `vision.md` are now in the order of `commands/init.rs`.
+- The recovery advice in `crates/store/CLAUDE.md` is the one of `LooprError::CorruptionGate`: correct or remove the bad lines. Git has no copy.
+
+### Deviations
+- `crates/integrator/CLAUDE.md` is changed too, which the plan does not list: it needs the new check (`records.rs`, `IntegrationError::RecordsInGit`).
+- `vision.md` also loses "git-hooks install" in the crate table. The plan does not name the table.
+- `init.rs`, `cli.rs` and `excludes.rs` are not changed. Phase 2 and Phase 1 had already corrected their comments, and a search found no stale one left.
+- `crates/integrator/src/git/tests.rs` is changed in a comment, which the plan does not list: it called committed records the production shape.
+
+### Tradeoffs
+- `vision.md` does not list the new functions of `worktree` in the crate contract. `crates/worktree/CLAUDE.md` does. The plan names the sections of `vision.md` to change, and that is not one of them.
+- `working_tree_dirty` still leaves `.loopr/` out by pathspec, though the exclude file hides it. Only its comment changed.
+
+### Open questions
+- On a new repo, `loopr init` prints `[preserved] loopr-dir: .loopr/ already at ...`. The installed v0.7.27 prints the same line, so this change did not make it. Not fixed here.
+
+### The live run
+`target/release/loopr` from this branch (`v0.7.27-4-g50abd543b`), not installed. `<scratch>` stands for the scratch folder of the session in the output below.
+
+New repo, one commit, then `loopr init`:
+
+```text
+[preserved] source-guard: source-guard passed
+[skipped] git-setup: no old taskstore setup
+[preserved] loopr-dir: .loopr/ already at <scratch>/live/.loopr
+[created] config: config.yml template at <scratch>/live/.loopr/config.yml
+[created] taskstore: .loopr/taskstore/ initialized at <scratch>/live/.loopr/taskstore
+[created] git-excludes: 14 new patterns in git's info/exclude
+[created] prompts: 31 written, 0 preserved at <scratch>/live/.loopr/prompts
+init complete: 4 created, 2 preserved at <scratch>/live
+$ git status --porcelain
+[end, exit 0]
+$ ls .git/hooks (without samples)
+(none)
+$ git config --local --get-regexp ^merge
+(nothing, exit 1)
+```
+
+Then `.loopr/config.yml` with `per-run-cost-usd: 2.0` and `validation-commands: ["sh hello.sh"]`, `loopr daemon start`, and `loopr plan create --doc` with a plan of one phase (`hello.sh`). No commit by hand.
+
+- Plan `pl-t66u8`: status `complete`, no stall reason.
+- Final audit `ad-to9dc`, round 1: `PASSED`, green check `sh hello.sh`, both reviewers `finished`.
+- One Work, one attempt, its Bundle merged.
+- Recorded cost in `.loopr/costs.jsonl`: $0.137862 in 13 calls.
+- `git status --porcelain` in the target after the Plan: empty. No hook and no merge key.
+- The daemon was stopped with `loopr daemon stop`.
+
+```text
+$ git log --oneline --all
+9570eb3 Merge bundle branch loopr/wk-wk-d817w-1
+0f8b8c5 Add hello.sh that prints hello
+3c0e033 first commit
+```
+
+### The other acceptance criteria
+A target that the installed loopr v0.7.27 has set up (`/home/saidler/.cargo/bin/loopr init`), before the new binary:
+
+```text
+$ git status --porcelain
+?? .gitattributes
+?? .loopr/
+$ ls .git/hooks (without samples)
+post-checkout
+post-merge
+post-rebase
+pre-commit
+pre-push
+$ git config --local --get-regexp ^merge
+merge.taskstore-merge.name TaskStore JSONL merge driver
+merge.taskstore-merge.driver taskstore-merge %O %A %B %P
+$ cat .gitattributes
+.taskstore/*.jsonl merge=taskstore-merge
+```
+
+The new `loopr init` on it:
+
+```text
+[removed] git-setup: removed .git/hooks/pre-commit; removed .git/hooks/post-merge; removed .git/hooks/post-rebase; removed .git/hooks/pre-push; removed .git/hooks/post-checkout; removed .gitattributes; removed merge.taskstore-merge from .git/config
+[created] git-excludes: 1 new patterns in git's info/exclude
+$ git status --porcelain
+$ ls .git/hooks (without samples)
+(none)
+$ git config --local --get-regexp ^merge
+(nothing, exit 1)
+$ cat .gitattributes
+cat: .gitattributes: No such file or directory
+```
+
+`loopr daemon start` on a target with committed records (`git add -f .loopr/taskstore`), exit 1, and `loopr daemon status` then says `no daemon running`:
+
+```text
+Error: daemon startup failed: daemon failed to start: git tracks loopr's records in .loopr/taskstore/. A rollback or a switch of branches could then lose records, so loopr does not start.
+Copy .loopr/taskstore/ first. Then stop tracking it, which keeps the files:
+    git -C <scratch>/tracked rm -r --cached --force --quiet .loopr/taskstore
+    git -C <scratch>/tracked commit -m "Stop tracking loopr's records"
+The commit takes everything that is staged, so look at `git status` before it.
+Do not switch by hand to an older branch that still has the records: git would overwrite the files.
+
+Location:
+    crates/loopr/src/main.rs:7:5
+```
+
+The docs:
+
+```text
+$ rg -n -i 'merge.driver|gitattributes' docs/vision.md
+738:Sections edited: "Crate Layout" table, "store" crate contract, Target Repo Layout tree and commit boundary, Rationale for nesting taskstore, `loopr init` steps, Closed Open Questions, Amendments log. The section on the limitation of the merge driver is gone.
+740:- **a11 - Git ignores `.loopr/taskstore/`.** This replaces the rule that the records are committed. `loopr init` installs no git hook, no merge driver and no `.gitattributes` line, and takes away what an older loopr installed. Why: that setup came from `taskstore` and has named `.taskstore/` since the records moved to `.loopr/taskstore/`, so it did nothing for them. The untracked `.gitattributes` stalled the first merge of a new repo.
+$ rg -c 'git-tracked' crates/loopr/src/error.rs
+(nothing, exit 1)
+```
+
+The criterion on a Plan whose branch has records is covered by the daemon tests of Phase 2 (`crates/loopr/tests/records.rs`), which `otto ci` runs.
+
+### Tests proven to fail
+
+```bite
+[
+  {"no-new-tests": "Phase 3 changes documentation and comments only, with no change of behavior"}
+]
+```

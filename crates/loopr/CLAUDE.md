@@ -11,7 +11,8 @@ The driver. Binary crate: daemon process, IPC transport, CLI dispatch, source-gu
 - Fork-to-daemon mechanics and daemon-client coordination (pattern from `docs/v2-proven-patterns.md` in the v4 tree)
 - **Session lifecycle.** `session.rs` resolves the process's `SessionId` at startup (from `--session`, the `.loopr/active-session` pointer, or a fresh allocation), and owns the `loopr sessions {list, new, resume, end, status}` verb bodies that manipulate that pointer plus the XDG-backed session manifests.
 - CLI: subcommands mirror stage boundaries (`loopr plan`, `loopr decompose`, `loopr execute`, `loopr integrate`, `loopr experiment`, `loopr logs`, `loopr sessions`)
-- `loopr init`: idempotent per-target setup (create `.loopr/`, open TaskStore, install taskstore git hooks, append to `.git/info/exclude`, verify source-guard)
+- `loopr init`: idempotent per-target setup (verify source-guard, take the old taskstore setup away, refuse tracked records, create `.loopr/`, open TaskStore, append to `.git/info/exclude`, seed the prompts). It installs no git hook and makes no commit.
+- The records stay out of git (`records.rs`). `loopr init` and each start of the daemon take the same steps in the same order: the old setup goes, then the check, then git is told to ignore the records. Keep that order. The old `pre-commit` can stop the commit that the refusal asks for, and a switch of branches overwrites ignored files.
 - Top-level `Config` that composes each stage crate's `Config`
 - Experiment harness: runs a config against a target repo, emits a score
 
@@ -237,7 +238,7 @@ Tests: `tests/retry_budget.rs` (Layer 1 + 3), `crates/agents/src/director/tests.
 - Both belong to one decomposition, and `Plan.updated_at` says which one is current: only the operator writes the Plan meanwhile. A Plan that was stalled and revived since then gets neither, and the runner decomposes it again. `save_and_start_works` holds `runners` from that check until the Works are saved, so no revival comes in between.
 - A second decomposition begins without a background: `decompose_and_dispatch` empties it first of all through `forget_background`. When that write fails, the Plan stalls. The revival leaves it alone, because Works that were saved halfway still need it.
 - When the background cannot be saved, no Work is saved and the Plan stalls. The list is in the output of the `decompose` stage in the trace.
-- Four steps stall a Plan, and each leaves a reason through `Plan::stall`: the runner (`try_to_stall`, also for a failed decomposition), a merge that landed without a green validation (`attempt.rs:stall_plan`), the Director, and `plan override --to stalled`. A new one needs `daemon/context/transition.rs:stall_and_persist_plan`.
+- These steps stall a Plan, and each leaves a reason through `Plan::stall`: the runner (`try_to_stall`, also for a failed decomposition), a merge that landed without a green validation (`attempt.rs:stall_plan`), the integrator's refusal because git has the records (`integration.rs`, `IntegrationError::RecordsInGit`), the Director, and `plan override --to stalled`. The refusal fails no attempt and asks no Director, because no retry can help. A new one needs `daemon/context/transition.rs:stall_and_persist_plan`.
 - The Director writes through `SummaryFanout` as well (`DirectorStore`), so its stall reaches `summary.md` and the event bus. The events `plan.stalled` and `plan.terminal` have the whole reason in `stalled_reason`.
 - `loopr show <plan-id>` (`ipc::ShownPlan`, the Plan with its audits) and `summary.md` print both. "Not recorded" is `null` in `show`, and "none" is `[]`.
 

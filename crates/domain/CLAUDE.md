@@ -42,7 +42,7 @@ Records + FSM transition tables. The pure symbol layer of v5. No I/O, no persist
 
 ## Out of scope
 
-- **Persistence / `Store`.** That lives in `store`. `domain` defines the types; `store` handles JSONL + SQLite + git hooks.
+- **Persistence / `Store`.** That lives in `store`. `domain` defines the types; `store` handles JSONL + SQLite.
 - LLM calls — those live in `llm`
 - Tool execution — that's `tools`
 - Git operations, worktree lifecycle — that's `worktree`

@@ -5,6 +5,7 @@ Deterministic, non-LLM merge-publish. Accepted Bundles into Tick.
 ## In scope
 
 - `fn integrate(bundles: &[Bundle], plan: &Plan, deps: &IntegratorDeps<...>) -> Result<Tick, IntegrationError>`
+- Refusing a target where git has loopr's records (`records.rs`, `IntegrationError::RecordsInGit`): in the index, in `HEAD`, in the Plan's branch, or in what a Bundle changes. It looks before the first git command that writes. `checkout` also passes `--no-overwrite-ignore`, which `git merge` does not honor, so the check of the Bundle is the only guard there.
 - Sequential git merge of bundle branches into the integration branch (`branch_of`: `Plan.branch`, for an older Plan `loopr/plan-<plan-id>` or, without an integration branch, the one that is checked out)
 - Refusing a Bundle that is not from the current attempt of its Work (`NotCurrentAttempt`), under `git_lock`, before anything is written
 - Merging exactly the reviewed commit, `Bundle.head_commit`. A branch whose tip is another one is refused (`BranchMoved`), because nobody reviewed that.
